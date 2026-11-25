@@ -208,7 +208,7 @@ func (m *Model) maybeFlowLooks() {
 }
 
 // flowSummaries is id's flows for its view: a copy of the last look's,
-// with what only the model knows (Lost, Spent).
+// with what only the model knows (Lost, Spent, Card).
 func (m *Model) flowSummaries(id InstanceID) []FlowSummary {
 	fs := m.flows[id]
 	if fs == nil || len(fs.sums) == 0 {
@@ -216,7 +216,7 @@ func (m *Model) flowSummaries(id InstanceID) []FlowSummary {
 	}
 	out := make([]FlowSummary, 0, len(fs.sums))
 	for _, s := range fs.sums {
-		f := FlowSummary{Summary: s, Lost: m.engineLost(s)}
+		f := FlowSummary{Summary: s, Lost: m.engineLost(s), Card: fs.cardOf(s)}
 		if pr, ok := fs.priced[s.Run]; ok && s.Run != "" && pr.p != nil && pr.err == "" {
 			f.Spent, f.Priced = pr.p.Total.USD, true
 		}
