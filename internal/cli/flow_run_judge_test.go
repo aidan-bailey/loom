@@ -843,3 +843,110 @@ func TestFlowRun_AManagerAnswersAQuestionAndTheEngineRecordsIt(t *testing.T) {
 	}
 	assert.True(t, found, "the manager's job passed a prefix file")
 }
+
+// start stores the plan and the spec as clean repo-relative paths, however the
+// plan was typed, and from whatever directory: Story 2 compares them with the
+// repository's paths that git lists.
+func TestFlowRun_StartStoresRepoRelativePaths(t *testing.T) {
+	for _, c := range []struct{ name, dir, typed string }{
+		{"as typed", "", "docs/plan.md"},
+		{"a ./ prefix", "", "./docs/plan.md"},
+		{"not clean", "", "docs/../docs//plan.md"},
+		{"absolute", "", "ABS"},
+		{"from a subdirectory", "docs", "plan.md"},
+		{"from a subdirectory, up and over", "docs", "../docs/plan.md"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+			repo, err := os.Getwd()
+			require.NoError(t, err)
+			typed := c.typed
+			if typed == "ABS" {
+				typed = filepath.Join(repo, "docs", "plan.md")
+			}
+			if c.dir != "" {
+				t.Chdir(filepath.Join(repo, c.dir))
+			}
+			out, _, err := runRun(t, "", "start", typed)
+			require.NoError(t, err, out)
+			st, err := flowrun.Load(filepath.Join(state, "runs", "plan.json"))
+			require.NoError(t, err)
+			assert.Equal(t, "docs/plan.md", st.Plan)
+			assert.Equal(t, "docs/spec.md", st.Spec)
+		})
+	}
+}
+
+// A plan outside the repository is refused with exit 2, whether it is named by
+// an absolute path or by a path that climbs out; nothing is written or queued.
+func TestFlowRun_StartRefusesAPlanOutsideTheRepository(t *testing.T) {
+	d, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	outside := filepath.Join(t.TempDir(), "plan.md")
+	require.NoError(t, os.WriteFile(outside, []byte("# A plan\n"), 0o600))
+	for _, typed := range []string{outside, "../plan.md"} {
+		_, _, err := runRun(t, "", "start", typed)
+		require.Error(t, err, typed)
+		assert.Equal(t, exitUsage, exitCode(t, err), typed)
+		assert.ErrorContains(t, err, "is outside the repository", typed)
+	}
+	assert.NoFileExists(t, filepath.Join(state, "runs", "plan.json"))
+	assert.Empty(t, d.jobs(), "nothing was queued")
+}
+
+// The commands that read a run's state work from the repository's top, whatever
+// directory they are typed in: the stored paths are the top's.
+func TestFlowRun_CommandsWorkFromASubdirectoryOfTheRepo(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("2", "intermediate-dev"))
+	repo, err := os.Getwd()
+	require.NoError(t, err)
+	path := filepath.Join(state, "runs", "plan.json")
+	_, _, err = runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+
+	t.Chdir(filepath.Join(repo, "docs"))
+	_, _, err = runRun(t, "", "engine", "plan")
+	require.NoError(t, err, "the engine reads the spec at docs/spec.md, not docs/docs/spec.md")
+	st, err := flowrun.Load(path)
+	require.NoError(t, err)
+	require.Equal(t, flowrun.Parked, st.Status)
+
+	t.Chdir(filepath.Join(repo, "docs"))
+	out, _, err := runRun(t, "Blue.", "answer", "plan", "--from", "owner")
+	require.NoError(t, err, out)
+	t.Chdir(filepath.Join(repo, "docs"))
+	out, _, err = runRun(t, "", "cancel", "plan")
+	require.NoError(t, err, out)
+	st, err = flowrun.Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, flowrun.Cancelled, st.Status)
+}
+
+// show and wait print what the manager made of a parked question, each of its
+// ask, reading and recommendation that it has, and print nothing of them for a
+// question that has none.
+func TestFlowRun_ShowAndWaitPrintTheManagersAskReadingAndRecommendation(t *testing.T) {
+	_, path := parkedRun(t)
+	st, err := flowrun.Load(path)
+	require.NoError(t, err)
+	st.Question.Ask, st.Question.Reading, st.Question.Recommend = "", "", ""
+	require.NoError(t, flowrun.Save(path, st))
+	for _, command := range []string{"wait", "show"} {
+		out, _, err := runRun(t, "", command, "plan")
+		require.NoError(t, err, out)
+		assert.NotContains(t, out, "ask:", command)
+		assert.NotContains(t, out, "reading:", command)
+		assert.NotContains(t, out, "recommend:", command)
+	}
+
+	st.Question.Ask = "Which colour should the border be?"
+	st.Question.Reading = "The spec says blue in section 2 and red in section 5."
+	st.Question.Recommend = "blue"
+	require.NoError(t, flowrun.Save(path, st))
+	for _, command := range []string{"wait", "show"} {
+		out, _, err := runRun(t, "", command, "plan")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "ask: Which colour should the border be?\n", command)
+		assert.Contains(t, out, "reading: The spec says blue in section 2 and red in section 5.\n", command)
+		assert.Contains(t, out, "recommend: blue\n", command)
+	}
+}

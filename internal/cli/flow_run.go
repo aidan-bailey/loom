@@ -178,7 +178,7 @@ func newFlowRunStartCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cwd, err := os.Getwd()
+			cwd, here, err := atRepoTop()
 			if err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
 			}
@@ -204,7 +204,10 @@ func newFlowRunStartCmd() *cobra.Command {
 			case !ok:
 				return &ExitError{Code: exitUsage, Msg: "loom flow run: loom flow conf doctor failed:\n" + failLines(out)}
 			}
-			plan := args[0]
+			plan, err := repoRelative(cwd, here, args[0])
+			if err != nil {
+				return &ExitError{Code: exitUsage, Msg: "loom flow run: the plan " + err.Error()}
+			}
 			raw, fails, err := tools.CheckPlan(plan)
 			switch {
 			case err != nil:
@@ -218,6 +221,12 @@ func newFlowRunStartCmd() *cobra.Command {
 			}
 			if err := json.Unmarshal(raw, &checked); err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: check_plan.py --json: " + err.Error()}
+			}
+			spec := checked.Spec
+			if spec != "" {
+				if spec, err = repoRelative(cwd, cwd, spec); err != nil {
+					return &ExitError{Code: exitUsage, Msg: "loom flow run: the spec " + err.Error()}
+				}
 			}
 			show, err := tools.Show()
 			if err != nil {
@@ -244,7 +253,7 @@ func newFlowRunStartCmd() *cobra.Command {
 			}
 			blocks := splitBlocks(show)
 			st := &flowrun.State{
-				Schema: flowrun.Schema, Status: flowrun.Running, Plan: plan, Spec: checked.Spec, Base: base,
+				Schema: flowrun.Schema, Status: flowrun.Running, Plan: plan, Spec: spec, Base: base,
 				Start:   time.Now().UTC().Format(time.RFC3339),
 				Roster:  strings.TrimSpace(string(roster)), // the file holds the whole line (flow.RosterID)
 				Profile: blockLine(blocks["supervisor"], "Profile: "), DesignStage: designStage(string(text)),
@@ -449,7 +458,7 @@ func newFlowRunEngineCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cwd, err := os.Getwd()
+			cwd, _, err := atRepoTop()
 			if err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
 			}
@@ -761,6 +770,7 @@ func printRunStop(out io.Writer, st *flowrun.State) error {
 			where = " (story " + q.Story + ")"
 		}
 		fmt.Fprintf(out, "parked %s: %s%s\n%s\n", st.ID, q.Kind, where, strings.TrimSpace(q.Text))
+		printAsk(out, q)
 		if len(q.Paths) > 0 {
 			fmt.Fprintf(out, "read: %s\n", strings.Join(q.Paths, " "))
 		}
@@ -811,7 +821,7 @@ func newFlowRunAnswerCmd() *cobra.Command {
 			case len(text) > maxBrief:
 				return &ExitError{Code: exitUsage, Msg: "loom flow run: the answer is at most 48 KiB"}
 			}
-			cwd, err := os.Getwd()
+			cwd, _, err := atRepoTop()
 			if err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
 			}
@@ -972,7 +982,7 @@ func newFlowRunResumeCmd() *cobra.Command {
 			if err := beginJob(c); err != nil {
 				return err
 			}
-			cwd, err := os.Getwd()
+			cwd, _, err := atRepoTop()
 			if err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
 			}
@@ -1045,7 +1055,7 @@ func newFlowRunCancelCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cwd, err := os.Getwd()
+			cwd, _, err := atRepoTop()
 			if err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
 			}
@@ -1172,6 +1182,7 @@ func newFlowRunShowCmd() *cobra.Command {
 			}
 			if q := st.Question; q != nil {
 				fmt.Fprintf(w, "question (%s): %s\n", q.Kind, oneLine(q.Text))
+				printAsk(w, q)
 				if len(q.Paths) > 0 {
 					fmt.Fprintf(w, "read: %s\n", strings.Join(q.Paths, " "))
 				}
@@ -1297,4 +1308,45 @@ func newFlowRunListCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// atRepoTop changes the process's directory to the top of the repository it
+// runs in, and is that top and the directory it ran in. Every loom flow run
+// command works from the top: State.Plan and State.Spec are paths relative to
+// it, which the git, check-plan and file reads of the engine and of answer,
+// resume and cancel resolve there, from whatever directory the owner typed the
+// command in.
+func atRepoTop() (top, from string, err error) {
+	from, err = os.Getwd()
+	if err != nil {
+		return "", "", err
+	}
+	if top, err = (&runFX{cwd: from}).git("rev-parse", "--show-toplevel"); err != nil {
+		return "", "", err
+	}
+	if err := os.Chdir(top); err != nil {
+		return "", "", err
+	}
+	return top, from, nil
+}
+
+// repoRelative is p, typed relative to dir or absolute, as a clean slash path
+// relative to the repository's top; an error when it lies outside the
+// repository. Symlinks of the top and of p's directory are resolved first, so
+// /var and /private/var name the same place.
+func repoRelative(top, dir, p string) (string, error) {
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(dir, p)
+	}
+	if resolved, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
+		p = filepath.Join(resolved, filepath.Base(p))
+	}
+	if resolved, err := filepath.EvalSymlinks(top); err == nil {
+		top = resolved
+	}
+	rel, err := filepath.Rel(top, p)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("%s is outside the repository %s", p, top)
+	}
+	return filepath.ToSlash(rel), nil
 }

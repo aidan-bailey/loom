@@ -381,3 +381,14 @@ func (fx *runFX) AmendSpec(entry string) error {
 	}
 	return config.AtomicWriteFile(path, []byte(text), info.Mode().Perm())
 }
+
+// printAsk prints what the manager made of a question, each of its Ask,
+// Reading and Recommend that it has, on a line of its own: the card's words,
+// for an owner at a terminal.
+func printAsk(w io.Writer, q *flowrun.Question) {
+	for _, f := range []struct{ label, text string }{{"ask", q.Ask}, {"reading", q.Reading}, {"recommend", q.Recommend}} {
+		if text := oneLineFields(f.text); text != "" {
+			fmt.Fprintf(w, "%s: %s\n", f.label, text)
+		}
+	}
+}
