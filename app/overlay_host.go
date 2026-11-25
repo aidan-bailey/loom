@@ -26,6 +26,7 @@ const (
 	overlayLaunchOptions
 	overlayIssuePicker
 	overlayWorkCaps
+	overlayFlowCard
 )
 
 // setOverlay installs o as the active overlay and records its kind.
@@ -134,6 +135,15 @@ func (m *home) issuePicker() *overlay.IssuePicker {
 // different overlay is active.
 func (m *home) workCapsOverlay() *overlay.WorkCapsOverlay {
 	if o, ok := m.activeOverlay.(*overlay.WorkCapsOverlay); ok {
+		return o
+	}
+	return nil
+}
+
+// flowCardOverlay returns the active FlowCardOverlay, or nil when a
+// different overlay is active.
+func (m *home) flowCardOverlay() *overlay.FlowCardOverlay {
+	if o, ok := m.activeOverlay.(*overlay.FlowCardOverlay); ok {
 		return o
 	}
 	return nil

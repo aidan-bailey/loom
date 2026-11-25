@@ -87,6 +87,9 @@ const (
 	// stateWorkCaps is the state when the work view's caps form is displayed
 	// (opened by the 'e' key in the work view).
 	stateWorkCaps
+	// stateFlowCard is the state when a flow question's answer card is
+	// displayed (opened by the 'A' key on a session with a card).
+	stateFlowCard
 )
 
 // viewMode selects the top-level presentation: focus (rail + panes) or
@@ -327,6 +330,9 @@ type home struct {
 	// transitioning to Deleting) before the Async tea.Cmd fires, so
 	// the spinner is visible by the next render.
 	pendingConfirmation overlay.ConfirmationTask
+	// flowCard is what the open flow card overlay answers: the session, run
+	// and question key it was opened on (state_flow_card.go).
+	flowCard flowCardTarget
 	// pendingDir is the directory path awaiting workspace registration confirmation
 	pendingDir string
 	// pendingMergeTarget and pendingMergeSourceItems capture the merge
@@ -1631,7 +1637,7 @@ func (m *home) handleMenuHighlighting(msg tea.KeyPressMsg) (cmd tea.Cmd, returnE
 		m.keySent = false
 		return nil, false
 	}
-	if m.state == statePrompt || m.state == stateNew || m.state == stateHelp || m.state == stateConfirm || m.state == stateWorkspace || m.state == stateQuickInteract || m.state == stateInlineAttach || m.state == stateFileExplorer || m.state == stateMergePicker || m.state == stateLaunchOptions || m.state == stateIssuePicker || m.state == stateSettings || m.state == stateWorkCaps {
+	if m.state == statePrompt || m.state == stateNew || m.state == stateHelp || m.state == stateConfirm || m.state == stateWorkspace || m.state == stateQuickInteract || m.state == stateInlineAttach || m.state == stateFileExplorer || m.state == stateMergePicker || m.state == stateLaunchOptions || m.state == stateIssuePicker || m.state == stateSettings || m.state == stateWorkCaps || m.state == stateFlowCard {
 		return nil, false
 	}
 	// If it maps to a built-in binding, highlight the corresponding menu
@@ -1687,6 +1693,8 @@ func (m *home) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return handleStateIssuePickerKey(m, msg)
 	case stateWorkCaps:
 		return handleStateWorkCapsKey(m, msg)
+	case stateFlowCard:
+		return handleStateFlowCardKey(m, msg)
 	default:
 		return handleStateDefaultKey(m, msg)
 	}
@@ -2140,7 +2148,7 @@ func (m *home) render() tea.View {
 				m.activeOverlay.View()))
 		}
 		switch m.state {
-		case statePrompt, stateHelp, stateConfirm, stateWorkspace, stateSettings, stateMergePicker, stateLaunchOptions, stateIssuePicker, stateWorkCaps:
+		case statePrompt, stateHelp, stateConfirm, stateWorkspace, stateSettings, stateMergePicker, stateLaunchOptions, stateIssuePicker, stateWorkCaps, stateFlowCard:
 			return asView(overlay.PlaceOverlay(0, 0, m.activeOverlay.View(), mainView, true))
 		}
 	}

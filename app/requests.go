@@ -21,6 +21,7 @@ type pendingReq struct {
 	script *pendingScript // a Lua call waiting to resume (app_scripts.go)
 	issue  *pendingIssue  // an issue fetch (state_issue_picker.go)
 	work   *pendingWork   // a request of the work view (work.go)
+	card   *pendingCard   // an answer or a resume of a flow card (state_flow_card.go)
 }
 
 // newReq records p and returns the ReqID to send with its request.
@@ -52,6 +53,8 @@ func (m *home) handleReply(r core.Reply) tea.Cmd {
 		return m.scriptReplied(p.script, r)
 	case p.work != nil:
 		return m.workReplied(p.work, r)
+	case p.card != nil:
+		return m.flowCardReplied(p.card, r)
 	case p.issue != nil && p.issue.picked != nil:
 		msg := *p.issue.picked
 		msg.issue, msg.err = r.Issue, r.Err
