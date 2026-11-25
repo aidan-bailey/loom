@@ -35,6 +35,7 @@ func TestMigrationParity(t *testing.T) {
 		{"show_help", "?", script.ShowHelpIntent{}},
 		{"workspace_picker", "W", script.WorkspacePickerIntent{}},
 		{"open_settings", "S", script.SettingsIntent{}},
+		{"answer_flow_card", "A", script.AnswerFlowCardIntent{}},
 		{"fullscreen_attach_agent", "alt+a", script.FullscreenAttachIntent{Pane: script.AttachPaneAgent}},
 		{"fullscreen_attach_terminal", "alt+t", script.FullscreenAttachIntent{Pane: script.AttachPaneTerminal}},
 		{"inline_attach_agent", "ctrl+a", script.InlineAttachIntent{Pane: script.AttachPaneAgent}},

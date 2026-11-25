@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/script"
 	"github.com/aidan-bailey/loom/session"
 
 	tea "charm.land/bubbletea/v2"
@@ -350,4 +351,30 @@ func TestView_DrawsTheFlowCard(t *testing.T) {
 	assert.Contains(t, screen, "Flow question")
 	assert.Contains(t, screen, "the hook refused the spec commit")
 	assert.Len(t, strings.Split(screen, "\n"), 40, "drawn over the screen, not below it")
+}
+
+func TestAnswerFlowCardIntent_OpensTheOverlayOnTheSelectedSessionsCard(t *testing.T) {
+	m, _, _ := flowHome(t, wordsCard())
+
+	m.handleScriptIntent(pendingIntent{intent: script.AnswerFlowCardIntent{}}, m.workspaceSlot)
+	assert.Equal(t, stateFlowCard, m.state)
+	assert.NotNil(t, m.flowCardOverlay())
+}
+
+func TestAnswerFlowCardIntent_WithNoCardShowsTheNotice(t *testing.T) {
+	m := newTestHome(t)
+	selectIn(m, m.list, mustAddInstance(t, m, "a"))
+
+	m.handleScriptIntent(pendingIntent{intent: script.AnswerFlowCardIntent{}}, m.workspaceSlot)
+	assert.Equal(t, stateDefault, m.state)
+	assert.Contains(t, m.errBox.String(), "no flow question on this session")
+}
+
+// TestAnswerFlowCardKey_StaysOffTheOverviewAndOfflineGates: A acts on the
+// focus selection, so overview drops it, and it needs the model, so the
+// offline gate refuses it with the info line instead of dispatching it into
+// a refusal.
+func TestAnswerFlowCardKey_StaysOffTheOverviewAndOfflineGates(t *testing.T) {
+	assert.False(t, overviewKeyAllowed["A"])
+	assert.False(t, offlineKeyAllowed["A"])
 }

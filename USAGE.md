@@ -336,6 +336,7 @@ Use the workspace terminal for work that needs unrestricted access to the root c
 | `W` | Open workspace picker |
 | `w` | Open the work view: the host's job queue (see [The Work Queue](#the-work-queue)) |
 | `F` | Open the feedback view: the notes sessions filed about loom (see [Feedback from Sessions](#feedback-from-sessions)) |
+| `A` | Answer the selected session's open flow question: a card shows the question, the manager's reading and recommendation, and any paths; a number key sends a listed answer, `Tab` switches to typing one where the question takes text (`Enter` sends it), `Esc` closes. Not available in overview mode |
 | `S` | Open settings (edit the workspace's config.json: Default Program, Branch Prefix, Base Branch, Profiles, Claude Preferences, Theme; Build Sweep and Job Borrowing, which apply to all workspaces; Accounts) |
 | `{` / `l` | Previous workspace tab |
 | `}` / `;` | Next workspace tab |

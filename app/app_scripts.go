@@ -634,6 +634,8 @@ func (m *home) handleScriptIntent(p pendingIntent, slot *workspaceSlot) tea.Cmd 
 		_, cmd = runOpenWorkspacePicker(m)
 	case script.SettingsIntent:
 		_, cmd = runOpenSettings(m)
+	case script.AnswerFlowCardIntent:
+		_, cmd = runAnswerFlowCard(m)
 	case script.InlineAttachIntent:
 		if !selectedReadyForInput(m) {
 			break
