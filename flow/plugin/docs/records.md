@@ -50,9 +50,12 @@ A record has four parts.
      `loom flow run (flow in loom part 3b)`. Its Cost is
      `loom flow costs run <run>`'s output, which prices the manager's sessions
      as `main` and each headless agent run by its role, and its Notes open
-     with the count of questions answered from the spec and by the owner
-     (`loom flow run answer --from`), then list every question with its
-     answer and where it came from.
+     with the line `- Questions: N; answered by the manager: M; from the spec:
+     S; by the owner: O.` (by the manager: the engine's own `flow:manager`
+     judge, and its usage-limit policy; from the spec: an older run's manager
+     session, `loom flow run answer --from spec`; by the owner:
+     `--from owner`), then list every question with its answer and where it
+     came from.
      Its Notes end with a `Gates` line for each gate run, which names the
      failing steps and their verdicts when the run did not pass, and a `Disk`
      line giving the lowest free space at a gate run's end. The Cost section's

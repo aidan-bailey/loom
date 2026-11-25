@@ -92,13 +92,16 @@ func Record(st *State, in RecordInputs) string {
 	}
 	b.WriteString("\n## Notes\n\n")
 	if len(st.Answers) > 0 {
-		spec := 0
+		manager, spec := 0, 0
 		for _, a := range st.Answers {
-			if a.From == FromSpec {
+			switch a.From {
+			case FromManager:
+				manager++
+			case FromSpec:
 				spec++
 			}
 		}
-		fmt.Fprintf(&b, "- Questions: %d; answered from the spec: %d; by the owner: %d.\n", len(st.Answers), spec, len(st.Answers)-spec)
+		fmt.Fprintf(&b, "- Questions: %d; answered by the manager: %d; from the spec: %d; by the owner: %d.\n", len(st.Answers), manager, spec, len(st.Answers)-manager-spec)
 	}
 	for _, a := range st.Answers {
 		where := ""
@@ -106,8 +109,11 @@ func Record(st *State, in RecordInputs) string {
 			where = ", Story " + a.Story
 		}
 		by := "by the owner"
-		if a.From == FromSpec {
+		switch a.From {
+		case FromSpec:
 			by = "from the spec"
+		case FromManager:
+			by = "by the manager"
 		}
 		took := ""
 		if a.Head != "" {
