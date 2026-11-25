@@ -23,23 +23,28 @@ import (
 // its jobs, carry on, while stop drops every connection Join made and Join
 // fails until start. The test's own client (testDaemon.client) stays up.
 type restartable struct {
-	d     *testDaemon
-	mu    sync.Mutex
-	conns []net.Conn
-	down  bool
-	joins chan struct{} // a value for each Join that connected
+	d       *testDaemon
+	mu      sync.Mutex
+	conns   []net.Conn
+	down    bool
+	joins   chan struct{} // a value for each Join that connected
+	refused chan struct{} // a value for each Join the stopped daemon refused
 }
 
 // restartableDaemon makes d restartable from here on, with rejoin's backoff
 // cut to milliseconds.
 func restartableDaemon(t *testing.T, d *testDaemon) *restartable {
 	t.Helper()
-	r := &restartable{d: d, joins: make(chan struct{}, 64)}
+	r := &restartable{d: d, joins: make(chan struct{}, 64), refused: make(chan struct{}, 64)}
 	old := Join
 	Join = func() (*rpc.Client, error) {
 		r.mu.Lock()
 		if r.down {
 			r.mu.Unlock()
+			select { // a full channel already says it
+			case r.refused <- struct{}{}:
+			default:
+			}
 			return nil, errors.New("dial: no loom daemon listens (the test stopped it)")
 		}
 		a, b := net.Pipe()
@@ -75,7 +80,10 @@ func (r *restartable) start() {
 }
 
 // stopOnJoin stops the daemon once a command has joined it, then runs
-// then (nil: nothing); the returned channel closes when that is done.
+// then (nil: nothing) once the command has been refused a join, which is
+// after it has noticed the loss and said so; the returned channel closes
+// when that is done. Without the wait, then can finish before a loaded
+// command first reads the state, and the command never sees the loss.
 func (r *restartable) stopOnJoin(then func()) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
@@ -83,6 +91,10 @@ func (r *restartable) stopOnJoin(then func()) <-chan struct{} {
 		<-r.joins
 		r.stop()
 		if then != nil {
+			select {
+			case <-r.refused:
+			case <-time.After(10 * time.Second):
+			}
 			then()
 		}
 	}()
