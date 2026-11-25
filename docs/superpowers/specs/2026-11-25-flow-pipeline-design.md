@@ -12,7 +12,7 @@ The run engine (`internal/flowrun`) already took the run's mechanical work out o
 
 1. **The owner keeps two gates and the questions.** The owner approves the skeleton and its budget before any drafting, and starts the run after the draft from a one-tap card that shows the draft's summary. Between and after them the pipeline stops only on a question the spec does not settle.
 2. **The draft is an engine in Go**, as the run is, not a headless session that follows the skill.
-3. **Owner questions and both gates land on the flow board**, in the TUI and the PWA, and are answerable from the CLI. No interactive manager session exists.
+3. **Owner questions and both gates land on the PWA's flow board and in a TUI overlay** (the TUI has no flow board; the owner chose an alert and an answer overlay over building one, 2026-11-25), and are answerable from the CLI. No interactive manager session exists.
 4. **The manager is a new pinned agent, `flow:manager`, Fable at low effort** (the owner's instruction, 2026-11-25; recorded in `flow/PROVENANCE.md` when the agent is added). It is called fresh for each judgement.
 5. **The spec and its answers are a cached prefix** of every manager call, append-only (§3).
 6. **`/flow:draft` and `/flow:run` are removed outright** in part 3, as `/flow:supervise` was.
@@ -44,23 +44,29 @@ One record per plan, owned by the daemon:
 
 ### §3 The cached prefix
 
-A manager call's prompt opens with the same bytes as the call before it, so the prompt cache serves them:
+A spike on 2026-11-25 (six pairs of separate headless calls, Haiku, a prefix of about 25,000 tokens) settled where the spec goes:
 
-1. the spec as it stood at the run's base commit;
-2. the spec's `## Answers` section as it stands now;
-3. last, the question.
+| Placement of the prefix | Second call |
+|---|---|
+| The appended system prompt | Cached: 39,597 tokens read, against 14,420 with no prefix |
+| The same, launched with `--agent` as `loom flow agent` launches | Cached: 31,758 read, against 6,581 |
+| The user prompt, ahead of the question | Not cached: all 48,655 tokens written again |
+| The system prompt, grown by one appended answer | Not cached: the whole block written again |
 
-The engine builds this text; the manager does not read the spec with a tool, since a tool result sits after the question and never matches an earlier call.
+So a manager call carries:
 
-`## Answers` is the last section of the spec and only ever grows. The engine appends to it (§5) and commits the spec by pathspec, so the file and the prefix hold the same text. A design session that amends a spec's earlier sections does so before the pipeline starts.
+1. in the appended system prompt (`--append-system-prompt-file`), the spec as it stood at the run's base commit, byte for byte the same in every call of the run;
+2. in the brief, the text of the spec's `## Answers` section as it stands now, then the question.
 
-**Spike, before the part's plan is drafted.** Find where a headless Claude must carry the prefix for it to be cached as its own block (the appended system prompt is the expected place), and which cache lifetime a headless run gets; measure with `cache_read_input_tokens` in a job's `output.log` over two calls. If no placement caches, the prefix order stays (it costs nothing) and the plan drops the claim.
+The engine builds both; the manager does not read the spec with a tool. The answers are not cached, and are small.
 
-The manager's cache lifetime is chosen from the spike and the two engines' rhythms: draft calls cluster within minutes, run calls can be an hour apart.
+`## Answers` is the last section of the spec and only ever grows. The engine appends to it (§5) and commits the spec by pathspec. A design session that amends a spec's earlier sections does so before the run starts.
+
+`flow:manager` pins `cacheTtl: 1h`: a headless run's main thread writes at an hour on a subscription unless the five-minute switch is set, and a run's questions can be most of an hour apart.
 
 ### §4 The judge step
 
-Where the run engine parks a question today, it first runs a memoised agent step named from the run and the question's key (`<run>-<key>-mgr<n>`), so a replay asks nothing twice. The brief is the prefix, then the question's kind, its text, the paths it names and the form its answer takes. The manager reports in tagged lines, read by `TagLine`:
+Where the run engine parks a question today, it first runs a memoised agent step, named as the engine names every step (`<run>-s3-mgr1`) and memoised under the question's key, so a replay asks nothing twice. The brief is the prefix, then the question's kind, its text, the paths it names and the form its answer takes. The manager reports in tagged lines, read by `TagLine`:
 
 - `ANSWER:` the decision, in the form the question takes, with `AMEND:` the text that records it; or
 - `OWNER:` the question as the owner should read it, with `READING:` what the spec says on it and `RECOMMEND:` the answer the manager would give.
@@ -69,9 +75,10 @@ An `ANSWER:` is memoised as the question's answer, counted as `--from spec` is t
 
 ### §5 Who writes what
 
-- **The spec.** The manager never edits it. The engine appends each `AMEND:`, and each owner answer with its question, to `## Answers` and commits the spec by pathspec in the repo's commit convention, never with `--no-verify`; a hook failure parks the run with the hook's output.
-- **The plan.** The manager may edit the plan file and no other; the git guard's list (`flow/lib/guarded-agents.txt`) names it, and the guard refuses any other path. After a manager step the engine checks that only the plan changed, runs `check-plan`, re-reads the stories' ranges as `loom flow run answer` does (`State.Restory`), and commits the plan by pathspec. A plan that fails the check, or adds, removes or reorders stories, goes back to the manager once with the failure, then to the owner.
-- **Anything else changed** by a manager step is restored and the question goes to the owner, saying what was touched.
+- **The spec.** The manager never edits it. The engine appends each `AMEND:`, and the owner's answer with its question for every kind the manager is asked first (§6), to `## Answers` and commits the spec by pathspec in the repo's commit convention, never with `--no-verify`. The run takes that commit as its head, as it takes a manager session's spec commits today.
+- **The plan.** The manager may edit the plan file and no other. The git guard gets a third mode, `manager`: its Bash calls are held to the read-only git a drafter's are, and Write and Edit only to the file `LOOM_FLOW_PLAN` names in the agent's environment, refused when it is unset. After a manager step the engine checks that only the plan changed, runs `check-plan`, re-reads the stories' ranges as `loom flow run answer` does (`State.Restory`), and commits the plan by pathspec. A plan that fails the check, or adds, removes or reorders stories, goes back to the manager once with the failure, then to the owner.
+- **Anything else changed** by a manager step (a Bash redirect gets past the guard) is left as it is, the plan's edit with it, and the engine asks `tree-moved`, naming the paths: it changes nothing it cannot account for.
+- **A commit a hook refuses** asks `commit-failed`, a new kind that takes `retry` or `stop`, with the hook's output; it goes straight to the owner.
 
 ### §6 What does not reach the manager
 
@@ -84,15 +91,19 @@ Every other kind (`needs-context`, `blocked-decision`, `design-finding`, `premis
 
 ### §7 Owner cards
 
-A card is a parked item for the owner: a title, a text, the paths to read, the manager's reading and recommendation when it has them, and an answer form that is either a set of words (buttons) or free text. A question card's answer goes to the engine verbatim, with no second manager call; `loom flow run answer <run> --from owner` stays as the CLI route.
+A card is a parked item for the owner. A run that is parked on a question has a card: with the judge, nothing else parks. It carries the question's kind, story, text and paths; the manager's `OWNER:` wording, reading and recommendation when it has them; and the answer's form, which is the kind's words (buttons) and whether it takes free text (`flowrun`'s `takes`, exported).
 
-Cards show on the flow board in the TUI and the PWA and raise the alert a `needs_you` verdict raises. The daemon serves them through `Core` (new methods and a protocol bump, by `docs/claude`'s procedure for adding a `Core` method); the TUI holds no model object.
+- **The daemon.** A session's flow summaries, which it already publishes, carry the card, so every client sees it without a read. `Core` gains `AnswerFlow`, which runs `loom flow run answer <run> --from owner --key <key>` in the session's worktree, the answer on stdin: that command holds the run's lock, takes the head and queues the engine, and a second writer of the state file would race it. `--key` is new: the command refuses when the run's open question is another one, so an answer never lands on a question its sender did not see. A refusal comes back with the command's own text. Adding methods bumps no protocol version (`core/rpc/rpc.go`'s rule).
+- **The alert.** A session with a card counts as needing the owner (`InstanceView.NeedsYou`), so the TUI's tab bar, card accent and overview jump, and the PWA's needs-you group and badge, all show it. The PWA pushes once per card (run and question key), as it pushes an issue escalation; a later push for the session replaces it by tag, and nothing withdraws it when it is answered, since nothing in loom withdraws a notification today.
+- **The PWA.** The flow board's question box becomes the card, with its buttons, its text field and its paths; the classic app keeps showing the question's text.
+- **The TUI** has no flow board, and gets none here. A key on a session with a card opens an overlay that shows the card and takes the answer: a word by its key, or text.
+- **The CLI.** `loom flow run answer <run> --from owner` stays.
 
 ### §8 What the session did besides answering
 
-- **A lost engine.** The daemon resumes it once by itself. A second loss of the same run becomes a card carrying the engine's last log line; the owner clears the cause and resumes it from the card.
-- **The end of a run.** The engine commits the record's copy by pathspec when the profile names a directory, and the board alerts. Nothing is written to a session's memory.
-- **The record** gains the manager's cost row and the count of questions the manager answered against those the owner did.
+- **A lost engine.** When the daemon sees a run's engine lost, it runs `loom flow run resume <run> --auto` once: `--auto` records in the run's state that the engine was resumed by the daemon, and refuses when it already was. A second loss is a card of kind `engine-lost` with the engine job's last log line and its log's path; its one word, `resume`, runs `loom flow run resume <run>` through `Core`'s `ResumeFlow`.
+- **The end of a run.** The engine's command commits the record's copy by pathspec when the profile names a directory, and the PWA pushes that the run ended and how. Nothing is written to a session's memory.
+- **The record** counts the questions the manager answered, those the owner did, and those a manager session answered from the spec (older runs); the manager's cost is the row its agent runs already get.
 
 `/flow:run` shrinks to starting the run and naming the board; it no longer waits or answers.
 
@@ -201,6 +212,6 @@ Headless agents run from a copy of the flow plugin that is written when a Claude
 
 An epic of 3 parts, each a plan merged to main before the next part is designed.
 
-1. **Part 1: the manager and the cards.** The caching spike and the prefix (§3); `flow:manager` and the judge step on the run engine (§4–§6); owner cards in `Core`, the TUI and the PWA (§7); the lost-engine resume, the end of a run and the record's new lines (§8). It ends with `/flow:run` needing no session after its start.
+1. **Part 1: the manager and the cards.** The prefix (§3, its spike done); `flow:manager` and the judge step on the run engine (§4–§6); owner cards in `Core`, the TUI and the PWA (§7); the lost-engine resume, the end of a run and the record's new lines (§8). It ends with `/flow:run` needing no session after its start.
 2. **Part 2: the draft engine.** The shared core (§10); the steps (§11); the state and `loom flow draft` (§12); the agent and tool changes (§13); costs (§14). It ends with `/flow:draft` needing no session after its start.
 3. **Part 3: the pipeline and the gates.** The record, submit, the two gates, the end and cancel (§15–§18); the pipeline's flow copy (§19); the removal of the two skills (§20). It ends with one approval carrying a skeleton to the second gate, and one tap from there to a finished run.
