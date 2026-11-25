@@ -56,6 +56,22 @@ DRAFTER = textwrap.dedent(
     You write plan text in your drafts directory, and never commit.
     """
 )
+MANAGER = textwrap.dedent(
+    """\
+    ---
+    name: manager
+    description: A test manager. Pins set by the owner; change only on their instruction.
+    model: fable
+    effort: low
+    maxTurns: 10
+    tools: Bash, Read, Edit, SendMessage
+    experimental:
+      cacheTtl: 1h
+    ---
+
+    You answer from the spec, and edit only the plan.
+    """
+)
 COMMAND = textwrap.dedent(
     """\
     ---
@@ -171,6 +187,25 @@ class CheckAgentsTest(unittest.TestCase):
         (self.root / "plugin" / "agents" / "drafter.md").write_text(DRAFTER)
         code, out = self.lint()
         self.assertEqual(code, 0, out)
+
+    def test_a_listed_manager_passes_without_the_index_rules(self):
+        (self.root / "lib" / "guarded-agents.txt").write_text("dev developer\nmanager manager\n")
+        (self.root / "plugin" / "agents" / "manager.md").write_text(MANAGER)
+        code, out = self.lint()
+        self.assertEqual(code, 0, out)
+
+    def test_a_manager_without_a_turn_cap_or_a_list_line_fails(self):
+        (self.root / "plugin" / "agents" / "manager.md").write_text(MANAGER.replace("maxTurns: 10\n", ""))
+        (self.root / "lib" / "guarded-agents.txt").write_text("dev developer\nmanager manager\n")
+        code, out = self.lint()
+        self.assertEqual(code, 1, out)
+        self.assertIn("manager.md: edits files but sets no maxTurns", out)
+        (self.root / "plugin" / "agents" / "manager.md").write_text(MANAGER)
+        (self.root / "lib" / "guarded-agents.txt").write_text("dev developer\n")
+        code, out = self.lint()
+        self.assertEqual(code, 1, out)
+        self.assertIn("manager.md: edits files but", out)
+        self.assertIn("doesn't list it", out)
 
     def test_an_owner_started_skill_that_sets_disable_model_invocation_passes(self):
         (self.root / "plugin" / "skills" / "cmd").mkdir()
