@@ -215,3 +215,17 @@ An epic of 3 parts, each a plan merged to main before the next part is designed.
 1. **Part 1: the manager and the cards.** The prefix (§3, its spike done); `flow:manager` and the judge step on the run engine (§4–§6); owner cards in `Core`, the TUI and the PWA (§7); the lost-engine resume, the end of a run and the record's new lines (§8). It ends with `/flow:run` needing no session after its start.
 2. **Part 2: the draft engine.** The shared core (§10); the steps (§11); the state and `loom flow draft` (§12); the agent and tool changes (§13); costs (§14). It ends with `/flow:draft` needing no session after its start.
 3. **Part 3: the pipeline and the gates.** The record, submit, the two gates, the end and cancel (§15–§18); the pipeline's flow copy (§19); the removal of the two skills (§20). It ends with one approval carrying a skeleton to the second gate, and one tap from there to a finished run.
+
+## Answers
+
+Settled while part 1 was drafted, 2026-11-25. Where one differs from a section above, the answer holds.
+
+- **§6, `usage-limit` (the owner).** The engine answers `wait` by itself only when the reset time is known and this is the first time that reset was hit. An unknown reset, and the same reset hit twice, park as an owner card: the queue cannot hold the retry there, and an automatic `wait` would loop, dispatching an agent job each time until the reset.
+- **§4, a lane track (the owner).** During a parallel pair a lane track's question skips the manager and parks as an owner card: the manager would run in the session's worktree while the main track's developer edits and commits there.
+- **§5, a rejected plan edit (the owner).** When the manager's plan edit fails `check-plan`, or changes the story list, a second time, the engine saves the edit as a diff file beside the manager step's record, restores the plan to HEAD, and parks with the diff's path on the card. The tree stays clean and the edit is kept.
+- **Story 5's Form (the owner).** It stays brief; the names contract fixes the push kinds' once-keys, their first-projection baseline and the routes' refusal status.
+- **§5, "anything else changed by a manager step" (the manager, from the spec's wording).** The engine reads the changed paths before the step and after it, and judges only the paths the step added: a developer's uncommitted work from before the step is not the manager's.
+- **§8, a cancelled run's record (the manager, from §8's intent).** `loom flow run cancel` commits the record's copy by pathspec as the engine's command does, so the next start finds a clean tree.
+- **§4, a run with no spec (the manager, fail closed).** There is no prefix and nowhere to record an answer, so every question parks for the owner with no manager call.
+- **§7, the daemon's commands (the manager).** `AnswerFlow`, `ResumeFlow` and the automatic resume run their command with the session's launch environment (its flow root, its launch id and its account), and refuse with a reason when the session has none: the engine job the command queues copies that environment, and dies at start or runs ownerless without it.
+- **§8, judging a lost engine (the manager).** `resume --auto` is the judge, under the run's lock: it does nothing when the engine is not lost, and records the automatic resume only when it queues one. The `engine-lost` card shows only after that command has failed or refused for a run already resumed once, so an ordinary park never shows it.
