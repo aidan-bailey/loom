@@ -43,6 +43,14 @@ type Summary struct {
 	Phase      string    // the run's Phase with its story's step (runPhase), or a supervised run's or a draft's **Phase** line
 	Updated    time.Time // the newest of the flow's files
 	Unreadable string    // why a file of the flow can't be read, "" when every one can
+	// OpenQuestion is the shown run's question while it is parked, nil
+	// otherwise: the daemon's owner card. (FlowDetail's own Question is the
+	// same question, read for the board.)
+	OpenQuestion *flowrun.Question
+	// RunWritten is when the shown run's state file was last written (its
+	// mtime), zero for no run: the daemon resumes a lost engine on its own
+	// only for a run written recently (core/flow_cards.go).
+	RunWritten time.Time
 }
 
 // runFile is one run state of the state dir.
@@ -130,6 +138,7 @@ func summaryOf(f *flow, stages []Stage) Summary {
 	s.Total = len(f.header.storyIDs())
 	if r := f.run(); r != nil && r.st != nil {
 		s.Run, s.Engine, s.Phase, s.Total = r.st.ID, r.st.Engine, runPhase(r.st), len(r.st.Stories)
+		s.RunWritten = r.mod
 		for _, st := range r.st.Stories {
 			if st.Row.Status == "done" {
 				s.Done++
@@ -137,6 +146,8 @@ func summaryOf(f *flow, stages []Stage) Summary {
 		}
 		if r.st.Status == flowrun.Parked && r.st.Question != nil {
 			s.Asks = r.st.Question.Kind
+			q := *r.st.Question
+			s.OpenQuestion = &q
 		}
 	} else if f.supervised != "" {
 		s.Phase = f.supPhase

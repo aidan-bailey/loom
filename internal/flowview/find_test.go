@@ -352,3 +352,56 @@ func TestFind_APlanOfNoEpicHasNoPartLabel(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Empty(t, got[0].Part)
 }
+
+// A parked run's open question rides its summary, whole: the daemon turns it
+// into the owner's card, and a run that isn't parked has none.
+func TestFind_AParkedRunsQuestionRidesItsSummary(t *testing.T) {
+	repo, base, records := branchRepo(t)
+	commitFile(t, repo, specP, "# P design\n")
+	commitFile(t, repo, planP, joined(specP, "", "1"))
+	question := &flowrun.Question{
+		Key: "needs-context:r-s1-dev1", Kind: flowrun.KindNeedsContext, Story: "1", Text: "Which port?",
+		Ask: "Which port does the daemon bind?", Reading: "the spec names none", Recommend: "4300",
+		Paths: []string{"internal/web/web.go"}, At: "abc123",
+	}
+	st := runState("r", flowrun.Parked, flowrun.Story{ID: "1"})
+	st.Question = question
+	writeRun(t, flowStateDir(t, repo), st)
+
+	got, err := Find(repo, base, records)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.NotNil(t, got[0].OpenQuestion)
+	assert.Equal(t, *question, *got[0].OpenQuestion)
+
+	st.Status = flowrun.Running // a state that still holds a question, as a run that took its answer may for a moment
+	writeRun(t, flowStateDir(t, repo), st)
+	got, err = Find(repo, base, records)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Nil(t, got[0].OpenQuestion, "only a parked run's question is the owner's")
+}
+
+// A run's summary says when its state file was last written, as the daemon's
+// automatic resume reads it: the state's mtime, not the newest of the flow's
+// files, and none for a flow with no run.
+func TestFind_ARunsSummaryCarriesWhenItsStateWasWritten(t *testing.T) {
+	repo, base, records := branchRepo(t)
+	commitFile(t, repo, specP, "# P design\n")
+	commitFile(t, repo, planP, joined(specP, "", "1"))
+
+	got, err := Find(repo, base, records)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.True(t, got[0].RunWritten.IsZero(), "a flow with no run has no state to date")
+
+	writeRun(t, flowStateDir(t, repo), runState("r", flowrun.Running, flowrun.Story{ID: "1"}))
+	written := time.Now().Add(-30 * time.Hour).Truncate(time.Second)
+	require.NoError(t, os.Chtimes(filepath.Join(flowStateDir(t, repo), "runs", "r.json"), written, written))
+
+	got, err = Find(repo, base, records)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.True(t, written.Equal(got[0].RunWritten), "the state file's mtime: %s", got[0].RunWritten)
+	assert.True(t, got[0].Updated.After(got[0].RunWritten), "the plan was written later, and Updated is the newest of the flow's files")
+}

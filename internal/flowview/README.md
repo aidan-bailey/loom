@@ -12,7 +12,7 @@ Each stage (design, spec, draft, run, record) is read from what it leaves behind
 
 | File | Holds |
 |---|---|
-| `find.go` | `Summary`, `Find`, `gather` (one look at a worktree), the run states (`readRuns`), the spec, supervisor, drafts and record lookups |
+| `find.go` | `Summary` (a parked run's question rides it as `OpenQuestion`, its state file's mtime as `RunWritten`), `Find`, `gather` (one look at a worktree), the run states (`readRuns`), the spec, supervisor, drafts and record lookups |
 | `stages.go` | the stage, state, status and document names; `Stage`, `stagesOf`, `furthest`, `statusOf` |
 | `detail.go` | `FlowDetail`, `StoryView`, `StepView`, `GateLine`, `OtherRun`, the cells (`CellTodo` … `CellSkipped`), `Detail` and the board (`board`, `agentStep`, `gateStep`, `cells`) |
 | `history.go` | `PastRun`, `History`: the records' headers, their `agent-costs` totals and their final rows' USD |
