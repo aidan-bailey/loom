@@ -13,6 +13,8 @@ import (
 
 	"github.com/aidan-bailey/loom/attention"
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/internal/flowrun"
+	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/session"
 )
 
@@ -626,4 +628,130 @@ func TestPushAllows_EscalatedFollowsTheWaitingToggle(t *testing.T) {
 	assert.True(t, pushAllows(core.NotifySettings{Waiting: true}, pushEscalated, now))
 	assert.False(t, pushAllows(core.NotifySettings{Finished: true}, pushEscalated, now))
 	assert.False(t, pushAllows(core.NotifySettings{Waiting: true, PausedUntil: now.Add(time.Hour)}, pushEscalated, now), "a paused device")
+}
+
+// flowView is a started session in a status with flows.
+func flowView(id core.InstanceID, status session.Status, flows ...core.FlowSummary) core.InstanceView {
+	v := pushTestView(id, status)
+	v.Flows = flows
+	return v
+}
+
+// cardFlow is a flow parked on a card.
+func cardFlow(run, key, ask, text string) core.FlowSummary {
+	return core.FlowSummary{
+		Summary: flowview.Summary{Run: run, Status: flowrun.Parked, Title: "p"},
+		Card:    &core.FlowCard{Run: run, Key: key, Ask: ask, Text: text},
+	}
+}
+
+// runFlow is a flow whose run has a status and a title.
+func runFlow(run, status, title string) core.FlowSummary {
+	return core.FlowSummary{Summary: flowview.Summary{Run: run, Status: status, Title: title}}
+}
+
+// project is one projection of a workspace as pusher.apply sees it: observe
+// (which counts the badge), then observeFlows.
+func project(w *pushWatch, ws core.WorkspaceID, views ...core.InstanceView) []pushJob {
+	w.observe(ws, views)
+	return w.observeFlows(ws, views)
+}
+
+func TestPushWatch_AFlowCardPushesOnce(t *testing.T) {
+	w := newPushWatch()
+	project(w, 10)
+	views := []core.InstanceView{flowView(1, session.Running, cardFlow("r", "k1", "may the chip show asks?", "text"))}
+
+	jobs := project(w, 10, views...)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, pushJob{Kind: pushAsks, Session: 1, Title: "fix the build", Body: "flow asks: may the chip show asks?", Badge: 1}, jobs[0])
+	assert.Empty(t, project(w, 10, views...), "the same card again pushes nothing")
+}
+
+func TestPushWatch_TheFirstFlowProjectionRecordsAndPushesNothing(t *testing.T) {
+	w := newPushWatch()
+	baseline := flowView(1, session.Running, cardFlow("r", "k1", "", "q"), runFlow("r2", flowrun.Running, "p"))
+	assert.Empty(t, project(w, 10, baseline), "the baseline pushes nothing")
+	assert.Empty(t, project(w, 10, baseline), "and recorded what it saw")
+	assert.Len(t, project(w, 10, flowView(1, session.Running, cardFlow("r", "k2", "", "q"))), 1, "the same run with a new card key")
+	assert.Len(t, project(w, 10, flowView(1, session.Running, cardFlow("r9", "k2", "", "q"))), 1, "the same key under another run")
+}
+
+func TestPushWatch_AsksBodyIsTheAskElseTheTextCutToMaxGist(t *testing.T) {
+	body := func(ask, text string) string {
+		w := newPushWatch()
+		project(w, 10, flowView(1, session.Running))
+		jobs := project(w, 10, flowView(1, session.Running, cardFlow("r", "k", ask, text)))
+		require.Len(t, jobs, 1)
+		return jobs[0].Body
+	}
+	assert.Equal(t, "flow asks: the ask", body("the ask", "the text"))
+	assert.Equal(t, "flow asks: the text", body("", "the text"))
+	cut := body("", strings.Repeat("é", 300))
+	assert.Equal(t, "flow asks: "+strings.Repeat("é", attention.MaxGist-1)+"…", cut)
+	assert.Equal(t, "flow asks", body("", ""))
+}
+
+func TestPushWatch_AFlowEndedPushesOnceForARunSeenRunningOrParked(t *testing.T) {
+	for _, tc := range []struct{ before, after string }{
+		{flowrun.Running, flowrun.Done}, {flowrun.Parked, flowrun.Stopped}, {flowrun.Running, flowrun.Cancelled},
+	} {
+		w := newPushWatch()
+		project(w, 10, flowView(1, session.Running, runFlow("r", tc.before, "the plan")))
+		ended := flowView(1, session.Running, runFlow("r", tc.after, "the plan"))
+		jobs := project(w, 10, ended)
+		require.Len(t, jobs, 1, tc.after)
+		assert.Equal(t, pushJob{Kind: pushFlowEnded, Session: 1, Title: "fix the build", Body: "the plan: " + tc.after}, jobs[0])
+		assert.Empty(t, project(w, 10, ended), tc.after+": the same again")
+	}
+}
+
+func TestPushWatch_AnEndedRunNeverSeenLiveNeverPushes(t *testing.T) {
+	w := newPushWatch()
+	assert.Empty(t, project(w, 10, flowView(1, session.Running, runFlow("r", flowrun.Done, "p"))))
+	assert.Empty(t, project(w, 10, flowView(1, session.Running, runFlow("r", flowrun.Done, "p"), runFlow("x", flowrun.Done, "p"))), "a run no earlier projection listed")
+	lost := runFlow("l", flowrun.Running, "p")
+	lost.Lost = true
+	assert.Empty(t, project(w, 10, flowView(1, session.Running, lost)))
+	assert.Empty(t, project(w, 10, flowView(1, session.Running, lost)), "a lost engine is not an end")
+}
+
+func TestPushWatch_EachWorkspaceHasItsOwnFlowBaseline(t *testing.T) {
+	w := newPushWatch()
+	a := flowView(1, session.Running, cardFlow("r", "k", "", "q"))
+	project(w, 10, a)
+	assert.Empty(t, project(w, 11, flowView(2, session.Running, cardFlow("r2", "k", "", "q"))))
+	assert.Empty(t, project(w, 10, a))
+}
+
+func TestPushWatch_AWorkspaceNoLongerServedStartsOverAsAFlowBaseline(t *testing.T) {
+	w := newPushWatch()
+	project(w, 10)
+	w.forget([]core.WorkspaceView{{ID: 11}})
+	assert.Empty(t, project(w, 10, flowView(1, session.Running, cardFlow("r", "k", "", "q"))))
+}
+
+func TestPushJob_FlowPushesOpenTheBoardAndAsksIsUrgent(t *testing.T) {
+	for _, kind := range []string{pushAsks, pushFlowEnded} {
+		raw, err := pushJob{Kind: kind, Session: 42}.payload()
+		require.NoError(t, err)
+		var p pushPayload
+		require.NoError(t, json.Unmarshal(raw, &p))
+		assert.Equal(t, "/#s/42/flow", p.URL, kind)
+		assert.Equal(t, kind, p.Kind)
+		assert.Equal(t, pushJob{Kind: pushWaiting, Session: 42}.topic(), pushJob{Kind: kind, Session: 42}.topic(), kind)
+	}
+	assert.Equal(t, "high", pushJob{Kind: pushAsks}.urgency())
+	assert.Equal(t, "normal", pushJob{Kind: pushFlowEnded}.urgency())
+}
+
+func TestPushAllows_AsksFollowsTheWaitingToggleAndFlowEndedTheFinishedOne(t *testing.T) {
+	now := time.Now()
+	assert.True(t, pushAllows(core.NotifySettings{Waiting: true}, pushAsks, now))
+	assert.False(t, pushAllows(core.NotifySettings{Finished: true}, pushAsks, now))
+	assert.True(t, pushAllows(core.NotifySettings{Finished: true}, pushFlowEnded, now))
+	assert.False(t, pushAllows(core.NotifySettings{Waiting: true}, pushFlowEnded, now))
+	paused := core.NotifySettings{Waiting: true, Finished: true, PausedUntil: now.Add(time.Hour)}
+	assert.False(t, pushAllows(paused, pushAsks, now))
+	assert.False(t, pushAllows(paused, pushFlowEnded, now))
 }
