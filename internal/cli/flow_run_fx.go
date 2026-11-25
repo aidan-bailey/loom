@@ -541,6 +541,44 @@ func (fx *runFX) OnlyPlanCommits(base, head string) (bool, error) {
 	return onlyPlanCommits(fx.git, fx.plan, fx.spec, base, head)
 }
 
+// The judge's effects, as temporary stubs (Story 2 of part 1): Story 3's
+// task that implements them on runFX replaces every one. The stub manager
+// hands each question to the owner, as the engine did before the judge, so
+// no run behaves differently until Story 3.
+
+// Manager is a temporary stub: it ends at once with an OWNER: line that has
+// no text.
+func (fx *runFX) Manager(name, brief string) (flowrun.Report, error) {
+	return flowrun.Report{Status: "DONE", Text: "OWNER:\nSTATUS: DONE"}, nil
+}
+
+// Answers is a temporary stub: the spec holds no answers.
+func (fx *runFX) Answers() (string, error) { return "", nil }
+
+// AmendSpec is a temporary stub: it records nothing.
+func (fx *runFX) AmendSpec(entry string) error { return nil }
+
+// Dirty is a temporary stub: the worktree shows no change.
+func (fx *runFX) Dirty() ([]string, error) { return nil, nil }
+
+// DropPlanEdit is a temporary stub: it drops nothing.
+func (fx *runFX) DropPlanEdit(name string) (string, error) { return "", nil }
+
+// CheckPlan is a temporary stub: the run's own stories, from its saved
+// state, which the engine's Restory then finds unchanged.
+func (fx *runFX) CheckPlan() ([]flowrun.Story, string, error) {
+	st, err := flowrun.Load(fx.statePath)
+	if err != nil {
+		return nil, "", err
+	}
+	return st.Stories, "", nil
+}
+
+// Commit is a temporary stub: it commits nothing, and has no head to give.
+func (fx *runFX) Commit(path, subject string) (flowrun.Committed, error) {
+	return flowrun.Committed{}, nil
+}
+
 // onlyPlanCommits reports whether head descends from base and base..head
 // touches only plan and spec: the manager's commits that loom flow run
 // answer takes, and the engine adopts (spec §5.7).

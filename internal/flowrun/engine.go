@@ -111,6 +111,35 @@ type Effects interface {
 	// OnlyPlanCommits reports whether head descends from base and every
 	// commit in base..head touches only the run's spec and plan (spec §5.7).
 	OnlyPlanCommits(base, head string) (bool, error)
+	// Manager starts or follows the flow:manager agent run name in the
+	// session's worktree with brief (the judge step, spec §4). The judge
+	// appends name to State.Agents and saves before it calls Manager, so a
+	// cancel, the record and the board see the run; there is no tree check.
+	Manager(name, brief string) (Report, error)
+	// Answers is the text under the spec's `## Answers` heading, or "" when
+	// it has none.
+	Answers() (string, error)
+	// AmendSpec appends entry on a line of its own under the spec's
+	// `## Answers` heading, adding the heading at the file's end when it is
+	// missing, and changes nothing when the section already holds entry as a
+	// whole line.
+	AmendSpec(entry string) error
+	// Dirty is the repo-relative paths `git status --porcelain=v1 -z
+	// --untracked-files=all` lists in the session's worktree, both paths of a
+	// rename or a copy.
+	Dirty() ([]string, error)
+	// DropPlanEdit writes the plan's uncommitted diff against HEAD to
+	// <agents dir>/<name>/rejected-plan.diff, name a manager step's, restores
+	// the plan file to HEAD, and is the diff's path.
+	DropPlanEdit(name string) (saved string, err error)
+	// CheckPlan is check-plan's stories for the run's plan, and its FAIL
+	// lines when it fails.
+	CheckPlan() (stories []Story, fails string, err error)
+	// Commit commits the repo-relative path (State.Plan or State.Spec) alone
+	// by pathspec with subject, never with --no-verify. A path with nothing
+	// to commit gives Committed{Head: the current HEAD} and no error, so a
+	// replayed commit is idempotent.
+	Commit(path string, subject string) (Committed, error)
 	Save(st *State) error
 }
 

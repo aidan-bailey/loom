@@ -61,6 +61,42 @@ type fakeFX struct {
 	hold       map[string]chan struct{} // an Agent call waits on it before it returns
 	entered    map[string]chan struct{} // closed when that Agent call begins
 	mu         sync.Mutex
+
+	// The judge's effects (spec §4, §5). mgrScript is a manager step's
+	// reports by the question key it is asked, one per attempt; a key it
+	// lacks ends OWNER with no text, so a question parks as it did before
+	// the judge.
+	mgrScript map[string][]Report
+	// touch is the paths a manager step leaves changed, by "<key>:<attempt>".
+	touch map[string][]string
+	// managers is every Manager call's step name, a follow included.
+	managers []string
+	// mgrBriefs is the brief of each step's first call.
+	mgrBriefs map[string]string
+	// paths is what Dirty lists: the worktree's changed files.
+	paths []string
+	// specLines is the spec's `## Answers` entries.
+	specLines []string
+	// committed and subjects are each commit Commit made, its path and subject.
+	committed []string
+	subjects  []string
+	// refuse is the refusals a path's Commit gives before it succeeds.
+	refuse map[string]int
+	// checkFails is the FAIL texts CheckPlan gives, one a call; fresh the
+	// stories it reads (the saved state's when nil); checks its calls.
+	checkFails []string
+	fresh      []Story
+	checks     int
+	// checkFail, when set, is the FAIL text CheckPlan gives on every call
+	// (a restart replays calls, so a count of failures would drift).
+	checkFail string
+	// dropped is the manager steps DropPlanEdit was called for, and diffs the
+	// rejected-plan.diff each wrote, by step name.
+	dropped []string
+	diffs   map[string]string
+	// mgrCommits is the manager steps that commit in the worktree, by
+	// "<key>:<attempt>": HEAD moves under the engine.
+	mgrCommits map[string]bool
 }
 
 // fakeLane is a lane the fake made: its base, its developer's commits, and
@@ -77,7 +113,9 @@ func newFake() *fakeFX {
 		answered: map[string]string{}, answerRep: map[string]Report{}, strays: map[string][]string{}, commitsOn: map[string]bool{},
 		dirs: map[string]string{}, lanes: map[string]*fakeLane{}, picked: map[string][]string{}, planOnly: map[string]bool{},
 		dirtyAfter: map[string]bool{}, regen: map[string][]string{}, regenDone: map[string]Regenerated{},
-		hold: map[string]chan struct{}{}, entered: map[string]chan struct{}{}}
+		hold: map[string]chan struct{}{}, entered: map[string]chan struct{}{},
+		mgrScript: map[string][]Report{}, touch: map[string][]string{}, mgrBriefs: map[string]string{}, refuse: map[string]int{},
+		diffs: map[string]string{}, mgrCommits: map[string]bool{}}
 }
 
 func isDev(role string) bool {
@@ -240,7 +278,7 @@ func (f *fakeFX) Clean(dir string) (bool, error) {
 	if l := f.lanes[dir]; l != nil {
 		return !l.dirty, nil
 	}
-	return !f.dirty, nil
+	return !f.dirty && len(f.paths) == 0, nil
 }
 
 func (f *fakeFX) Commits(base, head string) ([]string, error) {
@@ -327,6 +365,139 @@ func (f *fakeFX) OnlyPlanCommits(_, head string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.planOnly[head], nil
+}
+
+// Manager is the scripted manager step. Its brief names the question
+// ("Question key: <key>"), and the step's attempt is its name's last number.
+func (f *fakeFX) Manager(name, brief string) (Report, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.managers = append(f.managers, name)
+	key := ""
+	for _, l := range strings.Split(brief, "\n") {
+		if v, ok := strings.CutPrefix(l, "Question key: "); ok {
+			key = v
+		}
+	}
+	n, _ := strconv.Atoi(name[strings.LastIndex(name, "-")+1:])
+	if _, seen := f.mgrBriefs[name]; !seen {
+		f.mgrBriefs[name] = brief
+		for _, p := range f.touch[fmt.Sprintf("%s:%d", key, n)] {
+			f.touchPath(p)
+		}
+		if f.mgrCommits[fmt.Sprintf("%s:%d", key, n)] {
+			f.head++
+		}
+	}
+	r := Report{Status: "DONE", Text: "OWNER:\nSTATUS: DONE"}
+	if rs := f.mgrScript[key]; n-1 < len(rs) {
+		r = rs[n-1]
+	}
+	if r.Path == "" {
+		r.Path = "/reports/" + name
+	}
+	return r, nil
+}
+
+// touchPath marks p changed in the worktree; f.mu is held.
+func (f *fakeFX) touchPath(p string) {
+	if !slices.Contains(f.paths, p) {
+		f.paths = append(f.paths, p)
+	}
+}
+
+// managerRuns is the manager steps Manager was called for, each once.
+func (f *fakeFX) managerRuns() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, n := range f.managers {
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func (f *fakeFX) Answers() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.specLines, "\n"), nil
+}
+
+// AmendSpec adds entry once, and leaves the spec file changed.
+func (f *fakeFX) AmendSpec(entry string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slices.Contains(f.specLines, entry) {
+		f.specLines = append(f.specLines, entry)
+		f.touchPath("s.md")
+	}
+	return nil
+}
+
+func (f *fakeFX) Dirty() ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.paths), nil
+}
+
+// DropPlanEdit is as the Effects contract says: it writes the plan's diff and
+// restores the plan, and a plan with no uncommitted change keeps a diff that
+// is there (a replay after a crash), writing an empty one only when there is
+// none.
+func (f *fakeFX) DropPlanEdit(name string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dropped = append(f.dropped, name)
+	edited := slices.Contains(f.paths, "p.md")
+	if _, kept := f.diffs[name]; edited || !kept {
+		diff := ""
+		if edited {
+			diff = "the manager's edit of p.md, rejected in " + name
+		}
+		f.diffs[name] = diff
+	}
+	f.paths = slices.DeleteFunc(f.paths, func(p string) bool { return p == "p.md" })
+	return "/drops/" + name + "/rejected-plan.diff", nil
+}
+
+func (f *fakeFX) CheckPlan() ([]Story, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checks++
+	switch {
+	case len(f.checkFails) > 0:
+		fails := f.checkFails[0]
+		f.checkFails = f.checkFails[1:]
+		return nil, fails, nil
+	case f.checkFail != "":
+		return nil, f.checkFail, nil
+	case f.fresh != nil:
+		return slices.Clone(f.fresh), "", nil
+	case f.saved != nil:
+		return clone(f.saved).Stories, "", nil
+	}
+	return nil, "", nil
+}
+
+// Commit commits path while it is changed: a refusal a test scripted, else a
+// new head. A path with nothing to commit gives the current head.
+func (f *fakeFX) Commit(path, subject string) (Committed, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slices.Contains(f.paths, path) {
+		return Committed{Head: "h" + strconv.Itoa(f.head)}, nil
+	}
+	if f.refuse[path] > 0 {
+		f.refuse[path]--
+		return Committed{Refused: "hook: no"}, nil
+	}
+	f.paths = slices.DeleteFunc(f.paths, func(p string) bool { return p == path })
+	f.head++
+	f.committed = append(f.committed, path)
+	f.subjects = append(f.subjects, subject)
+	return Committed{Head: "h" + strconv.Itoa(f.head)}, nil
 }
 
 // laned is s marked as a laned story.
