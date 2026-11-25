@@ -106,14 +106,44 @@ type InstanceView struct {
 
 // FlowSummary is one of a session's flows (flowview.Summary) with what
 // only the model knows: Lost when its run says it runs while its engine
-// job has ended or left the queue, and Spent, the run's last priced total
-// (valid when Priced).
+// job has ended or left the queue, Spent, the run's last priced total
+// (valid when Priced), and Card, the owner's card while the run waits for
+// an answer (core/flow_cards.go), nil for none.
 type FlowSummary struct {
 	flowview.Summary
 	Lost   bool
 	Spent  float64
 	Priced bool
+	Card   *FlowCard
 }
+
+// FlowCard is a flow run's question for the owner (spec
+// docs/superpowers/specs/2026-11-25-flow-pipeline-design.md §7): a parked
+// run's open question, or, as FlowCardEngineLost, a lost engine the daemon
+// could not resume. Key names the question, so an answer lands only on the
+// one its sender saw; Ask, Reading and Recommend are the manager's words
+// when it handed the question over (Text is the question itself); Words and
+// FreeText are the answer's form (flowrun.AnswerForm), and Paths and Words
+// may be nil.
+type FlowCard struct {
+	Run       string
+	Key       string
+	Kind      string
+	Story     string
+	Text      string
+	Ask       string
+	Reading   string
+	Recommend string
+	Paths     []string
+	Words     []string
+	FreeText  bool
+}
+
+// FlowCardEngineLost is the Kind of the card for a run whose engine is lost
+// and whose automatic resume failed or was refused: its Key is
+// "engine:<engine job id>", its Paths the engine job's log, its only word
+// "resume", and its Text how the engine ended.
+const FlowCardEngineLost = "engine-lost"
 
 // FlowView is ReadFlow's answer: a flow's board, its cost box, and the
 // times of its steps' jobs that the queue still holds.
@@ -181,9 +211,22 @@ func (v InstanceView) Active() bool {
 }
 
 // NeedsYou reports whether v waits on the person: a dialog Claude holds
-// open (Prompting), or a stopped turn whose last message asks for them (the
-// stop classifier's needs_you). The TUI's attention, the overview's jump,
-// the tab bar, the PWA's group and its pushes all read it.
+// open (Prompting), a stopped turn whose last message asks for them (the
+// stop classifier's needs_you), or a flow run parked on a question for them
+// (HasFlowCard), whatever the session is doing but being killed. The TUI's
+// attention, the overview's jump, the tab bar, the PWA's group and its pushes
+// all read it.
 func (v InstanceView) NeedsYou() bool {
-	return v.Status == session.Prompting || (v.Status == session.Ready && v.Verdict == attention.NeedsYou)
+	return v.Status == session.Prompting || (v.Status == session.Ready && v.Verdict == attention.NeedsYou) ||
+		(v.Status != session.Deleting && v.HasFlowCard())
+}
+
+// HasFlowCard reports whether any of v's flows has a card for the owner.
+func (v InstanceView) HasFlowCard() bool {
+	for _, f := range v.Flows {
+		if f.Card != nil {
+			return true
+		}
+	}
+	return false
 }

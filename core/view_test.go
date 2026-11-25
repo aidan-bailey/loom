@@ -3,6 +3,8 @@ package core
 import (
 	"testing"
 
+	"github.com/aidan-bailey/loom/internal/flowrun"
+	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/subagent"
 	"github.com/stretchr/testify/assert"
@@ -168,4 +170,56 @@ func instanceEvents(events []Event) []Event {
 		}
 	}
 	return out
+}
+
+// TestCloneViews_CopiesAFlowsCardAndQuestion: a published view's flow card
+// and open question must not share their slices, or themselves, with the
+// model's copy.
+func TestCloneViews_CopiesAFlowsCardAndQuestion(t *testing.T) {
+	views := []InstanceView{{ID: 1, Flows: []FlowSummary{{
+		Summary: flowview.Summary{Run: "r", OpenQuestion: &flowrun.Question{Key: "k", Paths: []string{"a.go"}}},
+		Card:    &FlowCard{Run: "r", Key: "k", Paths: []string{"a.go"}, Words: []string{"stop"}},
+	}}}}
+	c := cloneViews(views)
+	c[0].Flows[0].Card.Key = "changed"
+	c[0].Flows[0].Card.Paths[0] = "b.go"
+	c[0].Flows[0].Card.Words[0] = "retry"
+	c[0].Flows[0].OpenQuestion.Key = "changed"
+	c[0].Flows[0].OpenQuestion.Paths[0] = "b.go"
+
+	got := views[0].Flows[0]
+	assert.Equal(t, "k", got.Card.Key)
+	assert.Equal(t, []string{"a.go"}, got.Card.Paths)
+	assert.Equal(t, []string{"stop"}, got.Card.Words)
+	assert.Equal(t, "k", got.OpenQuestion.Key)
+	assert.Equal(t, []string{"a.go"}, got.OpenQuestion.Paths)
+
+	none := cloneViews([]InstanceView{{Flows: []FlowSummary{{}}}})
+	assert.Nil(t, none[0].Flows[0].Card, "no card stays none")
+	assert.Nil(t, none[0].Flows[0].OpenQuestion, "no question stays none")
+	assert.Nil(t, cloneViews([]InstanceView{{}})[0].Flows, "nil stays nil")
+}
+
+// TestInstanceView_NeedsYouCountsAFlowCard: a flow run parked on a question
+// is the owner's to answer, whatever the session is doing, but a row being
+// killed asks for nothing.
+func TestInstanceView_NeedsYouCountsAFlowCard(t *testing.T) {
+	card := &FlowCard{Run: "r", Key: "k", Kind: "needs-context"}
+	for _, tc := range []struct {
+		name string
+		v    InstanceView
+		card bool
+		want bool
+	}{
+		{"a running session with a card", InstanceView{Status: session.Running, Flows: []FlowSummary{{Card: card}}}, true, true},
+		{"a paused session with a card", InstanceView{Status: session.Paused, Flows: []FlowSummary{{Card: card}}}, true, true},
+		{"a card on a later flow", InstanceView{Status: session.Running, Flows: []FlowSummary{{}, {Card: card}}}, true, true},
+		{"a deleting session with a card", InstanceView{Status: session.Deleting, Flows: []FlowSummary{{Card: card}}}, true, false},
+		{"flows with no card", InstanceView{Status: session.Running, Flows: []FlowSummary{{}}}, false, false},
+		{"no flows", InstanceView{Status: session.Running}, false, false},
+		{"a prompting session with no card", InstanceView{Status: session.Prompting}, false, true},
+	} {
+		assert.Equal(t, tc.card, tc.v.HasFlowCard(), tc.name)
+		assert.Equal(t, tc.want, tc.v.NeedsYou(), tc.name)
+	}
 }

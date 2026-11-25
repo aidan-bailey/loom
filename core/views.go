@@ -180,15 +180,35 @@ func (m *Model) publishViews() []Event {
 	return events
 }
 
-// cloneViews deep-copies views: the slice and each view's Subagents and
-// Asks, the fields that refer to shared memory. Its other reference fields
+// cloneViews deep-copies views: the slice and each view's Subagents, Asks
+// and Flows, the fields that refer to shared memory. Its other reference fields
 // (strings, Diff.Error, StatusSince's location) are immutable.
 func cloneViews(views []InstanceView) []InstanceView {
 	out := slices.Clone(views)
 	for i := range out {
 		out[i].Subagents = slices.Clone(out[i].Subagents)
 		out[i].Asks = cloneAsks(out[i].Asks)
-		out[i].Flows = slices.Clone(out[i].Flows)
+		out[i].Flows = cloneFlows(out[i].Flows)
+	}
+	return out
+}
+
+// cloneFlows deep-copies flows: the slice, and each flow's open question
+// and card with their Paths and Words, which a clone's holder must not
+// share with the model's summaries.
+func cloneFlows(flows []FlowSummary) []FlowSummary {
+	out := slices.Clone(flows)
+	for i := range out {
+		if q := out[i].OpenQuestion; q != nil {
+			c := *q
+			c.Paths = slices.Clone(q.Paths)
+			out[i].OpenQuestion = &c
+		}
+		if c := out[i].Card; c != nil {
+			d := *c
+			d.Paths, d.Words = slices.Clone(c.Paths), slices.Clone(c.Words)
+			out[i].Card = &d
+		}
 	}
 	return out
 }
