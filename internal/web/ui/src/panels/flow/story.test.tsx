@@ -324,6 +324,21 @@ describe("FlowStoryBody steps", () => {
     ).not.toContain(true);
   });
 
+  it("a manager step is drawn as mgr<k> with its role and its report linked", () => {
+    const view = show({
+      flow: board((f) => {
+        const step = stepOf(f, "1", 0);
+        step.kind = "mgr";
+        step.k = 1;
+        step.role = "manager";
+        step.report = true;
+      }),
+    });
+    const [mgr] = stepsOf(view);
+    expect(mgr).toHaveTextContent(/^mgr1 manager · /);
+    expect(within(mgr).getByRole("link")).toBeInTheDocument();
+  });
+
   it("the unreadable and waiting lines", () => {
     const four = show({ story: "4" });
     expect(screen.getByText("waiting for an agent slot")).toHaveClass("text-muted-foreground");

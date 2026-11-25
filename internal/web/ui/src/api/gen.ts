@@ -11,7 +11,7 @@ export type FileStatus = "A" | "M" | "D" | "R" | "C";
 
 export type FlowCell = "todo" | "running" | "passed" | "failed" | "asks" | "skipped";
 
-export type FlowQuestionKind = "needs-context" | "blocked-decision" | "design-finding" | "premise-design" | "unresolved-findings" | "gate-failure" | "agent-failed" | "tree-moved" | "docs-strayed" | "usage-limit" | "lane" | "";
+export type FlowQuestionKind = "needs-context" | "blocked-decision" | "design-finding" | "premise-design" | "unresolved-findings" | "gate-failure" | "agent-failed" | "tree-moved" | "docs-strayed" | "usage-limit" | "lane" | "commit-failed" | "engine-lost" | "";
 
 export type FlowStageName = "design" | "spec" | "draft" | "run" | "record";
 
@@ -19,7 +19,7 @@ export type FlowStageState = "done" | "now" | "todo" | "unreadable";
 
 export type FlowStatus = "designing" | "designed" | "drafting" | "drafted" | "supervised" | "running" | "parked" | "done" | "stopped" | "cancelled" | "lost" | "";
 
-export type FlowStepKind = "premise" | "dev" | "gates" | "review" | "fix" | "docs";
+export type FlowStepKind = "premise" | "dev" | "gates" | "review" | "fix" | "docs" | "mgr";
 
 export type ItemKind = "text" | "thinking" | "steps" | "compacted" | "note";
 
@@ -214,6 +214,12 @@ export interface FlowQuestion {
   kind: FlowQuestionKind;
   story: string;
   text: string;
+  paths: string[] | null;
+  ask: string;
+  reading: string;
+  recommend: string;
+  words: string[] | null;
+  free: boolean;
 }
 
 export interface FlowStage {

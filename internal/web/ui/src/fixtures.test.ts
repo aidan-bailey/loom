@@ -181,6 +181,7 @@ const flowStepKind: Record<FlowStepKind, true> = {
   review: true,
   fix: true,
   docs: true,
+  mgr: true,
 };
 const flowQuestionKind: Record<FlowQuestionKind, true> = {
   "needs-context": true,
@@ -194,6 +195,8 @@ const flowQuestionKind: Record<FlowQuestionKind, true> = {
   "docs-strayed": true,
   "usage-limit": true,
   lane: true,
+  "commit-failed": true,
+  "engine-lost": true,
   "": true,
 };
 

@@ -428,6 +428,12 @@ The page the session's brainstorm companion serves now, as HTML under `mockupCSP
 - `kind`: `FlowQuestionKind`
 - `story`: `string`
 - `text`: `string`
+- `paths`: `string[] | null`
+- `ask`: `string`
+- `reading`: `string`
+- `recommend`: `string`
+- `words`: `string[] | null`
+- `free`: `boolean`
 
 ### `FlowStage`
 
@@ -822,7 +828,7 @@ The page the session's brainstorm companion serves now, as HTML under `mockupCSP
 
 ### `FlowQuestionKind`
 
-`"needs-context"`, `"blocked-decision"`, `"design-finding"`, `"premise-design"`, `"unresolved-findings"`, `"gate-failure"`, `"agent-failed"`, `"tree-moved"`, `"docs-strayed"`, `"usage-limit"`, `"lane"`, `""`
+`"needs-context"`, `"blocked-decision"`, `"design-finding"`, `"premise-design"`, `"unresolved-findings"`, `"gate-failure"`, `"agent-failed"`, `"tree-moved"`, `"docs-strayed"`, `"usage-limit"`, `"lane"`, `"commit-failed"`, `"engine-lost"`, `""`
 
 ### `FlowStageName`
 
@@ -838,7 +844,7 @@ The page the session's brainstorm companion serves now, as HTML under `mockupCSP
 
 ### `FlowStepKind`
 
-`"premise"`, `"dev"`, `"gates"`, `"review"`, `"fix"`, `"docs"`
+`"premise"`, `"dev"`, `"gates"`, `"review"`, `"fix"`, `"docs"`, `"mgr"`
 
 ### `ItemKind`
 

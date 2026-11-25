@@ -115,9 +115,9 @@ func unions() map[reflect.Type]union {
 		reflect.TypeFor[flowStatus](): {"FlowStatus", []string{
 			"designing", "designed", "drafting", "drafted", "supervised", "running", "parked", "done", "stopped", "cancelled", "lost", ""}},
 		reflect.TypeFor[flowCell]():     {"FlowCell", []string{"todo", "running", "passed", "failed", "asks", "skipped"}},
-		reflect.TypeFor[flowStepKind](): {"FlowStepKind", []string{"premise", "dev", "gates", "review", "fix", "docs"}},
+		reflect.TypeFor[flowStepKind](): {"FlowStepKind", []string{"premise", "dev", "gates", "review", "fix", "docs", "mgr"}},
 		reflect.TypeFor[flowQuestionKind](): {"FlowQuestionKind", []string{
 			"needs-context", "blocked-decision", "design-finding", "premise-design", "unresolved-findings",
-			"gate-failure", "agent-failed", "tree-moved", "docs-strayed", "usage-limit", "lane", ""}},
+			"gate-failure", "agent-failed", "tree-moved", "docs-strayed", "usage-limit", "lane", "commit-failed", "engine-lost", ""}},
 	}
 }

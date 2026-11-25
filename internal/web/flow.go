@@ -122,12 +122,20 @@ type flowStoryJSON struct {
 	Steps      []flowStepJSON      `json:"steps"`
 }
 
-// flowQuestionJSON is a parked run's open question.
+// flowQuestionJSON is the card of a parked run or a lost engine
+// (core.FlowCard): the question, the manager's words about it, and the
+// answer's form (the words that answer it, and whether a typed text does).
 type flowQuestionJSON struct {
-	Key   string           `json:"key"`
-	Kind  flowQuestionKind `json:"kind"`
-	Story string           `json:"story"`
-	Text  string           `json:"text"`
+	Key       string           `json:"key"`
+	Kind      flowQuestionKind `json:"kind"`
+	Story     string           `json:"story"`
+	Text      string           `json:"text"`
+	Paths     []string         `json:"paths"`
+	Ask       string           `json:"ask"`
+	Reading   string           `json:"reading"`
+	Recommend string           `json:"recommend"`
+	Words     []string         `json:"words"`
+	Free      bool             `json:"free"`
 }
 
 // flowOtherJSON is another run of the plan.
@@ -173,7 +181,7 @@ type flowJSON struct {
 	Costs    flowCostsJSON     `json:"costs"`
 }
 
-func flowOf(v core.FlowView, lost bool) flowJSON {
+func flowOf(v core.FlowView, lost bool, card *core.FlowCard) flowJSON {
 	d := v.Detail
 	f := flowJSON{
 		Summary: flowSummaryOf(core.FlowSummary{Summary: d.Summary, Lost: lost, Spent: v.Costs.Spent, Priced: v.Costs.Error == "" && d.Run != ""}),
@@ -195,8 +203,12 @@ func flowOf(v core.FlowView, lost bool) flowJSON {
 		p := storyOf(*d.Final, v.Times)
 		f.Final = &p
 	}
-	if q := d.Question; q != nil {
-		f.Question = &flowQuestionJSON{Key: q.Key, Kind: flowQuestionKind(q.Kind), Story: q.Story, Text: q.Text}
+	if card != nil {
+		f.Question = &flowQuestionJSON{
+			Key: card.Key, Kind: flowQuestionKind(card.Kind), Story: card.Story, Text: card.Text,
+			Paths: listOf(card.Paths), Ask: card.Ask, Reading: card.Reading, Recommend: card.Recommend,
+			Words: listOf(card.Words), Free: card.FreeText,
+		}
 	}
 	for _, k := range d.Kept {
 		f.Kept = append(f.Kept, k.String())
@@ -205,6 +217,14 @@ func flowOf(v core.FlowView, lost bool) flowJSON {
 		f.Others = append(f.Others, flowOtherJSON{ID: o.ID, Status: o.Status, Start: o.Start, Unreadable: o.Unreadable})
 	}
 	return f
+}
+
+// listOf is s as a list that encodes as [], never null.
+func listOf(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return slices.Clone(s)
 }
 
 func storyOf(s flowview.StoryView, times map[sched.JobID]core.JobTimes) flowStoryJSON {
@@ -349,15 +369,23 @@ func (l *Layer) readFlow(c *call, p flowParams) (flowJSON, error) {
 	if err != nil {
 		return flowJSON{}, err
 	}
-	lost := false
+	var lost bool
+	var card *core.FlowCard
 	if v, ok := l.client.View(id); ok {
-		for _, f := range v.Flows {
-			if f.Plan == reply.Flow.Detail.Plan {
-				lost = f.Lost
-			}
+		lost, card = flowStateOf(v, reply.Flow.Detail.Plan)
+	}
+	return flowOf(reply.Flow, lost, card), nil
+}
+
+// flowStateOf is the Lost flag and the card of the flow of v whose plan is
+// plan: false and nil for no flow of that plan.
+func flowStateOf(v core.InstanceView, plan string) (lost bool, card *core.FlowCard) {
+	for _, f := range v.Flows {
+		if f.Plan == plan {
+			return f.Lost, f.Card
 		}
 	}
-	return flowOf(reply.Flow, lost), nil
+	return false, nil
 }
 
 // readFlows answers GET /api/v1/flows: every session's flows and the

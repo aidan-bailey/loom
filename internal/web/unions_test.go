@@ -44,8 +44,8 @@ func unionRows() []unionRow {
 		{reflect.TypeFor[flowStageState](), "FlowStageState", []string{"done", "now", "todo", "unreadable"}},
 		{reflect.TypeFor[flowStatus](), "FlowStatus", []string{"designing", "designed", "drafting", "drafted", "supervised", "running", "parked", "done", "stopped", "cancelled", "lost", ""}},
 		{reflect.TypeFor[flowCell](), "FlowCell", []string{"todo", "running", "passed", "failed", "asks", "skipped"}},
-		{reflect.TypeFor[flowStepKind](), "FlowStepKind", []string{"premise", "dev", "gates", "review", "fix", "docs"}},
-		{reflect.TypeFor[flowQuestionKind](), "FlowQuestionKind", []string{"needs-context", "blocked-decision", "design-finding", "premise-design", "unresolved-findings", "gate-failure", "agent-failed", "tree-moved", "docs-strayed", "usage-limit", "lane", ""}},
+		{reflect.TypeFor[flowStepKind](), "FlowStepKind", []string{"premise", "dev", "gates", "review", "fix", "docs", "mgr"}},
+		{reflect.TypeFor[flowQuestionKind](), "FlowQuestionKind", []string{"needs-context", "blocked-decision", "design-finding", "premise-design", "unresolved-findings", "gate-failure", "agent-failed", "tree-moved", "docs-strayed", "usage-limit", "lane", "commit-failed", "engine-lost", ""}},
 	}
 }
 
@@ -100,11 +100,11 @@ func TestUnions_ValuesAreWhatTheCodeSends(t *testing.T) {
 			flowview.CellTodo, flowview.CellRunning, flowview.CellPassed, flowview.CellFailed, flowview.CellAsks,
 			flowview.CellSkipped},
 		reflect.TypeFor[flowStepKind](): {
-			flowrun.KindPremise, flowrun.KindDev, flowrun.KindGates, flowrun.KindReview, flowrun.KindFix, flowrun.KindDocs},
+			flowrun.KindPremise, flowrun.KindDev, flowrun.KindGates, flowrun.KindReview, flowrun.KindFix, flowrun.KindDocs, flowrun.KindMgr},
 		reflect.TypeFor[flowQuestionKind](): {
 			flowrun.KindNeedsContext, flowrun.KindBlocked, flowrun.KindDesignFinding, flowrun.KindPremiseDesign,
 			flowrun.KindUnresolved, flowrun.KindGateFailure, flowrun.KindAgentFailed, flowrun.KindTreeMoved,
-			flowrun.KindDocsStrayed, flowrun.KindUsageLimit, flowrun.KindLane, ""},
+			flowrun.KindDocsStrayed, flowrun.KindUsageLimit, flowrun.KindLane, flowrun.KindCommitFailed, core.FlowCardEngineLost, ""},
 	}
 	got := unions()
 	require.Len(t, want, len(got))
