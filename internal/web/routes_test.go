@@ -732,6 +732,68 @@ func TestRoutes_TheReadRoutesAreOnTheTable(t *testing.T) {
 	})
 }
 
+func TestAPI_FlowAnswerWithAnEmptyFieldIsBadRequestAndReachesNoModel(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running)}})
+	path := fmt.Sprintf("/api/v1/sessions/%d/flow/answer", env.ids["one"])
+	for field, body := range map[string]map[string]any{
+		"run":    {"run": "", "key": "k", "answer": "stop"},
+		"key":    {"run": "r", "key": "", "answer": "stop"},
+		"answer": {"run": "r", "key": "k", "answer": ""},
+	} {
+		status, out := env.do(http.MethodPost, path, body)
+		assert.Equal(t, http.StatusBadRequest, status, field)
+		assert.Contains(t, apiErrorOf(t, out), field)
+	}
+	status, _ := env.do(http.MethodPost, path, map[string]any{"run": "r", "key": "k", "answer": "a", "extra": 1})
+	assert.Equal(t, http.StatusBadRequest, status, "a field the route does not take")
+	env.rb.mu.Lock()
+	defer env.rb.mu.Unlock()
+	assert.Empty(t, env.rb.flowAnswers)
+}
+
+func TestAPI_FlowAnswerReachesCoreWithItsFieldsAndAnswers409WithItsText(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running)}})
+	id := env.ids["one"]
+	status, out := env.do(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/flow/answer", id), map[string]any{"run": "r1", "key": "k1", "answer": "retry"})
+	assert.Equal(t, http.StatusConflict, status)
+	text := apiErrorOf(t, out)
+	assert.True(t, strings.HasPrefix(text, "answer a flow of one: "), text)
+	env.rb.mu.Lock()
+	assert.Equal(t, []flowAnswerCall{{id, "r1", "k1", "retry"}}, env.rb.flowAnswers)
+	env.rb.mu.Unlock()
+	assert.Contains(t, env.logged(), loggedAction{device: "phone", name: "flow-answer", session: id, result: "409 " + text})
+}
+
+func TestAPI_FlowResumeWithAnEmptyRunIsBadRequestAndReachesNoModel(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running)}})
+	status, out := env.do(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/flow/resume", env.ids["one"]), map[string]any{"run": ""})
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Contains(t, apiErrorOf(t, out), "run")
+	env.rb.mu.Lock()
+	defer env.rb.mu.Unlock()
+	assert.Empty(t, env.rb.flowResumes)
+}
+
+func TestAPI_FlowResumeReachesCoreWithItsRunAndAnswers409WithItsText(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running)}})
+	id := env.ids["one"]
+	status, out := env.do(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/flow/resume", id), map[string]any{"run": "r1"})
+	assert.Equal(t, http.StatusConflict, status)
+	text := apiErrorOf(t, out)
+	assert.True(t, strings.HasPrefix(text, "resume a flow of one: "), text)
+	env.rb.mu.Lock()
+	assert.Equal(t, []flowResumeCall{{id, "r1"}}, env.rb.flowResumes)
+	env.rb.mu.Unlock()
+	assert.Contains(t, env.logged(), loggedAction{device: "phone", name: "flow-resume", session: id, result: "409 " + text})
+}
+
+func TestRoutes_TheFlowRoutesAreOnTheTable(t *testing.T) {
+	requireRows(t, []tableRow{
+		{http.MethodPost, "/api/v1/sessions/{id}/flow/answer", "flowAnswer", http.StatusOK, nil, reflect.TypeFor[flowAnswerBody](), reflect.TypeFor[noticesJSON]()},
+		{http.MethodPost, "/api/v1/sessions/{id}/flow/resume", "flowResume", http.StatusOK, nil, reflect.TypeFor[flowResumeBody](), reflect.TypeFor[noticesJSON]()},
+	})
+}
+
 func TestAPI_JobLogAndFlowReadsOfAWorkspaceTerminalAre404(t *testing.T) {
 	term, err := session.NewInstance(session.InstanceOptions{Title: "term", Path: t.TempDir(), Program: "claude", IsWorkspaceTerminal: true})
 	require.NoError(t, err)
@@ -872,6 +934,8 @@ func TestRoutes_TheTableHoldsExactlyTheRoutesOfTheAPI(t *testing.T) {
 		"GET /api/v1/sessions/{id}/flow flow",
 		"GET /api/v1/sessions/{id}/flow/doc flowDoc",
 		"GET /api/v1/flows flows",
+		"POST /api/v1/sessions/{id}/flow/answer flowAnswer",
+		"POST /api/v1/sessions/{id}/flow/resume flowResume",
 		"PUT /api/v1/device putDevice",
 		"PUT /api/v1/quick-replies putQuickReplies",
 		"POST /api/v1/device/push postPush",

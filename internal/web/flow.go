@@ -337,6 +337,19 @@ type flowDocJSON struct {
 	Cut    bool      `json:"cut"`
 }
 
+// flowAnswerBody is POST …/flow/answer: the owner's answer to the open
+// question key of the flow run run.
+type flowAnswerBody struct {
+	Run    string `json:"run"`
+	Key    string `json:"key"`
+	Answer string `json:"answer"`
+}
+
+// flowResumeBody is POST …/flow/resume: the run whose engine is lost.
+type flowResumeBody struct {
+	Run string `json:"run"`
+}
+
 // flowParams is GET …/flow's query, and flowDocParams GET …/flow/doc's.
 type flowParams struct {
 	Plan string `query:"plan"`
@@ -418,4 +431,35 @@ func (l *Layer) readFlowDoc(c *call, p flowDocParams) (flowDocJSON, error) {
 	}
 	blocks, cut := buildTreeLimit(reply.FlowDoc.Text, flowview.DocLimit, docTreeNodes, true)
 	return flowDocJSON{Path: reply.FlowDoc.Path, Blocks: blocks, Cut: cut || reply.FlowDoc.Cut}, nil
+}
+
+// answerFlow answers POST /api/v1/sessions/{id}/flow/answer: the owner's
+// answer to a flow run's open question. A field that is empty is 400; the
+// run, the key and the answer are the model's to check (core.AnswerFlow),
+// and its refusal is 409 with its words.
+func (l *Layer) answerFlow(c *call, body flowAnswerBody) (noticesJSON, error) {
+	id, err := c.session()
+	if err != nil {
+		return noticesJSON{}, err
+	}
+	for _, f := range []struct{ name, value string }{{"run", body.Run}, {"key", body.Key}, {"answer", body.Answer}} {
+		if f.value == "" {
+			return noticesJSON{}, &statusError{http.StatusBadRequest, "bad request: the answer route takes its " + f.name}
+		}
+	}
+	return c.act(func(req core.ReqID) { l.client.AnswerFlow(id, body.Run, body.Key, body.Answer, req) })
+}
+
+// resumeFlow answers POST /api/v1/sessions/{id}/flow/resume: queues the
+// engine of a flow run whose engine is lost again. An empty run is 400; the
+// model's refusal is 409 with its words.
+func (l *Layer) resumeFlow(c *call, body flowResumeBody) (noticesJSON, error) {
+	id, err := c.session()
+	if err != nil {
+		return noticesJSON{}, err
+	}
+	if body.Run == "" {
+		return noticesJSON{}, &statusError{http.StatusBadRequest, "bad request: the resume route takes its run"}
+	}
+	return c.act(func(req core.ReqID) { l.client.ResumeFlow(id, body.Run, req) })
 }

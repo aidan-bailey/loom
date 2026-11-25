@@ -163,6 +163,12 @@ export interface Flow {
   costs: FlowCosts;
 }
 
+export interface FlowAnswerBody {
+  run?: string;
+  key?: string;
+  answer?: string;
+}
+
 export interface FlowCosts {
   spent: number;
   by_story: Record<string, number> | null;
@@ -220,6 +226,10 @@ export interface FlowQuestion {
   recommend: string;
   words: string[] | null;
   free: boolean;
+}
+
+export interface FlowResumeBody {
+  run?: string;
 }
 
 export interface FlowStage {
@@ -637,6 +647,8 @@ export interface Client {
   flow(id: number, query?: Partial<FlowParams>): Promise<Outcome<Flow>>;
   flowDoc(id: number, query?: Partial<FlowDocParams>): Promise<Outcome<FlowDoc>>;
   flows(): Promise<Outcome<Flows>>;
+  flowAnswer(id: number, body: FlowAnswerBody): Promise<Outcome<Notices>>;
+  flowResume(id: number, body: FlowResumeBody): Promise<Outcome<Notices>>;
   jobControl(id: number, job: number, action: string): Promise<Outcome<Notices>>;
   answer(id: number, ask: string, body: AnswerBody): Promise<Outcome<Notices>>;
   create(body: CreateBody): Promise<Outcome<Created>>;
@@ -679,6 +691,8 @@ export function createClient(t: Transport): Client {
     flow: (id, query) => t.send<Flow>("GET", `/api/v1/sessions/${id}/flow`, queryOf(query), undefined),
     flowDoc: (id, query) => t.send<FlowDoc>("GET", `/api/v1/sessions/${id}/flow/doc`, queryOf(query), undefined),
     flows: () => t.send<Flows>("GET", "/api/v1/flows", undefined, undefined),
+    flowAnswer: (id, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/flow/answer`, undefined, body),
+    flowResume: (id, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/flow/resume`, undefined, body),
     jobControl: (id, job, action) => t.send<Notices>("POST", `/api/v1/sessions/${id}/jobs/${job}/${encodeURIComponent(action)}`, undefined, undefined),
     answer: (id, ask, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/asks/${encodeURIComponent(ask)}/answer`, undefined, body),
     create: (body) => t.send<Created>("POST", "/api/v1/sessions", undefined, body),

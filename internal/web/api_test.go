@@ -56,6 +56,35 @@ type recordingBackend struct {
 	sent     []core.Message
 	answered []answerCall
 	controls []core.JobControl
+
+	flowAnswers []flowAnswerCall
+	flowResumes []flowResumeCall
+}
+
+// flowAnswerCall is one AnswerFlow the web layer made, and flowResumeCall
+// one ResumeFlow.
+type flowAnswerCall struct {
+	id               core.InstanceID
+	run, key, answer string
+}
+
+type flowResumeCall struct {
+	id  core.InstanceID
+	run string
+}
+
+func (b *recordingBackend) AnswerFlow(id core.InstanceID, run, key, answer string, req core.ReqID) {
+	b.mu.Lock()
+	b.flowAnswers = append(b.flowAnswers, flowAnswerCall{id, run, key, answer})
+	b.mu.Unlock()
+	b.Loop.AnswerFlow(id, run, key, answer, req)
+}
+
+func (b *recordingBackend) ResumeFlow(id core.InstanceID, run string, req core.ReqID) {
+	b.mu.Lock()
+	b.flowResumes = append(b.flowResumes, flowResumeCall{id, run})
+	b.mu.Unlock()
+	b.Loop.ResumeFlow(id, run, req)
 }
 
 func (b *recordingBackend) ControlJob(c core.JobControl, req core.ReqID) {

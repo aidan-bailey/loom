@@ -486,3 +486,9 @@ FlowQuestion.words: string[] | null
 union FlowQuestionKind "commit-failed"
 union FlowQuestionKind "engine-lost"
 union FlowStepKind "mgr"
+FlowAnswerBody.answer?: string
+FlowAnswerBody.key?: string
+FlowAnswerBody.run?: string
+FlowResumeBody.run?: string
+POST /api/v1/sessions/{id}/flow/answer body=FlowAnswerBody resp=Notices ok=200
+POST /api/v1/sessions/{id}/flow/resume body=FlowResumeBody resp=Notices ok=200
