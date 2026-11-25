@@ -64,7 +64,8 @@ self.addEventListener("fetch", (event) => {
 // ciphertext. Its JSON is {kind, session, title, body, badge, url}
 // (internal/web/triggers.go). iOS drops the subscription of a worker whose
 // push shows nothing, so every push shows a notification, even one this code
-// cannot read.
+// cannot read. A push with no title is titled by its kind: waiting, asks (a
+// flow's question for the owner) and flow_ended (a flow run's end).
 self.addEventListener("push", (event) => {
   event.waitUntil(showPush(event));
 });
@@ -83,7 +84,11 @@ async function showPush(event) {
       ? data.title
       : data.kind === "waiting"
         ? "A session needs you"
-        : "loom";
+        : data.kind === "asks"
+          ? "A flow asks you"
+          : data.kind === "flow_ended"
+            ? "A flow ended"
+            : "loom";
   const body =
     typeof data.body === "string" && data.body
       ? data.body

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -743,6 +744,16 @@ func TestPushJob_FlowPushesOpenTheBoardAndAsksIsUrgent(t *testing.T) {
 	}
 	assert.Equal(t, "high", pushJob{Kind: pushAsks}.urgency())
 	assert.Equal(t, "normal", pushJob{Kind: pushFlowEnded}.urgency())
+}
+
+func TestServiceWorkers_BothTitleAFlowPush(t *testing.T) {
+	for _, path := range []string{"ui/public/sw.js", "static/sw.js"} {
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err, path)
+		for _, want := range []string{`data.kind === "asks"`, "A flow asks you", `data.kind === "flow_ended"`, "A flow ended"} {
+			assert.Contains(t, string(raw), want, path)
+		}
+	}
 }
 
 func TestPushAllows_AsksFollowsTheWaitingToggleAndFlowEndedTheFinishedOne(t *testing.T) {
