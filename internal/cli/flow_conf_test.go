@@ -5,9 +5,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/flow"
+	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session/claudemod"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -151,4 +154,37 @@ func TestScriptTools_DocsCheck(t *testing.T) {
 	stub(0, "main.go\n")
 	_, err = tools.DocsCheck("b", "h")
 	assert.Error(t, err, "exit 0 with a path is no answer")
+}
+
+// A flow command the daemon runs carries config.EnvDaemonChild; the jobs it
+// queues (the engine, its agents and gates) must not, or a loom they start
+// from a sandbox could not replace its own daemon.
+func TestFlowJob_DropsTheDaemonChildMark(t *testing.T) {
+	t.Setenv(config.EnvDaemonChild, "1")
+	t.Setenv("LOOM_FLOWJOB_KEPT", "yes")
+	sub := flowJob([]string{"true"}, "x", t.TempDir(), 0)
+	for _, kv := range sub.Env {
+		name, _, _ := strings.Cut(kv, "=")
+		assert.NotEqual(t, config.EnvDaemonChild, name, kv)
+	}
+	assert.Contains(t, sub.Env, "LOOM_FLOWJOB_KEPT=yes", "the rest of the environment passes")
+}
+
+func TestFlowRun_AQueuedEngineLacksTheDaemonChildMark(t *testing.T) {
+	_, _, _ = runFixture(t, runStory("1", "intermediate-dev"))
+	t.Setenv(config.EnvDaemonChild, "1")
+	t.Setenv("LOOM_FLOWJOB_KEPT", "yes")
+	var queued []sched.Submit
+	old := submitFlowJob
+	submitFlowJob = func(c *client, sub sched.Submit) (sched.JobID, error) {
+		queued = append(queued, sub)
+		return old(c, sub)
+	}
+	t.Cleanup(func() { submitFlowJob = old })
+
+	out, _, err := runRun(t, "", "start", "docs/2026-11-06-the-plan.md")
+	require.NoError(t, err, out)
+	require.Len(t, queued, 1)
+	assert.NotContains(t, queued[0].Env, config.EnvDaemonChild+"=1")
+	assert.Contains(t, queued[0].Env, "LOOM_FLOWJOB_KEPT=yes")
 }

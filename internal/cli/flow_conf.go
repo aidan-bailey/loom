@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/sched"
@@ -158,10 +159,17 @@ func flowDaemon(c *cobra.Command, fn func(d *client) error) error {
 
 // flowJob is a flow step's job (spec §5.1, §5.5): argv in dir with this
 // shell's environment, owned by its launch, and with no message when it
-// ends, since the agent that started it waits on it.
+// ends, since the agent that started it waits on it. The environment is this
+// shell's less config.EnvDaemonChild, which marks only the process the daemon
+// runs: carried into the queued engine, agents and gates, it would keep a
+// loom they start from replacing its own daemon.
 func flowJob(argv []string, desc, dir string, after sched.JobID) sched.Submit {
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return name == config.EnvDaemonChild
+	})
 	return sched.Submit{
-		Argv: slices.Clone(argv), Cwd: dir, Env: os.Environ(), Description: cutDescription(desc),
+		Argv: slices.Clone(argv), Cwd: dir, Env: env, Description: cutDescription(desc),
 		Tail: defaultTail, Launch: os.Getenv(claudemod.EnvLaunch), After: after,
 	}
 }
