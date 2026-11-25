@@ -3451,6 +3451,80 @@ func TestRun_AManagerStepThatMovesHeadAsksTreeMoved(t *testing.T) {
 	})
 }
 
+// An answer the question's kind refuses is never recorded as the answer,
+// whatever else the step did: when the step also moved HEAD or changed a
+// stray path and the owner answers continue on the tree-moved card, the
+// refusal is still the attempt's problem, as on the ordinary path (a second
+// attempt, then a park), and the plan edit beside it is open as there.
+func TestRun_ARefusedAnswerSurvivesATreeMovedContinue(t *testing.T) {
+	answersTo := func(st *State, key string) []string {
+		var out []string
+		for _, a := range st.Answers {
+			if a.Key == key {
+				out = append(out, a.Answer)
+			}
+		}
+		return out
+	}
+	for _, c := range []struct {
+		name      string
+		touch     []string
+		moves     bool
+		afterward []string // the paths the owner leaves dirty when they continue
+		committed []string
+	}{
+		{"HEAD moved", nil, true, nil, nil},
+		{"a stray path", []string{"main.go"}, false, nil, nil},
+		{"a plan edit beside the stray path is carried and committed with the second answer", []string{"p.md", "main.go"}, false, []string{"p.md"}, []string{"p.md"}},
+	} {
+		t.Run(c.name+": the second attempt answers", func(t *testing.T) {
+			st, f := ctxRun()
+			f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: retry"), mgrSays("ANSWER: blue")}
+			f.touch[ctxKey+":1"] = c.touch
+			f.mgrCommits[ctxKey+":1"] = c.moves
+			require.NoError(t, runSettled(st, f))
+			require.Equal(t, Parked, st.Status)
+			require.Equal(t, KindTreeMoved, st.Question.Kind)
+			require.NoError(t, st.Answer("continue", "m", FromOwner, ""))
+			f.paths = slices.Clone(c.afterward) // the owner cleans the stray paths
+			drive(t, st, f, nil)
+			assert.Equal(t, Done, st.Status)
+			runs := f.managerRuns()
+			require.Len(t, runs, 2, "the refused answer goes back to the manager")
+			assert.Contains(t, f.mgrBriefs[runs[1]], "## Your last attempt failed")
+			assert.Contains(t, f.mgrBriefs[runs[1]], `a needs-context question doesn't take "retry"`)
+			assert.Contains(t, f.calls, "resume r-s1-dev1 blue")
+			assert.NotContains(t, f.calls, "resume r-s1-dev1 retry")
+			got := answersTo(st, ctxKey) // the owner's tree-moved answer is another key's
+			require.Len(t, got, 1, "only the answer the kind takes is recorded")
+			assert.Equal(t, "blue", got[0])
+			assert.Equal(t, c.committed, f.committed)
+			assert.Empty(t, f.dropped)
+		})
+	}
+	t.Run("a second refusal parks and drops the plan edit", func(t *testing.T) {
+		st, f := ctxRun()
+		f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: retry"), mgrSays("ANSWER: retry")}
+		f.touch[ctxKey+":1"] = []string{"p.md", "main.go"}
+		require.NoError(t, runSettled(st, f))
+		require.Equal(t, KindTreeMoved, st.Question.Kind)
+		require.NoError(t, st.Answer("continue", "m", FromOwner, ""))
+		f.paths = []string{"p.md"} // the owner cleans main.go
+		require.NoError(t, runSettled(st, f))
+		runs := f.managerRuns()
+		require.Len(t, runs, 2, "the refused answer goes back once")
+		require.Equal(t, Parked, st.Status)
+		assert.Equal(t, ctxKey, st.Question.Key, "parked on the judged question, not on a recorded answer")
+		assert.Equal(t, KindNeedsContext, st.Question.Kind)
+		assert.Contains(t, st.Question.Reading, `a needs-context question doesn't take "retry"`)
+		assert.Equal(t, []string{runs[1]}, f.dropped, "the carried plan edit is dropped with the card")
+		assert.NotContains(t, f.paths, "p.md", "the plan is back at HEAD")
+		assert.Empty(t, f.committed)
+		assert.Empty(t, answersTo(st, ctxKey), "no answer is recorded for the judged question")
+		assert.NotContains(t, f.calls, "resume r-s1-dev1 retry")
+	})
+}
+
 // A plan edit that fails check-plan, or changes the stories, goes back to
 // the manager once with the failure; a second failure parks with the
 // rejected edit saved and dropped.
@@ -3621,13 +3695,13 @@ func TestRun_AHookRefusingThePlanCommit(t *testing.T) {
 }
 ```
 
-Fails without: TestRun_AManagersPlanEditIsCommitted: the plan's `Commit` removed (nothing committed), the head not taken from the commit (the next dispatch parks tree-moved), `Restory` not called (the range stays 100), or `CheckPlan` skipped when the plan is clean (`checks` is 0 in the second case). TestRun_AManagerStepThatChangesOtherPathsAsksTreeMoved: the strays check removed (the plan is committed and `checks` is 1), the plan left out of the exclusion (`p.md` named in the text), or the `continue` answer not reading the head (`headAt`) so the next dispatch parks again; the nested question counted by `ask` instead of `askNested` (the first assertion on `Row.Escalated` reads 2); the fake's `Clean` ignoring `f.paths` (the second park is missing). TestRun_AManagerStepThatMovesHeadAsksTreeMoved: the `moved != ""` term removed from the tree-moved condition (the plan is checked and committed on top of the manager's commit, or the run goes on silently), or `mgrhead:`/`mgrseen:` not read (`moved` always ""). TestRun_ARefusedAnswersPlanEditIsNotCommitted: the `refused` return placed after the `CheckPlan`/commit (the refused attempt commits the plan, so `committed` holds it in the second case and `checks` reads 2 in the first), or its `PlanOpen` dropped (the second case's edit is never dropped). TestRun_ARejectedPlanEditSurvivesARestartAtEverySave: `drop:` remembered before `DropPlanEdit` runs (a crash between them leaves the card's path with no diff), or the drop's step name taken from anything but the attempt's. TestRun_AFailingPlanEditGoesBackOnce: `carried` ignored (the fixed plan is never committed, as the second step did not touch it), the `Restory` error not turned into a problem (the run ends with an error instead of a card), `DropPlanEdit` not called or called with the first step's name, or a third attempt. TestRun_AHookRefusingThePlanCommit: `Refused` ignored (the commit is taken as made), the question key without its counter (the second refusal reads the first's `retry`), or `stop` not read back from the memo on the replay; `askNested` replaced by `ask` in `commit` (the `Row.Escalated` assertions read 2 on the parked pass).
+Fails without: TestRun_AManagersPlanEditIsCommitted: the plan's `Commit` removed (nothing committed), the head not taken from the commit (the next dispatch parks tree-moved), `Restory` not called (the range stays 100), or `CheckPlan` skipped when the plan is clean (`checks` is 0 in the second case). TestRun_AManagerStepThatChangesOtherPathsAsksTreeMoved: the strays check removed (the plan is committed and `checks` is 1), the plan left out of the exclusion (`p.md` named in the text), or the `continue` answer not reading the head (`headAt`) so the next dispatch parks again; the nested question counted by `ask` instead of `askNested` (the first assertion on `Row.Escalated` reads 2); the fake's `Clean` ignoring `f.paths` (the second park is missing). TestRun_AManagerStepThatMovesHeadAsksTreeMoved: the `moved != ""` term removed from the tree-moved condition (the plan is checked and committed on top of the manager's commit, or the run goes on silently), or `mgrhead:`/`mgrseen:` not read (`moved` always ""). TestRun_ARefusedAnswerSurvivesATreeMovedContinue: the `if refused != ""` return after the tree-moved `continue` removed from `afterStep` (that is the code before this fix, which returned no problem there: the refused `retry` is recorded as the answer and the developer resumed with it, so `managerRuns` holds 1 run, not 2 and the last case's run does not park on the judged question), or its `PlanOpen` left false (the carried plan edit is never committed in the third case, and never dropped in the last). TestRun_ARefusedAnswersPlanEditIsNotCommitted: the `refused` return placed after the `CheckPlan`/commit (the refused attempt commits the plan, so `committed` holds it in the second case and `checks` reads 2 in the first), or its `PlanOpen` dropped (the second case's edit is never dropped). TestRun_ARejectedPlanEditSurvivesARestartAtEverySave: `drop:` remembered before `DropPlanEdit` runs (a crash between them leaves the card's path with no diff), or the drop's step name taken from anything but the attempt's. TestRun_AFailingPlanEditGoesBackOnce: `carried` ignored (the fixed plan is never committed, as the second step did not touch it), the `Restory` error not turned into a problem (the run ends with an error instead of a card), `DropPlanEdit` not called or called with the first step's name, or a third attempt. TestRun_AHookRefusingThePlanCommit: `Refused` ignored (the commit is taken as made), the question key without its counter (the second refusal reads the first's `retry`), or `stop` not read back from the memo on the replay; `askNested` replaced by `ask` in `commit` (the `Row.Escalated` assertions read 2 on the parked pass).
 
 - [ ] **Step 2: Run them to see them fail**
 
-Run: `CGO_ENABLED=0 go test ./internal/flowrun/ -run 'TestRun_AManagersPlanEdit|TestRun_AManagerStepThat|TestRun_AFailingPlanEdit|TestRun_ARefusedAnswers|TestRun_ARejectedPlanEdit|TestRun_AHookRefusingThePlanCommit'`
+Run: `CGO_ENABLED=0 go test ./internal/flowrun/ -run 'TestRun_AManagersPlanEdit|TestRun_AManagerStepThat|TestRun_AFailingPlanEdit|TestRun_ARefusedAnswer|TestRun_ARejectedPlanEdit|TestRun_AHookRefusingThePlanCommit'`
 
-Expected: `TestRun_AManagersPlanEditIsCommitted/an_edited_plan` fails (`[]string{"p.md"}` expected, `[]string(nil)` actual; `Restory` never ran); the tree-moved tests fail with `Should be Parked`... (`Done`); the plan-failure tests fail with `Should have 2 item(s), but has 1`; the head-moved, refused-answer and restart tests fail with `Should be Parked` (the run goes on to `Done`); the hook tests fail with `Should be Parked`; `FAIL github.com/aidan-bailey/loom/internal/flowrun`.
+Expected: `TestRun_AManagersPlanEditIsCommitted/an_edited_plan` fails (`[]string{"p.md"}` expected, `[]string(nil)` actual; `Restory` never ran); the tree-moved tests fail with `Should be Parked`... (`Done`); the plan-failure tests fail with `Should have 2 item(s), but has 1`; the head-moved, refused-answer, tree-moved-continue and restart tests fail with `Should be Parked` (the run goes on to `Done`); the hook tests fail with `Should be Parked`; `FAIL github.com/aidan-bailey/loom/internal/flowrun`.
 
 - [ ] **Step 3: Implement**
 
@@ -3652,9 +3726,11 @@ with:
 // start` normalises them, so they are compared with Dirty's paths as they
 // are. Any path but the plan changed, or a HEAD that moved during the step (moved: the
 // manager's git guard can be bypassed), asks tree-moved, and the engine
-// changes none of it, the plan edit with it. Else a refused answer (refused)
-// ends the attempt with the plan edit left open, uncommitted, for the next
-// attempt or the drop; else check-plan runs on the plan, whether or not it
+// changes none of it, the plan edit with it; after the owner's continue a
+// refused answer (refused) is still the attempt's problem, with the plan edit
+// open as it is below. Else a refused answer ends the attempt with the plan
+// edit left open, uncommitted, for the next attempt or the drop; else
+// check-plan runs on the plan, whether or not it
 // was edited (a crash between the plan's commit and the save leaves it
 // clean), Restory re-reads its stories, and the plan is committed when the
 // step edited it (changed) or the attempt before left it edited and
@@ -3684,8 +3760,13 @@ func (e *track) afterStep(q Question, name string, changed []string, moved strin
 		if a == WordStop {
 			return problemMemo{}, "", errStopped
 		}
-		_, err = e.headAt("tree:" + name)
-		return problemMemo{}, "", err
+		if _, err = e.headAt("tree:" + name); err != nil {
+			return problemMemo{}, "", err
+		}
+		if refused != "" { // a refused answer is never the answer, whatever else the step did
+			return problemMemo{Text: refused, PlanOpen: plan || carried}, "", nil
+		}
+		return problemMemo{}, "", nil
 	}
 	open := plan || carried
 	if refused != "" {
@@ -4195,7 +4276,7 @@ and insert, before the `- **Plan edits.**` bullet, replacing:
 with:
 
 ```
-- **The judge.** `track.ask` asks the manager before it parks (`judge.go`, spec §4–§6). A `Managed` kind on the main track of a run with a spec runs the `flow:manager` agent as a step named by `mgrStep` (`<run>-[s<id>-|final-]mgr-<8 hex of the key's SHA-256>-<n>`, a pure function of the key and the attempt, read back by `StepOf` as `KindMgr`); its report is a `Verdict` (`ParseVerdict`: `ANSWER:` with `AMEND:`, or `OWNER:` with `READING:` and `RECOMMEND:`). An `ANSWER:` is recorded as the question's answer from `FromManager` (in the spec's `## Answers` when it has an `AMEND:`); anything else parks the question with `Ask`, `Reading` and `Recommend`. A report that stops on a usage limit or an API error is resumed (`outlast`) before it is read. The step's memo keys, written in this order: `mgrdirty:<key>:<n>` (`Dirty` before), `mgrhead:` (HEAD before), `mgr:` (the verdict) and `mgrpath:`, `changed:` (the paths it added), `mgrseen:` (HEAD after), `problem:` and `after:` (what `afterStep` made of its plan edit: check-plan, `Restory`, the plan's commit and its head). `State.Plan` and `State.Spec` are repo-relative, clean paths (`loom flow run start` normalises them), and the judge compares them with `Dirty`'s paths as they are. Any other changed path, or a HEAD that moved during the step, asks `tree-moved` (as a nested question, `askNested`, which `Row.Escalated` does not count again); a failing check, a changed story list or an answer `CheckAnswer` refuses (its plan edit left open, not committed) goes back once as `earlier`, then parks with the edit saved by `DropPlanEdit`, which the effect keeps when replayed. A commit a hook refuses asks `commit-failed` (`commit:<spec|plan>:<key>:<n>`). The owner's answer to a managed kind is appended to the spec and committed on the pass that reads it (`recordOwnerAnswer`, `amend:` and `head:amend:`). `usage-limit` is answered `wait` by policy for a known reset not hit before; `lane`, `tree-moved`, `commit-failed`, a lane track's question and a run with no spec park for the owner with no manager call. `Question.Ask`, `Reading` and `Recommend` carry the manager's wording to the owner's card; `AnswerForm` gives a kind's words and whether it takes text; `State.AutoResumed` is set by `loom flow run resume --auto` (part 1, Story 3) and cleared by `wait` when the first step the engine dispatched ends.
+- **The judge.** `track.ask` asks the manager before it parks (`judge.go`, spec §4–§6). A `Managed` kind on the main track of a run with a spec runs the `flow:manager` agent as a step named by `mgrStep` (`<run>-[s<id>-|final-]mgr-<8 hex of the key's SHA-256>-<n>`, a pure function of the key and the attempt, read back by `StepOf` as `KindMgr`); its report is a `Verdict` (`ParseVerdict`: `ANSWER:` with `AMEND:`, or `OWNER:` with `READING:` and `RECOMMEND:`). An `ANSWER:` is recorded as the question's answer from `FromManager` (in the spec's `## Answers` when it has an `AMEND:`); anything else parks the question with `Ask`, `Reading` and `Recommend`. A report that stops on a usage limit or an API error is resumed (`outlast`) before it is read. The step's memo keys, written in this order: `mgrdirty:<key>:<n>` (`Dirty` before), `mgrhead:` (HEAD before), `mgr:` (the verdict) and `mgrpath:`, `changed:` (the paths it added), `mgrseen:` (HEAD after), `problem:` and `after:` (what `afterStep` made of its plan edit: check-plan, `Restory`, the plan's commit and its head). `State.Plan` and `State.Spec` are repo-relative, clean paths (`loom flow run start` normalises them), and the judge compares them with `Dirty`'s paths as they are. Any other changed path, or a HEAD that moved during the step, asks `tree-moved` (as a nested question, `askNested`, which `Row.Escalated` does not count again); a failing check, a changed story list or an answer `CheckAnswer` refuses (its plan edit left open, not committed; a refused answer is the attempt's problem after a `tree-moved` `continue` too, never the recorded answer) goes back once as `earlier`, then parks with the edit saved by `DropPlanEdit`, which the effect keeps when replayed. A commit a hook refuses asks `commit-failed` (`commit:<spec|plan>:<key>:<n>`). The owner's answer to a managed kind is appended to the spec and committed on the pass that reads it (`recordOwnerAnswer`, `amend:` and `head:amend:`). `usage-limit` is answered `wait` by policy for a known reset not hit before; `lane`, `tree-moved`, `commit-failed`, a lane track's question and a run with no spec park for the owner with no manager call. `Question.Ask`, `Reading` and `Recommend` carry the manager's wording to the owner's card; `AnswerForm` gives a kind's words and whether it takes text; `State.AutoResumed` is set by `loom flow run resume --auto` (part 1, Story 3) and cleared by `wait` when the first step the engine dispatched ends.
 - **Plan edits.** A story's `Line` and `End`
 ```
 
@@ -6429,7 +6510,12 @@ func TestFlowRun_ARecordCopyThatGitIgnoresIsReported(t *testing.T) {
 	assert.Equal(t, flowrun.Done, st.Status)
 	assert.Contains(t, st.Why, "docs/runs/"+filepath.Base(st.Record))
 	assert.Contains(t, st.Why, "git ignores it")
-	assert.Equal(t, before, gitIn(t, ".", "rev-parse", "HEAD"), "nothing was committed")
+	// HEAD moves during the run (the fake developer commits "dev"), so "no
+	// record commit" is read from the commits since before, not from HEAD.
+	subjects := strings.Split(gitIn(t, ".", "log", "--format=%s", before+"..HEAD"), "\n")
+	assert.Contains(t, subjects, "dev", "the developer's commit is in the window, so it is not empty")
+	assert.NotContains(t, subjects, "docs(flow): record the run plan", "no commit holds the record's copy")
+	assert.Empty(t, gitIn(t, ".", "ls-files", "docs/runs"), "and git tracks none of it")
 	assert.FileExists(t, filepath.Join("docs", "runs", filepath.Base(st.Record)), "the copy is written")
 }
 
@@ -6494,7 +6580,7 @@ func TestFlowRun_AManagerAnswersAQuestionAndTheEngineRecordsIt(t *testing.T) {
 }
 ```
 
-Fails without: TestFlowRun_TheEngineCommitsTheRecordsCopy: the `fx.Commit` call removed from `record` (the copy stays untracked, so the `git status` assertion and the subject check fail). TestFlowRun_CancelCommitsTheRecordsCopyAndSaysWhenAHookRefuses: the commit not made on the cancel path (the first case's `rev-parse` is unchanged), a refusal swallowed (the second case's `Why` is empty), or the refusal turned into a lost record (`st.Record` missing). TestFlowRun_ACancelReplayedAfterTheCopysCommitCommitsNoSecondCopy: the `recordCommitted` check removed from `record` (the replay writes `<name>-2.md` and commits it, so HEAD moves and the directory holds two copies). TestFlowRun_ARecordCopyThatGitIgnoresIsReported: the `ls-files` check removed (the empty status gives `Commit`'s "nothing to commit" head, `Why` stays empty). TestFlowRun_AManagerAnswersAQuestionAndTheEngineRecordsIt: the real `Manager` not wired into the engine (no manager job, `found` is false and the question parks), `AmendSpec` or `Commit` still stubbed (the spec has no `## Answers`, or the tree is dirty and the next dispatch parks as tree-moved), or the prefix read from the worktree's spec after the amendment (`# Spec` plus the answers).
+Fails without: TestFlowRun_TheEngineCommitsTheRecordsCopy: the `fx.Commit` call removed from `record` (the copy stays untracked, so the `git status` assertion and the subject check fail). TestFlowRun_CancelCommitsTheRecordsCopyAndSaysWhenAHookRefuses: the commit not made on the cancel path (the first case's `rev-parse` is unchanged), a refusal swallowed (the second case's `Why` is empty), or the refusal turned into a lost record (`st.Record` missing). TestFlowRun_ACancelReplayedAfterTheCopysCommitCommitsNoSecondCopy: the `recordCommitted` check removed from `record` (the replay writes `<name>-2.md` and commits it, so HEAD moves and the directory holds two copies). TestFlowRun_ARecordCopyThatGitIgnoresIsReported: the `ls-files` check removed (the empty status gives `Commit`'s "nothing to commit" head, `Why` stays empty), or the copy committed in spite of the ignore (a forced add: the record's subject is among the commits since `before` and `ls-files` lists the copy). TestFlowRun_AManagerAnswersAQuestionAndTheEngineRecordsIt: the real `Manager` not wired into the engine (no manager job, `found` is false and the question parks), `AmendSpec` or `Commit` still stubbed (the spec has no `## Answers`, or the tree is dirty and the next dispatch parks as tree-moved), or the prefix read from the worktree's spec after the amendment (`# Spec` plus the answers).
 
 - [ ] **Step 2: Run them to see them fail**
 
