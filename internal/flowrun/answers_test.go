@@ -66,11 +66,60 @@ func contains(xs []string, x string) bool {
 
 func TestStateAnswer_RecordsWhereTheAnswerCameFrom(t *testing.T) {
 	st := &State{Status: Parked, Question: &Question{Key: "k", Kind: KindNeedsContext, Text: "Which?"}}
-	assert.Error(t, st.Answer("Blue.", "m", "manager", ""), "only spec or owner")
+	assert.Error(t, st.Answer("Blue.", "m", "someone", ""), "only spec, owner or manager")
 	assert.Equal(t, Parked, st.Status, "a refused answer changes nothing")
 	assert.NoError(t, st.Answer(" Blue.\n", "m", FromOwner, ""))
 	assert.Equal(t, []Answer{{Question: Question{Key: "k", Kind: KindNeedsContext, Text: "Which?"}, Answer: "Blue.", Session: "m", From: FromOwner}}, st.Answers)
 	assert.Equal(t, Running, st.Status)
 	assert.Equal(t, []string{"m"}, st.Managers)
 	assert.Error(t, st.Answer("again", "m", FromSpec, ""), "no open question")
+}
+
+func TestStateAnswer_AcceptsTheManager(t *testing.T) {
+	st := &State{Status: Parked, Question: &Question{Key: "k", Kind: KindNeedsContext, Text: "Which?"}}
+	assert.NoError(t, st.Answer("Blue.", "", FromManager, ""))
+	if assert.Len(t, st.Answers, 1) {
+		assert.Equal(t, FromManager, st.Answers[0].From)
+	}
+	assert.Empty(t, st.Managers, "the engine's judge is no session")
+	assert.Equal(t, Running, st.Status)
+}
+
+func TestCheckAnswer_CommitFailed(t *testing.T) {
+	for answer, ok := range map[string]bool{"retry": true, "stop": true, "continue": false, "accept": false, "Fix the hook.": false} {
+		_, err := CheckAnswer(KindCommitFailed, answer)
+		assert.Equal(t, ok, err == nil, answer)
+	}
+	assert.Equal(t, "retry or stop", Takes(KindCommitFailed))
+}
+
+func TestAnswerForm(t *testing.T) {
+	words, text := AnswerForm(KindGateFailure)
+	assert.Equal(t, []string{WordRetry, WordAccept, WordStop}, words, "in the order takes lists them")
+	assert.True(t, text)
+	words, text = AnswerForm(KindTreeMoved)
+	assert.Equal(t, []string{WordContinue, WordStop}, words)
+	assert.False(t, text)
+	words, text = AnswerForm(KindNeedsContext)
+	assert.Empty(t, words)
+	assert.True(t, text)
+	words, text = AnswerForm(KindCommitFailed)
+	assert.Equal(t, []string{WordRetry, WordStop}, words)
+	assert.False(t, text)
+	words, text = AnswerForm("nope")
+	assert.Nil(t, words)
+	assert.True(t, text, "an unknown kind takes text")
+	words, _ = AnswerForm(KindGateFailure)
+	words[0] = "changed"
+	again, _ := AnswerForm(KindGateFailure)
+	assert.Equal(t, WordRetry, again[0], "the words are a copy")
+}
+
+func TestManaged(t *testing.T) {
+	for _, kind := range []string{KindNeedsContext, KindBlocked, KindDesignFinding, KindPremiseDesign, KindUnresolved, KindGateFailure, KindAgentFailed, KindDocsStrayed} {
+		assert.True(t, Managed(kind), kind)
+	}
+	for _, kind := range []string{KindTreeMoved, KindUsageLimit, KindLane, KindCommitFailed, "nope"} {
+		assert.False(t, Managed(kind), kind)
+	}
 }

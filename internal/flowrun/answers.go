@@ -17,6 +17,9 @@ const (
 	KindAgentFailed   = "agent-failed"
 	KindTreeMoved     = "tree-moved"
 	KindDocsStrayed   = "docs-strayed"
+	// KindCommitFailed is a spec or plan commit a hook refused (the judge
+	// step, spec §5); it takes retry or stop, and goes straight to the owner.
+	KindCommitFailed = "commit-failed"
 	// KindUsageLimit is an agent stopped on a usage limit that resets more
 	// than LimitWaitWithin away, or at a time it didn't say (usage-limit
 	// hold spec §3).
@@ -58,6 +61,7 @@ var takes = map[string]struct {
 	KindDocsStrayed:   {[]string{WordAccept, WordStop}, true},
 	KindUsageLimit:    {[]string{WordWait, WordStop}, false},
 	KindLane:          {[]string{WordRetry, WordRedo, WordStop}, false},
+	KindCommitFailed:  {[]string{WordRetry, WordStop}, false},
 }
 
 // CheckAnswer checks answer against kind: the word it is, or "" for a text
@@ -99,3 +103,23 @@ func Takes(kind string) string {
 	}
 	return strings.Join(parts[:len(parts)-1], ", ") + " or " + parts[len(parts)-1]
 }
+
+// AnswerForm is what an answer to kind may be: the words, in the order takes
+// lists them, and whether it takes free text, for a client that draws the
+// form (a button a word, a field for text). An unknown kind takes text.
+func AnswerForm(kind string) (words []string, text bool) {
+	t, ok := takes[kind]
+	if !ok {
+		return nil, true
+	}
+	return slices.Clone(t.words), t.text
+}
+
+// managed is the kinds the manager is asked first (spec §6). usage-limit is
+// answered by policy; lane, tree-moved and commit-failed need hands in the
+// worktree or are the owner's alone.
+var managed = []string{KindNeedsContext, KindBlocked, KindDesignFinding, KindPremiseDesign, KindUnresolved, KindGateFailure, KindAgentFailed, KindDocsStrayed}
+
+// Managed reports whether the manager is asked about a question of kind
+// before it parks for the owner.
+func Managed(kind string) bool { return slices.Contains(managed, kind) }

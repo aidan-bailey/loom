@@ -1,6 +1,7 @@
 // Package flowrun is flow in loom part 3b's run engine: it drives a plan's
 // stories through headless flow agents and gate runs, one step at a time,
-// and parks on every judgement for the manager. It replays: every step has a
+// and asks the headless manager each judgement before it parks the run, for
+// the owner alone. It replays: every step has a
 // deterministic name and a memoized result, so a restarted engine runs the
 // procedure again and only the first unfinished step does anything. Every
 // side effect goes through Effects.
@@ -61,6 +62,7 @@ type State struct {
 	Answers     []Answer                   `json:"answers,omitempty"`
 	Record      string                     `json:"record,omitempty"` // the record's path, once written
 	Why         string                     `json:"why,omitempty"`
+	AutoResumed bool                       `json:"auto_resumed,omitempty"`
 	// Rebuilt on every pass (planning amendment 2).
 	Phase string    `json:"phase,omitempty"`
 	Notes []string  `json:"notes,omitempty"`
@@ -139,6 +141,14 @@ type Question struct {
 	// At is the head the engine last recorded when it parked on the
 	// question, which loom flow run answer compares HEAD with.
 	At string `json:"at,omitempty"`
+
+	// Ask, Reading and Recommend are what the manager made of the question
+	// when it handed it to the owner (spec §4): the question as the owner
+	// should read it, what the spec says on it, and the answer it would give.
+	// Empty when the manager was not asked, or said nothing.
+	Ask       string `json:"ask,omitempty"`
+	Reading   string `json:"reading,omitempty"`
+	Recommend string `json:"recommend,omitempty"`
 }
 
 // Where an answer came from (loom flow run answer --from): FromSpec when
@@ -149,6 +159,10 @@ type Question struct {
 const (
 	FromSpec  = "spec"
 	FromOwner = "owner"
+	// FromManager is an answer the engine's judge took from flow:manager's
+	// ANSWER: line, or from a policy (usage-limit's wait): no session
+	// answered it. The record counts answers by source (spec §8).
+	FromManager = "manager"
 )
 
 // Answer is an answered question, with the session that answered it and
@@ -206,15 +220,15 @@ func Save(path string, st *State) error {
 }
 
 // Answer records text as the answer to st's open question, from session,
-// with where it came from (FromSpec or FromOwner) and the HEAD the run
+// with where it came from (FromSpec, FromOwner or FromManager) and the HEAD the run
 // takes with it (Answer.Head, or ""), and sets st running; CheckAnswer has
 // passed it.
 func (st *State) Answer(text, session, from, head string) error {
 	if st.Status != Parked || st.Question == nil {
 		return errors.New("the run has no open question")
 	}
-	if from != FromSpec && from != FromOwner {
-		return fmt.Errorf("an answer comes from %q or %q, not %q", FromSpec, FromOwner, from)
+	if from != FromSpec && from != FromOwner && from != FromManager {
+		return fmt.Errorf("an answer comes from %q, %q or %q, not %q", FromSpec, FromOwner, FromManager, from)
 	}
 	text = strings.TrimSpace(text)
 	raw, err := json.Marshal(text)
