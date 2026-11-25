@@ -323,13 +323,101 @@ func (e *track) attempt(q Question, n int, earlier string, carried bool) (attemp
 	return a, nil
 }
 
-// afterStep is what the engine makes of what a manager step left: its plan
-// problem and the head after the plan's commit. moved is "" or says HEAD
-// moved during the step; refused is "" or the failure of an answer the
-// question's kind refuses. Temporary stub: it finds nothing wrong but a
-// refused answer; Task 2.5 replaces it.
+// afterStep is what the engine makes of what a manager step left (spec §5).
+// State.Plan and State.Spec are repo-relative, clean paths, as `loom flow run
+// start` normalises them, so they are compared with Dirty's paths as they
+// are. Any path but the plan changed, or a HEAD that moved during the step (moved: the
+// manager's git guard can be bypassed), asks tree-moved, and the engine
+// changes none of it, the plan edit with it; after the owner's continue a
+// refused answer (refused) is still the attempt's problem, with the plan edit
+// open as it is below. Else a refused answer ends the attempt with the plan
+// edit left open, uncommitted, for the next attempt or the drop; else
+// check-plan runs on the plan, whether or not it
+// was edited (a crash between the plan's commit and the save leaves it
+// clean), Restory re-reads its stories, and the plan is committed when the
+// step edited it (changed) or the attempt before left it edited and
+// uncommitted (carried). It is the step's problem and the head after the
+// plan's commit ("" when it made none).
 func (e *track) afterStep(q Question, name string, changed []string, moved string, carried bool, refused string) (problemMemo, string, error) {
-	return problemMemo{Text: refused}, "", nil
+	plan := slices.Contains(changed, e.st.Plan)
+	var strays []string
+	for _, p := range changed {
+		if p != e.st.Plan {
+			strays = append(strays, p)
+		}
+	}
+	if len(strays) > 0 || moved != "" {
+		var why []string
+		if moved != "" {
+			why = append(why, moved)
+		}
+		if len(strays) > 0 {
+			why = append(why, "it changed "+strings.Join(strays, ", "))
+		}
+		a, err := e.askNested(Question{Key: "tree:" + name, Kind: KindTreeMoved,
+			Text: fmt.Sprintf("The manager's step %s left what the engine cannot account for, and the engine changed none of it: %s", name, strings.Join(why, "; "))})
+		if err != nil {
+			return problemMemo{}, "", err
+		}
+		if a == WordStop {
+			return problemMemo{}, "", errStopped
+		}
+		if _, err = e.headAt("tree:" + name); err != nil {
+			return problemMemo{}, "", err
+		}
+		if refused != "" { // a refused answer is never the answer, whatever else the step did
+			return problemMemo{Text: refused, PlanOpen: plan || carried}, "", nil
+		}
+		return problemMemo{}, "", nil
+	}
+	open := plan || carried
+	if refused != "" {
+		return problemMemo{Text: refused, PlanOpen: open}, "", nil
+	}
+	stories, fails, err := e.fx.CheckPlan()
+	if err != nil {
+		return problemMemo{}, "", err
+	}
+	if fails != "" {
+		return problemMemo{Text: "check-plan fails on the plan:\n" + strings.TrimSpace(fails), PlanOpen: open}, "", nil
+	}
+	kept, err := e.st.Restory(stories)
+	if err != nil {
+		return problemMemo{Text: "the plan's story list changed: " + err.Error(), PlanOpen: open}, "", nil
+	}
+	pm := problemMemo{Kept: kept}
+	if !open {
+		return pm, "", nil
+	}
+	head, err := e.commit(q.Key, "plan", e.st.Plan, "docs(flow): edit the plan for "+q.Key)
+	return pm, head, err
+}
+
+// commit commits path alone with subject (what is "spec" or "plan", for the
+// question's key) and is its head. A commit a hook refuses asks commit-failed
+// as commit:<what>:<key>:<n>, n counting the refusals from 1 so that a
+// memoized retry never answers the next one: retry commits again, stop stops.
+func (e *track) commit(key, what, path, subject string) (string, error) {
+	for c := 1; ; c++ {
+		qk := fmt.Sprintf("commit:%s:%s:%d", what, key, c)
+		var prior string
+		if e.recall("q:"+qk, &prior) {
+			if prior == WordStop {
+				return "", errStopped
+			}
+			continue // retry: commit again
+		}
+		cm, err := e.fx.Commit(path, subject)
+		if err != nil {
+			return "", err
+		}
+		if cm.Refused == "" {
+			return cm.Head, nil
+		}
+		_, err = e.askNested(Question{Key: qk, Kind: KindCommitFailed,
+			Text: fmt.Sprintf("A hook refused the commit of the %s (%s); the end of its output:\n%s", what, path, strings.TrimSpace(cm.Refused))})
+		return "", err // errParked: the question is the owner's
+	}
 }
 
 // added is the paths in after that before does not hold, once each.

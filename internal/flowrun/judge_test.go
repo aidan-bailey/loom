@@ -1,6 +1,8 @@
 package flowrun
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -403,5 +405,362 @@ func TestRun_AutoResumedIsClearedByTheFirstSaveAfterAStepEnds(t *testing.T) {
 		require.NotNil(t, f.saved)
 		assert.Contains(t, f.saved.Memo, "agent:r-s1-dev1", "save 3 holds the first step's report")
 		assert.False(t, f.saved.AutoResumed)
+	})
+}
+
+// A plan the manager edited is checked, re-read into the run's stories, and
+// committed by the engine, whose head it becomes; a plan it left alone is
+// checked too and committed never.
+func TestRun_AManagersPlanEditIsCommitted(t *testing.T) {
+	t.Run("an edited plan", func(t *testing.T) {
+		st, f := ctxRun()
+		f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: blue")}
+		f.touch[ctxKey+":1"] = []string{"p.md"}
+		f.fresh = []Story{{ID: "1", Line: 150, End: 199, Developer: "intermediate-dev", Tier: "deep", Verify: "go test ./y"}}
+		drive(t, st, f, nil) // a tree-moved question fails the test: the commit is the run's head
+		require.Equal(t, Done, st.Status)
+		assert.Equal(t, []string{"p.md"}, f.committed)
+		assert.Equal(t, []string{"docs(flow): edit the plan for " + ctxKey}, f.subjects)
+		assert.Equal(t, 150, st.Stories[0].Line, "Restory moved the story's range")
+		assert.Equal(t, "go test ./y", st.Stories[0].Verify)
+		assert.Equal(t, 1, f.checks)
+	})
+	t.Run("an unedited plan is checked and not committed", func(t *testing.T) {
+		st, f := ctxRun()
+		f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: blue")}
+		drive(t, st, f, nil)
+		require.Equal(t, Done, st.Status)
+		assert.Equal(t, 1, f.checks, "check-plan runs after every manager step")
+		assert.Empty(t, f.committed)
+	})
+}
+
+// A manager step that changes any other path parks as tree-moved naming the
+// paths; the engine neither checks nor commits the plan edit beside them. A
+// continue leaves the tree as it is, so the next fresh dispatch finds those
+// paths uncommitted and parks again, as it does in production.
+func TestRun_AManagerStepThatChangesOtherPathsAsksTreeMoved(t *testing.T) {
+	parked := func(t *testing.T) (*State, *fakeFX, string) {
+		st, f := ctxRun()
+		f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: blue")}
+		f.touch[ctxKey+":1"] = []string{"p.md", "main.go"}
+		require.NoError(t, runSettled(st, f))
+		require.Equal(t, Parked, st.Status)
+		runs := f.managerRuns()
+		require.Len(t, runs, 1)
+		return st, f, runs[0]
+	}
+	t.Run("continue goes on with the manager's answer, and the stray paths park the next dispatch", func(t *testing.T) {
+		st, f, run := parked(t)
+		assert.Equal(t, "tree:"+run, st.Question.Key)
+		assert.Equal(t, KindTreeMoved, st.Question.Kind)
+		assert.Contains(t, st.Question.Text, "main.go")
+		assert.NotContains(t, st.Question.Text, "p.md", "the plan is the manager's to edit")
+		assert.Equal(t, 1, st.Stories[0].Row.Escalated, "the judged question is the one counted")
+		assert.Zero(t, f.checks)
+		assert.Empty(t, f.committed, "nothing is committed beside a path the engine cannot account for")
+		require.NoError(t, st.Answer("continue", "m", FromOwner, ""))
+		require.NoError(t, runSettled(st, f))
+		require.Equal(t, Parked, st.Status, "p.md and main.go are still uncommitted at the next fresh dispatch")
+		assert.Equal(t, "tree:r-s1-review1", st.Question.Key)
+		assert.Equal(t, KindTreeMoved, st.Question.Kind)
+		assert.Contains(t, st.Question.Text, "uncommitted changes")
+		assert.Contains(t, f.calls, "resume r-s1-dev1 blue")
+		assert.Empty(t, f.committed)
+		f.paths = nil // the owner cleans the tree
+		require.NoError(t, st.Answer("continue", "m", FromOwner, ""))
+		drive(t, st, f, nil)
+		assert.Equal(t, Done, st.Status)
+		// The dispatch's own tree-moved question is not asked again on this pass
+		// (the owner cleaned the tree, so the check passes), and Escalated counts
+		// the questions a pass asks: only the judged one.
+		assert.Equal(t, 1, st.Stories[0].Row.Escalated, "the judged question")
+	})
+	t.Run("stop stops", func(t *testing.T) {
+		st, f, _ := parked(t)
+		require.NoError(t, st.Answer("stop", "m", FromOwner, ""))
+		drive(t, st, f, nil)
+		assert.Equal(t, Stopped, st.Status)
+	})
+}
+
+// A manager step that commits (its git guard bypassed, spec §5) moves HEAD
+// under the engine: the engine takes none of it silently, and neither checks
+// nor commits a plan edit beside it; continue takes the new HEAD as the head.
+func TestRun_AManagerStepThatMovesHeadAsksTreeMoved(t *testing.T) {
+	parked := func(t *testing.T, touch ...string) (*State, *fakeFX, string) {
+		st, f := ctxRun()
+		f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: blue")}
+		f.touch[ctxKey+":1"] = touch
+		f.mgrCommits[ctxKey+":1"] = true
+		require.NoError(t, runSettled(st, f))
+		require.Equal(t, Parked, st.Status)
+		runs := f.managerRuns()
+		require.Len(t, runs, 1)
+		assert.Equal(t, "tree:"+runs[0], st.Question.Key)
+		assert.Equal(t, KindTreeMoved, st.Question.Kind)
+		assert.Contains(t, st.Question.Text, "HEAD moved from h0 to h1")
+		assert.Zero(t, f.checks)
+		assert.Empty(t, f.committed)
+		return st, f, runs[0]
+	}
+	t.Run("with a plan edit open beside it", func(t *testing.T) {
+		parked(t, "p.md") // the plan is neither checked nor committed on top of the manager's commit
+	})
+	t.Run("continue takes the new HEAD", func(t *testing.T) {
+		st, f, _ := parked(t)
+		require.NoError(t, st.Answer("continue", "m", FromOwner, ""))
+		drive(t, st, f, nil) // the next dispatch's tree check passes at h1
+		assert.Equal(t, Done, st.Status)
+		assert.Contains(t, f.calls, "resume r-s1-dev1 blue")
+	})
+	t.Run("stop stops", func(t *testing.T) {
+		st, f, _ := parked(t)
+		require.NoError(t, st.Answer("stop", "m", FromOwner, ""))
+		drive(t, st, f, nil)
+		assert.Equal(t, Stopped, st.Status)
+	})
+}
+
+// An answer the question's kind refuses is never recorded as the answer,
+// whatever else the step did: when the step also moved HEAD or changed a
+// stray path and the owner answers continue on the tree-moved card, the
+// refusal is still the attempt's problem, as on the ordinary path (a second
+// attempt, then a park), and the plan edit beside it is open as there.
+func TestRun_ARefusedAnswerSurvivesATreeMovedContinue(t *testing.T) {
+	answersTo := func(st *State, key string) []string {
+		var out []string
+		for _, a := range st.Answers {
+			if a.Key == key {
+				out = append(out, a.Answer)
+			}
+		}
+		return out
+	}
+	for _, c := range []struct {
+		name      string
+		touch     []string
+		moves     bool
+		afterward []string // the paths the owner leaves dirty when they continue
+		committed []string
+	}{
+		{"HEAD moved", nil, true, nil, nil},
+		{"a stray path", []string{"main.go"}, false, nil, nil},
+		{"a plan edit beside the stray path is carried and committed with the second answer", []string{"p.md", "main.go"}, false, []string{"p.md"}, []string{"p.md"}},
+	} {
+		t.Run(c.name+": the second attempt answers", func(t *testing.T) {
+			st, f := ctxRun()
+			f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: retry"), mgrSays("ANSWER: blue")}
+			f.touch[ctxKey+":1"] = c.touch
+			f.mgrCommits[ctxKey+":1"] = c.moves
+			require.NoError(t, runSettled(st, f))
+			require.Equal(t, Parked, st.Status)
+			require.Equal(t, KindTreeMoved, st.Question.Kind)
+			require.NoError(t, st.Answer("continue", "m", FromOwner, ""))
+			f.paths = slices.Clone(c.afterward) // the owner cleans the stray paths
+			drive(t, st, f, nil)
+			assert.Equal(t, Done, st.Status)
+			runs := f.managerRuns()
+			require.Len(t, runs, 2, "the refused answer goes back to the manager")
+			assert.Contains(t, f.mgrBriefs[runs[1]], "## Your last attempt failed")
+			assert.Contains(t, f.mgrBriefs[runs[1]], `a needs-context question doesn't take "retry"`)
+			assert.Contains(t, f.calls, "resume r-s1-dev1 blue")
+			assert.NotContains(t, f.calls, "resume r-s1-dev1 retry")
+			got := answersTo(st, ctxKey) // the owner's tree-moved answer is another key's
+			require.Len(t, got, 1, "only the answer the kind takes is recorded")
+			assert.Equal(t, "blue", got[0])
+			assert.Equal(t, c.committed, f.committed)
+			assert.Empty(t, f.dropped)
+		})
+	}
+	t.Run("a second refusal parks and drops the plan edit", func(t *testing.T) {
+		st, f := ctxRun()
+		f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: retry"), mgrSays("ANSWER: retry")}
+		f.touch[ctxKey+":1"] = []string{"p.md", "main.go"}
+		require.NoError(t, runSettled(st, f))
+		require.Equal(t, KindTreeMoved, st.Question.Kind)
+		require.NoError(t, st.Answer("continue", "m", FromOwner, ""))
+		f.paths = []string{"p.md"} // the owner cleans main.go
+		require.NoError(t, runSettled(st, f))
+		runs := f.managerRuns()
+		require.Len(t, runs, 2, "the refused answer goes back once")
+		require.Equal(t, Parked, st.Status)
+		assert.Equal(t, ctxKey, st.Question.Key, "parked on the judged question, not on a recorded answer")
+		assert.Equal(t, KindNeedsContext, st.Question.Kind)
+		assert.Contains(t, st.Question.Reading, `a needs-context question doesn't take "retry"`)
+		assert.Equal(t, []string{runs[1]}, f.dropped, "the carried plan edit is dropped with the card")
+		assert.NotContains(t, f.paths, "p.md", "the plan is back at HEAD")
+		assert.Empty(t, f.committed)
+		assert.Empty(t, answersTo(st, ctxKey), "no answer is recorded for the judged question")
+		assert.NotContains(t, f.calls, "resume r-s1-dev1 retry")
+	})
+}
+
+// A plan edit that fails check-plan, or changes the stories, goes back to
+// the manager once with the failure; a second failure parks with the
+// rejected edit saved and dropped.
+func TestRun_AFailingPlanEditGoesBackOnce(t *testing.T) {
+	const fail = "FAIL: Story 1 has no Verify line"
+	t.Run("the second attempt fixes it", func(t *testing.T) {
+		st, f := ctxRun()
+		f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: blue"), mgrSays("ANSWER: blue")}
+		f.touch[ctxKey+":1"] = []string{"p.md"}
+		f.checkFails = []string{fail}
+		drive(t, st, f, nil)
+		require.Equal(t, Done, st.Status)
+		runs := f.managerRuns()
+		require.Len(t, runs, 2)
+		assert.Contains(t, f.mgrBriefs[runs[1]], "check-plan fails on the plan:\n"+fail)
+		assert.Equal(t, []string{"p.md"}, f.committed, "the fixed plan is committed once, though the second step did not touch it")
+		assert.Empty(t, f.dropped)
+	})
+	for _, c := range []struct {
+		name, reading string
+		setup         func(f *fakeFX)
+	}{
+		{"check-plan fails twice", "check-plan fails on the plan:\n" + fail, func(f *fakeFX) { f.checkFails = []string{fail, fail} }},
+		{"the story list changes", "the plan's story list changed: ", func(f *fakeFX) {
+			f.fresh = []Story{{ID: "9", Line: 100, End: 199, Developer: "intermediate-dev", Tier: "deep"}}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st, f := ctxRun()
+			f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: blue"), mgrSays("ANSWER: blue")}
+			f.touch[ctxKey+":1"] = []string{"p.md"}
+			c.setup(f)
+			require.NoError(t, runSettled(st, f))
+			require.Equal(t, Parked, st.Status)
+			runs := f.managerRuns()
+			require.Len(t, runs, 2)
+			assert.Contains(t, f.mgrBriefs[runs[1]], "## Your last attempt failed")
+			assert.Equal(t, []string{runs[1]}, f.dropped, "the rejected edit is dropped once, by the last step's name")
+			assert.NotContains(t, f.paths, "p.md", "the plan is back at HEAD")
+			assert.Equal(t, []string{"/reports/r-s1-dev1", "/drops/" + runs[1] + "/rejected-plan.diff"}, st.Question.Paths)
+			assert.Contains(t, st.Question.Reading, c.reading)
+			assert.Equal(t, "blue", st.Question.Recommend, "the manager's answer is the card's recommendation")
+			assert.Empty(t, f.committed)
+			drive(t, st, f, map[string]string{ctxKey: "blue"})
+			assert.Equal(t, Done, st.Status)
+		})
+	}
+}
+
+// An answer the question's kind refuses is a failed attempt like a failed
+// check, and the plan edit beside it is committed with no answer: the edit
+// stays open, carried to the next attempt or dropped with the card.
+func TestRun_ARefusedAnswersPlanEditIsNotCommitted(t *testing.T) {
+	t.Run("the second attempt answers, and the carried edit is committed then", func(t *testing.T) {
+		st, f := ctxRun()
+		f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: accept"), mgrSays("ANSWER: blue")}
+		f.touch[ctxKey+":1"] = []string{"p.md"}
+		drive(t, st, f, nil)
+		require.Equal(t, Done, st.Status)
+		assert.Equal(t, []string{"p.md"}, f.committed, "committed once, with the answer that was kept")
+		assert.Equal(t, 1, f.checks, "the first attempt's refused answer ends it before check-plan")
+		assert.Empty(t, f.dropped)
+		require.Len(t, st.Answers, 1)
+		assert.Equal(t, "blue", st.Answers[0].Answer)
+	})
+	t.Run("a second refusal parks and drops the edit", func(t *testing.T) {
+		st, f := ctxRun()
+		f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: accept"), mgrSays("ANSWER: retry")}
+		f.touch[ctxKey+":1"] = []string{"p.md"}
+		require.NoError(t, runSettled(st, f))
+		require.Equal(t, Parked, st.Status)
+		runs := f.managerRuns()
+		require.Len(t, runs, 2)
+		assert.Equal(t, []string{runs[1]}, f.dropped)
+		assert.Empty(t, f.committed)
+		assert.NotContains(t, f.paths, "p.md", "the plan is back at HEAD")
+		assert.Equal(t, []string{"/reports/r-s1-dev1", "/drops/" + runs[1] + "/rejected-plan.diff"}, st.Question.Paths)
+		assert.Contains(t, st.Question.Reading, `a needs-context question doesn't take "retry"`)
+		assert.Zero(t, f.checks)
+	})
+}
+
+// A restart at every save of the "check-plan fails twice" run: the rejected
+// edit is saved once and kept. DropPlanEdit may run again for the same step
+// after a crash between the drop and its memo, and by the Effects contract a
+// plan already back at HEAD keeps the diff it wrote.
+func TestRun_ARejectedPlanEditSurvivesARestartAtEverySave(t *testing.T) {
+	script := func() (*State, *fakeFX) {
+		st, f := ctxRun()
+		f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: blue"), mgrSays("ANSWER: blue")}
+		f.touch[ctxKey+":1"] = []string{"p.md"}
+		f.checkFail = "FAIL: Story 1 has no Verify line"
+		return st, f
+	}
+	st, f := script()
+	require.NoError(t, runSettled(st, f))
+	require.Equal(t, Parked, st.Status)
+	runs := f.managerRuns()
+	require.Len(t, runs, 2)
+	require.NotEmpty(t, f.diffs[runs[1]], "the edit is saved")
+	wantPaths := slices.Clone(st.Question.Paths)
+	total := f.saves
+	for k := 1; k <= total; k++ {
+		t.Run(fmt.Sprintf("a crash at save %d", k), func(t *testing.T) {
+			st, f := script()
+			f.failAt = k
+			err := runSettled(st, f)
+			for err != nil {
+				require.ErrorIs(t, err, errCrash)
+				if f.saved != nil {
+					st = clone(f.saved) // the engine restarts from the file
+				} else {
+					st, _ = script()
+				}
+				err = runSettled(st, f)
+			}
+			require.Equal(t, Parked, st.Status)
+			assert.Equal(t, wantPaths, st.Question.Paths)
+			assert.NotEmpty(t, f.diffs[runs[1]], "the saved diff the card points at survives every crash")
+			assert.NotContains(t, f.paths, "p.md", "the plan is back at HEAD")
+			assert.Empty(t, f.committed)
+			assert.Len(t, f.managerRuns(), 2, "two attempts, however many restarts")
+		})
+	}
+}
+
+// A commit a hook refuses asks commit-failed, which takes retry or stop.
+func TestRun_AHookRefusingThePlanCommit(t *testing.T) {
+	parked := func(t *testing.T) (*State, *fakeFX) {
+		st, f := ctxRun()
+		f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: blue")}
+		f.touch[ctxKey+":1"] = []string{"p.md"}
+		f.refuse["p.md"] = 1
+		require.NoError(t, runSettled(st, f))
+		require.Equal(t, Parked, st.Status)
+		assert.Equal(t, "commit:plan:"+ctxKey+":1", st.Question.Key)
+		assert.Equal(t, KindCommitFailed, st.Question.Kind)
+		assert.Contains(t, st.Question.Text, "hook: no")
+		assert.Contains(t, st.Question.Text, "p.md")
+		assert.Empty(t, f.committed)
+		assert.Equal(t, 1, st.Stories[0].Row.Escalated, "the judged question is counted once, the nested commit-failed not again")
+		return st, f
+	}
+	t.Run("retry commits again", func(t *testing.T) {
+		st, f := parked(t)
+		require.NoError(t, st.Answer("retry", "", FromOwner, ""))
+		drive(t, st, f, nil)
+		assert.Equal(t, Done, st.Status)
+		assert.Equal(t, 1, st.Stories[0].Row.Escalated, "and the same on the pass that replays it")
+		assert.Equal(t, []string{"p.md"}, f.committed)
+		assert.Len(t, f.managerRuns(), 1, "the judged question is not asked again")
+	})
+	t.Run("stop stops", func(t *testing.T) {
+		st, f := parked(t)
+		require.NoError(t, st.Answer("stop", "", FromOwner, ""))
+		drive(t, st, f, nil)
+		assert.Equal(t, Stopped, st.Status)
+		assert.Empty(t, f.committed)
+	})
+	t.Run("a second refusal asks again under its own key", func(t *testing.T) {
+		st, f := parked(t)
+		f.refuse["p.md"] = 1
+		require.NoError(t, st.Answer("retry", "", FromOwner, ""))
+		require.NoError(t, runSettled(st, f))
+		require.Equal(t, Parked, st.Status)
+		assert.Equal(t, "commit:plan:"+ctxKey+":2", st.Question.Key, "a memoised retry never answers the next refusal")
 	})
 }
