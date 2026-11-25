@@ -114,7 +114,13 @@ func runFixture(t *testing.T, stories ...flowrun.Story) (*testDaemon, string, st
 	for _, name := range []string{"plan.md", "2026-11-06-the-plan.md"} {
 		require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", name), []byte("# A plan\n\n**Design stage:** 1 session, 20 minutes\n"), 0o600))
 	}
-	for _, args := range [][]string{{"init", "-q"}, {"add", "docs"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base"}} {
+	// The spec fakeRunTools.CheckPlan names, committed at the base as a
+	// production run's is: the real Answers reads it, and the manager's prefix
+	// is its text at the base.
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", "spec.md"), []byte("# A spec\n"), 0o600))
+	// The repository has an identity of its own: the engine commits an owner's
+	// answer to the spec, and a record's copy, with whatever the repository holds.
+	for _, args := range [][]string{{"init", "-q"}, {"config", "user.name", "t"}, {"config", "user.email", "t@t"}, {"add", "docs"}, {"commit", "-q", "-m", "base"}} {
 		require.NoError(t, exec.Command("git", append([]string{"-C", repo}, args...)...).Run())
 	}
 	t.Chdir(repo)

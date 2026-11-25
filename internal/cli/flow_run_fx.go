@@ -542,17 +542,6 @@ func (fx *runFX) OnlyPlanCommits(base, head string) (bool, error) {
 	return onlyPlanCommits(fx.git, fx.plan, fx.spec, base, head)
 }
 
-// The judge's effects, as temporary stubs (Story 2 of part 1): Story 3's
-// task that implements them on runFX replaces every one. The stub manager
-// hands each question to the owner, as the engine did before the judge, so
-// no run behaves differently until Story 3.
-
-// Answers is a temporary stub: the spec holds no answers.
-func (fx *runFX) Answers() (string, error) { return "", nil }
-
-// AmendSpec is a temporary stub: it records nothing.
-func (fx *runFX) AmendSpec(entry string) error { return nil }
-
 // onlyPlanCommits reports whether head descends from base and base..head
 // touches only plan and spec: the manager's commits that loom flow run
 // answer takes, and the engine adopts (spec §5.7).

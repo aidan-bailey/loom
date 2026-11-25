@@ -557,3 +557,86 @@ func TestRunFX_CheckPlanGivesTheStoriesOrTheFailLines(t *testing.T) {
 	assert.Nil(t, stories)
 	assert.Equal(t, "FAIL [plan] docs/plan.md: story 2 has no Files line", fails)
 }
+
+// specFX is a runFX over a spec file of the given content, mode 0640.
+func specFX(t *testing.T, content string) (*runFX, string) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "spec.md")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o640))
+	return &runFX{cwd: dir, spec: "spec.md"}, path
+}
+
+// The answers are the text under the `## Answers` heading, to the next
+// section or the end.
+func TestRunFX_AnswersAreTheTextUnderTheHeading(t *testing.T) {
+	for _, c := range []struct{ name, spec, want string }{
+		{"no section", "# Spec\n\nText.\n", ""},
+		{"an empty section", "# Spec\n\n## Answers\n", ""},
+		{"its entries", "# Spec\n\n## Answers\n\n- k1 (needs-context): Q? -- manager: A.\n- k2 (design-finding, Story 2): Q2? -- owner: B.\n",
+			"- k1 (needs-context): Q? -- manager: A.\n- k2 (design-finding, Story 2): Q2? -- owner: B."},
+		{"stops at the next section", "# Spec\n\n## Answers\n\n- k1: a\n\n## Later\n\nNot an answer.\n", "- k1: a"},
+		{"a heading that only starts with the name", "## Answers and more\n\n- x\n", ""},
+		{"a heading quoted in a code fence", "# Spec\n\n```\n## Answers\n\n- x\n```\n", ""},
+		{"the real section after a quoted one", "# Spec\n\n```md\n## Answers\n\n- quoted\n```\n\n## Answers\n\n- k1: a\n", "- k1: a"},
+		{"a heading inside a fence in the section", "## Answers\n\n- k1: a\n\n~~~\n## Later\n- b\n~~~\n", "- k1: a\n\n~~~\n## Later\n- b\n~~~"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fx, _ := specFX(t, c.spec)
+			got, err := fx.Answers()
+			require.NoError(t, err)
+			assert.Equal(t, c.want, got)
+		})
+	}
+	fx, _ := specFX(t, "")
+	fx.spec = "gone.md"
+	_, err := fx.Answers()
+	assert.Error(t, err, "a spec that can't be read is an error, not no answers")
+}
+
+// An amendment is appended on a line of its own under the heading, the
+// heading added at the end when missing; an entry the section already holds,
+// as a whole line, changes nothing.
+func TestRunFX_AmendSpecAppendsOnceUnderTheHeading(t *testing.T) {
+	entry := "- k1 (needs-context, Story 2): Which colour? -- manager: Blue."
+	for _, c := range []struct{ name, spec, want string }{
+		{"no heading: it is added at the end", "# Spec\n\nText.\n", "# Spec\n\nText.\n\n## Answers\n\n" + entry + "\n"},
+		{"an empty section", "# Spec\n\n## Answers\n", "# Spec\n\n## Answers\n\n" + entry + "\n"},
+		{"after the entries already there", "# Spec\n\n## Answers\n\n- k0: a\n", "# Spec\n\n## Answers\n\n- k0: a\n" + entry + "\n"},
+		{"a file with no newline at its end", "# Spec\n\n## Answers\n\n- k0: a", "# Spec\n\n## Answers\n\n- k0: a\n" + entry + "\n"},
+		{"before a later section", "## Answers\n\n- k0: a\n\n## Later\n\nText.\n", "## Answers\n\n- k0: a\n" + entry + "\n\n## Later\n\nText.\n"},
+		{"an entry it holds as a whole line", "## Answers\n\n- k0: a\n" + entry + "\n", "## Answers\n\n- k0: a\n" + entry + "\n"},
+		{"a heading quoted in a code fence is no section", "# Spec\n\n```\n## Answers\n```\n", "# Spec\n\n```\n## Answers\n```\n\n## Answers\n\n" + entry + "\n"},
+		{"the real section after a quoted one", "```\n## Answers\n```\n\n## Answers\n\n- k0: a\n", "```\n## Answers\n```\n\n## Answers\n\n- k0: a\n" + entry + "\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fx, path := specFX(t, c.spec)
+			require.NoError(t, fx.AmendSpec(entry))
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, c.want, string(got))
+			require.NoError(t, fx.AmendSpec(entry), "again")
+			again, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, c.want, string(again), "an entry is added once")
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o640), info.Mode().Perm(), "the file's mode is kept")
+		})
+	}
+	t.Run("an entry that only starts like one is not held", func(t *testing.T) {
+		fx, path := specFX(t, "## Answers\n\n"+entry+" And more.\n")
+		require.NoError(t, fx.AmendSpec(entry))
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, "## Answers\n\n"+entry+" And more.\n"+entry+"\n", string(got))
+	})
+	t.Run("an entry that is not one line is refused", func(t *testing.T) {
+		fx, path := specFX(t, "# Spec\n")
+		assert.Error(t, fx.AmendSpec("two\nlines"))
+		assert.Error(t, fx.AmendSpec("  "))
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, "# Spec\n", string(got), "the spec is untouched")
+	})
+}

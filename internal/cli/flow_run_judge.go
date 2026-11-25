@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -242,4 +243,141 @@ func tailOf(s string, max int) string {
 		tail = tail[1:]
 	}
 	return "…\n" + tail
+}
+
+// answersHeading is the heading of the spec's last section, where the engine
+// records what settles a question (flow pipeline spec §3, §5).
+const answersHeading = "## Answers"
+
+// fenceOf is the fence marker a markdown line opens or closes a fenced code
+// block with (three or more backticks or tildes, after at most three spaces),
+// or "".
+func fenceOf(line string) string {
+	t := strings.TrimLeft(line, " ")
+	if len(line)-len(t) > 3 || len(t) < 3 || (t[0] != '`' && t[0] != '~') {
+		return ""
+	}
+	n := 0
+	for n < len(t) && t[n] == t[0] {
+		n++
+	}
+	if n < 3 {
+		return ""
+	}
+	return t[:n]
+}
+
+// outsideFences calls visit with the index of each line of lines that is not
+// inside a fenced code block, nor a fence line itself, until visit says to
+// stop. A spec about specs quotes `## Answers` lines inside fences.
+func outsideFences(lines []string, from int, visit func(i int) bool) {
+	fence := ""
+	for i := from; i < len(lines); i++ {
+		if m := fenceOf(lines[i]); m != "" {
+			switch {
+			case fence == "":
+				fence = m
+			case strings.HasPrefix(m, fence) && strings.TrimSpace(strings.TrimLeft(lines[i], " ")[len(m):]) == "":
+				fence = "" // a closing fence is at least as long and has no info string
+			}
+			continue
+		}
+		if fence == "" && !visit(i) {
+			return
+		}
+	}
+}
+
+// answersSection finds the answers section in a spec's lines: the index of
+// its heading (the last `## Answers` line outside a fenced code block) and
+// the index one past its last line (the next `## ` heading outside a fence,
+// or the end), or -1 and 0 when the spec has no such heading.
+func answersSection(lines []string) (head, end int) {
+	head = -1
+	outsideFences(lines, 0, func(i int) bool {
+		if strings.TrimRight(lines[i], " \t\r") == answersHeading {
+			head = i
+		}
+		return true
+	})
+	if head < 0 {
+		return -1, 0
+	}
+	end = len(lines)
+	outsideFences(lines, head+1, func(i int) bool {
+		if strings.HasPrefix(lines[i], "## ") {
+			end = i
+			return false
+		}
+		return true
+	})
+	return head, end
+}
+
+// specFile is the spec's path in the session's worktree.
+func (fx *runFX) specFile() string {
+	if filepath.IsAbs(fx.spec) {
+		return fx.spec
+	}
+	return filepath.Join(fx.cwd, fx.spec)
+}
+
+// Answers is the text under the spec's `## Answers` heading, or "" when it
+// has none. A spec that can't be read is an error.
+func (fx *runFX) Answers() (string, error) {
+	data, err := os.ReadFile(fx.specFile())
+	if err != nil {
+		return "", err
+	}
+	lines := strings.Split(string(data), "\n")
+	head, end := answersSection(lines)
+	if head < 0 {
+		return "", nil
+	}
+	return strings.TrimSpace(strings.Join(lines[head+1:end], "\n")), nil
+}
+
+// AmendSpec appends entry, one line, on a line of its own after the last
+// line of the spec's `## Answers` section, adding the heading at the file's
+// end when it is missing. It changes nothing when the section already holds
+// entry as a whole line, so a replayed amendment adds nothing. The file keeps
+// its mode.
+func (fx *runFX) AmendSpec(entry string) error {
+	if strings.TrimSpace(entry) == "" || strings.ContainsAny(entry, "\r\n") {
+		return fmt.Errorf("a spec amendment is one non-empty line, not %q", entry)
+	}
+	path := fx.specFile()
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(data), "\n")
+	head, end := answersSection(lines)
+	var text string
+	if head < 0 {
+		text = strings.TrimRight(string(data), "\n") + "\n\n" + answersHeading + "\n\n" + entry + "\n"
+	} else {
+		for _, l := range lines[head+1 : end] {
+			if strings.TrimRight(l, "\r") == entry {
+				return nil
+			}
+		}
+		at := end
+		for at > head+1 && strings.TrimSpace(lines[at-1]) == "" {
+			at-- // after the section's last line, before the blank lines that part it from the next
+		}
+		insert := []string{entry}
+		if at == head+1 {
+			insert = []string{"", entry}
+		}
+		text = strings.Join(slices.Insert(lines, at, insert...), "\n")
+		if !strings.HasSuffix(text, "\n") {
+			text += "\n"
+		}
+	}
+	return config.AtomicWriteFile(path, []byte(text), info.Mode().Perm())
 }
