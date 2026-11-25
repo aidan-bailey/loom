@@ -30,6 +30,14 @@ only under the drafts directory flowconf names for the worktree holding
 told, outside a worktree or under a profile flowconf refuses, is blocked. A
 Bash redirect can still write anywhere; the drafter's definition forbids that
 in prose.
+
+With `--manager` it guards the run engine's manager, which answers a parked
+question and may edit the plan file. Its Bash calls are held to the same
+read-only git, and Write and Edit are allowed only on the file the environment
+variable `LOOM_FLOW_PLAN` names, symlinks resolved (a relative path is read
+against the call's cwd). With the variable unset or empty every Write and Edit
+is blocked, and so is a path that can't be resolved. Anything else the manager changes the engine finds
+afterwards.
 """
 
 from __future__ import annotations
@@ -160,13 +168,13 @@ def add_violation(args: list[str], cwd: str) -> str | None:
     return None
 
 
-def drafter_git_violation(subcommand: str) -> str | None:
+def drafter_git_violation(subcommand: str, role: str = "drafter") -> str | None:
     if subcommand in DRAFTER_GIT:
         return None
-    return f"`git {subcommand}` is blocked for drafters: a drafter only reads git, and never stages, commits or changes the tree"
+    return f"`git {subcommand}` is blocked for {role}s: a {role} only reads git, and never stages, commits or changes the tree"
 
 
-def git_violation(args: list[str], cwd: str, drafter: bool = False) -> str | None:
+def git_violation(args: list[str], cwd: str, drafter: bool = False, role: str = "drafter") -> str | None:
     i = 0
     while i < len(args) and args[i].startswith("-"):
         i += 2 if args[i] in GIT_OPTIONS_WITH_VALUE else 1
@@ -174,7 +182,7 @@ def git_violation(args: list[str], cwd: str, drafter: bool = False) -> str | Non
         return None
     subcommand, rest = args[i], args[i + 1 :]
     if drafter:
-        return drafter_git_violation(subcommand)
+        return drafter_git_violation(subcommand, role)
     if subcommand in BLOCKED_SUBCOMMANDS:
         return f"`git {subcommand}` is blocked for developers: {BLOCKED_SUBCOMMANDS[subcommand]}"
     if subcommand == "commit":
@@ -203,16 +211,17 @@ def shell_string(args: list[str]) -> str | None:
     return None
 
 
-def violation(command: str, cwd: str, drafter: bool = False, depth: int = 0) -> str | None:
+def violation(command: str, cwd: str, drafter: bool = False, depth: int = 0, role: str = "drafter") -> str | None:
     """The reason to block `command`, or None to let it through. A shell's -c string is read as a command line
-    of its own, up to MAX_NESTING deep."""
+    of its own, up to MAX_NESTING deep. `drafter` holds the command to read-only git, as a drafter's or a
+    manager's is; `role` names which, in the reason."""
     text = strip_heredocs(command)
     try:
         parsed = segments(text)
     except ValueError:
         if drafter:
             for match in DRAFTER_FALLBACK_RE.finditer(text):
-                reason = drafter_git_violation(match.group(1))
+                reason = drafter_git_violation(match.group(1), role)
                 if reason:
                     return reason
             return None
@@ -224,12 +233,12 @@ def violation(command: str, cwd: str, drafter: bool = False, depth: int = 0) -> 
         args = unwrap(segment)
         inner = shell_string(args)
         if inner is not None and depth < MAX_NESTING:
-            reason = violation(inner, cwd, drafter, depth + 1)
+            reason = violation(inner, cwd, drafter, depth + 1, role)
             if reason:
                 return reason
             continue
         if args and os.path.basename(args[0]) == "git":
-            reason = git_violation(args[1:], cwd, drafter)
+            reason = git_violation(args[1:], cwd, drafter, role)
             if reason:
                 return reason
     return None
@@ -262,8 +271,30 @@ def write_violation(path: str, root: str) -> str | None:
     return f"a drafter writes only under {drafts}{os.sep}, and `{path}` is outside it"
 
 
+def manager_write_violation(path: str, cwd: str) -> str | None:
+    """The reason to block a manager's Write or Edit of `path`, or None when it is the plan file LOOM_FLOW_PLAN
+    names. Both are resolved through symlinks, a relative `path` against `cwd`; an unset or empty variable names
+    no file, so every write is blocked, and so is a path that can't be resolved."""
+    plan = os.environ.get("LOOM_FLOW_PLAN") or ""
+    if not plan:
+        return "a manager edits only the plan, and LOOM_FLOW_PLAN names none here"
+    try:
+        allowed = os.path.realpath(plan)
+        if path and os.path.realpath(os.path.join(cwd, path)) == allowed:
+            return None
+    except (Exception, SystemExit) as err:
+        # Fail closed, as `write_violation` does: a NUL byte makes realpath raise ValueError and a non-string path
+        # or cwd makes join raise TypeError, and an uncaught error exits 1, which Claude Code treats as
+        # non-blocking (the edit goes through).
+        return f"a manager edits only the plan, and `{path}` can't be placed: {err}"
+    return f"a manager edits only the plan, {allowed}, and `{path}` is not it"
+
+
 def main() -> int:
-    drafter = "--drafter" in sys.argv[1:]
+    manager = "--manager" in sys.argv[1:]
+    drafter = "--drafter" in sys.argv[1:] and not manager
+    readonly = drafter or manager  # Bash held to read-only git
+    role = "manager" if manager else "drafter"
     try:
         data = json.load(sys.stdin)
     except ValueError:
@@ -273,14 +304,16 @@ def main() -> int:
     tool, tool_input = data.get("tool_name"), data.get("tool_input") or {}
     cwd = data.get("cwd") or os.getcwd()
     if tool == "Bash":
-        reason = violation(tool_input.get("command") or "", cwd, drafter)
+        reason = violation(tool_input.get("command") or "", cwd, readonly, role=role)
+    elif manager and tool in ("Write", "Edit"):
+        reason = manager_write_violation(tool_input.get("file_path") or "", cwd)
     elif drafter and tool in ("Write", "Edit"):
         reason = write_violation(tool_input.get("file_path") or "", os.environ.get("CLAUDE_PROJECT_DIR") or cwd)
     else:
         return 0
     if reason:
-        if drafter:
-            print(f"drafter-guard: {reason}. The drafter definition forbids it.", file=sys.stderr)
+        if readonly:
+            print(f"{role}-guard: {reason}. The {role} definition forbids it.", file=sys.stderr)
         else:
             print(f"developer-git-guard: {reason}. The flow:habits skill forbids it.", file=sys.stderr)
         return 2
