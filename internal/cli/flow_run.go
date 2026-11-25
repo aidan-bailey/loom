@@ -747,12 +747,13 @@ func printRunStop(out io.Writer, st *flowrun.State) error {
 }
 
 func newFlowRunAnswerCmd() *cobra.Command {
-	var from string
+	var from, key string
 	cmd := &cobra.Command{
-		Use:   "answer RUN --from spec|owner < ANSWER",
+		Use:   "answer RUN --from spec|owner [--key KEY] < ANSWER",
 		Short: "Answer a parked run's question, on stdin, and queue its engine again",
 		Long: "--from says where the answer came from: spec when you settled it without the owner (from the spec, " +
-			"the plan or the code), owner when you asked the owner. The run's record counts them.",
+			"the plan or the code), owner when you asked the owner. The run's record counts them. --key answers only " +
+			"the question with that key: when the run's open question has another, it refuses and nothing is answered.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
@@ -794,6 +795,9 @@ func newFlowRunAnswerCmd() *cobra.Command {
 			}
 			if st.Status != flowrun.Parked || st.Question == nil {
 				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run: %s is %s; only a parked run takes an answer", id, st.Status)}
+			}
+			if key != "" && st.Question.Key != key {
+				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run answer: %s's open question is %s, not %s; nothing was answered", id, st.Question.Key, key)}
 			}
 			word, err := flowrun.CheckAnswer(st.Question.Kind, string(text))
 			if err != nil {
@@ -841,6 +845,7 @@ func newFlowRunAnswerCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&from, "from", "", "Where the answer came from: spec (settled without the owner) or owner (you asked the owner)")
+	cmd.Flags().StringVar(&key, "key", "", "The key of the question this answers: refuse when the run's open question has another")
 	return cmd
 }
 
@@ -920,10 +925,15 @@ func rereadStories(fx *runFX, st *flowrun.State, carry string) ([]string, error)
 }
 
 func newFlowRunResumeCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "resume [RUN]",
+	var auto bool
+	cmd := &cobra.Command{
+		Use:   "resume [RUN] [--auto]",
 		Short: "Queue a running run's engine again after it was lost",
-		Args:  cobra.MaximumNArgs(1),
+		Long: "--auto is the daemon's automatic resume of a lost engine, once per loss: under the run's lock it does nothing, " +
+			"and exits 0, when the run isn't running or its engine job hasn't ended; it refuses (exit 2) when the daemon " +
+			"already resumed the run and the resumed engine has made no progress since (the engine clears the record of " +
+			"the resume on its first save after a step ends); otherwise it queues the engine and records the resume in the run's state.",
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
 				return err
@@ -950,17 +960,33 @@ func newFlowRunResumeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			notLost := fmt.Sprintf("loom flow run resume: %s's engine is not lost; nothing was resumed\n", id)
 			if st.Status != flowrun.Running {
+				if auto {
+					fmt.Fprint(c.OutOrStdout(), notLost)
+					return nil
+				}
 				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run: %s is %s; resume queues the engine of a running run (a parked one takes loom flow run answer)", id, st.Status)}
 			}
 			return flowDaemon(c, func(d *client) error {
 				if v, ok := jobOf(d.Queue(), sched.JobID(st.Engine)); ok && !v.State.Finished() {
+					if auto {
+						fmt.Fprint(c.OutOrStdout(), notLost)
+						return nil
+					}
 					return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run: the engine of %s is job %d, which hasn't ended", id, v.ID)}
+				}
+				if auto && st.AutoResumed {
+					return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run resume: the daemon already resumed %s once", id)}
 				}
 				if err := d.queueEngine(st, cwd); err != nil {
 					return err
 				}
+				if auto {
+					st.AutoResumed = true // in the save that follows the queueing: a loss before the engine makes progress is the owner's
+				}
 				if err := flowrun.Save(runStatePath(dirs.runs, id), st); err != nil {
+					_ = d.cancelJobs([]sched.JobID{sched.JobID(st.Engine)}) // the state names the old, ended engine: a live one it doesn't name would be resumed onto
 					return &ExitError{Code: exitNotRun, Msg: "loom flow run: the state: " + err.Error()}
 				}
 				fmt.Fprintf(c.OutOrStdout(), "resumed %s: engine job %d\n", id, st.Engine)
@@ -968,6 +994,8 @@ func newFlowRunResumeCmd() *cobra.Command {
 			})
 		},
 	}
+	cmd.Flags().BoolVar(&auto, "auto", false, "The daemon's automatic resume, once per loss: do nothing for an engine that isn't lost, refuse a run the daemon resumed whose engine has made no progress since")
+	return cmd
 }
 
 func newFlowRunCancelCmd() *cobra.Command {
