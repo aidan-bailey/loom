@@ -133,7 +133,7 @@ func runFlowTool(c *cobra.Command, tool flowTool, args []string) error {
 func newFlowGuardCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "guard",
-		Short: "Loom's PreToolUse hook: the git guard for flow's developers and drafter",
+		Short: "Loom's PreToolUse hook: the guard for flow's developers, drafter and manager",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			loomErrors(c)
@@ -178,8 +178,11 @@ func runFlowGuard(in io.Reader, stdout, stderr io.Writer, root string, lookPath 
 		return block("python3 is not on PATH, so the git guard can't run")
 	}
 	args := []string{"-I", filepath.Join(root, "lib", "git_guard.py")}
-	if mode == flow.Drafter {
+	switch mode {
+	case flow.Drafter:
 		args = append(args, "--drafter")
+	case flow.Manager:
+		args = append(args, "--manager")
 	}
 	runner := exec.Command(python, args...)
 	runner.Stdin, runner.Stdout, runner.Stderr = bytes.NewReader(input), stdout, stderr

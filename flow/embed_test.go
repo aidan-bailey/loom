@@ -63,6 +63,7 @@ func TestGuarded_TheShippedListParsesAndNamesRealAgents(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, Developer, g["intermediate-dev"])
 	assert.Equal(t, Drafter, g["drafter"])
+	assert.Equal(t, Manager, g["manager"])
 	for name := range g {
 		_, err := fs.Stat(files, "plugin/agents/"+name+".md")
 		assert.NoError(t, err, name)
