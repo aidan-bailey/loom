@@ -476,10 +476,78 @@ func (e *track) verdict(q *Question, a attempted) (string, error) {
 	return v.Answer, nil
 }
 
-// amendSpec records text, the manager's amendment or the owner's answer, in
-// the spec's answers and commits the spec. Temporary stub: Task 2.6
-// replaces it.
-func (e *track) amendSpec(q Question, who, text string) error { return nil }
+// amendSpec records text, the manager's amendment or the owner's answer
+// (who says which), in the spec's answers and commits the spec, memoized as
+// head:amend:<key> and then amend:<key>: a replay finds the commit and takes
+// its head. The entry is one line (the Effects contract).
+func (e *track) amendSpec(q Question, who, text string) error {
+	var done bool
+	if e.recall("amend:"+q.Key, &done) {
+		var h string
+		if e.recall("head:amend:"+q.Key, &h) && h != "" {
+			e.head = h
+		}
+		return nil
+	}
+	story := ""
+	if q.Story != "" {
+		story = ", Story " + q.Story
+	}
+	entry := fmt.Sprintf("- %s (%s%s): %s -- %s: %s", q.Key, q.Kind, story, oneLine(q.Text), who, oneLine(text))
+	if err := e.fx.AmendSpec(entry); err != nil {
+		return err
+	}
+	head, err := e.commit(q.Key, "spec", e.st.Spec, "docs(flow): record the answer to "+q.Key+" in the spec")
+	if err != nil {
+		return err
+	}
+	if head != "" {
+		e.head = head
+	}
+	if err := e.remember("head:amend:"+q.Key, head); err != nil {
+		return err
+	}
+	return e.remember("amend:"+q.Key, true)
+}
+
+// restoreHeads sets the head the engine took for the question key, on a
+// replay that skips the judge: a manager step's own tree decision, its plan's
+// commit, the HEAD an answer took, and the spec's amendment, in that order.
+func (e *track) restoreHeads(key string) {
+	var h string
+	for n := 1; n <= managerAttempts; n++ {
+		if e.recall("head:tree:"+e.mgrStep(key, n), &h) && h != "" {
+			e.head = h
+		}
+		if e.recall(fmt.Sprintf("after:%s:%d", key, n), &h) && h != "" {
+			e.head = h
+		}
+	}
+	if e.recall("took:"+key, &h) && h != "" {
+		e.head = h // the manager's own commits, taken with its answer
+	}
+	if e.recall("head:amend:"+key, &h) && h != "" {
+		e.head = h
+	}
+}
+
+// recordOwnerAnswer appends the owner's answer to a Managed kind's question
+// to the spec on the pass that reads it (spec §5), once: it is q's answer a,
+// and a run with no spec, or an answer from another source, records none.
+func (e *track) recordOwnerAnswer(q Question, a string) error {
+	if !Managed(q.Kind) || e.st.Spec == "" {
+		return nil
+	}
+	for i := len(e.st.Answers) - 1; i >= 0; i-- {
+		if got := e.st.Answers[i]; got.Key == q.Key {
+			if got.From != FromOwner {
+				return nil
+			}
+			return e.amendSpec(q, FromOwner, a)
+		}
+	}
+	return nil
+}
 
 // giveUp readies q for the owner after a second failed attempt: the failure
 // in Reading, the manager's last wording kept, its answer (when it gave one)

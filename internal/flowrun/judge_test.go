@@ -764,3 +764,127 @@ func TestRun_AHookRefusingThePlanCommit(t *testing.T) {
 		assert.Equal(t, "commit:plan:"+ctxKey+":2", st.Question.Key, "a memoised retry never answers the next refusal")
 	})
 }
+
+// The manager's AMEND: is recorded in the spec's answers and committed, and
+// the commit is the run's head.
+func TestRun_AnAnswerWithAnAmendmentIsRecordedInTheSpec(t *testing.T) {
+	st, f := ctxRun()
+	f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: blue", "AMEND: The colour is blue.")}
+	drive(t, st, f, nil) // a tree-moved question fails the test: the commit is the run's head
+	require.Equal(t, Done, st.Status)
+	assert.Equal(t, []string{"- " + ctxKey + " (needs-context, Story 1): Which colour? -- manager: The colour is blue."}, f.specLines)
+	assert.Equal(t, []string{"s.md"}, f.committed)
+	assert.Equal(t, []string{"docs(flow): record the answer to " + ctxKey + " in the spec"}, f.subjects)
+	runs := f.managerRuns()
+	require.Len(t, runs, 1)
+	assert.Contains(t, f.mgrBriefs[runs[0]], "None yet.")
+}
+
+// The owner's answer to a managed kind is appended to the spec and committed
+// on the pass that reads it, once, however many passes replay it; an answer
+// from the spec, or to a kind the manager is not asked, is not.
+func TestRun_TheOwnersAnswerIsRecordedInTheSpec(t *testing.T) {
+	parked := func(t *testing.T) (*State, *fakeFX) {
+		st, f := ctxRun()
+		f.mgrScript[ctxKey] = []Report{mgrSays("OWNER: Which tint is it?", "READING: Blue once, teal once.", "RECOMMEND: blue")}
+		require.NoError(t, runSettled(st, f))
+		require.Equal(t, Parked, st.Status)
+		assert.Empty(t, f.specLines, "nothing is recorded before the owner answers")
+		return st, f
+	}
+	t.Run("the owner's", func(t *testing.T) {
+		st, f := parked(t)
+		require.NoError(t, st.Answer("teal", "", FromOwner, ""))
+		drive(t, st, f, nil)
+		require.Equal(t, Done, st.Status)
+		assert.Equal(t, []string{"- " + ctxKey + " (needs-context, Story 1): Which colour? -- owner: teal"}, f.specLines)
+		assert.Equal(t, []string{"s.md"}, f.committed)
+		assert.Len(t, f.managerRuns(), 1)
+		st.Status, st.End = Running, ""
+		require.NoError(t, runSettled(st, f)) // a replay of the whole run
+		assert.Equal(t, Done, st.Status)
+		assert.Len(t, f.specLines, 1, "appended once")
+		assert.Equal(t, []string{"s.md"}, f.committed, "committed once")
+	})
+	t.Run("one from the spec", func(t *testing.T) {
+		st, f := parked(t)
+		require.NoError(t, st.Answer("teal", "m", FromSpec, ""))
+		drive(t, st, f, nil)
+		require.Equal(t, Done, st.Status)
+		assert.Empty(t, f.specLines)
+		assert.Empty(t, f.committed)
+	})
+	t.Run("a kind the manager is not asked", func(t *testing.T) {
+		f := newFake()
+		f.head = 3
+		st := newState(story("1", "intermediate-dev"))
+		require.NoError(t, runSettled(st, f))
+		require.Equal(t, KindTreeMoved, st.Question.Kind)
+		require.NoError(t, st.Answer("continue", "", FromOwner, ""))
+		drive(t, st, f, nil)
+		assert.Empty(t, f.specLines)
+	})
+}
+
+// A hook refusing the spec's commit asks commit-failed too; the manager's
+// answer is recorded once it is committed.
+func TestRun_AHookRefusingTheSpecCommit(t *testing.T) {
+	st, f := ctxRun()
+	f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: blue", "AMEND: The colour is blue.")}
+	f.refuse["s.md"] = 1
+	require.NoError(t, runSettled(st, f))
+	require.Equal(t, Parked, st.Status)
+	assert.Equal(t, "commit:spec:"+ctxKey+":1", st.Question.Key)
+	assert.Equal(t, KindCommitFailed, st.Question.Kind)
+	assert.Empty(t, st.Answers, "the answer is recorded once the spec holds it")
+	require.NoError(t, st.Answer("retry", "", FromOwner, ""))
+	drive(t, st, f, nil)
+	require.Equal(t, Done, st.Status)
+	assert.Equal(t, []string{"s.md"}, f.committed)
+	assert.Len(t, f.specLines, 1)
+	assert.Len(t, f.managerRuns(), 1)
+	assert.Equal(t, FromManager, st.Answers[len(st.Answers)-1].From)
+}
+
+// A restart at every save of a manager's step that edits the plan and
+// amends the spec submits and commits each once: every stage of an attempt
+// is memoized before the next runs (spec §4, §5).
+func TestRun_AManagersStepsReplayAtEverySave(t *testing.T) {
+	script := func() (*State, *fakeFX) {
+		st, f := ctxRun()
+		f.mgrScript[ctxKey] = []Report{mgrSays("ANSWER: blue", "AMEND: The colour is blue.")}
+		f.touch[ctxKey+":1"] = []string{"p.md"}
+		return st, f
+	}
+	st, f := script()
+	drive(t, st, f, nil)
+	require.Equal(t, Done, st.Status)
+	require.Equal(t, []string{"p.md", "s.md"}, f.committed)
+	want := f.submits()
+	slices.Sort(want)
+	wantHead := f.head
+	for k := 1; k <= f.saves; k++ {
+		t.Run(fmt.Sprintf("a crash at save %d", k), func(t *testing.T) {
+			st, f := script()
+			f.failAt = k
+			err := runSettled(st, f)
+			for err != nil {
+				require.ErrorIs(t, err, errCrash)
+				if f.saved != nil {
+					st = clone(f.saved) // the engine restarts from the file
+				} else {
+					st, _ = script()
+				}
+				err = runSettled(st, f)
+			}
+			require.Equal(t, Done, st.Status)
+			assert.Equal(t, []string{"p.md", "s.md"}, f.committed, "each committed once")
+			assert.Len(t, f.specLines, 1)
+			assert.Equal(t, wantHead, f.head)
+			got := f.submits()
+			slices.Sort(got)
+			assert.Equal(t, want, got)
+			assert.Len(t, st.Answers, 1)
+		})
+	}
+}

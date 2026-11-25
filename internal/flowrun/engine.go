@@ -439,9 +439,11 @@ func (e *track) question(q Question, counted bool) (string, error) {
 	}
 	var a string
 	if e.recall("q:"+q.Key, &a) {
-		var head string
-		if e.lane == nil && e.recall("took:"+q.Key, &head) {
-			e.head = head // the manager's own commits, taken with its answer
+		if e.lane == nil {
+			e.restoreHeads(q.Key)
+			if err := e.recordOwnerAnswer(q, a); err != nil {
+				return "", err
+			}
 		}
 		return a, nil
 	}
