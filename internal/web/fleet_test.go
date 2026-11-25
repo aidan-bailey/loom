@@ -23,6 +23,71 @@ func fleetView(id core.InstanceID, title string, status session.Status) core.Ins
 	return core.InstanceView{ID: id, Title: title, Status: status, Started: true}
 }
 
+func TestGroupOf_ACardListsTheSessionUnderFlowAsksWhateverItsStatusButDeleting(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  session.Status
+		started bool
+	}{
+		{"prompting", session.Prompting, true},
+		{"started ready", session.Ready, true},
+		{"unstarted ready", session.Ready, false},
+		{"running", session.Running, true},
+		{"loading", session.Loading, false},
+		{"paused", session.Paused, true},
+		{"recoverable", session.Recoverable, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := fleetView(1, "t", tc.status)
+			v.Started = tc.started
+			v.Flows = []core.FlowSummary{{Card: &core.FlowCard{Run: "r", Key: "k"}}}
+			group, label := groupOf(v)
+			assert.Equal(t, sessionGroup("needs_you"), group)
+			assert.Equal(t, "Flow asks", label)
+		})
+	}
+}
+
+func TestGroupOf_ADeletingRowWithACardKeepsItsStatusGroup(t *testing.T) {
+	v := fleetView(1, "t", session.Deleting)
+	v.Flows = []core.FlowSummary{{Card: &core.FlowCard{Run: "r", Key: "k"}}}
+	group, label := groupOf(v)
+	assert.Equal(t, sessionGroup("working"), group)
+	assert.Equal(t, "Deleting", label)
+}
+
+func TestGroupOf_FlowsWithNoCardChangeNothing(t *testing.T) {
+	for _, tc := range []struct {
+		status  session.Status
+		started bool
+		group   sessionGroup
+		label   string
+	}{
+		{session.Prompting, true, "needs_you", "Needs you"},
+		{session.Ready, true, "your_turn", "Your turn"},
+		{session.Ready, false, "paused", "Not started"},
+		{session.Running, true, "working", "Working"},
+		{session.Loading, false, "working", "Loading"},
+		{session.Deleting, true, "working", "Deleting"},
+		{session.Paused, true, "paused", "Paused"},
+		{session.Recoverable, false, "paused", "Recoverable"},
+	} {
+		v := fleetView(1, "t", tc.status)
+		v.Started = tc.started
+		v.Flows = []core.FlowSummary{{}}
+		group, label := groupOf(v)
+		assert.Equal(t, tc.group, group, tc.status.String())
+		assert.Equal(t, tc.label, label, tc.status.String())
+	}
+}
+
+func TestGroupOf_ACardOnALaterFlowCounts(t *testing.T) {
+	v := fleetView(1, "t", session.Running)
+	v.Flows = []core.FlowSummary{{}, {Card: &core.FlowCard{Run: "r", Key: "k"}}}
+	group, _ := groupOf(v)
+	assert.Equal(t, sessionGroup("needs_you"), group)
+}
+
 func TestGroupOf_EachStatusLandsInItsGroup(t *testing.T) {
 	cases := []struct {
 		name    string

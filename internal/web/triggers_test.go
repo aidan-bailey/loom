@@ -251,6 +251,17 @@ func TestPushWatch_TheBadgeCountsEverySessionThatNeedsYou(t *testing.T) {
 	assert.Equal(t, 2, jobs[0].Badge, "sessions 3 and 4 in workspace 20")
 }
 
+func TestPushWatch_ACardCountsInTheBadge(t *testing.T) {
+	w := newPushWatch()
+	carded := pushTestView(1, session.Running)
+	carded.Flows = []core.FlowSummary{{Card: &core.FlowCard{Run: "r", Key: "k"}}}
+	w.observe(10, []core.InstanceView{carded, pushTestView(2, session.Prompting), pushTestView(3, session.Running)})
+
+	jobs := w.observe(10, []core.InstanceView{carded, pushTestView(2, session.Prompting), pushTestView(3, session.Prompting)})
+	require.Len(t, jobs, 1)
+	assert.Equal(t, 3, jobs[0].Badge, "the card's session counts with the two Prompting ones")
+}
+
 func TestPushWatch_Texts(t *testing.T) {
 	waiting := func(title, reason, detail string) pushJob {
 		w := newPushWatch()
