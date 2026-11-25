@@ -730,14 +730,19 @@ and answers only phones you have paired.
   `plan_join` marker or a `**Spec:**` line on its branch, a run of
   `loom flow run`, or a spec still in design), dotted amber while its run
   asks: the stage strip (design, spec, draft, run, record, each opening its
-  document), the run's open question with a way to the manager's
-  conversation, a row per story with its steps (dev, gate, review, fix, doc) as
-  cells, and the cost box (the run's spend at API list prices, the whole
+  document), the run's open question as a card (the question, the manager's
+  reading and recommendation, the paths, a button per answer and a text
+  field when the answer is free), a row per story with its steps (dev, gate,
+  review, fix, doc) as cells, and the cost box (the run's spend at API list prices, the whole
   flow's, a projection, and the cost per story beside the repo's past
   runs). A row opens its steps, findings and the plan and spec sections it
   reads. The fleet row shows a flow's chip (`flow 2/5 · asks · $4.71`), and
   **flows** in the fleet's header opens every session's flows and the
-  host's past runs. The flow screens only show. A strip under the
+  host's past runs. A session with a flow card is listed under needs-you as
+  `Flow asks`, and the phone is pushed once for it and once when a run ends.
+  The board's card is the one flow screen that answers: a button sends a
+  word, the text field sends a typed answer, and an engine-lost card has a
+  resume button; the other flow screens only show. A strip under the
   tabs shows the session's state and age, its line counts, its pull
   request and its account's usage; tap it for the info tab. The
   conversation is its recent turns: each prompt (yours, a background
@@ -801,6 +806,8 @@ and answers only phones you have paired.
   requires the tap, iOS 16.4 or later, and only for an app installed to the
   Home Screen); the phone can take minutes to finish. Each device
   chooses *waiting*, *finished* or both, and can pause them for an hour. A
+  flow's question (a flow card) is pushed under *waiting* and a flow run's
+  end under *finished*, and both open the session's flow board. A
   notification is tagged by session, so a session shows at most one, and
   opens it (on its mockup tab while that is new and no dialog is open); the
   Home Screen badge counts the sessions that need you, and the app keeps
