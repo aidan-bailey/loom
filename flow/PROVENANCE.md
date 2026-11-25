@@ -62,6 +62,10 @@ Pin changes from the move into loom on, 2026-11-05. Each entry goes under its ag
 
 ## junior-dev
 
+## manager
+
+- 2026-11-25, a new agent at `model: fable`, `effort: low`, `maxTurns: 40`, `cacheTtl: 1h`, on the owner's instruction in the flow pipeline's design (`docs/superpowers/specs/2026-11-25-flow-pipeline-design.md`, Decisions 4): the run engine's judge, which answers a parked question from the spec it is given or hands it to the owner, and may edit the plan file and no other (loom's git guard, mode `manager`). `cacheTtl: 1h` because a headless run's main thread would otherwise write its prompt cache at five minutes, and a run's questions can be most of an hour apart (the spec's §3). Evidence: the spec's design session; the first runs' records, read by `/flow:retro`, decide any change.
+
 ## plan-execution-supervisor
 
 - 2026-11-11, removed with `/flow:supervise` (owner, 2026-11-11). `/flow:run`'s engine runs every plan: six engine runs came to $2.17 per 1,000 plan lines, against $4.38 for 18 supervised runs, and parallel pairs moved to the engine first (`docs/superpowers/specs/2026-11-11-flow-run-parallel-pairs-design.md`).

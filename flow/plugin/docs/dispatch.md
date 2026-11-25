@@ -801,7 +801,8 @@ characters, a skill no agent preloads that doesn't set
 `disable-model-invocation: true` (an owner's command the model could start),
 and any word from `lib/banned-tokens.txt`. The `flow:drafter`, whose guard runs
 with `--drafter` and which never commits, needs no shared-index rules, but its
-guard must run on a `Bash|Write|Edit` matcher. Adding a genuinely new
+guard must run on a `Bash|Write|Edit` matcher; the `flow:manager`, listed with
+mode `manager`, needs no shared-index rules either. Adding a genuinely new
 tool means verifying it with `ToolSearch select:` and then extending
 `VALID_TOOLS` in that script: a deliberate, reviewable act. No agent may list
 `Agent`: a subagent that lists it can spawn subagents of its own, and a
@@ -1002,7 +1003,8 @@ The `flow:habits` skill's git rules are backed by a hook. Claude ignores
 `hooks` in a plugin agent, so the guard is loom's: every Claude session loom
 launches with flow runs `loom flow guard` before each Bash, Write and Edit
 call, and for the agents `lib/guarded-agents.txt` lists it runs
-`lib/git_guard.py` on the call (`--drafter` for the drafter). It exits 2, which
+`lib/git_guard.py` on the call (`--drafter` for the drafter, `--manager` for the
+manager). It exits 2, which
 blocks the call and hands the agent the reason,
 when a command is `git reset`, `rebase`, `stash`, `clean`, `checkout`,
 `switch`, `restore` or `push`; a commit with `--amend`, `-a` or no
@@ -1017,6 +1019,13 @@ the drafts directory flowconf names for the worktree (the profile's
 `paths.drafts`, `.flow/drafts` by default). A write whose directory can't be
 told, outside a worktree or under a profile flowconf refuses, is blocked. A
 Bash redirect could still write anywhere; the drafter's definition forbids it.
+
+The `flow:manager`, the run engine's judge, runs under `--manager`: its Bash
+calls are held to the same read-only git, and its Write and Edit only to the
+file the environment variable `LOOM_FLOW_PLAN` names (the plan being run),
+symlinks resolved, and to nothing when the variable is unset or empty. Anything
+else it changed, a Bash redirect included, the engine finds in the worktree
+afterwards.
 
 The guard is a session-level hook loom writes into each launch's settings,
 not an agent's frontmatter hook, so it runs in any folder, workspace trust or
@@ -1072,7 +1081,7 @@ write costs twice the base input rate, against 1.25 times for five minutes, so
 an agent that never pauses for five minutes pays more for nothing. `flow:glance`,
 `flow:recon`, `flow:premise-check`, `flow:story-reviewer`, `flow:code-quality-reviewer`,
 `flow:intermediate-dev`, `flow:spec-reviewer`, `flow:drafter` and `flow:doc-writer` set `5m`;
-`flow:senior-dev`, `flow:verifier` and `flow:junior-dev` set `1h`. The cost of `5m` is a cold
+`flow:senior-dev`, `flow:verifier`, `flow:junior-dev` and `flow:manager` set `1h`. The cost of `5m` is a cold
 resume: an agent resumed after five minutes idle writes its whole context
 again, which a `flow:drafter` seldom pays, since every fix job goes to a fresh
 one, except when a NEEDS_CONTEXT answer waits on the owner.
