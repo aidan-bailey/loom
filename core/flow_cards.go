@@ -3,12 +3,16 @@ package core
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
+	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/claudemod"
 )
@@ -31,12 +35,263 @@ func flowCardOf(run string, q flowrun.Question) *FlowCard {
 	}
 }
 
-// cardOf is the card of s, nil for none.
+// cardOf is the card of s: its parked run's question, or the engine-lost
+// card of its running run's engine job when the daemon could not resume that
+// one; nil for none.
 func (fs *flowState) cardOf(s flowview.Summary) *FlowCard {
-	if s.OpenQuestion != nil {
+	switch {
+	case s.OpenQuestion != nil:
 		return flowCardOf(s.Run, *s.OpenQuestion)
+	case s.Status == flowrun.Running && s.Engine != 0:
+		if c, ok := fs.lost[s.Engine]; ok {
+			return engineLostCard(s.Run, s.Engine, c)
+		}
 	}
 	return nil
+}
+
+// flowCardResume is the one word of an engine-lost card: ResumeFlow.
+const flowCardResume = "resume"
+
+// engineCard is what the model keeps of one lost engine job whose automatic
+// resume did not queue it again: its card's text, and its log's path, "" when
+// the queue no longer held the job.
+type engineCard struct {
+	text string
+	log  string
+}
+
+// engineLostCard is the card for run's lost engine job engine.
+func engineLostCard(run string, engine int64, c engineCard) *FlowCard {
+	card := &FlowCard{
+		Run: run, Key: "engine:" + strconv.FormatInt(engine, 10), Kind: FlowCardEngineLost,
+		Text: c.text, Words: []string{flowCardResume},
+	}
+	if c.log != "" {
+		card.Paths = []string{c.log}
+	}
+	return card
+}
+
+// runsEngine reports whether a summary of the last look shows a running run
+// on engine job id.
+func (fs *flowState) runsEngine(id int64) bool {
+	for _, s := range fs.sums {
+		if s.Status == flowrun.Running && s.Engine == id {
+			return true
+		}
+	}
+	return false
+}
+
+// forgetEngines drops what fs remembers of the engine jobs no running run of
+// its summaries is on any more: the card of a lost engine goes when a look
+// shows the run with another engine job or no longer running, and the
+// automatic resume's try goes with it.
+func (fs *flowState) forgetEngines() {
+	for id := range fs.lost {
+		if !fs.runsEngine(id) {
+			delete(fs.lost, id)
+		}
+	}
+	for id := range fs.resumed {
+		if !fs.runsEngine(id) {
+			delete(fs.resumed, id)
+		}
+	}
+}
+
+// How much of an engine job's log's end is read for its last line, how long
+// that line and each reason may be.
+const (
+	engineLogTail     = 16 << 10
+	engineLineLimit   = 300
+	engineReasonLimit = 200
+)
+
+// engineFacts is what the queue says of an engine job, taken on the model's
+// goroutine: known is false for a job the queue no longer holds.
+type engineFacts struct {
+	id     int64
+	known  bool
+	state  sched.State
+	reason string
+	log    string
+}
+
+// engineFactsOf is the queue's facts of engine job id: how it ended, its
+// cancel and failure reasons (each cut to one line, the cancel first) and
+// the path of its log. A queue that isn't loaded knows nothing.
+func (m *Model) engineFactsOf(id int64) engineFacts {
+	f := engineFacts{id: id}
+	q := m.queue
+	if q == nil || !q.ready() {
+		return f
+	}
+	i := q.index(sched.JobID(id))
+	if i < 0 {
+		return f
+	}
+	rec := q.store.Jobs[i]
+	f.known, f.state, f.log = true, rec.State, filepath.Join(q.jobDir(rec.ID), sched.LogFile)
+	var why []string
+	for _, r := range []string{rec.CancelReason, rec.Failure} {
+		if r = cutLine(r, engineReasonLimit); r != "" {
+			why = append(why, r)
+		}
+	}
+	f.reason = strings.Join(why, "; ")
+	return f
+}
+
+// text is an engine-lost card's text: what the daemon's resume said (its
+// command's first stderr line, or why it did not run), how the engine job
+// ended and why, and the last line of its log.
+func (f engineFacts) text(said, last string) string {
+	var parts []string
+	if said != "" {
+		parts = append(parts, said)
+	}
+	if !f.known {
+		parts = append(parts, fmt.Sprintf("the engine (job %d) is no longer in the queue", f.id))
+	} else {
+		ended := fmt.Sprintf("the engine (job %d) ended as %s", f.id, f.state)
+		if f.reason != "" {
+			ended += " (" + f.reason + ")"
+		}
+		parts = append(parts, ended)
+	}
+	if last != "" {
+		parts = append(parts, "its log ends: "+last)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// cutLine is s on one line (its whitespace runs one space each), cut to limit
+// characters.
+func cutLine(s string, limit int) string {
+	r := []rune(strings.Join(strings.Fields(s), " "))
+	if len(r) > limit {
+		r = r[:limit]
+	}
+	return string(r)
+}
+
+// lastLogLine is the last non-empty line of the log at path, read from its
+// last engineLogTail bytes; "" when there is none or the log can't be read.
+func lastLogLine(path string) string {
+	if path == "" {
+		return ""
+	}
+	data, _, err := sched.ReadLogEnd(path, engineLogTail)
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(string(data), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := cutLine(lines[i], engineLineLimit); line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+// flowAutoResult is the automatic resume's job result: the engine job the
+// daemon tried, the queue's facts of that job, how the command ended (nil for
+// exit 0) and the last line of the job's log, read when it failed.
+type flowAutoResult struct {
+	inst   *session.Instance
+	engine int64
+	facts  engineFacts
+	err    error
+	last   string
+}
+
+// resumeLostEngines starts the daemon's own resume for each running run of
+// fs's summaries whose engine job has ended or gone and has not been tried.
+func (m *Model) resumeLostEngines(inst *session.Instance, fs *flowState) {
+	for _, s := range fs.sums {
+		if m.engineLost(s) && !fs.resumed[s.Engine] {
+			m.autoResume(inst, fs, s)
+		}
+	}
+}
+
+// flowAutoResumeWithin is how recently a run's state file must have been
+// written (Summary.RunWritten) for the daemon to resume its lost engine on its
+// own. The queue keeps only the last finished jobs, so the engine of a run the
+// owner walked away from is long gone from it, and the first look after every
+// restart would start paid agents for that run again.
+const flowAutoResumeWithin = 24 * time.Hour
+
+// autoResume runs `loom flow run resume <run> --auto` for s's lost engine on
+// a background job, once per engine job id: the command judges under the
+// run's lock whether the engine is lost, and queues it again unless it
+// already did for this loss (Story 3's `--auto`, `State.AutoResumed`, which
+// the engine clears when a step ends). A run whose state was written longer
+// ago than flowAutoResumeWithin, and a session the daemon can never act for,
+// run nothing, and their job's result says why. A session it can't act for yet
+// (errLaunchNotAdopted) and a worktree no look can read any more are left to
+// the next look, and not marked tried.
+func (m *Model) autoResume(inst *session.Instance, fs *flowState, s flowview.Summary) {
+	dir, _, lookable := flowLookable(inst)
+	if !lookable {
+		return
+	}
+	var env []string
+	var why error // why no command runs for s, nil when one does
+	if flowNow().Sub(s.RunWritten) > flowAutoResumeWithin {
+		why = errors.New("the daemon did not resume the run: its state was last written more than 24 hours ago")
+	} else {
+		var err error
+		env, err = m.flowCommandEnv(inst)
+		switch {
+		case errors.Is(err, errLaunchNotAdopted):
+			return
+		case err != nil:
+			why = fmt.Errorf("the daemon did not resume the run: %w", err)
+		}
+	}
+	if fs.resumed == nil {
+		fs.resumed = map[int64]bool{}
+	}
+	fs.resumed[s.Engine] = true
+	facts := m.engineFactsOf(s.Engine)
+	run, engine := s.Run, s.Engine
+	m.spawnBackground(func() any {
+		res := flowAutoResult{inst: inst, engine: engine, facts: facts}
+		if why != nil {
+			res.err = why
+		} else {
+			res.err = runFlowAct(dir, env, "", "run", "resume", run, "--auto")
+		}
+		if res.err != nil {
+			res.last = lastLogLine(facts.log)
+		}
+		return res
+	})
+}
+
+// deliverFlowAuto handles the automatic resume's end: exit 0 (the command
+// queued the engine, or found it not lost) shows nothing and asks for a fresh
+// look, whose summaries say which; any other end gives the engine job its
+// card, unless a look has shown the run elsewhere since.
+func (m *Model) deliverFlowAuto(r flowAutoResult) {
+	if m.holding(r.inst) == nil {
+		return
+	}
+	if r.err == nil {
+		m.wantFlowLook(r.inst)
+		return
+	}
+	fs := m.flowsOf(m.idOf(r.inst))
+	if !fs.runsEngine(r.engine) {
+		return
+	}
+	if fs.lost == nil {
+		fs.lost = map[int64]engineCard{}
+	}
+	fs.lost[r.engine] = engineCard{text: r.facts.text(r.err.Error(), r.last), log: r.facts.log}
 }
 
 // flowActTimeout bounds one run of a flow command for a session (answer,

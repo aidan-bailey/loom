@@ -74,6 +74,13 @@ type flowState struct {
 	jobsKey string // flowJobKeys' entry at the last look
 	priced  map[string]pricedRun
 	design  map[string]float64 // by spec, once its plan is committed
+	// resumed is the engine jobs the daemon started its automatic resume for
+	// (by id), so it runs once per engine job (core/flow_cards.go).
+	resumed map[int64]bool
+	// lost is the engine jobs whose automatic resume did not queue them
+	// again (by id): each is an engine-lost card while a look shows its run
+	// running on it.
+	lost map[int64]engineCard
 }
 
 // pricedRun is a run's last pricing: the key it was priced at (each agent
@@ -169,6 +176,8 @@ func (m *Model) deliverFlowLook(r flowLookResult) {
 		log.DebugKV("core.flows.find_failed", "instance", r.inst.Title, "err", r.err.Error())
 	} else {
 		fs.sums = r.sums
+		fs.forgetEngines()
+		m.resumeLostEngines(r.inst, fs)
 	}
 	if fs.dirty {
 		fs.dirty = false

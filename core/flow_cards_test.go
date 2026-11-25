@@ -311,3 +311,245 @@ func TestResumeFlow_RunsTheCommandForALostEngine(t *testing.T) {
 	assert.Contains(t, c.env, account)
 	assert.NoError(t, replyFor(t, events, 3).Err)
 }
+
+// lostEngine makes f's run a running one whose engine, job 7, ended as state
+// with the reasons given and a log of its own, and returns that log's path.
+func (f *actFixture) lostEngine(t *testing.T, state sched.State, failure, cancel string) string {
+	t.Helper()
+	f.job(7, sched.KindRun, 0, state)
+	rec := &f.m.queue.store.Jobs[f.m.queue.index(7)]
+	rec.Failure, rec.CancelReason = failure, cancel
+	dir := f.m.queue.jobDir(7)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	path := filepath.Join(dir, sched.LogFile)
+	require.NoError(t, os.WriteFile(path, []byte("starting\nloom flow run: the engine stopped: boom\n\n"), 0o600))
+	f.sums = f.lostRun()
+	return path
+}
+
+// A look that finds a running run whose engine job is gone runs the
+// daemon's own resume, once: exit 0 shows nothing and asks for a fresh look.
+func TestFlowAuto_ALostEngineIsResumedOnceByTheDaemon(t *testing.T) {
+	f := newActFixture(t, true, true)
+	account := f.useAccount(t)
+	f.sums = f.lostRun() // job 7 is not in the queue
+	before := f.looks
+
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+
+	require.Len(t, f.calls, 1)
+	c := f.calls[0]
+	assert.Equal(t, f.inst.GetWorktreePath(), c.dir)
+	assert.Equal(t, []string{"run", "resume", "r", "--auto"}, c.args)
+	assert.Empty(t, c.stdin)
+	assert.Contains(t, c.env, "LOOM_LAUNCH=L1")
+	assert.Contains(t, c.env, "LOOM_FLOW_ROOT="+f.root)
+	assert.Contains(t, c.env, account, "the engine the command queues bills the session's account")
+	assert.Nil(t, f.m.viewOf(f.inst).Flows[0].Card, "exit 0 shows nothing")
+	assert.Equal(t, before+2, f.looks, "this look, and the fresh one the command's exit asks for")
+
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	assert.Len(t, f.calls, 1, "once per engine job: the second look finds the same lost engine and runs nothing")
+}
+
+// The daemon's try is once per engine job id: the engine the first resume
+// queued, lost in its turn, gets its own try.
+func TestFlowAuto_EachEngineJobGetsItsOwnTry(t *testing.T) {
+	f := newActFixture(t, true, true)
+	f.sums = f.lostRun()
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	require.Len(t, f.calls, 1)
+
+	f.sums = []flowview.Summary{f.runSummary(flowrun.Running, 9, time.Minute)}
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+
+	require.Len(t, f.calls, 2)
+	assert.Equal(t, []string{"run", "resume", "r", "--auto"}, f.calls[1].args)
+}
+
+func TestFlowAuto_AnEngineThatRunsIsLeftAlone(t *testing.T) {
+	f := newActFixture(t, true, true)
+	f.job(7, sched.KindRun, 0, sched.Running)
+	f.sums = f.lostRun()
+
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+
+	assert.Empty(t, f.calls)
+	assert.Nil(t, f.m.viewOf(f.inst).Flows[0].Card)
+}
+
+// A resume that fails, or is refused, gives the engine job the engine-lost
+// card: the command's first stderr line, how the engine ended with its
+// reason, and its log's last line, the log as the card's path.
+func TestFlowAuto_AResumeThatFailsGivesTheEngineLostCard(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		state   sched.State
+		failure string
+		cancel  string
+		ended   string
+	}{
+		{"an engine whose shim vanished", sched.Lost, "the shim vanished without writing its result", "", "ended as lost (the shim vanished without writing its result)"},
+		{"an engine cancelled with its session", sched.Cancelled, "", "because the session was paused", "ended as cancelled (because the session was paused)"},
+		{"an engine that ended with no reason", sched.Done, "", "", "ended as done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newActFixture(t, true, true)
+			f.err = errors.New("loom flow run resume: the daemon already resumed r once")
+			logPath := f.lostEngine(t, tc.state, tc.failure, tc.cancel)
+
+			f.m.wantFlowLook(f.inst)
+			f.pump(t)
+
+			require.Len(t, f.calls, 1)
+			v := f.m.viewOf(f.inst)
+			require.NotNil(t, v.Flows[0].Card)
+			want := FlowCard{Run: "r", Key: "engine:7", Kind: FlowCardEngineLost, Paths: []string{logPath}, Words: []string{"resume"}}
+			want.Text = "loom flow run resume: the daemon already resumed r once; the engine (job 7) " + tc.ended + "; its log ends: loom flow run: the engine stopped: boom"
+			assert.Equal(t, want, *v.Flows[0].Card)
+			assert.True(t, v.NeedsYou(), "a lost engine the daemon could not resume is the owner's")
+		})
+	}
+}
+
+// An engine the queue no longer holds has no reason and no log to name.
+func TestFlowAuto_AnEngineGoneFromTheQueueHasNoLogToName(t *testing.T) {
+	f := newActFixture(t, true, true)
+	f.err = errors.New("loom flow run resume: the engine of r is job 7, which hasn't ended")
+	f.sums = f.lostRun()
+
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+
+	card := f.m.viewOf(f.inst).Flows[0].Card
+	require.NotNil(t, card)
+	assert.Equal(t, "loom flow run resume: the engine of r is job 7, which hasn't ended; the engine (job 7) is no longer in the queue", card.Text)
+	assert.Nil(t, card.Paths)
+}
+
+// A session the daemon can never act for (here: its launch wrote no flow
+// files) runs no command, and its lost engine is the owner's all the same,
+// with the reason.
+func TestFlowAuto_ASessionTheDaemonCanNeverActForGetsTheCardToo(t *testing.T) {
+	f := newActFixture(t, true, false)
+	f.sums = f.lostRun()
+
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+
+	assert.Empty(t, f.calls, "nothing ran")
+	card := f.m.viewOf(f.inst).Flows[0].Card
+	require.NotNil(t, card)
+	assert.Equal(t, "the daemon did not resume the run: the session's launch has no flow files; the engine (job 7) is no longer in the queue", card.Text)
+}
+
+// A session the daemon can't act for yet (a restart left its launch
+// unadopted) is left for the next look: no command, no card, and nothing
+// marked, so the look after its first hook scan resumes the engine.
+func TestFlowAuto_ASessionNotYetAdoptedIsLeftForTheNextLook(t *testing.T) {
+	f := newActFixture(t, false, true)
+	f.sums = f.lostRun()
+
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+
+	assert.Empty(t, f.calls, "nothing ran")
+	assert.Nil(t, f.m.viewOf(f.inst).Flows[0].Card, "no card for what the next look may do")
+	assert.Empty(t, f.m.flows[f.id].resumed, "the daemon's one try is not used up")
+
+	adoptLaunch(t, f.m, f.inst, "L1", time.Time{})
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+
+	require.Len(t, f.calls, 1)
+	assert.Equal(t, []string{"run", "resume", "r", "--auto"}, f.calls[0].args)
+	assert.Contains(t, f.calls[0].env, "LOOM_LAUNCH=L1")
+	assert.Nil(t, f.m.viewOf(f.inst).Flows[0].Card)
+}
+
+// The daemon resumes only a run whose state was written within 24 hours: an
+// older one, one whose time is unknown, and one whose engine job the queue has
+// long dropped get the card at once and no command, and are not tried again.
+func TestFlowAuto_OnlyARunWrittenWithin24HoursIsResumed(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		ago     time.Duration
+		unknown bool
+		resumed bool
+	}{
+		{"written a minute inside the bound", 24*time.Hour - time.Minute, false, true},
+		{"written a minute outside the bound", 24*time.Hour + time.Minute, false, false},
+		{"written a week ago", 7 * 24 * time.Hour, false, false},
+		{"a state with no time", 0, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newActFixture(t, true, true)
+			sum := f.runSummary(flowrun.Running, 7, tc.ago) // job 7 is not in the queue
+			if tc.unknown {
+				sum.RunWritten = time.Time{}
+			}
+			f.sums = []flowview.Summary{sum}
+
+			f.m.wantFlowLook(f.inst)
+			f.pump(t)
+			f.m.wantFlowLook(f.inst)
+			f.pump(t)
+
+			card := f.m.viewOf(f.inst).Flows[0].Card
+			if tc.resumed {
+				require.Len(t, f.calls, 1, "a recent run's engine is resumed, once")
+				assert.Nil(t, card, "exit 0 shows nothing")
+				return
+			}
+			assert.Empty(t, f.calls, "an old run's engine is not resumed")
+			require.NotNil(t, card)
+			assert.Equal(t, FlowCardEngineLost, card.Kind)
+			assert.Equal(t, "engine:7", card.Key)
+			assert.Equal(t, "the daemon did not resume the run: its state was last written more than 24 hours ago; the engine (job 7) is no longer in the queue", card.Text)
+			assert.True(t, f.m.viewOf(f.inst).NeedsYou())
+		})
+	}
+}
+
+// The card goes when a look shows the run with another engine job, and what
+// the daemon remembers of the engine goes with it.
+func TestFlowAuto_TheCardGoesWhenTheRunIsOnAnotherEngineJob(t *testing.T) {
+	f := newActFixture(t, true, true)
+	f.err = errors.New("loom flow run resume: the daemon already resumed r once")
+	f.sums = f.lostRun()
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	require.NotNil(t, f.m.viewOf(f.inst).Flows[0].Card)
+
+	f.sums = []flowview.Summary{f.runSummary(flowrun.Running, 9, time.Minute)}
+	f.job(9, sched.KindRun, 0, sched.Running)
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+
+	assert.Nil(t, f.m.viewOf(f.inst).Flows[0].Card)
+	assert.Empty(t, f.m.flows[f.id].lost)
+	assert.Empty(t, f.m.flows[f.id].resumed)
+}
+
+// ... and when a look shows the run no longer running.
+func TestFlowAuto_TheCardGoesWhenTheRunEnds(t *testing.T) {
+	f := newActFixture(t, true, true)
+	f.err = errors.New("loom flow run resume: the daemon already resumed r once")
+	f.sums = f.lostRun()
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	require.NotNil(t, f.m.viewOf(f.inst).Flows[0].Card)
+
+	f.sums = []flowview.Summary{f.runSummary(flowrun.Done, 7, time.Minute)}
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+
+	assert.Nil(t, f.m.viewOf(f.inst).Flows[0].Card)
+	assert.Empty(t, f.m.flows[f.id].lost)
+	assert.Empty(t, f.m.flows[f.id].resumed)
+}

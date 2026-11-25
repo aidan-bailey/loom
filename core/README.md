@@ -29,6 +29,7 @@ The session model (`core/`): everything that acts on sessions without a terminal
 | `asks.go` | the asks the phone answers: `ModAsk`, `ModAnswer`, `ModAskClosed`, `Answer`, `composeAnswer`, `askTick` |
 | `reads.go`, `mockup.go` | the reads `ReadTurns`, `ReadDiff` and `ReadMockup` (the brainstorm companion's page) |
 | `flows.go` | the flow visualisation: the look at a session's flows (`flowview.Find`) at first sight, on a run job's start or end (`flowJobKeys`) and on a Stop, kept per instance and published as `InstanceView.Flows`; the reads `ReadFlow` (the board, priced by `loom flow costs run --json` and cached by its agents' statuses), `ReadFlows` and `ReadFlowDoc` |
+| `flow_cards.go` | the owner's cards: a parked run's question (`flowCardOf`) and a lost engine's (`engineLostCard`), built into `FlowSummary.Card` from the last look; `AnswerFlow` and `ResumeFlow`, and the daemon's one automatic resume of a lost engine of a run written within 24 hours (`autoResume`), which run this binary's `loom flow run answer` and `resume` in the session's worktree under the session's launch, flow and account environment (`flowCommandEnv`) |
 | `ids.go` | `stableID`, `probe` |
 | `build_sweep.go` | `maybeBuildSweep`, `SweepBuilds`, `buildSweepTargets`, `buildSweepJob`, `deliverBuildSweep`, `BuildSweep`, `ConfigureBuildSweep` |
 | `queue.go` | the work queue's state, boot, adoption and retention: `queueState`, `bootQueue`, `loadQueue`, `refreshPolicy`, `saveQueue`, `saveQueueQuiet`, `markPendingNotices`, `adoptJobs`, `reprobeHeld`, `retainFinished` |
