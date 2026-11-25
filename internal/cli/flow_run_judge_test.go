@@ -381,3 +381,179 @@ func TestRunFX_ManagerFailsItsStepWithoutTheAgent(t *testing.T) {
 	assert.Equal(t, agentFailed, r.Status)
 	assert.Contains(t, r.Why, "no agent manager")
 }
+
+// judgeRepo is a repository with docs/plan.md, docs/spec.md and other.txt
+// committed, and a runFX over it. It has an identity of its own: the
+// effects commit with whatever the repository holds.
+func judgeRepo(t *testing.T) (string, *runFX) {
+	t.Helper()
+	repo := t.TempDir()
+	gitIn(t, repo, "init", "-q")
+	gitIn(t, repo, "config", "user.name", "t")
+	gitIn(t, repo, "config", "user.email", "t@t")
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "docs"), 0o700))
+	for f, text := range map[string]string{"docs/plan.md": "# Plan\n", "docs/spec.md": "# Spec\n", "other.txt": "other\n"} {
+		require.NoError(t, os.WriteFile(filepath.Join(repo, f), []byte(text), 0o600))
+	}
+	gitIn(t, repo, "add", ".")
+	gitIn(t, repo, "commit", "-q", "-m", "base")
+	return repo, &runFX{cwd: repo, plan: "docs/plan.md", spec: "docs/spec.md", agents: t.TempDir(), out: &strings.Builder{}}
+}
+
+// Dirty lists every changed path, relative to the repository, an untracked
+// directory's files one by one and both paths of a rename.
+func TestRunFX_DirtyListsTheRepoRelativePathsOfEveryChange(t *testing.T) {
+	repo, fx := judgeRepo(t)
+	dirty, err := fx.Dirty()
+	require.NoError(t, err)
+	assert.Empty(t, dirty, "a clean tree")
+
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", "spec.md"), []byte("# Spec\n\nv2\n"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "new", "deep"), 0o700))
+	for _, f := range []string{"new/a.txt", "new/deep/b.txt"} {
+		require.NoError(t, os.WriteFile(filepath.Join(repo, f), []byte("x"), 0o600))
+	}
+	gitIn(t, repo, "mv", "other.txt", "moved.txt")
+	dirty, err = fx.Dirty()
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"docs/spec.md", "new/a.txt", "new/deep/b.txt", "moved.txt", "other.txt"}, dirty,
+		"an untracked directory's files one by one, and a rename's both paths")
+
+	fx.cwd = filepath.Join(repo, "docs")
+	dirty, err = fx.Dirty()
+	require.NoError(t, err)
+	assert.Contains(t, dirty, "docs/spec.md", "relative to the repository, not to the worktree's directory")
+}
+
+// Commit commits the one path by pathspec, and only that one; a path with
+// nothing to commit gives the current head; a new file is committed too.
+func TestRunFX_CommitCommitsOnePathAlone(t *testing.T) {
+	repo, fx := judgeRepo(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", "plan.md"), []byte("# Plan\n\nedited\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", "spec.md"), []byte("# Spec\n\nedited\n"), 0o600))
+	before := gitIn(t, repo, "rev-parse", "HEAD")
+
+	c, err := fx.Commit("docs/plan.md", "docs(flow): edit the plan for k")
+	require.NoError(t, err)
+	head := gitIn(t, repo, "rev-parse", "HEAD")
+	assert.Equal(t, flowrun.Committed{Head: head}, c)
+	assert.NotEqual(t, before, head)
+	assert.Equal(t, "docs(flow): edit the plan for k", gitIn(t, repo, "log", "-1", "--format=%s"))
+	assert.Equal(t, "docs/plan.md", gitIn(t, repo, "show", "--name-only", "--format=", "HEAD"), "the plan alone")
+	assert.Equal(t, "M docs/spec.md", gitIn(t, repo, "status", "--porcelain"), "the spec's edit is left alone")
+
+	again, err := fx.Commit("docs/plan.md", "docs(flow): again")
+	require.NoError(t, err)
+	assert.Equal(t, flowrun.Committed{Head: head}, again, "nothing to commit gives the current head")
+	assert.Equal(t, head, gitIn(t, repo, "rev-parse", "HEAD"), "and makes no commit")
+
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", "new.md"), []byte("new\n"), 0o600))
+	fx.cwd = filepath.Join(repo, "docs") // a path is the repository's, whatever directory the worktree command runs in
+	c, err = fx.Commit("docs/new.md", "docs(flow): add new")
+	require.NoError(t, err)
+	assert.NotEmpty(t, c.Head)
+	assert.Empty(t, c.Refused)
+	assert.Equal(t, "docs/new.md", gitIn(t, repo, "show", "--name-only", "--format=", "HEAD"), "a new file is committed too")
+	assert.Equal(t, "M docs/spec.md", gitIn(t, repo, "status", "--porcelain"))
+}
+
+// A commit a hook refuses is a result with the hook's output, no head, and
+// the edit kept; the hook is never skipped.
+func TestRunFX_ACommitAHookRefusesComesBackRefused(t *testing.T) {
+	repo, fx := judgeRepo(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".git", "hooks"), 0o700))
+	hook := filepath.Join(repo, ".git", "hooks", "pre-commit")
+	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\necho 'no commits today' >&2\nexit 1\n"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", "plan.md"), []byte("# Plan\n\nedited\n"), 0o600))
+	before := gitIn(t, repo, "rev-parse", "HEAD")
+
+	c, err := fx.Commit("docs/plan.md", "docs(flow): edit the plan")
+	require.NoError(t, err, "a refusal is the result, not an error")
+	assert.Empty(t, c.Head)
+	assert.Contains(t, c.Refused, "no commits today")
+	assert.Equal(t, before, gitIn(t, repo, "rev-parse", "HEAD"), "no commit was made")
+	assert.Equal(t, "M docs/plan.md", gitIn(t, repo, "status", "--porcelain"), "the edit is kept")
+
+	require.NoError(t, os.Remove(hook))
+	c, err = fx.Commit("docs/plan.md", "docs(flow): edit the plan")
+	require.NoError(t, err)
+	assert.NotEmpty(t, c.Head, "once the hook lets it, the same commit goes through")
+}
+
+// A hook that prints pages comes back as its capped tail: the refusal lands in
+// state.json, in the record and on the owner's card, and a hook's verdict is
+// at the end of its output.
+func TestRunFX_ARefusalKeepsOnlyTheTailOfTheHooksOutput(t *testing.T) {
+	repo, fx := judgeRepo(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".git", "hooks"), 0o700))
+	hook := "#!/bin/sh\ni=0\nwhile [ $i -lt 2000 ]; do echo \"lint warning number $i in some file\"; i=$((i+1)); done >&2\necho 'the last word' >&2\nexit 1\n"
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "hooks", "pre-commit"), []byte(hook), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", "plan.md"), []byte("# Plan\n\nedited\n"), 0o600))
+
+	c, err := fx.Commit("docs/plan.md", "docs(flow): edit the plan")
+	require.NoError(t, err)
+	assert.Empty(t, c.Head)
+	assert.LessOrEqual(t, len(c.Refused), maxRefusal+len("…\n"), "the tail is capped")
+	assert.True(t, strings.HasPrefix(c.Refused, "…\n"), "and the cut is marked")
+	assert.True(t, strings.HasSuffix(c.Refused, "the last word"), "what is kept is the end of the output")
+	assert.NotContains(t, c.Refused, "number 0 in", "the start is dropped")
+}
+
+// DropPlanEdit saves the plan's uncommitted diff, restores the plan to HEAD
+// and leaves every other change; a second call, with the plan clean, keeps
+// the diff it saved.
+func TestRunFX_DropPlanEditSavesTheDiffAndRestoresThePlan(t *testing.T) {
+	repo, fx := judgeRepo(t)
+	plan := filepath.Join(repo, "docs", "plan.md")
+	require.NoError(t, os.WriteFile(plan, []byte("# Plan\n\nedited\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", "spec.md"), []byte("# Spec\n\nedited\n"), 0o600))
+	name := "r-s1-mgr-0f0f0f0f-2"
+
+	saved, err := fx.DropPlanEdit(name)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(fx.agents, name, "rejected-plan.diff"), saved)
+	diff, err := os.ReadFile(saved)
+	require.NoError(t, err)
+	assert.Contains(t, string(diff), "+edited")
+	got, err := os.ReadFile(plan)
+	require.NoError(t, err)
+	assert.Equal(t, "# Plan\n", string(got), "the plan is back at HEAD")
+	dirty, err := fx.Dirty()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"docs/spec.md"}, dirty, "the spec's edit is left alone")
+
+	again, err := fx.DropPlanEdit(name)
+	require.NoError(t, err)
+	assert.Equal(t, saved, again)
+	kept, err := os.ReadFile(saved)
+	require.NoError(t, err)
+	assert.Equal(t, string(diff), string(kept), "a replay with the plan clean leaves the saved diff's bytes alone")
+	assert.NotEmpty(t, kept)
+
+	// A plan edited again, with a diff already saved: the new diff replaces it.
+	require.NoError(t, os.WriteFile(plan, []byte("# Plan\n\nedited twice\n"), 0o600))
+	_, err = fx.DropPlanEdit(name)
+	require.NoError(t, err)
+	kept, err = os.ReadFile(saved)
+	require.NoError(t, err)
+	assert.Contains(t, string(kept), "+edited twice")
+	assert.NotContains(t, string(kept), "+edited\n")
+}
+
+// CheckPlan is check-plan's stories, or its FAIL lines, for the run's plan.
+func TestRunFX_CheckPlanGivesTheStoriesOrTheFailLines(t *testing.T) {
+	_, fx := judgeRepo(t)
+	fx.tools = fakeRunTools{stories: []flowrun.Story{runStory("1", "intermediate-dev"), runStory("2", "junior-dev")}}
+	stories, fails, err := fx.CheckPlan()
+	require.NoError(t, err)
+	require.Len(t, stories, 2)
+	assert.Equal(t, "1", stories[0].ID)
+	assert.Equal(t, "2", stories[1].ID)
+	assert.Empty(t, fails)
+
+	fx.tools = fakeRunTools{fails: "FAIL [plan] docs/plan.md: story 2 has no Files line\n"}
+	stories, fails, err = fx.CheckPlan()
+	require.NoError(t, err)
+	assert.Nil(t, stories)
+	assert.Equal(t, "FAIL [plan] docs/plan.md: story 2 has no Files line", fails)
+}

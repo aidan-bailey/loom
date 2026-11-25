@@ -900,20 +900,14 @@ func rereadStories(fx *runFX, st *flowrun.State, carry string) ([]string, error)
 	refuse := func(why string) error {
 		return &ExitError{Code: exitUsage, Msg: "loom flow run: the plan changed since the question, and " + why + "; the run stays parked, and nothing was answered"}
 	}
-	raw, fails, err := newRunTools(root).CheckPlan(st.Plan)
+	stories, fails, err := checkedStories(newRunTools(root), st.Plan)
 	switch {
 	case err != nil:
 		return nil, &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
 	case fails != "":
 		return nil, refuse("loom flow check-plan fails on it:\n" + strings.TrimSpace(fails) + "\n")
 	}
-	var checked struct {
-		Stories []flowrun.Story `json:"stories"`
-	}
-	if err := json.Unmarshal(raw, &checked); err != nil {
-		return nil, &ExitError{Code: exitNotRun, Msg: "loom flow run: check_plan.py --json: " + err.Error()}
-	}
-	kept, err := st.Restory(checked.Stories)
+	kept, err := st.Restory(stories)
 	if err != nil {
 		return nil, refuse(err.Error())
 	}
