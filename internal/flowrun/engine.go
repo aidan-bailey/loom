@@ -310,6 +310,9 @@ func (e *engine) wait(fn func() error) error {
 	if e.closed {
 		return errClosed
 	}
+	if err == nil {
+		e.st.AutoResumed = false // a step it dispatched ended: the daemon's one automatic resume is spent (Story 3 sets it)
+	}
 	return err
 }
 
@@ -414,10 +417,24 @@ func (e *track) commitsAt(key, base string) ([]string, error) {
 	return cs, e.remember("commits:"+key, cs)
 }
 
-// ask is the answer to q, or parks the run on it.
-func (e *track) ask(q Question) (string, error) {
+// ask is the answer to q, or parks the run on it, and counts it in its
+// story's Row.Escalated. A Managed kind on the main track of a run with a
+// spec goes to the manager first (judge); every other question parks for the
+// owner.
+func (e *track) ask(q Question) (string, error) { return e.question(q, true) }
+
+// askNested is ask for a question the engine asks inside another's
+// judgement or recording (the judge's tree-moved and commit-failed): the
+// question it sits in is the one counted. A pass that replays the judged
+// question from its memo skips the nested ones, so counting them would make
+// the record's count depend on which pass the run ended on.
+func (e *track) askNested(q Question) (string, error) { return e.question(q, false) }
+
+// question is ask and askNested; counted says whether it adds to its story's
+// Row.Escalated.
+func (e *track) question(q Question, counted bool) (string, error) {
 	q.Story = e.cur
-	if s := e.storyOf(e.cur); s != nil {
+	if s := e.storyOf(e.cur); counted && s != nil {
 		s.Row.Escalated++
 	}
 	var a string
@@ -428,10 +445,16 @@ func (e *track) ask(q Question) (string, error) {
 		}
 		return a, nil
 	}
-	q.At = e.head
-	if e.lane != nil {
-		q.At = e.main.head // answer compares it with HEAD in the session's worktree (spec §5.4)
+	if e.lane == nil && e.st.Spec != "" && Managed(q.Kind) {
+		a, err := e.judge(&q)
+		if err != nil {
+			return "", err
+		}
+		if a != "" {
+			return a, nil
+		}
 	}
+	q.At = e.questionAt()
 	e.st.Question, e.st.Status = &q, Parked
 	if err := e.fx.Save(e.st); err != nil {
 		return "", err
@@ -547,9 +570,11 @@ func (e *track) resume(name, text string) (Report, error) {
 // spec §3), and is its report once it ends otherwise. A reset within
 // LimitWaitWithin of the stop is waited out with a note: the retry's job
 // waits in the queue, which holds the account's agents until the reset. A
-// reset further away, an unknown one, or the reset the run's last limit
-// named (its retry ran unheld), asks the manager: wait retries the same
-// way, stop stops. The retry resumes the run's session (the CLI
+// reset further away is waited out as a policy (spec §6): the question is
+// answered wait, recorded as the manager's, with no park. An unknown reset,
+// or the reset the run's last limit named (its retry ran unheld), parks for
+// the owner: wait retries the same way, stop stops. The retry resumes the
+// run's session (the CLI
 // starts the run again from its brief when it has none), with a text of
 // its own for each limit, so a follow after a restart never takes one
 // retry for another.
@@ -585,7 +610,14 @@ func (e *track) outlast(name string, r Report) (Report, error) {
 				if again {
 					text += ", again before that reset: the queue did not hold its retry"
 				}
-				a, err := e.ask(Question{Key: fmt.Sprintf("limit:%s:%d", name, n), Kind: KindUsageLimit, Text: text})
+				q := Question{Key: fmt.Sprintf("limit:%s:%d", name, n), Kind: KindUsageLimit, Text: text}
+				var a string
+				var err error
+				if !again && !l.Resets.IsZero() { // a known reset that was not hit before: waiting is the policy
+					a, err = e.policy(q, WordWait)
+				} else {
+					a, err = e.ask(q)
+				}
 				if err != nil {
 					return r, err
 				}

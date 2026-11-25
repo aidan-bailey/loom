@@ -1,8 +1,10 @@
 package flowrun
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -96,4 +98,329 @@ func ManagerBrief(st *State, q Question, answers string, earlier string) string 
 		fmt.Fprintf(&b, "\n## Your last attempt failed\n\n%s\n\nFix it, or hand the question to the owner.\n", e)
 	}
 	return b.String()
+}
+
+// managerAttempts is how many times a question goes to the manager: the
+// second carries the first's failure (spec §5).
+const managerAttempts = 2
+
+// problemMemo is what the engine found wrong with a manager step's plan
+// edit, memoized as problem:<key>:<n>: Text is the failure ("" for none),
+// PlanOpen that the plan file is still edited and uncommitted, and Kept the
+// lines Restory says it kept as the run started them.
+type problemMemo struct {
+	Text     string   `json:"text,omitempty"`
+	PlanOpen bool     `json:"plan_open,omitempty"`
+	Kept     []string `json:"kept,omitempty"`
+}
+
+// attempted is one manager attempt as the engine read it.
+type attempted struct {
+	name string      // the step's name
+	v    Verdict     // what it reported
+	path string      // its report, for a card when it said nothing readable
+	pm   problemMemo // what was wrong with its plan edit
+}
+
+// mgrStep is the name of the manager's attempt n at the question key: a pure
+// function of the key and the attempt, never of a per-pass count, since a
+// replay skips every answered question. <run>-, then s<id>- in a story or
+// final- in the final round, then mgr-<the first 8 hex digits of the key's
+// SHA-256>-<n>.
+func (e *track) mgrStep(key string, n int) string {
+	scope := ""
+	switch {
+	case e.cur != "":
+		scope = storyPrefix(e.cur) + "-"
+	case e.st.Phase == "final":
+		scope = finalStory + "-"
+	}
+	h := sha256.Sum256([]byte(key))
+	return fmt.Sprintf("%s-%smgr-%x-%d", e.st.ID, scope, h[:4], n)
+}
+
+// questionAt is the head a question records when it parks: the main
+// track's, which answer compares HEAD in the session's worktree with (spec
+// §5.4), also for a lane track's question.
+func (e *track) questionAt() string {
+	if e.lane != nil {
+		return e.main.head
+	}
+	return e.head
+}
+
+// answered records a as q's answer, from from, and saves; q.At is the head
+// the track holds.
+func (e *track) answered(q Question, a, from string) error {
+	q.At = e.questionAt()
+	e.st.Question, e.st.Status = &q, Parked
+	if err := e.st.Answer(a, "", from, ""); err != nil {
+		return err
+	}
+	return e.fx.Save(e.st)
+}
+
+// policy is q's answer when the engine answers it by policy, without
+// parking: word, recorded as the manager's (spec §6), or the answer already
+// recorded.
+func (e *track) policy(q Question, word string) (string, error) {
+	q.Story = e.cur
+	var a string
+	if e.recall("q:"+q.Key, &a) {
+		return a, nil
+	}
+	return word, e.answered(q, word, FromManager)
+}
+
+// judge asks the manager about q, a Managed kind on the main track of a run
+// with a spec, up to managerAttempts times (spec §4). It is the answer when
+// the manager gave one, recorded; otherwise "" with q's Ask, Reading and
+// Recommend (and Paths) filled in, for ask to park on.
+func (e *track) judge(q *Question) (string, error) {
+	earlier, carried := "", false
+	for n := 1; ; n++ {
+		a, err := e.attempt(*q, n, earlier, carried)
+		if err != nil {
+			return "", err
+		}
+		for _, k := range a.pm.Kept {
+			e.note("%s", k)
+		}
+		problem := a.pm.Text
+		switch {
+		case problem == "":
+			return e.verdict(q, a)
+		case n < managerAttempts:
+			earlier, carried = problem, a.pm.PlanOpen
+		default:
+			return "", e.giveUp(q, a, problem)
+		}
+	}
+}
+
+// attempt is the manager's attempt n at q, each stage memoized under the
+// question's key and n before the next one runs (a replay takes the same
+// path): mgrdirty: and mgrhead: what was changed and where HEAD stood before
+// the step, mgr: its verdict (mgrpath: its report's path), changed: the paths
+// it added, mgrseen: where HEAD stood after it, then problem: and after: what
+// the engine made of its plan edit (afterStep). earlier is the failure the
+// attempt is told of; carried says the plan was left edited and uncommitted
+// by the attempt before.
+func (e *track) attempt(q Question, n int, earlier string, carried bool) (attempted, error) {
+	name := e.mgrStep(q.Key, n)
+	suffix := fmt.Sprintf("%s:%d", q.Key, n)
+	a := attempted{name: name}
+	var before []string
+	if !e.recall("mgrdirty:"+suffix, &before) {
+		var err error
+		if before, err = e.fx.Dirty(); err != nil {
+			return a, err
+		}
+		if err := e.remember("mgrdirty:"+suffix, before); err != nil {
+			return a, err
+		}
+	}
+	var headBefore string
+	if !e.recall("mgrhead:"+suffix, &headBefore) {
+		var err error
+		if headBefore, err = e.fx.Head(e.dir); err != nil {
+			return a, err
+		}
+		if err := e.remember("mgrhead:"+suffix, headBefore); err != nil {
+			return a, err
+		}
+	}
+	if e.recall("mgr:"+suffix, &a.v) {
+		e.recall("mgrpath:"+suffix, &a.path)
+	} else {
+		if !slices.Contains(e.st.Agents, name) {
+			e.st.Agents = append(e.st.Agents, name)
+			if err := e.fx.Save(e.st); err != nil {
+				return a, err
+			}
+		}
+		answers, err := e.fx.Answers()
+		if err != nil {
+			return a, err
+		}
+		brief := ManagerBrief(e.st, q, answers, earlier)
+		var r Report
+		if err := e.wait(func() (err error) { r, err = e.fx.Manager(name, brief); return err }); err != nil {
+			return a, err
+		}
+		// A usage limit or an API error ends the step with no report to judge:
+		// it is resumed like any agent run, and only its outcome is memoized.
+		if r, err = e.outlast(name, r); err != nil {
+			return a, err
+		}
+		a.v, a.path = verdictOf(r), r.Path
+		if a.path != "" {
+			if err := e.remember("mgrpath:"+suffix, a.path); err != nil {
+				return a, err
+			}
+		}
+		if err := e.remember("mgr:"+suffix, a.v); err != nil {
+			return a, err
+		}
+	}
+	var changed []string
+	if !e.recall("changed:"+suffix, &changed) {
+		after, err := e.fx.Dirty()
+		if err != nil {
+			return a, err
+		}
+		changed = added(after, before)
+		if err := e.remember("changed:"+suffix, changed); err != nil {
+			return a, err
+		}
+	}
+	var headAfter string
+	if !e.recall("mgrseen:"+suffix, &headAfter) {
+		var err error
+		if headAfter, err = e.fx.Head(e.dir); err != nil {
+			return a, err
+		}
+		if err := e.remember("mgrseen:"+suffix, headAfter); err != nil {
+			return a, err
+		}
+	}
+	var head string
+	if e.recall("after:"+suffix, &head) {
+		e.recall("problem:"+suffix, &a.pm)
+		if head != "" {
+			e.head = head
+		}
+		var h string
+		if e.recall("head:tree:"+name, &h) {
+			e.head = h
+		}
+		return a, nil
+	}
+	moved := ""
+	if headAfter != headBefore { // the manager's git guard can be bypassed (spec §5)
+		moved = fmt.Sprintf("HEAD moved from %s to %s during the step", headBefore, headAfter)
+	}
+	refused := "" // an answer the question's kind refuses is a failed attempt like a failed check
+	if a.v.Answer != "" {
+		if _, err := CheckAnswer(q.Kind, a.v.Answer); err != nil {
+			refused = "your ANSWER: is refused: " + err.Error()
+		}
+	}
+	pm, head, err := e.afterStep(q, name, changed, moved, carried, refused)
+	if err != nil {
+		return a, err
+	}
+	a.pm = pm
+	if err := e.remember("problem:"+suffix, pm); err != nil {
+		return a, err
+	}
+	if err := e.remember("after:"+suffix, head); err != nil {
+		return a, err
+	}
+	if head != "" {
+		e.head = head
+	}
+	return a, nil
+}
+
+// afterStep is what the engine makes of what a manager step left: its plan
+// problem and the head after the plan's commit. moved is "" or says HEAD
+// moved during the step; refused is "" or the failure of an answer the
+// question's kind refuses. Temporary stub: it finds nothing wrong but a
+// refused answer; Task 2.5 replaces it.
+func (e *track) afterStep(q Question, name string, changed []string, moved string, carried bool, refused string) (problemMemo, string, error) {
+	return problemMemo{Text: refused}, "", nil
+}
+
+// added is the paths in after that before does not hold, once each.
+func added(after, before []string) []string {
+	var out []string
+	for _, p := range after {
+		if !slices.Contains(before, p) && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// verdictOf is the verdict a manager run's report comes to: its lines; or,
+// for a run that did not finish or a report that does not read, a verdict
+// with no answer and no question, whose Reading says why; an ANSWER: stop,
+// which is the owner's alone (spec §6), becomes an owner question.
+func verdictOf(r Report) Verdict {
+	if !r.done() {
+		why := r.Why
+		if why == "" {
+			why = "it reported " + r.Status
+		}
+		return Verdict{Reading: "the manager's run did not finish: " + why}
+	}
+	v, err := ParseVerdict(r.Text)
+	if err != nil {
+		return Verdict{Reading: "the manager's report can't be read: " + err.Error()}
+	}
+	if v.Answer == WordStop {
+		return Verdict{Ask: "The manager would stop the run, which only the owner decides.", Reading: v.Reading, Recommend: WordStop}
+	}
+	return v
+}
+
+// verdict settles q from a clean attempt: the manager's answer, recorded
+// (and in the spec when it has an AMEND:), or "" with q's wording for the
+// owner's card.
+func (e *track) verdict(q *Question, a attempted) (string, error) {
+	v := a.v
+	if v.Answer == "" {
+		q.Ask, q.Reading, q.Recommend = v.Ask, v.Reading, v.Recommend
+		if v.Ask == "" && v.Reading != "" && a.path != "" {
+			q.Paths = append(slices.Clone(q.Paths), a.path) // a run that said nothing readable: its report
+		}
+		return "", nil
+	}
+	if v.Amend != "" {
+		if err := e.amendSpec(*q, "manager", v.Amend); err != nil {
+			return "", err
+		}
+	}
+	if err := e.answered(*q, v.Answer, FromManager); err != nil {
+		return "", err
+	}
+	return v.Answer, nil
+}
+
+// amendSpec records text, the manager's amendment or the owner's answer, in
+// the spec's answers and commits the spec. Temporary stub: Task 2.6
+// replaces it.
+func (e *track) amendSpec(q Question, who, text string) error { return nil }
+
+// giveUp readies q for the owner after a second failed attempt: the failure
+// in Reading, the manager's last wording kept, its answer (when it gave one)
+// as the recommendation, and the rejected plan edit saved and dropped.
+func (e *track) giveUp(q *Question, a attempted, problem string) error {
+	if a.pm.PlanOpen {
+		saved, err := e.dropped(q.Key, a.name)
+		if err != nil {
+			return err
+		}
+		q.Paths = append(slices.Clone(q.Paths), saved)
+	}
+	q.Ask, q.Reading, q.Recommend = a.v.Ask, problem, a.v.Recommend
+	if q.Recommend == "" {
+		q.Recommend = a.v.Answer
+	}
+	return nil
+}
+
+// dropped is DropPlanEdit for the manager step name, memoized under the
+// question's key: the path of the diff it saved.
+func (e *track) dropped(key, name string) (string, error) {
+	var saved string
+	if e.recall("drop:"+key, &saved) {
+		return saved, nil
+	}
+	saved, err := e.fx.DropPlanEdit(name)
+	if err != nil {
+		return "", err
+	}
+	return saved, e.remember("drop:"+key, saved)
 }

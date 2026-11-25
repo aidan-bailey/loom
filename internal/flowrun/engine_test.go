@@ -1578,12 +1578,24 @@ func TestRun_AUsageLimit(t *testing.T) {
 		drive(t, st, f, nil)
 		assert.Equal(t, Done, st.Status)
 	})
+	t.Run("a known reset further away waits as a policy, with no question", func(t *testing.T) {
+		f := newFake()
+		f.reports["r-s1-review1"] = limitAt("seven_day", 3*24*time.Hour)
+		st := newState(story("1", "intermediate-dev"))
+		drive(t, st, f, nil) // a question that parks fails the test
+		assert.Equal(t, Done, st.Status)
+		assert.Len(t, f.resumesOf("r-s1-review1"), 1, "wait resubmits, and the queue holds it")
+		require.Len(t, st.Answers, 1)
+		assert.Equal(t, "limit:r-s1-review1:1", st.Answers[0].Key)
+		assert.Equal(t, WordWait, st.Answers[0].Answer)
+		assert.Equal(t, FromManager, st.Answers[0].From)
+		assert.Empty(t, f.managerRuns(), "a policy asks no manager")
+	})
 	for _, tc := range []struct {
 		name, window string
 		in           time.Duration
 		says         string
 	}{
-		{"a reset further away parks", "seven_day", 3 * 24 * time.Hour, "7-day limit, resets "},
 		{"an unknown reset parks", "", 0, "an unknown time"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1604,7 +1616,7 @@ func TestRun_AUsageLimit(t *testing.T) {
 	}
 	t.Run("stop stops", func(t *testing.T) {
 		f := newFake()
-		f.reports["r-s1-dev1"] = limitAt("seven_day", 3*24*time.Hour)
+		f.reports["r-s1-dev1"] = limitAt("", 0)
 		st := newState(story("1", "intermediate-dev"))
 		drive(t, st, f, map[string]string{"limit:r-s1-dev1:1": "stop"})
 		assert.Equal(t, Stopped, st.Status)
@@ -1796,6 +1808,7 @@ func TestRun_ALaneQuestionParksWhileItsPartnerWorks(t *testing.T) {
 	require.Equal(t, Parked, st.Status)
 	assert.Equal(t, "2", st.Question.Story)
 	assert.Equal(t, "h1", st.Question.At, "the main track's head, which answer compares HEAD with, not the lane's h0")
+	assert.Empty(t, f.managerRuns(), "a lane track's question goes to the owner with no manager call")
 	close(release)
 	e.wg.Wait()
 	require.NoError(t, st.Answer("the users table", "m", FromSpec, ""))

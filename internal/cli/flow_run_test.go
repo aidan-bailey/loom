@@ -189,8 +189,18 @@ func TestFlowRun_EndToEnd(t *testing.T) {
 
 	st, err := flowrun.Load(filepath.Join(state, "runs", id+".json"))
 	require.NoError(t, err)
+	var built []string
+	managerSteps := 0
+	for _, name := range st.Agents {
+		if strings.Contains(name, "-mgr-") {
+			managerSteps++
+			continue
+		}
+		built = append(built, name)
+	}
+	assert.Equal(t, 1, managerSteps, "story 2's NEEDS_CONTEXT went to the manager first")
 	assert.Equal(t, []string{id + "-s1-dev1", id + "-s1-review1", id + "-s1-fix1", id + "-s1-review2", id + "-s1-docs1",
-		id + "-s2-dev1", id + "-s2-review1", id + "-s2-docs1", id + "-final-review1"}, st.Agents)
+		id + "-s2-dev1", id + "-s2-review1", id + "-s2-docs1", id + "-final-review1"}, built)
 	assert.Equal(t, []string{id + "-s1-gates1", id + "-s1-gates2", id + "-s1-gates3", id + "-s2-gates1", id + "-final-gates1"}, st.Gates,
 		"the fix and the doc pass were gated again")
 	assert.True(t, st.Docs, "start switches the doc pass on when the profile prints its block")
@@ -630,4 +640,55 @@ func TestPartLine(t *testing.T) {
 	assert.Equal(t, "2 of 3", partLine("**Part:** 2 of 3.\n"))
 	assert.Empty(t, partLine("# P\n\n**Spec:** `s.md`\n"))
 	assert.Empty(t, partLine("# P\n\n## Story 1: x\n\n**Part:** 2 of 3\n"), "a line inside a story is not the plan's")
+}
+
+// The judge names its manager step in the run's state before any agent
+// exists, so a parked run's last step may have no record: cancel leaves it
+// alone and ends the run.
+func TestFlowRun_CancelSkipsALastStepWithNoRecord(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("2", "intermediate-dev"))
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "engine", "plan")
+	require.NoError(t, err)
+	path := filepath.Join(state, "runs", "plan.json")
+	st, err := flowrun.Load(path)
+	require.NoError(t, err)
+	require.NotEmpty(t, st.Agents)
+	last := st.Agents[len(st.Agents)-1]
+	require.Contains(t, last, "-mgr-", "the judge's manager step is the run's last, and started no agent")
+	require.NoFileExists(t, flowrun.AgentPath(filepath.Join(state, "agents"), last))
+
+	out, _, err := runRun(t, "", "cancel", "plan")
+
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "cancelled plan\n")
+	st, err = flowrun.Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, flowrun.Cancelled, st.Status)
+}
+
+// A last step that has a record is still cancelled: the guard skips only a
+// step with none.
+func TestFlowRun_CancelCancelsALastStepThatHasARecord(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("2", "intermediate-dev"))
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "engine", "plan")
+	require.NoError(t, err)
+	path := filepath.Join(state, "runs", "plan.json")
+	agents := filepath.Join(state, "agents")
+	st, err := flowrun.Load(path)
+	require.NoError(t, err)
+	st.Agents = append(st.Agents, "plan-s2-review1")
+	require.NoError(t, flowrun.Save(path, st))
+	require.NoError(t, flowrun.SaveAgent(agents, &flowrun.AgentRecord{Schema: flowrun.AgentSchema, ID: "plan-s2-review1", Role: "story-reviewer",
+		Jobs: []flowrun.AgentRecordJob{{ID: 7}}, Status: flowrun.AgentRunning}))
+
+	out, _, err := runRun(t, "", "cancel", "plan")
+
+	require.NoError(t, err, out)
+	rec, err := flowrun.LoadAgent(agents, "plan-s2-review1")
+	require.NoError(t, err)
+	assert.Equal(t, flowrun.AgentCancelled, rec.Status, "the last step had a record, so cancel marked its run cancelled")
 }

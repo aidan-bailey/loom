@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -562,4 +563,51 @@ func TestFlowGatesWait_ANewerDaemonCantBeFollowed(t *testing.T) {
 	assert.Equal(t, exitNotRun, flowExit(err), "125, not 1, which says a gate failed: %s", out)
 	assert.ErrorContains(t, err, "the loom daemon was upgraded")
 	assert.ErrorContains(t, err, "with the new loom: loom flow gates wait story-abc")
+}
+
+// agentRecorded is false only for a step with no record file; a record it
+// can't read is left to the caller, which reports it.
+func TestAgentRecorded(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, flowrun.SaveAgent(dir, &flowrun.AgentRecord{Schema: flowrun.AgentSchema, ID: "ran", Role: "story-reviewer",
+		Jobs: []flowrun.AgentRecordJob{{ID: 7}}, Status: flowrun.AgentRunning}))
+	require.NoError(t, os.WriteFile(flowrun.AgentPath(dir, "garbled"), []byte("{"), 0o600))
+
+	assert.True(t, agentRecorded(dir, "ran"))
+	assert.True(t, agentRecorded(dir, "garbled"), "a record that can't be read is cancelAgentRun's to report")
+	assert.False(t, agentRecorded(dir, "plan-s1-mgr-00000000-1"), "a step that never started has none")
+}
+
+// show names the last step that has a record, not the manager step the judge
+// named in the state before it ran (and which may never have started an agent).
+func TestFlowRunShow_NamesTheLastRecordedAgentStep(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("2", "intermediate-dev"))
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "engine", "plan")
+	require.NoError(t, err)
+	path := filepath.Join(state, "runs", "plan.json")
+	agents := filepath.Join(state, "agents")
+	st, err := flowrun.Load(path)
+	require.NoError(t, err)
+	require.Contains(t, st.Agents[len(st.Agents)-1], "-mgr-", "the parked run's last step is the judge's manager step")
+
+	out, _, err := runRun(t, "", "show", "plan")
+	require.NoError(t, err)
+	assert.Contains(t, out, "last agent run: plan-s2-dev1 (job ", "the manager step has no record, so the step before it is named")
+	assert.NotContains(t, out, "-mgr-")
+
+	st.Agents = append(st.Agents, "plan-s2-review1")
+	require.NoError(t, flowrun.Save(path, st))
+	require.NoError(t, flowrun.SaveAgent(agents, &flowrun.AgentRecord{Schema: flowrun.AgentSchema, ID: "plan-s2-review1", Role: "story-reviewer",
+		Jobs: []flowrun.AgentRecordJob{{ID: 7}}, Status: flowrun.AgentRunning}))
+	out, _, err = runRun(t, "", "show", "plan")
+	require.NoError(t, err)
+	assert.Contains(t, out, "last agent run: plan-s2-review1 (job 7)\n", "a last step with a record is the one named")
+
+	st.Agents = []string{"plan-s2-mgr-00000000-1"}
+	require.NoError(t, flowrun.Save(path, st))
+	out, _, err = runRun(t, "", "show", "plan")
+	require.NoError(t, err)
+	assert.NotContains(t, out, "last agent run", "no step has a record, so none is named")
 }

@@ -1015,7 +1015,7 @@ func newFlowRunCancelCmd() *cobra.Command {
 						return err
 					}
 				}
-				if n := len(st.Agents); n > 0 {
+				if n := len(st.Agents); n > 0 && agentRecorded(dirs.agents, st.Agents[n-1]) {
 					if _, _, err := d.cancelAgentRun(dirs.agents, st.Agents[n-1]); err != nil {
 						return err
 					}
@@ -1120,8 +1120,8 @@ func newFlowRunShowCmd() *cobra.Command {
 			} else {
 				fmt.Fprintf(w, "engine: job %d\n", st.Engine)
 			}
-			if n := len(st.Agents); n > 0 {
-				fmt.Fprintf(w, "last agent run: %s\n", agentRunLine(dirs.agents, st.Agents[n-1]))
+			if name := lastRecordedAgent(dirs.agents, st.Agents); name != "" {
+				fmt.Fprintf(w, "last agent run: %s\n", agentRunLine(dirs.agents, name))
 			}
 			if st.Status == flowrun.Parked {
 				// With a lane, the other track's agent may still work while
@@ -1141,6 +1141,25 @@ func newFlowRunShowCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// agentRecorded reports whether agent run name has a record in agents (the
+// agents dir). A step the engine named in the run's state before it started
+// (the judge's manager step) and that never started has none, and nothing to
+// cancel; any other error reading it is left to the caller, which reports it.
+func agentRecorded(agents string, name string) bool {
+	_, err := os.Stat(agentPath(agents, name))
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+// lastRecordedAgent is the last of names that has a record in agents, or "".
+func lastRecordedAgent(agents string, names []string) string {
+	for i := len(names) - 1; i >= 0; i-- {
+		if agentRecorded(agents, names[i]) {
+			return names[i]
+		}
+	}
+	return ""
 }
 
 // agentRunLine is agent run name with its current job and, when it ended
