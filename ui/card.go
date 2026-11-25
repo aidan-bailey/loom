@@ -180,6 +180,9 @@ type CardData struct {
 	// sanitizeCardText; "" for none.
 	Verdict     string
 	VerdictGist string
+	// FlowAsks is set when one of the session's flow runs waits for the
+	// person's answer (core.InstanceView.HasFlowCard).
+	FlowAsks bool
 	// Subagents lists the session's live subagents and teammates, working
 	// first, with names and descriptions passed through sanitizeCardText.
 	// Empty for most cards; see core.InstanceView.Subagents.
@@ -204,7 +207,7 @@ type CardData struct {
 // needs attention: a stale bell on a mid-kill card must not paint it
 // gold or float it into the attention tier.
 func (d CardData) NeedsAttention() bool {
-	return d.Status != session.Deleting && (d.Status == session.Prompting || d.asksYou() || d.BellPending)
+	return d.Status != session.Deleting && (d.Status == session.Prompting || d.asksYou() || d.FlowAsks || d.BellPending)
 }
 
 // asksYou reports whether the stop classifier read a Ready session's last
@@ -235,6 +238,7 @@ func BuildCardData(v core.InstanceView, pane Pane, selected bool, spinnerFrame s
 		WaitReason:          sanitizeCardText(v.WaitReason),
 		Verdict:             v.Verdict,
 		VerdictGist:         sanitizeCardText(v.VerdictGist),
+		FlowAsks:            v.HasFlowCard(),
 		Account:             accountLabel(&v),
 		JobBadge:            JobBadge(v.ID),
 	}

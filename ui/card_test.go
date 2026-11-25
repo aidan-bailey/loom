@@ -422,3 +422,31 @@ func TestOverviewTier_AStopThatAsksIsAttention(t *testing.T) {
 	assert.Equal(t, 1, overviewTier(core.InstanceView{Status: session.Ready, Verdict: attention.NeedsYou}))
 	assert.Equal(t, 3, overviewTier(core.InstanceView{Status: session.Ready, Verdict: attention.Done}))
 }
+
+func TestCardData_AFlowCardNeedsAttention(t *testing.T) {
+	asking := []core.FlowSummary{{Card: &core.FlowCard{Run: "r", Key: "k", Kind: "needs-context"}}}
+	for _, tc := range []struct {
+		name string
+		v    core.InstanceView
+		want bool
+	}{
+		{"a running session with a card", core.InstanceView{Status: session.Running, Flows: asking}, true},
+		{"a paused session with a card", core.InstanceView{Status: session.Paused, Flows: asking}, true},
+		{"a deleting session with a card", core.InstanceView{Status: session.Deleting, Flows: asking}, false},
+		{"a running session with flows and no card", core.InstanceView{Status: session.Running, Flows: []core.FlowSummary{{}}}, false},
+		{"a running session with no flows", core.InstanceView{Status: session.Running}, false},
+	} {
+		d := BuildCardData(tc.v, Pane{}, false, "", 0)
+		assert.Equal(t, tc.want, d.NeedsAttention(), tc.name)
+		assert.Equal(t, tc.v.HasFlowCard(), d.FlowAsks, tc.name)
+	}
+}
+
+// The overview's tiers follow NeedsYou: a session whose run waits for the
+// owner is attention, not "running".
+func TestOverviewTier_AFlowCardIsAttention(t *testing.T) {
+	asking := []core.FlowSummary{{Card: &core.FlowCard{Run: "r", Key: "k"}}}
+	assert.Equal(t, 1, overviewTier(core.InstanceView{Status: session.Running, Flows: asking}))
+	assert.Equal(t, 2, overviewTier(core.InstanceView{Status: session.Running}))
+	assert.Equal(t, 5, overviewTier(core.InstanceView{Status: session.Deleting, Flows: asking}), "a mid-kill row is never attention")
+}
