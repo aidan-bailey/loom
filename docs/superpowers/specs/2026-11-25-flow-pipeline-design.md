@@ -1,0 +1,206 @@
+# The flow pipeline: one approval from skeleton to finished run
+
+Date: 2026-11-25. Branch `aidanb/enforced-flow`. Decided with the owner in a brainstorm the same day. An epic of three parts (Delivery).
+
+## Problem
+
+The supervised flow takes three sessions' worth of the owner's hands. The owner brainstorms the spec and skeleton (lately at Fable medium), pauses the session and resumes it at Fable low, runs `/clear` and types `/flow:draft <plan>`, then `/clear` and `/flow:run <plan>`. Each stage's manager is the session's own conversation, which is re-read on every turn, so both skills tell it to keep turns short. Nothing but habit holds the stages' model and effort, and nothing but the owner's typing connects them.
+
+The run engine (`internal/flowrun`) already took the run's mechanical work out of the conversation; its manager now only answers parked questions. This spec finishes that move: the draft gets an engine too, both engines ask a headless manager instead of a session, and a pipeline carries a plan from the owner's approval of its skeleton to the end of its run.
+
+## Decisions
+
+1. **The owner keeps two gates and the questions.** The owner approves the skeleton and its budget before any drafting, and starts the run after the draft from a one-tap card that shows the draft's summary. Between and after them the pipeline stops only on a question the spec does not settle.
+2. **The draft is an engine in Go**, as the run is, not a headless session that follows the skill.
+3. **Owner questions and both gates land on the flow board**, in the TUI and the PWA, and are answerable from the CLI. No interactive manager session exists.
+4. **The manager is a new pinned agent, `flow:manager`, Fable at low effort** (the owner's instruction, 2026-11-25; recorded in `flow/PROVENANCE.md` when the agent is added). It is called fresh for each judgement.
+5. **The spec and its answers are a cached prefix** of every manager call, append-only (§3).
+6. **`/flow:draft` and `/flow:run` are removed outright** in part 3, as `/flow:supervise` was.
+7. **Drafters go one per story.** The skill let the manager pair two stories on one drafter; the engine does not judge which stories pair.
+
+## The pipeline
+
+### §1 States
+
+One record per plan, owned by the daemon:
+
+`submitted → drafting → drafted → running → ended`, and `cancelled` from any state before `ended`.
+
+| State | What the board shows |
+|---|---|
+| `submitted` | A gate card: approve the skeleton and budget, or send it back |
+| `drafting`, `running` | The engine's progress, and a question card whenever the manager returns one to the owner |
+| `drafted` | A gate card: start the run, or cancel, with the draft's summary and its cost against the budget |
+| `ended` | The run's record |
+
+### §2 The four pieces
+
+1. **The manager judge** (§3–§6): both engines send every judgement to `flow:manager` first.
+2. **Owner cards** (§7): the two gates and the owner's questions are one kind of item on the board.
+3. **The draft engine** (§9–§14).
+4. **The pipeline** (§15–§19): submit, the gates, the chain from the draft to the run, and the design session's pause.
+
+## Part 1: the manager and the cards, on the run engine
+
+### §3 The cached prefix
+
+A manager call's prompt opens with the same bytes as the call before it, so the prompt cache serves them:
+
+1. the spec as it stood at the run's base commit;
+2. the spec's `## Answers` section as it stands now;
+3. last, the question.
+
+The engine builds this text; the manager does not read the spec with a tool, since a tool result sits after the question and never matches an earlier call.
+
+`## Answers` is the last section of the spec and only ever grows. The engine appends to it (§5) and commits the spec by pathspec, so the file and the prefix hold the same text. A design session that amends a spec's earlier sections does so before the pipeline starts.
+
+**Spike, before the part's plan is drafted.** Find where a headless Claude must carry the prefix for it to be cached as its own block (the appended system prompt is the expected place), and which cache lifetime a headless run gets; measure with `cache_read_input_tokens` in a job's `output.log` over two calls. If no placement caches, the prefix order stays (it costs nothing) and the plan drops the claim.
+
+The manager's cache lifetime is chosen from the spike and the two engines' rhythms: draft calls cluster within minutes, run calls can be an hour apart.
+
+### §4 The judge step
+
+Where the run engine parks a question today, it first runs a memoised agent step named from the run and the question's key (`<run>-<key>-mgr<n>`), so a replay asks nothing twice. The brief is the prefix, then the question's kind, its text, the paths it names and the form its answer takes. The manager reports in tagged lines, read by `TagLine`:
+
+- `ANSWER:` the decision, in the form the question takes, with `AMEND:` the text that records it; or
+- `OWNER:` the question as the owner should read it, with `READING:` what the spec says on it and `RECOMMEND:` the answer the manager would give.
+
+An `ANSWER:` is memoised as the question's answer, counted as `--from spec` is today. An `OWNER:` parks the question as a card (§7).
+
+### §5 Who writes what
+
+- **The spec.** The manager never edits it. The engine appends each `AMEND:`, and each owner answer with its question, to `## Answers` and commits the spec by pathspec in the repo's commit convention, never with `--no-verify`; a hook failure parks the run with the hook's output.
+- **The plan.** The manager may edit the plan file and no other; the git guard's list (`flow/lib/guarded-agents.txt`) names it, and the guard refuses any other path. After a manager step the engine checks that only the plan changed, runs `check-plan`, re-reads the stories' ranges as `loom flow run answer` does (`State.Restory`), and commits the plan by pathspec. A plan that fails the check, or adds, removes or reorders stories, goes back to the manager once with the failure, then to the owner.
+- **Anything else changed** by a manager step is restored and the question goes to the owner, saying what was touched.
+
+### §6 What does not reach the manager
+
+- `usage-limit` is answered `wait` by policy.
+- `lane` and `tree-moved` go straight to a card: they need hands in the worktree.
+- `stop` is the owner's alone. The manager's definition says so, and an `ANSWER: stop` is treated as `OWNER:`.
+- A manager step that fails, or reports neither `ANSWER:` nor `OWNER:`, becomes a card with its report's path.
+
+Every other kind (`needs-context`, `blocked-decision`, `design-finding`, `premise-design`, `unresolved-findings`, `gate-failure`, `agent-failed`, `docs-strayed`) goes to the manager first.
+
+### §7 Owner cards
+
+A card is a parked item for the owner: a title, a text, the paths to read, the manager's reading and recommendation when it has them, and an answer form that is either a set of words (buttons) or free text. A question card's answer goes to the engine verbatim, with no second manager call; `loom flow run answer <run> --from owner` stays as the CLI route.
+
+Cards show on the flow board in the TUI and the PWA and raise the alert a `needs_you` verdict raises. The daemon serves them through `Core` (new methods and a protocol bump, by `docs/claude`'s procedure for adding a `Core` method); the TUI holds no model object.
+
+### §8 What the session did besides answering
+
+- **A lost engine.** The daemon resumes it once by itself. A second loss of the same run becomes a card carrying the engine's last log line; the owner clears the cause and resumes it from the card.
+- **The end of a run.** The engine commits the record's copy by pathspec when the profile names a directory, and the board alerts. Nothing is written to a session's memory.
+- **The record** gains the manager's cost row and the count of questions the manager answered against those the owner did.
+
+`/flow:run` shrinks to starting the run and naming the board; it no longer waits or answers.
+
+## Part 2: the draft engine
+
+### §9 What stays
+
+The drafters' files in the drafts directory (`S<id>.md`, `questions/`, `risk/`, `premises/`, `findings/`, `reviewing/`, `rechecking/`, `join.json`), and `loom flow join`, `check-plan`, `premises`, `packet` and `plan-review`, stay as they are. The engine replaces the manager's hands, and the agents' definitions change only where §13 says.
+
+### §10 The shared core
+
+Replay, the memo, parking, tracks, and the usage-limit and API-error retries (`outlast`) move out of `internal/flowrun` into a package both engines import. It is the part's first story, changes no behaviour, and has the run engine's tests as its gate.
+
+### §11 The steps
+
+| Step | The engine | Judgement |
+|---|---|---|
+| Start | `loom flow conf doctor`, the skeleton check, the drafts directory, a clean tree, the base commit, the drafter's profile block. It refuses as `run start` refuses. | None |
+| Questions | One drafter per story and one skeleton reviewer, as parallel headless agent runs; `xhigh` for a story whose entry names a landmine marker. A questions file that is not the five lists, or a review with no `COVERAGE` line, goes to a fresh agent with the same brief. | None |
+| Settle | Runs the skeleton check after the manager's edits and sends a failure back once. | The manager, one `settle` call: the questions files and the skeleton findings in; the names contract, the entries and the splits amended in the skeleton; each finding it judges wrong closed with its reason. A gap in the spec, and a story count over the budget, go to the owner. |
+| Drafting | Resumes each drafter with the diff of the names contract, in waves by `Drafts after:`. | The manager on a drafter's `NEEDS_CONTEXT` gap in the contract, or an entry line a drafting report says cannot hold. Its answer names, in `FIX:` lines, the drafts an amendment touches; each gets a fix job once its drafter has reported. |
+| Join and check | The join, `check-plan`, `premises`, one `flow:premise-check` per batch of flags. It turns a plan line into a draft line (k = n − start + 1), gives each draft one fix job for everything found, and runs the step once more. It drops a `**Parallel:**` pair that fails. | The manager for a DESIGN verdict, a failure that names an entry, and a landmine marker in a light story. The owner for a marker in a mechanical or brief story, since a story's Form is the owner's. |
+| Seams and review | The seams packet and a `flow:recon`, the review copies, `plan-review --select`, one `flow:risk-reviewer` per story it marks `review`. | None |
+| Fix | Bundles each story's open findings into its findings file, runs one fresh drafter per story with findings, runs the join-and-check step again, then the seams re-check (the changed-names packet, or the full recon when the contract changed), the wave once, and a re-check by a fresh risk reviewer of each reviewed story whose draft differs from its review copy. | The manager, one `triage` call before the fixers: cross-story decisions written into the contract, each wrong finding closed with its reason, each text a later story quotes named in the contract. It settles what a fixer leaves unapplied. Anything open after the wave goes to the owner. |
+| Commit | Prices the draft from its own agent records, writes the Design stage line into the skeleton's head, joins and checks again, and commits the plan by pathspec. | None |
+
+A typical draft makes two manager calls, `settle` and `triage`, and one per gap.
+
+Every fix job goes to a fresh drafter, with the brief the skill gives it today. The engine sends no running drafter new work; only the settled contract, and the answer to a drafter's own `NEEDS_CONTEXT`, resume one.
+
+### §12 State and CLI
+
+The engine's state file replaces `STATE.md`: the phase, each story's row (tier, effort, what was settled, findings, plan review, fixer), the findings files, the open question and the steps in flight. It lives beside the runs' state, written whole.
+
+`loom flow draft` mirrors `loom flow run`: `start`, `show`, `wait`, `answer`, `cancel`, `resume`, `list`. A parked draft question is a card exactly as a run's is (§7), and the manager's rules of §3–§6 hold; in the draft the plan file the manager may edit is the skeleton.
+
+`/flow:draft` shrinks to starting the draft and naming the board, until part 3 removes it.
+
+### §13 Changes to agents and tools
+
+- **`flow:recon`'s seams report** tags each finding with the story or stories it names, in a line the engine reads, so bundling needs no reading of prose.
+- **The Design stage line** names the draft run in place of session ids; `loom flow costs records` reads both shapes.
+- **`flow:drafter`** is dispatched as a headless agent run and resumed through the engine; its definition's hand-back rules are checked against that in the part's design.
+
+### §14 Costs
+
+The draft's cost comes from its agent records, as a run's does, with no session to price. The record keeps the per-form split and the skeleton-review and risk-review figures the Design stage line carries today, and adds the manager's.
+
+## Part 3: the pipeline and the gates
+
+### §15 The record
+
+The pipeline record lives in the daemon's flow state, keyed by the plan's path in its worktree. It holds the state, the submitting session's `InstanceID` and Claude account, the draft run's id and the run's id. Only the daemon moves it; the board and the CLI ask through `Core`.
+
+### §16 Submit
+
+`loom flow submit <plan>`, run by the design session once the owner has settled the forms and the budget in conversation. It refuses unless:
+
+- `check-plan --skeleton` passes;
+- the skeleton has its `**Budget:**` line;
+- the spec and the skeleton are committed and the tree is clean;
+- the permission mode is one headless agents run under (the check `run start` makes today, made here so it fails before any spend);
+- no pipeline is live for the plan.
+
+The supervised option's text (the session context and the dispatch guide) then ends with `loom flow submit` in place of the two `/clear` steps.
+
+### §17 The gates
+
+- **Approve the skeleton and budget.** The card shows the stories, their forms and the estimate. *Approve* pauses the design session by its `InstanceID`, then starts the draft engine in its worktree. If the pause fails, nothing starts and the card says why. *Send back* takes a note, delivers it to the design session as a message, and removes the record.
+- **Start the run.** The card shows what was drafted, what the skeleton review, the checks, the seams recon and the plan review found and how each finding was settled, which stories the review read, and the draft's cost against its budget. *Start run* starts the run engine. *Cancel* ends the pipeline and leaves the committed plan.
+
+No agent can pass a gate: the gate's `Core` methods are reached from the board and from `loom flow` subcommands that refuse inside a flow agent's run.
+
+### §18 The end, failures and cancel
+
+- At `ended` the board shows the record and the session stays paused, for the owner to resume or merge. For part N of M with N below M the card names what comes next: merge the part, then a design session for part N+1.
+- A daemon restart resumes each live engine by replay.
+- *Cancel*, from the board or `loom flow cancel <plan>`, stops the engine, its agent runs and its gate runs, writes the record, and leaves the worktree as it is.
+- A record the daemon cannot read is kept and reported as a card; no state is guessed and nothing restarts.
+
+### §19 The flow copy
+
+Headless agents run from a copy of the flow plugin that is written when a Claude session launches. An engine the daemon starts beside a paused session needs a copy of its own, written at approval and used by every agent of the pipeline, so an upgrade of loom during a run does not mix two builds' prompts. How it is written and where it lives is settled in part 3's design.
+
+### §20 Removal
+
+`/flow:draft` and `/flow:run` are removed with every text that names them: the session context's supervised option, the dispatch guide, `/flow:init`'s output, the READMEs and the `CLAUDE.md` rules. Part 3's design session maps the full blast radius and confirms it with the owner before anything is deleted.
+
+## Tests
+
+- Each engine against fake effects, as `internal/flowrun`'s tests run today, with fixtures built through the production path.
+- The judge's routing, both sides pinned: a kind that goes to the manager and one that must not; an `ANSWER: stop` that becomes a card; a manager step that touched a file outside the plan.
+- The prefix: two calls' prompts share their opening bytes, and an appended answer changes nothing before it.
+- The pipeline's guards, both sides: a submit that refuses and one that passes; an approve whose pause fails and starts nothing.
+- An `e2e` test driving submit, approve, draft, the second gate and the run with a stub agent runner, on a private tmux server.
+- Web tests for the cards; `bash flow/lib/test.sh` for the agent and tool changes.
+
+## Out of scope
+
+- A "discuss in a session" button on a card. Added only if owner questions turn out to need a conversation.
+- Lowering the manager's pin, or splitting it by call. A retro decides from the records.
+- Stopping the chain on cost alone: the second gate shows the cost and the owner decides.
+- The design stage itself: brainstorming stays an interactive session.
+
+## Delivery
+
+An epic of 3 parts, each a plan merged to main before the next part is designed.
+
+1. **Part 1: the manager and the cards.** The caching spike and the prefix (§3); `flow:manager` and the judge step on the run engine (§4–§6); owner cards in `Core`, the TUI and the PWA (§7); the lost-engine resume, the end of a run and the record's new lines (§8). It ends with `/flow:run` needing no session after its start.
+2. **Part 2: the draft engine.** The shared core (§10); the steps (§11); the state and `loom flow draft` (§12); the agent and tool changes (§13); costs (§14). It ends with `/flow:draft` needing no session after its start.
+3. **Part 3: the pipeline and the gates.** The record, submit, the two gates, the end and cancel (§15–§18); the pipeline's flow copy (§19); the removal of the two skills (§20). It ends with one approval carrying a skeleton to the second gate, and one tap from there to a finished run.
