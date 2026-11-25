@@ -119,6 +119,12 @@ func (l *Loop) ReadFlows(req ReqID) {
 func (l *Loop) ReadFlowDoc(id InstanceID, plan string, doc string, req ReqID) {
 	l.do(func(m *Model) { m.ReadFlowDoc(id, plan, doc, req) })
 }
+func (l *Loop) AnswerFlow(id InstanceID, run string, key string, answer string, req ReqID) {
+	l.do(func(m *Model) { m.AnswerFlow(id, run, key, answer, req) })
+}
+func (l *Loop) ResumeFlow(id InstanceID, run string, req ReqID) {
+	l.do(func(m *Model) { m.ResumeFlow(id, run, req) })
+}
 func (l *Loop) SweepBuilds(opts buildsweep.Options, req ReqID) {
 	l.do(func(m *Model) { m.SweepBuilds(opts, req) })
 }

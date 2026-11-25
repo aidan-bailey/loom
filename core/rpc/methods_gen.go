@@ -395,6 +395,30 @@ type ReadFlowDocParams struct {
 type ReadFlowDocResult struct {
 }
 
+// AnswerFlowParams are AnswerFlow's parameters on the wire.
+type AnswerFlowParams struct {
+	ID     core.InstanceID `json:"id"`
+	Run    string          `json:"run"`
+	Key    string          `json:"key"`
+	Answer string          `json:"answer"`
+	Req    core.ReqID      `json:"req"`
+}
+
+// AnswerFlowResult is AnswerFlow's result on the wire; an error travels in the reply.
+type AnswerFlowResult struct {
+}
+
+// ResumeFlowParams are ResumeFlow's parameters on the wire.
+type ResumeFlowParams struct {
+	ID  core.InstanceID `json:"id"`
+	Run string          `json:"run"`
+	Req core.ReqID      `json:"req"`
+}
+
+// ResumeFlowResult is ResumeFlow's result on the wire; an error travels in the reply.
+type ResumeFlowResult struct {
+}
+
 // SweepBuildsParams are SweepBuilds's parameters on the wire.
 type SweepBuildsParams struct {
 	Opts buildsweep.Options `json:"opts"`
@@ -966,6 +990,8 @@ var methods = []methodInfo{
 	{Name: "ReadFlow", Kind: kindRequest, Params: ReadFlowParams{}, Result: ReadFlowResult{}},
 	{Name: "ReadFlows", Kind: kindRequest, Params: ReadFlowsParams{}, Result: ReadFlowsResult{}},
 	{Name: "ReadFlowDoc", Kind: kindRequest, Params: ReadFlowDocParams{}, Result: ReadFlowDocResult{}},
+	{Name: "AnswerFlow", Kind: kindRequest, Params: AnswerFlowParams{}, Result: AnswerFlowResult{}},
+	{Name: "ResumeFlow", Kind: kindRequest, Params: ResumeFlowParams{}, Result: ResumeFlowResult{}},
 	{Name: "SweepBuilds", Kind: kindRequest, Params: SweepBuildsParams{}, Result: SweepBuildsResult{}},
 	{Name: "BuildSweep", Kind: kindLocal, Params: BuildSweepParams{}, Result: BuildSweepResult{}},
 	{Name: "ConfigureBuildSweep", Kind: kindRequest, Params: ConfigureBuildSweepParams{}, Result: ConfigureBuildSweepResult{}},
@@ -1344,6 +1370,26 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		}
 		b.ReadFlowDoc(p.ID, p.Plan, p.Doc, p.Req)
 		return ReadFlowDocResult{}, nil, true
+	case "AnswerFlow":
+		var p AnswerFlowParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.AnswerFlow(p.ID, p.Run, p.Key, p.Answer, p.Req)
+		return AnswerFlowResult{}, nil, true
+	case "ResumeFlow":
+		var p ResumeFlowParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.ResumeFlow(p.ID, p.Run, p.Req)
+		return ResumeFlowResult{}, nil, true
 	case "SweepBuilds":
 		var p SweepBuildsParams
 		if err := decodeParams(params, &p); err != nil {
@@ -1998,6 +2044,18 @@ func (c *Client) ReadFlows(req core.ReqID) {
 func (c *Client) ReadFlowDoc(id core.InstanceID, plan string, doc string, req core.ReqID) {
 	var r ReadFlowDocResult
 	c.noteRefused(c.requestNoErr("ReadFlowDoc", ReadFlowDocParams{ID: id, Plan: plan, Doc: doc, Req: req}, &r), req)
+}
+
+// AnswerFlow is core.Core's AnswerFlow (request).
+func (c *Client) AnswerFlow(id core.InstanceID, run string, key string, answer string, req core.ReqID) {
+	var r AnswerFlowResult
+	c.noteRefused(c.requestNoErr("AnswerFlow", AnswerFlowParams{ID: id, Run: run, Key: key, Answer: answer, Req: req}, &r), req)
+}
+
+// ResumeFlow is core.Core's ResumeFlow (request).
+func (c *Client) ResumeFlow(id core.InstanceID, run string, req core.ReqID) {
+	var r ResumeFlowResult
+	c.noteRefused(c.requestNoErr("ResumeFlow", ResumeFlowParams{ID: id, Run: run, Req: req}, &r), req)
 }
 
 // SweepBuilds is core.Core's SweepBuilds (request).

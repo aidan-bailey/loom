@@ -312,6 +312,18 @@ Params: `{"id":0,"plan":"","doc":"","req":0}`
 
 Result: `{}`
 
+### AnswerFlow (request)
+
+Params: `{"id":0,"run":"","key":"","answer":"","req":0}`
+
+Result: `{}`
+
+### ResumeFlow (request)
+
+Params: `{"id":0,"run":"","req":0}`
+
+Result: `{}`
+
 ### SweepBuilds (request)
 
 Params: `{"opts":{"DryRun":false,"AfterHours":0},"req":0}`

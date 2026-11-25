@@ -557,6 +557,8 @@ func (m *Model) Deliver(msg any) {
 		m.deliverFlowLook(msg)
 	case flowReadResult:
 		m.deliverFlowRead(msg)
+	case flowActResult:
+		m.deliverFlowAct(msg)
 	case issueResult, turnsResult, diffResult, jobLogResult, flowsResult, flowDocResult:
 		// Only its Reply carries it (deliverTracked).
 	default:
