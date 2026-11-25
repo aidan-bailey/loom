@@ -12,6 +12,7 @@ import (
 	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
+	"github.com/aidan-bailey/loom/log"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/claudemod"
@@ -456,6 +457,10 @@ func (m *Model) ResumeFlow(id InstanceID, run string, req ReqID) {
 func (m *Model) deliverFlowAct(r flowActResult) {
 	if m.holding(r.inst) == nil {
 		return
+	}
+	if r.err != nil && m.cause == 0 {
+		// No Reply carries the failure: a request with no ReqID asked for none.
+		log.For("core").Warn("flow.act_failed", "err", r.err)
 	}
 	m.wantFlowLook(r.inst)
 }

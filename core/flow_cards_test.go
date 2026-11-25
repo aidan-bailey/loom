@@ -536,6 +536,36 @@ func TestFlowAuto_TheCardGoesWhenTheRunIsOnAnotherEngineJob(t *testing.T) {
 	assert.Empty(t, f.m.flows[f.id].resumed)
 }
 
+// The automatic resume's end gives the card only to a run still on the engine
+// it tried: a look that moved the run to another engine while the command ran
+// leaves nothing remembered for the old one.
+func TestFlowAuto_AResultForAnEngineTheRunLeftShowsNoCard(t *testing.T) {
+	f := newActFixture(t, true, true)
+	f.err = errors.New("loom flow run resume: the daemon already resumed r once")
+	f.sums = f.lostRun()
+	f.m.wantFlowLook(f.inst)
+	moved := false
+	for range 20 {
+		out := f.m.Drain()
+		if len(out.Jobs) == 0 {
+			break
+		}
+		for _, j := range out.Jobs {
+			res := j()
+			if _, auto := res.(flowAutoResult); auto {
+				// The command ran (f.calls); now a look shows the run on engine 9.
+				f.m.flows[f.id].sums = []flowview.Summary{f.runSummary(flowrun.Running, 9, time.Minute)}
+				moved = true
+			}
+			f.m.Deliver(res)
+		}
+	}
+	require.True(t, moved, "the automatic resume ran")
+	require.Len(t, f.calls, 1)
+	assert.Empty(t, f.m.flows[f.id].lost, "the old engine's card is not kept")
+	assert.Nil(t, f.m.viewOf(f.inst).Flows[0].Card)
+}
+
 // ... and when a look shows the run no longer running.
 func TestFlowAuto_TheCardGoesWhenTheRunEnds(t *testing.T) {
 	f := newActFixture(t, true, true)
