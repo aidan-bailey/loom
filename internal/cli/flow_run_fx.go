@@ -38,6 +38,7 @@ type runFX struct {
 	cwd       string
 	plan      string
 	spec      string
+	base      string
 	out       io.Writer  // the engine job's output.log
 	mu        sync.Mutex // logf's: the engine's tracks log at once (parallel pairs spec §5.3)
 }
@@ -545,12 +546,6 @@ func (fx *runFX) OnlyPlanCommits(base, head string) (bool, error) {
 // task that implements them on runFX replaces every one. The stub manager
 // hands each question to the owner, as the engine did before the judge, so
 // no run behaves differently until Story 3.
-
-// Manager is a temporary stub: it ends at once with an OWNER: line that has
-// no text.
-func (fx *runFX) Manager(name, brief string) (flowrun.Report, error) {
-	return flowrun.Report{Status: "DONE", Text: "OWNER:\nSTATUS: DONE"}, nil
-}
 
 // Answers is a temporary stub: the spec holds no answers.
 func (fx *runFX) Answers() (string, error) { return "", nil }

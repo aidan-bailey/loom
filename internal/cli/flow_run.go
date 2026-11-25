@@ -469,7 +469,7 @@ func newFlowRunEngineCmd() *cobra.Command {
 				return err
 			}
 			fx := &runFX{c: c, root: root, conf: dirs.conf, tools: newRunTools(root), agents: dirs.agents, gates: dirs.gates,
-				runDir: filepath.Join(dirs.runs, id), statePath: runStatePath(dirs.runs, id), cwd: cwd, plan: st.Plan, spec: st.Spec, out: c.OutOrStdout()}
+				runDir: filepath.Join(dirs.runs, id), statePath: runStatePath(dirs.runs, id), cwd: cwd, plan: st.Plan, spec: st.Spec, base: st.Base, out: c.OutOrStdout()}
 			fx.logf("engine for %s", id)
 			if err := flowrun.Run(st, fx); err != nil {
 				fx.logf("the engine stopped: %v", err)

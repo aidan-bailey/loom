@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/sched"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -254,4 +257,127 @@ func TestAnswerArgv_KeepsTheManagersPrefixAndPlan(t *testing.T) {
 	run.Plan = ""
 	assert.Equal(t, []string{"PATH=/bin", "LOOM_FLOW_AGENT=manager"}, agentJobEnv(env, run, ""),
 		"a run with no plan carries none, a stray value dropped")
+}
+
+// managerRepo is a repository whose base commit holds docs/spec.md ("v1")
+// and docs/plan.md, and whose working tree has since changed the spec to
+// "v2": what a manager's prefix must not show.
+func managerRepo(t *testing.T) (repo, base string) {
+	t.Helper()
+	repo = t.TempDir()
+	gitIn(t, repo, "init", "-q")
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "docs"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", "spec.md"), []byte("# Spec\n\nv1\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", "plan.md"), []byte("# Plan\n"), 0o600))
+	gitIn(t, repo, "add", "docs")
+	gitIn(t, repo, "commit", "-q", "-m", "base")
+	base = gitIn(t, repo, "rev-parse", "HEAD")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", "spec.md"), []byte("# Spec\n\nv2\n"), 0o600))
+	return repo, base
+}
+
+// managerFX is the engine's runFX for the repo, over the test daemon's
+// agents dir.
+func managerFX(t *testing.T, repo, base string) *runFX {
+	t.Helper()
+	dir, cleanup, err := agentDir()
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	c := &cobra.Command{}
+	c.SetContext(context.Background())
+	return &runFX{c: c, root: os.Getenv(flow.EnvRoot), agents: dir, cwd: repo, plan: "docs/plan.md", spec: "docs/spec.md", base: base, out: io.Discard}
+}
+
+// The manager's run has the spec as it stood at the base for its system
+// prompt, and its plan's absolute path in its environment, on its first job
+// and on the job that resumes it; no other agent's job has either, whatever
+// the submitter's environment holds.
+func TestRunFX_ManagerRunsWithTheSpecAtTheBaseAndThePlan(t *testing.T) {
+	_, _, logDir := agentFixture(t, "manager", "intermediate-dev")
+	t.Setenv(envFlowPlan, "/stray/plan.md")
+	repo, base := managerRepo(t)
+	fx := managerFX(t, repo, base)
+	name := "r-s1-mgr-0f0f0f0f-1"
+	prefix := filepath.Join(fx.agents, name, "prefix.md")
+	flag := "\n--append-system-prompt-file\n" + prefix + "\n"
+	plan := filepath.Join(repo, "docs", "plan.md")
+
+	r, err := fx.Manager(name, "ASK which colour")
+	require.NoError(t, err)
+	assert.Equal(t, "NEEDS_CONTEXT", r.Status, "the fake claude asks: the run is followed to its end")
+	got, err := os.ReadFile(prefix)
+	require.NoError(t, err)
+	assert.Equal(t, "# Spec\n\nv1\n", string(got), "the spec as it stood at the base, not the worktree's")
+	args, err := os.ReadFile(filepath.Join(logDir, "0.args"))
+	require.NoError(t, err)
+	assert.Contains(t, "\n"+string(args), flag)
+	assert.Contains(t, string(args), managerPreamble)
+	assert.Equal(t, plan, jobEnv(t, logDir, "0.env")[envFlowPlan], "the plan's absolute path replaces the stray value")
+	rec, err := readAgentRun(agentPath(fx.agents, name))
+	require.NoError(t, err)
+	assert.Equal(t, prefix, rec.Prefix)
+	assert.Equal(t, plan, rec.Plan)
+
+	r, err = fx.Manager(name, "ASK which colour")
+	require.NoError(t, err)
+	assert.Equal(t, "NEEDS_CONTEXT", r.Status, "a second call follows the run it finds, and starts nothing")
+	_, err = os.Stat(filepath.Join(logDir, "1.args"))
+	assert.True(t, os.IsNotExist(err), "no second job")
+
+	r, err = fx.Resume(name, "Blue.")
+	require.NoError(t, err)
+	assert.Equal(t, "DONE", r.Status)
+	args, err = os.ReadFile(filepath.Join(logDir, "1.args"))
+	require.NoError(t, err)
+	assert.Contains(t, "\n"+string(args), "\n--resume\nsess-1\n")
+	assert.Contains(t, "\n"+string(args), flag, "the resume passes the prefix again")
+	assert.Equal(t, plan, jobEnv(t, logDir, "1.env")[envFlowPlan], "and the plan")
+
+	_, _, err = runAgent(t, "Build it.", "run", "intermediate-dev")
+	require.NoError(t, err)
+	_, _, err = runAgent(t, "", "wait", "60")
+	require.NoError(t, err)
+	args, err = os.ReadFile(filepath.Join(logDir, "2.args"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(args), "--append-system-prompt-file")
+	_, set := jobEnv(t, logDir, "2.env")[envFlowPlan]
+	assert.False(t, set, "a developer's job carries no LOOM_FLOW_PLAN")
+}
+
+// A manager that can't start fails its step as a failed run, which the judge
+// turns into a card with the reason: nothing is queued.
+func TestRunFX_ManagerFailsItsStepWhenItCantStart(t *testing.T) {
+	agentFixture(t, "manager")
+	repo, base := managerRepo(t)
+	name := "r-mgr-00000000-1"
+	for _, c := range []struct{ name, spec, base string }{
+		{"a spec the base lacks", "docs/missing.md", base},
+		{"a base that is no commit", "docs/spec.md", "nope"},
+		{"no base at all", "docs/spec.md", ""},
+		{"no spec", "", base},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fx := managerFX(t, repo, c.base)
+			fx.spec = c.spec
+			r, err := fx.Manager(name, "Judge.")
+			require.NoError(t, err)
+			assert.Equal(t, agentFailed, r.Status)
+			assert.Contains(t, r.Why, "can't be read")
+			started, err := fx.AgentStarted(name)
+			require.NoError(t, err)
+			assert.False(t, started, "nothing was started")
+		})
+	}
+}
+
+// A flow root with no manager agent (an older one) fails the step the same
+// way, with the refusal's own words.
+func TestRunFX_ManagerFailsItsStepWithoutTheAgent(t *testing.T) {
+	agentFixture(t, "intermediate-dev")
+	repo, base := managerRepo(t)
+	fx := managerFX(t, repo, base)
+	r, err := fx.Manager("r-mgr-00000000-1", "Judge.")
+	require.NoError(t, err)
+	assert.Equal(t, agentFailed, r.Status)
+	assert.Contains(t, r.Why, "no agent manager")
 }
