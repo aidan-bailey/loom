@@ -3,8 +3,10 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/stretchr/testify/assert"
@@ -195,4 +197,61 @@ func TestFlowRun_ResumeAutoCancelsTheEngineItQueuedWhenTheStateWontSave(t *testi
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), st.Engine)
 	assert.False(t, st.AutoResumed)
+}
+
+// The manager's report lines are named in its run's preamble, and no other
+// role's preamble carries them.
+func TestRolePreamble_TheManagersNamesItsReportLines(t *testing.T) {
+	p := rolePreamble("manager")
+	assert.True(t, strings.HasPrefix(p, headlessPreamble), "after the headless preamble")
+	for _, line := range []string{"ANSWER:", "AMEND:", "OWNER:", "READING:", "RECOMMEND:", "STATUS: DONE"} {
+		assert.Contains(t, p, line)
+	}
+	for _, role := range []string{"intermediate-dev", "story-reviewer", "doc-writer", "recon"} {
+		assert.NotContains(t, rolePreamble(role), "RECOMMEND:", role)
+	}
+}
+
+// agentCommand passes the prefix file as the appended system prompt, and
+// only when there is one.
+func TestAgentCommand_PassesThePrefixFileOnlyWhenThereIsOne(t *testing.T) {
+	with := agentCommand("claude", "manager", "low", 40, "auto", "/root", "{}", "Go.", "", nil, "/p/prefix.md")
+	assert.Contains(t, "\n"+strings.Join(with, "\n")+"\n", "\n--append-system-prompt-file\n/p/prefix.md\n")
+	without := agentCommand("claude", "manager", "low", 40, "auto", "/root", "{}", "Go.", "", nil, "")
+	assert.NotContains(t, without, "--append-system-prompt-file")
+}
+
+// A manager's resume, and its retry from the brief after a limit that left
+// no session, pass its prefix again, and its job's environment carries its
+// plan: only its own, whatever the submitter's environment holds.
+func TestAnswerArgv_KeepsTheManagersPrefixAndPlan(t *testing.T) {
+	agentFixture(t, "manager")
+	root := os.Getenv(flow.EnvRoot)
+	prefix := "/state/agents/r-s1-mgr-0f0f0f0f-1/prefix.md"
+	run := &agentRun{ID: "r-s1-mgr-0f0f0f0f-1", Role: "manager", Cwd: t.TempDir(), Session: "sess-1", Status: "NEEDS_CONTEXT",
+		Prefix: prefix, Plan: "/w/docs/plan.md"}
+	flag := "\n--append-system-prompt-file\n" + prefix + "\n"
+
+	argv, err := answerArgv(run, root, "Blue.")
+	require.NoError(t, err)
+	assert.Contains(t, "\n"+strings.Join(argv, "\n")+"\n", flag, "a resume passes the prefix again")
+
+	brief := filepath.Join(t.TempDir(), "brief.md")
+	require.NoError(t, os.WriteFile(brief, []byte("Judge it."), 0o600))
+	run.Session, run.Status, run.Brief = "", flowrun.AgentUsageLimit, brief
+	argv, err = answerArgv(run, root, "Go on.")
+	require.NoError(t, err)
+	assert.Contains(t, "\n"+strings.Join(argv, "\n")+"\n", flag, "a retry from the brief passes it too")
+
+	run.Prefix = ""
+	argv, err = answerArgv(run, root, "Go on.")
+	require.NoError(t, err)
+	assert.NotContains(t, argv, "--append-system-prompt-file", "a run with no prefix passes none")
+
+	env := []string{"PATH=/bin", envFlowPlan + "=/stray/plan.md"}
+	assert.Equal(t, []string{"PATH=/bin", "LOOM_FLOW_AGENT=manager", "LOOM_FLOW_PLAN=/w/docs/plan.md"}, agentJobEnv(env, run, ""),
+		"the record's plan replaces the submitter's")
+	run.Plan = ""
+	assert.Equal(t, []string{"PATH=/bin", "LOOM_FLOW_AGENT=manager"}, agentJobEnv(env, run, ""),
+		"a run with no plan carries none, a stray value dropped")
 }

@@ -99,7 +99,7 @@ func (fx *runFX) Agent(dir, name, role, effort, brief string, sc flowrun.Scope) 
 		if err != nil {
 			return flowrun.Report{Status: agentFailed, Why: "its package rules: " + err.Error()}, nil
 		}
-		argv, err := agentArgv(fx.root, role, effort, cwd, []byte(brief), rules)
+		argv, err := agentArgv(fx.root, role, effort, cwd, []byte(brief), rules, "")
 		if msg, ok := refused(err); ok {
 			return flowrun.Report{Status: agentFailed, Why: msg}, nil
 		}

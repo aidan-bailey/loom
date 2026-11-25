@@ -604,7 +604,7 @@ func TestAgentArgv_RolePreamblesAndMaxTurns(t *testing.T) {
 	write("doc-writer", "model: sonnet\nmaxTurns: 100\n")
 	cwd := t.TempDir()
 	argvOf := func(role string) string {
-		argv, err := agentArgv(root, role, "", cwd, []byte("Go."), nil)
+		argv, err := agentArgv(root, role, "", cwd, []byte("Go."), nil, "")
 		require.NoError(t, err)
 		return strings.Join(argv, "\n")
 	}
@@ -623,8 +623,8 @@ func TestAgentArgv_RolePreamblesAndMaxTurns(t *testing.T) {
 	assert.Contains(t, dev, "\n--max-turns\n250\n")
 	assert.NotContains(t, review, "--max-turns", "no maxTurns, no flag")
 
-	_, err := agentArgv(root, "nobody", "", cwd, []byte("Go."), nil)
+	_, err := agentArgv(root, "nobody", "", cwd, []byte("Go."), nil, "")
 	assert.Equal(t, exitUsage, exitCode(t, err))
-	_, err = agentArgv(root, "recon", "", cwd, []byte("  "), nil)
+	_, err = agentArgv(root, "recon", "", cwd, []byte("  "), nil, "")
 	assert.Equal(t, exitUsage, exitCode(t, err))
 }

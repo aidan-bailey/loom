@@ -87,7 +87,7 @@ func newFlowAgentRunCmd() *cobra.Command {
 			if err != nil {
 				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow agent: the working directory: %v", err)}
 			}
-			argv, err := agentArgv(root, role, effort, cwd, brief, nil)
+			argv, err := agentArgv(root, role, effort, cwd, brief, nil, "")
 			if err != nil {
 				return err
 			}
@@ -149,12 +149,24 @@ func (d *client) startAgent(out io.Writer, dir, root string, run *agentRun, argv
 	return nil
 }
 
+// agentJobEnv is the environment of run's agent job: env as agentEnv leaves
+// it, and for a run whose record holds a plan (the manager's) LOOM_FLOW_PLAN
+// set to it, which the manager's guard reads. A stray value in env is
+// dropped, so no other agent's job carries one.
+func agentJobEnv(env []string, run *agentRun, ttl string) []string {
+	out := agentEnv(env, run.Role, ttl, len(run.Rules) > 0)
+	if run.Plan != "" {
+		out = append(out, envFlowPlan+"="+run.Plan)
+	}
+	return out
+}
+
 // queueAgent submits argv as run's agent job in run's directory, with the
 // cache lifetime its role's definition, under the flow root root, pins.
 func (d *client) queueAgent(root string, run *agentRun, argv []string) (sched.JobID, error) {
 	definition, _ := agentDefinition(root, run.Role)
 	sub := flowJob(argv, fmt.Sprintf("agent %s: flow:%s", run.ID, run.Role), run.Cwd, 0)
-	sub.Env, sub.Kind = agentEnv(sub.Env, run.Role, frontmatterCacheTTL(definition), len(run.Rules) > 0), sched.KindAgent
+	sub.Env, sub.Kind = agentJobEnv(sub.Env, run, frontmatterCacheTTL(definition)), sched.KindAgent
 	id, err := submitFlowJob(d, sub)
 	if err != nil {
 		return 0, &ExitError{Code: exitNotRun, Msg: "loom flow agent: nothing was queued: " + err.Error()}
@@ -356,14 +368,14 @@ func answerArgv(run *agentRun, root, answer string) ([]string, error) {
 		if err != nil {
 			return nil, &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow agent: %s has no session to resume, and its brief can't be read: %v", run.ID, err)}
 		}
-		return agentArgv(root, run.Role, run.Effort, run.Cwd, brief, run.Rules)
+		return agentArgv(root, run.Role, run.Effort, run.Cwd, brief, run.Rules, run.Prefix)
 	}
 	settings, err := runSettings(run.Cwd)
 	if err != nil {
 		return nil, err
 	}
 	definition, _ := agentDefinition(root, run.Role)
-	return agentCommand(agentProgram(), run.Role, agentEffort(run.Effort, definition), frontmatterMaxTurns(definition), agentPermissionMode(), root, settings, answer, run.Session, run.Rules), nil
+	return agentCommand(agentProgram(), run.Role, agentEffort(run.Effort, definition), frontmatterMaxTurns(definition), agentPermissionMode(), root, settings, answer, run.Session, run.Rules, run.Prefix), nil
 }
 
 // answerAgent queues a job resuming run id's session with answer.

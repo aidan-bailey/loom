@@ -1,6 +1,7 @@
 package flowrun
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 
@@ -28,6 +29,28 @@ func TestAgentRecord_SaveLoadAndRefusals(t *testing.T) {
 	require.NoError(t, os.WriteFile(AgentPath(dir, "torn"), []byte(`{`), 0o600))
 	_, err = LoadAgent(dir, "torn")
 	assert.Error(t, err)
+}
+
+// A manager's run keeps its prefix file's path and its plan's, which a retry
+// and a resume read back; a record without them leaves the keys out.
+func TestAgentRecord_KeepsTheManagersPrefixAndPlan(t *testing.T) {
+	dir := t.TempDir()
+	rec := &AgentRecord{Schema: AgentSchema, ID: "r-mgr-00000000-1", Role: "manager", Status: AgentRunning, Jobs: []AgentRecordJob{{ID: 3}},
+		Prefix: "/state/agents/r-mgr-00000000-1/prefix.md", Plan: "/w/docs/plan.md"}
+	require.NoError(t, SaveAgent(dir, rec))
+	got, err := LoadAgent(dir, rec.ID)
+	require.NoError(t, err)
+	assert.Equal(t, rec.Prefix, got.Prefix)
+	assert.Equal(t, rec.Plan, got.Plan)
+
+	plain := &AgentRecord{Schema: AgentSchema, ID: "r-s1-dev1", Role: "intermediate-dev", Status: AgentRunning, Jobs: []AgentRecordJob{{ID: 4}}}
+	require.NoError(t, SaveAgent(dir, plain))
+	raw, err := os.ReadFile(AgentPath(dir, plain.ID))
+	require.NoError(t, err)
+	var keys map[string]any
+	require.NoError(t, json.Unmarshal(raw, &keys))
+	assert.NotContains(t, keys, "prefix")
+	assert.NotContains(t, keys, "plan")
 }
 
 func TestGateRecord_SaveLoadAndVerdicts(t *testing.T) {

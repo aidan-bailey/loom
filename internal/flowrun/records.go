@@ -63,6 +63,12 @@ type AgentRecord struct {
 	// resume passes the same.
 	Rules      []string `json:"rules,omitempty"`
 	RulesBytes int      `json:"rules_bytes,omitempty"`
+
+	// Prefix is the file the run's job passes as --append-system-prompt-file
+	// and Plan its LOOM_FLOW_PLAN (the manager's run, flow pipeline part 1):
+	// a retry and a resume read them back, so each job carries them.
+	Prefix string `json:"prefix,omitempty"`
+	Plan   string `json:"plan,omitempty"`
 }
 
 // Limit is the usage limit an agent run stopped on (usage-limit hold spec

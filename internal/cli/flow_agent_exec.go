@@ -47,9 +47,19 @@ const docWriterPreamble = "Before your STATUS line, end your report with one lin
 	"one line `LESSON: <path> <the trap>` per lesson you wrote, and one line `FINDING: <severity> <file>:<line> <what the code does, and what the spec or plan says>` " +
 	"per place the code contradicts the spec or the plan, the severity being Critical, Important or Minor. Write none of these lines when there is none."
 
+// managerPreamble follows headlessPreamble for the manager's run (flow
+// pipeline spec §4): the run engine's judge step reads these lines.
+const managerPreamble = "Your report states your decision in tagged lines, each value on one physical line: `ANSWER: <the decision>`, " +
+	"with `AMEND: <the text that records it in the spec>` when the spec should keep it; or `OWNER: <the question as the owner should read it>` " +
+	"with `READING: <what the spec says on it>` and `RECOMMEND: <the answer you would give>`. " +
+	"Never answer `stop`, and never end NEEDS_CONTEXT: hand any question the spec does not settle to the owner with `OWNER:`. " +
+	"Then end with `STATUS: DONE`."
+
 // rolePreamble is headlessPreamble with role's own lines.
 func rolePreamble(role string) string {
 	switch role {
+	case "manager":
+		return headlessPreamble + " " + managerPreamble
 	case "story-reviewer", "code-quality-reviewer":
 		return headlessPreamble + " " + reviewPreamble
 	case "junior-dev", "intermediate-dev", "senior-dev":
@@ -69,6 +79,12 @@ const agentTurnCap = "TURN_CAP"
 // job's own record of its role.
 const envAgentRole = "LOOM_FLOW_AGENT"
 
+// envFlowPlan names the one file the manager's guard lets it edit
+// (flow/lib/git_guard.py --manager): the plan's absolute path. Only a
+// manager's job carries it (agentJobEnv); every other agent's environment
+// is stripped of it.
+const envFlowPlan = "LOOM_FLOW_PLAN"
+
 // maxBrief bounds a brief and an answer: a job's argv is capped at 64 KiB.
 const maxBrief = 48 << 10
 
@@ -81,11 +97,17 @@ var agentStatuses = []string{"DONE", "DONE_WITH_CONCERNS", "NEEDS_CONTEXT", "BLO
 // `--agent` doesn't apply a definition's maxTurns (part 3b's probe,
 // 2026-11-06), so each job carries it. rules are the package rules
 // directories it pre-loads, one --add-dir each (package rules spec §2.2).
-func agentCommand(program, role, effort string, maxTurns int, mode, root, settings, prompt, session string, rules []string) []string {
+// prefix, when it isn't "", is the file passed as --append-system-prompt-file:
+// the manager's spec, the one placement of a prompt prefix that Claude caches
+// (flow pipeline spec §3), on a resume too.
+func agentCommand(program, role, effort string, maxTurns int, mode, root, settings, prompt, session string, rules []string, prefix string) []string {
 	argv := []string{program, "-p", prompt, "--agent", "flow:" + role,
 		"--plugin-dir", filepath.Join(root, "plugin"), "--settings", settings}
 	for _, d := range rules {
 		argv = append(argv, "--add-dir", d)
+	}
+	if prefix != "" {
+		argv = append(argv, "--append-system-prompt-file", prefix)
 	}
 	if session != "" {
 		argv = append(argv, "--resume", session)
@@ -177,7 +199,8 @@ func scrubbedVar(name string) bool {
 const envCache5m = "FORCE_PROMPT_CACHING_5M"
 
 // agentEnv is an agent job's environment: env without the scrubbed
-// variables, with LOOM_FLOW_AGENT set to role, for a definition that pins
+// variables and LOOM_FLOW_PLAN (agentJobEnv sets it for a manager), with
+// LOOM_FLOW_AGENT set to role, for a definition that pins
 // `cacheTtl: 5m` the five-minute switch on, and with rules the switch that
 // loads each --add-dir directory's CLAUDE.md. `--agent`'s main thread
 // writes at the session's lifetime, one hour on a subscription, whatever
@@ -187,7 +210,7 @@ func agentEnv(env []string, role, ttl string, rules bool) []string {
 	out := make([]string, 0, len(env)+3)
 	for _, kv := range env {
 		name, _, _ := strings.Cut(kv, "=")
-		if scrubbedVar(name) || name == envAgentRole || (ttl == "5m" && name == envCache5m) || (rules && name == envRulesFromDirs) {
+		if scrubbedVar(name) || name == envAgentRole || name == envFlowPlan || (ttl == "5m" && name == envCache5m) || (rules && name == envRulesFromDirs) {
 			continue
 		}
 		out = append(out, kv)
@@ -385,8 +408,8 @@ func cacheTTLValue(entry string) string {
 // from the flow root root with the package rules directories rules (spec
 // §5.4), or an *ExitError saying why not: an
 // unknown role, an empty or oversized brief, a preloaded skill or the
-// settings it can't read.
-func agentArgv(root, role, effort, cwd string, brief []byte, rules []string) ([]string, error) {
+// settings it can't read. prefix is agentCommand's.
+func agentArgv(root, role, effort, cwd string, brief []byte, rules []string, prefix string) ([]string, error) {
 	definition, ok := agentDefinition(root, role)
 	if !ok {
 		return nil, &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow agent: the flow plugin has no agent %s", role)}
@@ -406,7 +429,7 @@ func agentArgv(root, role, effort, cwd string, brief []byte, rules []string) ([]
 		return nil, err
 	}
 	return agentCommand(agentProgram(), role, agentEffort(effort, definition), frontmatterMaxTurns(definition), agentPermissionMode(), root, settings,
-		rolePreamble(role)+"\n\n"+skills+string(brief), "", rules), nil
+		rolePreamble(role)+"\n\n"+skills+string(brief), "", rules, prefix), nil
 }
 
 // frontmatter is the text between a file's opening `---` line and the next.
