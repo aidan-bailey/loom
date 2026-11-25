@@ -524,7 +524,8 @@ func loomFlowCosts(dir string, env []string, args ...string) ([]byte, error) {
 
 // loomFlow runs this binary with args in dir for at most timeout, with env
 // added to the daemon's environment (a later entry wins over the daemon's
-// own) and stdin as its input (none when empty), and returns its stdout; an
+// own) and config.EnvDaemonChild set, so its join never replaces the daemon
+// that runs it, and stdin as its input (none when empty), and returns its stdout; an
 // error carries its first stderr line.
 func loomFlow(dir string, env []string, timeout time.Duration, stdin string, args ...string) ([]byte, error) {
 	bin, err := loomExecutable()
@@ -535,7 +536,7 @@ func loomFlow(dir string, env []string, timeout time.Duration, stdin string, arg
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(append(os.Environ(), config.EnvDaemonChild+"=1"), env...)
 	cmd.WaitDelay = flowWaitDelay
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)

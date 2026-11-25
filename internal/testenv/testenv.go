@@ -52,6 +52,9 @@ const (
 	EnvModSocket = "LOOM_MOD_SOCKET"
 	EnvLaunch    = "LOOM_LAUNCH"
 	EnvJob       = "LOOM_JOB"
+	// EnvDaemonChild mirrors config.EnvDaemonChild: the mark of a command
+	// the daemon runs, which makes replaceGuard refuse.
+	EnvDaemonChild = "LOOM_DAEMON_CHILD"
 )
 
 // The session bus (cgroup spec §15, 14): IsolateLoomDirs points EnvDBus at a
@@ -72,7 +75,7 @@ const (
 // opt-in test finds its root's parent; Claude's own root (claude-<uid>
 // inside it) is not, so it reads as absent and every archive operation is
 // a no-op unless a test makes one. It also clears LOOM_MOD_SOCKET,
-// LOOM_LAUNCH and LOOM_JOB, the links a loom session's environment holds to
+// LOOM_LAUNCH, LOOM_JOB and LOOM_DAEMON_CHILD, the links a loom session's environment holds to
 // the real daemon, and points the session bus (EnvDBus) at a socket that
 // doesn't exist, keeping the real address in EnvRealDBus. Call it from
 // TestMain before m.Run and run the returned
@@ -95,7 +98,7 @@ func IsolateLoomDirs() (cleanup func(), err error) {
 			return nil, fmt.Errorf("create %s's dir: %w", name, err)
 		}
 	}
-	for _, name := range []string{EnvModSocket, EnvLaunch, EnvJob} {
+	for _, name := range []string{EnvModSocket, EnvLaunch, EnvJob, EnvDaemonChild} {
 		if err := os.Unsetenv(name); err != nil {
 			_ = os.RemoveAll(dir)
 			return nil, fmt.Errorf("clear %s: %w", name, err)

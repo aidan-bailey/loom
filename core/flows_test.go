@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/sched"
@@ -354,6 +355,16 @@ func loomScript(t *testing.T, body string) {
 	path := filepath.Join(t.TempDir(), "loom")
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755))
 	swap(t, &loomExecutable, func() (string, error) { return path, nil })
+}
+
+// loomFlow marks its command as the daemon's (config.EnvDaemonChild), so
+// the command's own join never replaces the daemon.
+func TestLoomFlow_MarksItsCommandAsTheDaemons(t *testing.T) {
+	loomScript(t, "printf 'child=%s\\n' \"$LOOM_DAEMON_CHILD\"\n")
+	t.Setenv(config.EnvDaemonChild, "")
+	out, err := loomFlow(t.TempDir(), nil, time.Minute, "", "flow")
+	require.NoError(t, err)
+	assert.Equal(t, "child=1\n", string(out))
 }
 
 // loomFlow runs the binary in the directory it is given, with the daemon's

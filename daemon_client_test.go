@@ -310,6 +310,9 @@ func TestReplaceGuard(t *testing.T) {
 	}{
 		{name: "outside tmux", daemonTmux: users,
 			enclosing: func() (string, error) { t.Error("asked for no session"); return "", nil }},
+		{name: "started by the daemon, outside tmux", env: map[string]string{config.EnvDaemonChild: "1"},
+			enclosing: func() (string, error) { t.Error("asked for no session"); return "", nil }, daemonTmux: users,
+			refuses: "this loom was started by the daemon"},
 		{name: "in an agent's pane, on the daemon's server", env: map[string]string{"TMUX": users + ",1234,0"},
 			enclosing: inSession("loom_agent"), daemonTmux: users,
 			refuses: "this loom runs in loom's tmux session loom_agent, on the daemon's tmux server"},
