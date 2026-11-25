@@ -7,8 +7,10 @@ when the run ends, whatever its end (a record from before 2026-11-11 may be a
 where `<key>` is what `loom flow conf key` prints for the repo (plan file names are
 dated already, so the date is not written twice). That directory is no
 repository, so nothing commits it there. When the repo's profile sets
-`paths.records`, the engine also writes a copy there, which the manager
-commits in the repo. Records hold facts. Judging them is a
+`paths.records`, the engine also writes a copy there and commits it by
+pathspec, in a commit of its own, when the run ends or is cancelled (a hook
+that refuses the commit, or a `.gitignore` that covers the directory, leaves
+the copy written and says so in the run's `Why`). Records hold facts. Judging them is a
 retro's job: the owner starts one with `/flow:retro`, and it lands at
 `records/retros/retro-<YYYY-MM-DD>.md` (when that file exists, `-2`, `-3`, … is
 added after the date).
@@ -99,7 +101,7 @@ A record has four parts.
    of the story's doc pass, `—` for a run without one. Under `/flow:run`, a
    laned story's **Developer** ends `(lane)`, and the notes say how many of
    its commits were picked onto which head, and name any lane left.
-4. **Notes**: facts worth keeping, such as answers the manager or owner gave
+4. **Notes**: facts worth keeping, such as answers the spec settled or the owner gave
    and anything that surprised. No conclusions; those belong to a retro.
 
 A retro file ends with

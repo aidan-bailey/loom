@@ -143,4 +143,4 @@ apply only those.
 - A pooled average can hide a tier that fails in one repo: read the per-repo
   tables first.
 - A record's cost section covers the run's time window, so a side question
-  the manager answered during the run lands in `main`.
+  a session answered during the run lands in `main`.

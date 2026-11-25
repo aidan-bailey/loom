@@ -55,9 +55,10 @@ that must change with it go to the design stage's
 to the per-story and final reviews. For the developer tiers, see [Picking a
 developer](#picking-a-developer).
 
-The tiers spend each model where it pays. The manager holds the judgment and
-talks to the owner, but sits idle while the plan runs. Loom's run engine, a
-Go process, routes the work and spends no tokens. The developers (Haiku or
+The tiers spend each model where it pays. In a run, `flow:manager`, a headless
+agent the engine asks one question at a time, holds the judgment, and the owner
+answers only what it hands over; the session that starts the run ends its turn
+at once. Loom's run engine, a Go process, routes the work and spends no tokens. The developers (Haiku or
 Sonnet, by story) spend most of the tokens, and the reviewers (Opus) judge.
 Questions climb a ladder — developer, manager, owner — and each rung costs
 more than the one below, which is why the engine has `loom flow premises`
@@ -65,8 +66,8 @@ check the plan's code against the tree before the first story.
 
 **The design stage and the run each start from a fresh session.** Every
 manager turn re-reads the whole conversation. The drafting manager's turns are
-its agents' reports, and the run manager's are the engine's questions, so a
-design conversation carried into either is paid for again on
+its agents' reports, and the run session has only the few it takes to start
+the run, so a design conversation carried into either is paid for again on
 each of them. A quiet spell longer than the cache lifetime (one hour on a
 subscription, five minutes on usage credits) makes the next turn write that
 whole context again. The design session therefore ends at a committed spec and
@@ -583,7 +584,7 @@ landmine markers and notes, the idioms and the design registries.
 |------------|-----------|
 | The plan gives the task's code in full and it lands in one or two files with no wiring between them; or a fully specified procedure | `flow:junior-dev` (Haiku @ xhigh) |
 | The plan gives the code, and fitting it into the codebase spans several files — the usual output of brainstorming then writing-plans | `flow:intermediate-dev` (Sonnet @ high) |
-| The last resort: a slice an `flow:intermediate-dev` failed twice, the second time with the manager's decision in its brief, or one the manager asks for | `flow:senior-dev` (Opus @ high) |
+| The last resort: a slice an `flow:intermediate-dev` failed twice, the second time with the answer to its question in its brief, or one the owner asks for | `flow:senior-dev` (Opus @ high) |
 
 **Opus writes code only as a last resort.** Sonnet writes every story that
 needs fitting, Haiku the fully specified small ones, and Opus designs and
@@ -596,8 +597,9 @@ handle, so a plan shouldn't assign it: `loom flow check-plan` warns when one doe
 All three preload [one skill](#the-developers-share-one-preloaded-skill): the
 plan's code is the spec, every deviation is listed, and a decision outside the
 developer's lane goes back as a question to whoever dispatched it. A junior's
-`BLOCKED` moves the slice to `flow:intermediate-dev`; an intermediate's goes to
-the manager for a decision, then to a fresh `flow:intermediate-dev`, and only if that
+`BLOCKED` moves the slice to `flow:intermediate-dev`; an intermediate's is a
+question the engine puts to `flow:manager` (and to the owner when it hands it
+over), and the answer goes to a fresh `flow:intermediate-dev`, and only if that
 fails as well to `flow:senior-dev`. Outside a plan, dispatch a developer with a
 complete brief; the brief takes the plan's place. The plan's code doubles as
 the reviewer's yardstick, which is why cheaper models are safe writing it.
@@ -893,8 +895,7 @@ a diagram the change made false and creates none; and where the code
 contradicts the spec or the plan it documents nothing and reports a `FINDING:`
 line, which joins the Minors kept for the final round.
 
-It never touches code, generated files or the owner's memory, which the
-manager updates at the run's end. When it committed,
+It never touches code, generated files or the owner's memory. When it committed,
 `loom flow conf docs-check --base <the head before it> --head <HEAD>` lists
 the paths it changed that aren't doc paths (the profile's `[docs] paths`,
 `*.md` by default, less its `generated`), and the story gates run again. Its
@@ -947,17 +948,35 @@ process running as a `run` job, that takes every mechanical step itself:
   preamble asks for;
 - it writes the run's record.
 
-It asks the manager every judgement as a typed question: a NEEDS_CONTEXT,
-an intermediate's BLOCKED, a design finding, a premise's DESIGN verdict,
-findings a fix round left open, a second gate failure, a failed agent, a
-doc pass that changed what isn't a doc, a tree that moved. The manager waits on `loom flow run wait` in a background
-Bash, which costs no turns, and answers with `loom flow run answer --from
-spec|owner`: the record counts the questions the spec settled, which a
-judge (3c, not built) could have answered, against the ones that needed the
-owner. A failed agent's question takes a decision, which its retry's brief
-carries. A plan the manager edits and commits with an answer moves the
-stories' line ranges for the later briefs; a run can't add, remove or
-reorder its stories. `start` refuses a `claude_permission_mode` other than
+It asks a typed question for every judgement: a NEEDS_CONTEXT, an
+intermediate's BLOCKED, a design finding, a premise's DESIGN verdict, findings
+a fix round left open, a second gate failure, a failed agent, a doc pass that
+changed what isn't a doc, a tree that moved. Every one of those but the last
+goes to `flow:manager` first, a headless agent run: its system prompt is the
+spec as it stood at the run's base commit (`prefix.md`, passed as
+`--append-system-prompt-file`, the same bytes in every call so the prompt
+cache holds), its brief the spec's `## Answers` and the question, and its
+report is `ANSWER:` (with `AMEND:`, the text the spec should keep) or
+`OWNER:` (with `READING:` and `RECOMMEND:`). The engine appends each
+amendment, and each owner's answer to a question the manager is asked first,
+to `## Answers` and commits the spec by pathspec. The manager may edit the
+plan, the one file its guard lets it write (`LOOM_FLOW_PLAN`); a plan that
+fails check-plan or changes the story list goes back to it once, then to the
+owner. A tree that moved, a lane, a commit a hook refused, a `stop` and a
+question the manager hands over park the run as a card, which the owner
+answers from the PWA's flow board, the TUI's overlay or `loom flow run answer
+RUN --from owner [--key KEY] < answer`; `--key` refuses an answer to any
+question but the one its sender saw. No session waits on the run: `/flow:run`
+starts it and ends. The daemon resumes a lost engine once per loss (`loom flow
+run resume RUN --auto`; the engine clears the mark of that resume on its first
+save after a step ends), and a loss of the resumed engine before that is a card
+too. The record counts the
+answers by source, and its in-repo copy, when the profile names a directory,
+is committed by pathspec when the run ends or is cancelled. A failed agent's
+question takes a decision, which its retry's brief carries. A plan the
+manager edits moves the stories' line ranges for the later briefs; a run
+can't add, remove or reorder its stories. `start` refuses a
+`claude_permission_mode` other than
 `auto` or `bypassPermissions`, in which headless agents can't write.
 
 The engine replays. Each step has a fixed name (`<run>-s3-dev2`) and a
@@ -973,7 +992,7 @@ the engine, hooks skipped, and noted in the record; a failed one then runs
 once more before a fixer, since the stale copy may have been all it failed
 on. Any other change a gate run leaves parks the next step as a tree that
 moved.
-Pausing the manager's session spares the run's jobs; killing it ends the run. Agents run with `--max-turns` from their
+Pausing the session that started the run spares the run's jobs; killing it ends the run. Agents run with `--max-turns` from their
 definitions, since `--agent` ignores `maxTurns`.
 
 ### Parallel pairs
@@ -992,9 +1011,10 @@ the first creates (no type, function, file or flag the first story's
 untracked files. `loom flow check-plan` fails a pair that isn't adjacent,
 shares a file or holds an exclusive build in both stories, and the seams
 check lists what the first story defines that the second uses. A lane left
-dirty, or whose commits don't apply, asks the manager `lane`: `retry`
-after fixing it by hand, `redo` to build the story again in the session's
-worktree, or `stop`. A lane is removed only once its commits are on the
+dirty, or whose commits don't apply, parks the run at once as a `lane`
+question for the owner (the manager is not asked): `retry` after fixing it by
+hand, `redo` to build the story again in the run's worktree, or `stop`. A
+lane is removed only once its commits are on the
 branch.
 
 ## The developers' git guard and turn caps

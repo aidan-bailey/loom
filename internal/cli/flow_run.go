@@ -38,7 +38,7 @@ const envFlowRun = "LOOM_FLOW_RUN"
 func newFlowRunCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "run",
-		Short: "Run a plan with the run engine: it drives the stories, and parks on every question for the manager",
+		Short: "Run a plan with the run engine: it drives the stories, asks a headless manager each question it can, and parks on what only the owner can answer",
 	}
 	cmd.AddCommand(newFlowRunStartCmd(), newFlowRunEngineCmd(), newFlowRunWaitCmd(), newFlowRunAnswerCmd(),
 		newFlowRunShowCmd(), newFlowRunListCmd(), newFlowRunCancelCmd(), newFlowRunResumeCmd())
