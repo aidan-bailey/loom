@@ -640,3 +640,206 @@ func TestRunFX_AmendSpecAppendsOnceUnderTheHeading(t *testing.T) {
 		assert.Equal(t, "# Spec\n", string(got), "the spec is untouched")
 	})
 }
+
+// copyingTools is fakeRunTools whose profile names dir as the record's
+// in-repo copy.
+type copyingTools struct {
+	fakeRunTools
+	dir string
+}
+
+func (c copyingTools) Show() (string, error) {
+	out, err := c.fakeRunTools.Show()
+	return strings.Replace(out, "Record copy in the repo: none", "Record copy in the repo: "+c.dir, 1), err
+}
+
+// copyRun is runFixture with the record's copy named docs/runs (the
+// fixture's repository has an identity for the engine's commit).
+func copyRun(t *testing.T, stories ...flowrun.Story) (state string) {
+	t.Helper()
+	_, state, _ = runFixture(t, stories...)
+	newRunTools = func(string) runTools { return copyingTools{fakeRunTools{stories: stories}, "docs/runs"} } // runFixture's cleanup restores it
+	return state
+}
+
+// A run that ends has its record's in-repo copy committed by pathspec, in a
+// commit of its own, and leaves the tree clean.
+func TestFlowRun_TheEngineCommitsTheRecordsCopy(t *testing.T) {
+	story := runStory("4", "intermediate-dev")
+	state := copyRun(t, story)
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "engine", "plan")
+	require.NoError(t, err)
+	out, _, err := runRun(t, "", "wait", "plan")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "ended plan: done")
+
+	st, err := flowrun.Load(filepath.Join(state, "runs", "plan.json"))
+	require.NoError(t, err)
+	assert.Empty(t, st.Why, "the copy was committed")
+	assert.Equal(t, "docs(flow): record the run plan", gitIn(t, ".", "log", "-1", "--format=%s"))
+	assert.Equal(t, "docs/runs/"+filepath.Base(st.Record), gitIn(t, ".", "show", "--name-only", "--format=", "HEAD"), "the copy alone")
+	assert.Empty(t, gitIn(t, ".", "status", "--porcelain"))
+}
+
+// A cancel commits the copy too, though the run's last agent step is a
+// manager that never started (the fixture has no manager agent: the step has
+// no record, and nothing to cancel); a hook that refuses the commit leaves the
+// copy written, the record kept, and the run's Why saying so.
+func TestFlowRun_CancelCommitsTheRecordsCopyAndSaysWhenAHookRefuses(t *testing.T) {
+	cancelled := func(t *testing.T, hook bool) (*flowrun.State, string) {
+		state := copyRun(t, runStory("2", "intermediate-dev"))
+		_, _, err := runRun(t, "", "start", "docs/plan.md")
+		require.NoError(t, err)
+		_, _, err = runRun(t, "", "engine", "plan")
+		require.NoError(t, err)
+		if hook {
+			require.NoError(t, os.MkdirAll(filepath.Join(".git", "hooks"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(".git", "hooks", "pre-commit"), []byte("#!/bin/sh\necho 'hook said no' >&2\nexit 1\n"), 0o700))
+		}
+		before := gitIn(t, ".", "rev-parse", "HEAD")
+		out, _, err := runRun(t, "", "cancel", "plan")
+		require.NoError(t, err, out)
+		st, err := flowrun.Load(filepath.Join(state, "runs", "plan.json"))
+		require.NoError(t, err)
+		require.Equal(t, flowrun.Cancelled, st.Status)
+		return st, before
+	}
+	t.Run("a cancel", func(t *testing.T) {
+		st, before := cancelled(t, false)
+		assert.Empty(t, st.Why)
+		assert.NotEqual(t, before, gitIn(t, ".", "rev-parse", "HEAD"))
+		assert.Equal(t, "docs/runs/"+filepath.Base(st.Record), gitIn(t, ".", "show", "--name-only", "--format=", "HEAD"))
+		assert.Empty(t, gitIn(t, ".", "status", "--porcelain"))
+	})
+	t.Run("a hook that refuses the commit", func(t *testing.T) {
+		st, before := cancelled(t, true)
+		assert.Contains(t, st.Why, "was written but not committed")
+		assert.Contains(t, st.Why, "hook said no")
+		assert.Equal(t, before, gitIn(t, ".", "rev-parse", "HEAD"), "no commit was made")
+		assert.FileExists(t, st.Record, "the record is kept")
+		assert.FileExists(t, filepath.Join("docs", "runs", filepath.Base(st.Record)), "and so is its copy")
+	})
+}
+
+// A cancel that crashed after the copy's commit and before it saved the state
+// runs again: it finds the commit among the run's own and writes no second
+// copy (<name>-2.md) or commit.
+func TestFlowRun_ACancelReplayedAfterTheCopysCommitCommitsNoSecondCopy(t *testing.T) {
+	state := copyRun(t, runStory("2", "intermediate-dev"))
+	path := filepath.Join(state, "runs", "plan.json")
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "engine", "plan")
+	require.NoError(t, err)
+	out, _, err := runRun(t, "", "cancel", "plan")
+	require.NoError(t, err, out)
+	committed := gitIn(t, ".", "rev-parse", "HEAD")
+
+	st, err := flowrun.Load(path) // the crash: the commit was made, the state not saved
+	require.NoError(t, err)
+	st.Status, st.Record, st.End = flowrun.Running, "", ""
+	require.NoError(t, flowrun.Save(path, st))
+	out, _, err = runRun(t, "", "cancel", "plan")
+	require.NoError(t, err, out)
+
+	assert.Equal(t, committed, gitIn(t, ".", "rev-parse", "HEAD"), "no second commit")
+	copies, err := os.ReadDir(filepath.Join("docs", "runs"))
+	require.NoError(t, err)
+	assert.Len(t, copies, 1, "no second copy")
+	st, err = flowrun.Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, flowrun.Cancelled, st.Status)
+	assert.Empty(t, st.Why)
+}
+
+// A copy directory that .gitignore covers can't be committed, and the engine
+// says so: git has nothing to commit there, which Commit answers with the
+// current HEAD, and the copy would otherwise be silently lost.
+func TestFlowRun_ARecordCopyThatGitIgnoresIsReported(t *testing.T) {
+	state := copyRun(t, runStory("4", "intermediate-dev"))
+	require.NoError(t, os.WriteFile(".gitignore", []byte("docs/runs/\n"), 0o600))
+	gitIn(t, ".", "add", ".gitignore")
+	gitIn(t, ".", "commit", "-q", "-m", "ignore the run copies")
+	before := gitIn(t, ".", "rev-parse", "HEAD")
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "engine", "plan")
+	require.NoError(t, err)
+	out, _, err := runRun(t, "", "wait", "plan")
+	require.NoError(t, err, out)
+
+	st, err := flowrun.Load(filepath.Join(state, "runs", "plan.json"))
+	require.NoError(t, err)
+	assert.Equal(t, flowrun.Done, st.Status)
+	assert.Contains(t, st.Why, "docs/runs/"+filepath.Base(st.Record))
+	assert.Contains(t, st.Why, "git ignores it")
+	// HEAD moves during the run (the fake developer commits "dev"), so "no
+	// record commit" is read from the commits since before, not from HEAD.
+	subjects := strings.Split(gitIn(t, ".", "log", "--format=%s", before+"..HEAD"), "\n")
+	assert.Contains(t, subjects, "dev", "the developer's commit is in the window, so it is not empty")
+	assert.NotContains(t, subjects, "docs(flow): record the run plan", "no commit holds the record's copy")
+	assert.Empty(t, gitIn(t, ".", "ls-files", "docs/runs"), "and git tracks none of it")
+	assert.FileExists(t, filepath.Join("docs", "runs", filepath.Base(st.Record)), "the copy is written")
+}
+
+// The judge on the real effects, end to end: story 2's NEEDS_CONTEXT goes to
+// a manager run, whose spec prefix is the spec at the base and whose
+// environment holds the plan; its ANSWER: and AMEND: are recorded in the
+// spec, committed, and become the developer's answer; the run ends with the
+// tree clean.
+func TestFlowRun_AManagerAnswersAQuestionAndTheEngineRecordsIt(t *testing.T) {
+	_, state, logDir := runFixture(t, runStory("2", "intermediate-dev"))
+	root := os.Getenv(flow.EnvRoot)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "plugin", "agents", "manager.md"),
+		[]byte("---\nname: manager\nmodel: sonnet\nskills:\n  - flow:habits\n---\n\nYou judge.\n"), 0o600))
+	script := strings.Replace(fakeRunClaude, "case \"$prompt\" in\n",
+		"case \"$prompt\" in\n  *\"Question key:\"*) result 'ANSWER: Blue.\\nAMEND: Blue is the colour.\\nSTATUS: DONE';;\n", 1)
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(firstOnPath(t, "claude")), "claude"), []byte(script), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join("docs", "spec.md"), []byte("# Spec\n\nBlue or red.\n"), 0o600)) // the fixture's spec, with a question's two answers in it
+	gitIn(t, ".", "add", "docs/spec.md")
+	gitIn(t, ".", "commit", "-q", "-m", "a spec")
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+
+	_, _, err = runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "engine", "plan")
+	require.NoError(t, err)
+	out, _, err := runRun(t, "", "wait", "plan")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "ended plan: done", "the manager answered: nothing parked")
+
+	st, err := flowrun.Load(filepath.Join(state, "runs", "plan.json"))
+	require.NoError(t, err)
+	require.Len(t, st.Answers, 1)
+	assert.Equal(t, flowrun.FromManager, st.Answers[0].From)
+	assert.Equal(t, "Blue.", st.Answers[0].Answer)
+	spec, err := os.ReadFile(filepath.Join("docs", "spec.md"))
+	require.NoError(t, err)
+	assert.Contains(t, string(spec), "\n## Answers\n")
+	assert.Contains(t, string(spec), "-- manager: Blue is the colour.")
+	assert.Contains(t, gitIn(t, ".", "log", "--format=%s"), "docs(flow): record the answer to ")
+	assert.Empty(t, gitIn(t, ".", "status", "--porcelain"), "the spec's commit left the tree clean")
+
+	var found bool
+	files, err := filepath.Glob(filepath.Join(logDir, "*.args"))
+	require.NoError(t, err)
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		require.NoError(t, err)
+		lines := strings.Split(string(raw), "\n")
+		for i, l := range lines {
+			if l != "--append-system-prompt-file" || i+1 >= len(lines) {
+				continue
+			}
+			found = true
+			prefix, err := os.ReadFile(lines[i+1])
+			require.NoError(t, err)
+			assert.Equal(t, "# Spec\n\nBlue or red.\n", string(prefix), "the spec as it stood at the base, before the amendment")
+			assert.Equal(t, filepath.Join(cwd, "docs", "plan.md"), jobEnv(t, logDir, strings.TrimSuffix(filepath.Base(f), ".args")+".env")[envFlowPlan])
+		}
+	}
+	assert.True(t, found, "the manager's job passed a prefix file")
+}

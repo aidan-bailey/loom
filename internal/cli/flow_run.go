@@ -554,6 +554,9 @@ func (fx *runFX) record(st *flowrun.State) error {
 	}
 	st.Record = path
 	if st.RecordCopy != "" {
+		if fx.recordCommitted(st) {
+			return nil // a replay after a crash between that commit and the state's save: the copy is in the repository already
+		}
 		top, err := fx.git("rev-parse", "--show-toplevel")
 		if err != nil {
 			return err
@@ -565,8 +568,45 @@ func (fx *runFX) record(st *flowrun.State) error {
 		if err := config.AtomicWriteFile(filepath.Join(copyDir, name), []byte(text), 0o644); err != nil {
 			return err
 		}
+		rel := filepath.ToSlash(filepath.Join(st.RecordCopy, name))
+		// git has nothing to commit in an ignored directory, which Commit answers
+		// with the current HEAD: say it can't be committed instead of losing the copy.
+		ignored, err := fx.git("ls-files", "--others", "--ignored", "--exclude-standard", "--", topPath(rel))
+		if err != nil {
+			return err
+		}
+		if ignored != "" {
+			return fmt.Errorf("its in-repo copy %s was written, but git ignores it, so it can't be committed (check .gitignore against the profile's paths.records)", rel)
+		}
+		c, err := fx.Commit(rel, recordSubject(st.ID))
+		if err != nil {
+			return err
+		}
+		if c.Refused != "" {
+			return fmt.Errorf("its in-repo copy %s was written but not committed: %s", rel, c.Refused)
+		}
 	}
 	return nil
+}
+
+// recordSubject is the subject of the engine's commit of run id's record copy.
+func recordSubject(id string) string { return "docs(flow): record the run " + id }
+
+// recordCommitted reports whether the run's own commits (State.Base..HEAD)
+// already hold the commit of its record's copy: a cancel or an engine that
+// crashed between that commit and its save runs record again, and would commit
+// a second copy as <name>-2.md. False when git can't say, which writes it.
+func (fx *runFX) recordCommitted(st *flowrun.State) bool {
+	subjects, err := fx.git("log", "--format=%s", st.Base+"..HEAD")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(subjects, "\n") {
+		if line == recordSubject(st.ID) {
+			return true
+		}
+	}
+	return false
 }
 
 var managersComment = regexp.MustCompile(`<!-- agent-costs-managers (\{.*?\}) -->`)
