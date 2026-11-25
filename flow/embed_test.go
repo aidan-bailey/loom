@@ -76,13 +76,25 @@ func TestParseGuarded_RefusesABadLine(t *testing.T) {
 	}
 }
 
+func TestParseGuarded_AcceptsEachMode(t *testing.T) {
+	g, err := parseGuarded(fstest.MapFS{"lib/guarded-agents.txt": {Data: []byte("# c\na developer\nb drafter\nm manager\n")}})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]Mode{"a": Developer, "b": Drafter, "m": Manager}, g)
+
+	_, err = parseGuarded(fstest.MapFS{"lib/guarded-agents.txt": {Data: []byte("x reviewer\n")}})
+	assert.ErrorContains(t, err, "developer|drafter|manager")
+}
+
 func TestMode_Guards(t *testing.T) {
 	assert.True(t, Developer.Guards("Bash"))
 	assert.False(t, Developer.Guards("Write"))
 	for _, tool := range []string{"Bash", "Write", "Edit"} {
 		assert.True(t, Drafter.Guards(tool), tool)
+		assert.True(t, Manager.Guards(tool), tool)
 	}
 	assert.False(t, Drafter.Guards("Read"))
+	assert.False(t, Manager.Guards("Read"))
+	assert.False(t, Manager.Guards("SendMessage"))
 }
 
 func TestGuardedMode_MatchesTheAgentTypeTheProbeSaw(t *testing.T) {
