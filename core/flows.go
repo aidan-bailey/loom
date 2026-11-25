@@ -57,6 +57,14 @@ const flowPriceEvery = 30 * time.Second
 // flowCostsTimeout bounds one run of the pricer.
 const flowCostsTimeout = 60 * time.Second
 
+// loomExecutable is the binary loomFlow runs: this one. A test swaps it.
+var loomExecutable = os.Executable
+
+// flowWaitDelay is how long loomFlow waits, once its command has ended or its
+// timeout has killed it, for a process it left holding stdout or stderr open
+// (a git hook, a helper) before it gives up on the output. A test swaps it.
+var flowWaitDelay = 5 * time.Second
+
 // flowState is what the model keeps of one instance's flows.
 type flowState struct {
 	sums    []flowview.Summary
@@ -502,15 +510,27 @@ func initSession(path string) string {
 // added to the daemon's environment, and returns its stdout; an error
 // carries its first stderr line.
 func loomFlowCosts(dir string, env []string, args ...string) ([]byte, error) {
-	bin, err := os.Executable()
+	return loomFlow(dir, env, flowCostsTimeout, "", append([]string{"flow", "costs"}, args...)...)
+}
+
+// loomFlow runs this binary with args in dir for at most timeout, with env
+// added to the daemon's environment (a later entry wins over the daemon's
+// own) and stdin as its input (none when empty), and returns its stdout; an
+// error carries its first stderr line.
+func loomFlow(dir string, env []string, timeout time.Duration, stdin string, args ...string) ([]byte, error) {
+	bin, err := loomExecutable()
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), flowCostsTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, append([]string{"flow", "costs"}, args...)...)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
+	cmd.WaitDelay = flowWaitDelay
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

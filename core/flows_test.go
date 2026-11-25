@@ -346,3 +346,72 @@ func TestFlowJobFacts_CarryWhyAJobWaits(t *testing.T) {
 	assert.Equal(t, why, times[9].Waiting)
 	assert.Empty(t, times[10].Waiting, "a running job waits for nothing")
 }
+
+// loomScript makes loomFlow run an executable shell script with body in
+// place of this binary.
+func loomScript(t *testing.T, body string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "loom")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755))
+	swap(t, &loomExecutable, func() (string, error) { return path, nil })
+}
+
+// loomFlow runs the binary in the directory it is given, with the daemon's
+// environment and the added variables over it (an added one winning over the
+// daemon's own), and the input on stdin.
+func TestLoomFlow_RunsTheBinaryWhereAndAsItIsTold(t *testing.T) {
+	loomScript(t, `printf 'dir=%s\n' "$(pwd -P)"
+printf 'added=%s\n' "$LOOM_TEST_FLOW_ADDED"
+printf 'kept=%s\n' "$LOOM_TEST_FLOW_KEPT"
+printf 'args=%s\n' "$*"
+printf 'stdin=%s\n' "$(cat)"
+`)
+	t.Setenv("LOOM_TEST_FLOW_ADDED", "the daemon's own")
+	t.Setenv("LOOM_TEST_FLOW_KEPT", "inherited")
+	dir := t.TempDir()
+	want, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+
+	out, err := loomFlow(dir, []string{"LOOM_TEST_FLOW_ADDED=the session's"}, time.Minute, "Blue.", "flow", "run", "answer")
+	require.NoError(t, err)
+	assert.Equal(t, "dir="+want+"\nadded=the session's\nkept=inherited\nargs=flow run answer\nstdin=Blue.\n", string(out))
+
+	out, err = loomFlow(dir, nil, time.Minute, "", "flow", "costs")
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "\nstdin=\n", "no stdin is none")
+}
+
+func TestLoomFlow_AFailureCarriesTheFirstStderrLine(t *testing.T) {
+	loomScript(t, "echo 'loom flow run answer: refused' >&2\necho 'a second line' >&2\nexit 2\n")
+	_, err := loomFlow(t.TempDir(), nil, time.Minute, "", "flow")
+	assert.EqualError(t, err, "loom flow run answer: refused")
+
+	loomScript(t, "exit 3\n")
+	_, err = loomFlow(t.TempDir(), nil, time.Minute, "", "flow")
+	assert.EqualError(t, err, "exit status 3", "a silent failure says how it ended")
+
+	swap(t, &loomExecutable, func() (string, error) { return "", errors.New("no binary") })
+	_, err = loomFlow(t.TempDir(), nil, time.Minute, "", "flow")
+	assert.EqualError(t, err, "no binary")
+}
+
+func TestLoomFlow_AStuckCommandIsStoppedAtItsTimeout(t *testing.T) {
+	loomScript(t, "exec sleep 60\n")
+	start := time.Now()
+	_, err := loomFlow(t.TempDir(), nil, 200*time.Millisecond, "", "flow")
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 30*time.Second, "the timeout stopped it, not the sleep's end")
+}
+
+// A grandchild that keeps the command's stdout open (a git hook, a helper the
+// command spawned) outlives the timeout's kill of the command itself: the
+// call still returns, within the wait delay, since the Reply it feeds must
+// come.
+func TestLoomFlow_AGrandchildHoldingThePipeDoesNotHoldTheCall(t *testing.T) {
+	swap(t, &flowWaitDelay, 200*time.Millisecond)
+	loomScript(t, "sleep 8 &\nexec sleep 8\n")
+	start := time.Now()
+	_, err := loomFlow(t.TempDir(), nil, 200*time.Millisecond, "", "flow")
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 4*time.Second, "the call returned at the timeout and the wait delay, not when the grandchild ended")
+}

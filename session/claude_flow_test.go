@@ -86,3 +86,38 @@ func TestLaunchProgram_ARelaunchWithFlowOffDropsTheFlowEnv(t *testing.T) {
 
 	assert.Nil(t, inst.flowEnv())
 }
+
+func TestInstance_FlowEnvNamesTheLaunchsFlowRoot(t *testing.T) {
+	inst := hooksInstance(t, "claude")
+	assert.Nil(t, inst.FlowEnv(), "no launch yet")
+	withFlow(t, inst, "/opt/loom/bin/loom")
+	inst.launchProgram(LaunchEnv{Program: "claude"}, true)
+
+	root := filepath.Join(SubagentHooksDir(inst.ConfigDir, inst.Title), "flow")
+	env := inst.FlowEnv()
+	assert.Equal(t, []string{flow.EnvRoot + "=" + root}, env)
+	assert.True(t, flow.IsRoot(root))
+
+	env[0] = flow.EnvRoot + "=/elsewhere"
+	assert.Equal(t, []string{flow.EnvRoot + "=" + root}, inst.FlowEnv(), "a caller's edit does not reach the instance")
+
+	// A daemon restart leaves a restored instance with no flow env of its own
+	// (the field is never serialized) until its first hook scan adopts the
+	// launch; the flow files that launch wrote are still on disk, and name it.
+	launch, hooked := inst.HookLaunch()
+	require.True(t, hooked)
+	restored := &Instance{Title: inst.Title, program: "claude", ConfigDir: inst.ConfigDir, Status: Running}
+	assert.Nil(t, restored.FlowEnv(), "its launch is not adopted yet, so it names no flow root")
+	require.True(t, restored.ApplyHookScan(HookScanResult{LaunchID: launch, Replayed: true}))
+	assert.Equal(t, []string{flow.EnvRoot + "=" + root}, restored.FlowEnv(), "a restored instance reads the root from disk")
+
+	SetFlowEnabled(inst.ConfigDir, false)
+	inst.launchProgram(LaunchEnv{Program: "claude"}, true)
+	assert.Nil(t, inst.FlowEnv(), "a launch with flow off has none")
+
+	relaunched, hooked := inst.HookLaunch()
+	require.True(t, hooked)
+	restored = &Instance{Title: inst.Title, program: "claude", ConfigDir: inst.ConfigDir, Status: Running}
+	require.True(t, restored.ApplyHookScan(HookScanResult{LaunchID: relaunched, Replayed: true}))
+	assert.Nil(t, restored.FlowEnv(), "a restored instance whose launch wrote no flow files has none")
+}
