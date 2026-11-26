@@ -450,6 +450,7 @@ The page the session's brainstorm companion serves now, as HTML under `mockupCSP
 
 ### `FlowQuestion`
 
+- `run`: `string`
 - `key`: `string`
 - `kind`: `FlowQuestionKind`
 - `story`: `string`

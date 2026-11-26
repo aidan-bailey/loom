@@ -50,6 +50,11 @@ func flowSummaryOf(f core.FlowSummary) flowSummaryJSON {
 		Done: f.Done, Total: f.Total, Drafted: f.Drafted, Asks: flowQuestionKind(f.Asks), Phase: f.Phase,
 		Updated: stamp(f.Updated), Unreadable: f.Unreadable,
 	}
+	if f.Card != nil {
+		// An engine-lost card has no open question in the summary, so its
+		// kind is what the flow tab's dot and the "Flow asks" list read.
+		s.Asks = flowQuestionKind(f.Card.Kind)
+	}
 	if f.Lost {
 		s.Status = flowLost
 	}
@@ -126,6 +131,7 @@ type flowStoryJSON struct {
 // (core.FlowCard): the question, the manager's words about it, and the
 // answer's form (the words that answer it, and whether a typed text does).
 type flowQuestionJSON struct {
+	Run       string           `json:"run"`
 	Key       string           `json:"key"`
 	Kind      flowQuestionKind `json:"kind"`
 	Story     string           `json:"story"`
@@ -184,7 +190,7 @@ type flowJSON struct {
 func flowOf(v core.FlowView, lost bool, card *core.FlowCard) flowJSON {
 	d := v.Detail
 	f := flowJSON{
-		Summary: flowSummaryOf(core.FlowSummary{Summary: d.Summary, Lost: lost, Spent: v.Costs.Spent, Priced: v.Costs.Error == "" && d.Run != ""}),
+		Summary: flowSummaryOf(core.FlowSummary{Summary: d.Summary, Lost: lost, Card: card, Spent: v.Costs.Spent, Priced: v.Costs.Error == "" && d.Run != ""}),
 		Stages:  make([]flowStageJSON, 0, len(d.Stages)), Base: d.Base, Start: d.Start, End: d.End,
 		Stories: make([]flowStoryJSON, 0, len(d.Stories)), Kept: make([]string, 0, len(d.Kept)), Others: make([]flowOtherJSON, 0, len(d.Others)),
 		Costs: costsOf(v.Costs),
@@ -205,7 +211,7 @@ func flowOf(v core.FlowView, lost bool, card *core.FlowCard) flowJSON {
 	}
 	if card != nil {
 		f.Question = &flowQuestionJSON{
-			Key: card.Key, Kind: flowQuestionKind(card.Kind), Story: card.Story, Text: card.Text,
+			Run: card.Run, Key: card.Key, Kind: flowQuestionKind(card.Kind), Story: card.Story, Text: card.Text,
 			Paths: listOf(card.Paths), Ask: card.Ask, Reading: card.Reading, Recommend: card.Recommend,
 			Words: listOf(card.Words), Free: card.FreeText,
 		}

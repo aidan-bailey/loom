@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	neturl "net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -51,6 +52,9 @@ type pushJob struct {
 	// session: its Topic is made from them.
 	Workspace core.WorkspaceID
 	Issue     int
+	// Plan is the plan of the flow an asks or flow_ended push is about: it
+	// opens that flow's board, not the newest one.
+	Plan string
 }
 
 // pushPayload is the JSON the service worker reads (sw.js: data.<key>).
@@ -74,6 +78,9 @@ func (j pushJob) payload() ([]byte, error) {
 	}
 	if j.Kind == pushAsks || j.Kind == pushFlowEnded {
 		url = fmt.Sprintf("/#s/%d/flow", j.Session)
+		if j.Plan != "" {
+			url += "?plan=" + neturl.QueryEscape(j.Plan)
+		}
 	}
 	return json.Marshal(pushPayload{
 		Kind:    j.Kind,
@@ -317,7 +324,7 @@ func (w *pushWatch) observeFlows(ws core.WorkspaceID, views []core.InstanceView)
 				key := flowKey{run: f.Card.Run, key: f.Card.Key}
 				seen.cards[key] = true
 				if baselined && !before.cards[key] {
-					jobs = append(jobs, pushJob{Kind: pushAsks, Session: v.ID, Title: pushTitle(v), Body: flowAsksBody(f.Card)})
+					jobs = append(jobs, pushJob{Kind: pushAsks, Session: v.ID, Title: pushTitle(v), Body: flowAsksBody(f.Card), Plan: f.Plan})
 				}
 			}
 			switch {
@@ -325,7 +332,7 @@ func (w *pushWatch) observeFlows(ws core.WorkspaceID, views []core.InstanceView)
 			case f.Status == flowrun.Running || f.Status == flowrun.Parked:
 				seen.live[f.Run] = true
 			case baselined && flowrun.Ended(f.Status) && before.live[f.Run]:
-				jobs = append(jobs, pushJob{Kind: pushFlowEnded, Session: v.ID, Title: pushTitle(v), Body: pushPlain(f.Title, 80) + ": " + f.Status})
+				jobs = append(jobs, pushJob{Kind: pushFlowEnded, Session: v.ID, Title: pushTitle(v), Body: pushPlain(f.Title, 80) + ": " + f.Status, Plan: f.Plan})
 			}
 		}
 		next[v.ID] = seen

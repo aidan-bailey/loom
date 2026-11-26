@@ -449,7 +449,11 @@ describe("FlowBody boxes", () => {
   it("a word is a button that answers the question it was drawn for", async () => {
     const flowAnswer = vi.spyOn(api, "flowAnswer").mockResolvedValue(noticesOk());
     const flow = board((f) => {
-      if (f.question !== null) f.question.words = ["retry", "stop"];
+      if (f.question !== null) {
+        f.question.words = ["retry", "stop"];
+        // The card names the run it asks about; the board's own may be another.
+        f.question.run = "the-carded-run";
+      }
     });
     show({ flow });
     const words = within(screen.getByRole("group", { name: "answers" })).getAllByRole("button");
@@ -457,7 +461,7 @@ describe("FlowBody boxes", () => {
     await userEvent.click(screen.getByRole("button", { name: "stop" }));
     expect(flowAnswer).toHaveBeenCalledOnce();
     expect(flowAnswer).toHaveBeenCalledWith(6, {
-      run: flow.summary.run,
+      run: "the-carded-run",
       key: flow.question?.key,
       answer: "stop",
     });
@@ -518,6 +522,7 @@ describe("FlowBody boxes", () => {
       f.question.kind = "engine-lost";
       f.question.story = "";
       f.question.words = ["resume"];
+      f.question.run = "the-carded-run";
       f.question.free = false;
       f.question.paths = ["/logs/7.log"];
     });
@@ -527,7 +532,7 @@ describe("FlowBody boxes", () => {
     expect(screen.getByText("/logs/7.log")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "resume" }));
     expect(flowResume).toHaveBeenCalledOnce();
-    expect(flowResume).toHaveBeenCalledWith(6, { run: flow.summary.run });
+    expect(flowResume).toHaveBeenCalledWith(6, { run: "the-carded-run" });
     expect(flowAnswer).not.toHaveBeenCalled();
   });
 

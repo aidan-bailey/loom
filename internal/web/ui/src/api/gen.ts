@@ -216,6 +216,7 @@ export interface FlowParams {
 }
 
 export interface FlowQuestion {
+  run: string;
   key: string;
   kind: FlowQuestionKind;
   story: string;

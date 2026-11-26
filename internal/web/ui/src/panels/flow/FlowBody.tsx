@@ -193,7 +193,7 @@ function Question({ flow, id }: { flow: Flow; id: string }): ReactElement | null
   const question = flow.question;
   if (question === null) return null;
   const session = Number(id);
-  const run = flow.summary.run;
+  const run = question.run;
   const lost = question.kind === ENGINE_LOST;
   const words = question.words ?? [];
   const paths = question.paths ?? [];

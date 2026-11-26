@@ -663,9 +663,10 @@ func TestPushWatch_AFlowCardPushesOnce(t *testing.T) {
 	project(w, 10)
 	views := []core.InstanceView{flowView(1, session.Running, cardFlow("r", "k1", "may the chip show asks?", "text"))}
 
+	views[0].Flows[0].Plan = "docs/p.md"
 	jobs := project(w, 10, views...)
 	require.Len(t, jobs, 1)
-	assert.Equal(t, pushJob{Kind: pushAsks, Session: 1, Title: "fix the build", Body: "flow asks: may the chip show asks?", Badge: 1}, jobs[0])
+	assert.Equal(t, pushJob{Kind: pushAsks, Session: 1, Title: "fix the build", Body: "flow asks: may the chip show asks?", Badge: 1, Plan: "docs/p.md"}, jobs[0])
 	assert.Empty(t, project(w, 10, views...), "the same card again pushes nothing")
 }
 
@@ -700,9 +701,10 @@ func TestPushWatch_AFlowEndedPushesOnceForARunSeenRunningOrParked(t *testing.T) 
 		w := newPushWatch()
 		project(w, 10, flowView(1, session.Running, runFlow("r", tc.before, "the plan")))
 		ended := flowView(1, session.Running, runFlow("r", tc.after, "the plan"))
+		ended.Flows[0].Plan = "docs/p.md"
 		jobs := project(w, 10, ended)
 		require.Len(t, jobs, 1, tc.after)
-		assert.Equal(t, pushJob{Kind: pushFlowEnded, Session: 1, Title: "fix the build", Body: "the plan: " + tc.after}, jobs[0])
+		assert.Equal(t, pushJob{Kind: pushFlowEnded, Session: 1, Title: "fix the build", Body: "the plan: " + tc.after, Plan: "docs/p.md"}, jobs[0])
 		assert.Empty(t, project(w, 10, ended), tc.after+": the same again")
 	}
 }
@@ -742,6 +744,12 @@ func TestPushJob_FlowPushesOpenTheBoardAndAsksIsUrgent(t *testing.T) {
 		assert.Equal(t, kind, p.Kind)
 		assert.Equal(t, pushJob{Kind: pushWaiting, Session: 42}.topic(), pushJob{Kind: kind, Session: 42}.topic(), kind)
 	}
+	// The plan of the carded flow opens its board, not the newest one.
+	raw, err := pushJob{Kind: pushAsks, Session: 42, Plan: "docs/p lan.md"}.payload()
+	require.NoError(t, err)
+	var p pushPayload
+	require.NoError(t, json.Unmarshal(raw, &p))
+	assert.Equal(t, "/#s/42/flow?plan=docs%2Fp+lan.md", p.URL)
 	assert.Equal(t, "high", pushJob{Kind: pushAsks}.urgency())
 	assert.Equal(t, "normal", pushJob{Kind: pushFlowEnded}.urgency())
 }

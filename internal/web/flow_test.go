@@ -126,7 +126,7 @@ func TestFlowOf_TheQuestionIsTheCard(t *testing.T) {
 	require.NoError(t, err)
 	var got map[string]any
 	require.NoError(t, json.Unmarshal(raw, &got))
-	assert.Equal(t, map[string]any{"key": "k1", "kind": "needs-context", "story": "3", "text": "the question", "ask": "may the chip show asks?",
+	assert.Equal(t, map[string]any{"run": "r", "key": "k1", "kind": "needs-context", "story": "3", "text": "the question", "ask": "may the chip show asks?",
 		"reading": "the spec is silent", "recommend": "show the kind", "paths": []any{"a.go", "b.go"}, "words": []any{"retry", "stop"}, "free": true}, got["question"])
 }
 
@@ -158,6 +158,7 @@ func TestFlowOf_AnEngineLostCardIsAQuestionOfItsOwnKind(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &got))
 	assert.Equal(t, "lost", got.Summary.Status)
 	assert.Equal(t, flowQuestionKind("engine-lost"), got.Question.Kind)
+	assert.Equal(t, "r", got.Question.Run, "the card names its run, which the board answers")
 	assert.Equal(t, []string{"resume"}, got.Question.Words)
 	assert.False(t, got.Question.Free)
 	assert.Equal(t, []string{"/logs/7.log"}, got.Question.Paths)
@@ -250,4 +251,16 @@ func TestFlowSummaryOf_ConvertsStageStatusAndAsks(t *testing.T) {
 	assert.Equal(t, flowQuestionKind("blocked-decision"), got.Asks)
 	f.Lost = true
 	assert.Equal(t, flowLost, flowSummaryOf(f).Status)
+}
+
+// An engine-lost card has no open question in its summary, so the summary's
+// asks (the flow tab's dot, the "Flow asks" list) comes from the card's kind.
+func TestFlowSummaryOf_AsksFollowsTheCardWhenTheSummaryHasNoQuestion(t *testing.T) {
+	f := core.FlowSummary{
+		Summary: flowview.Summary{Status: flowrun.Running, Run: "r"}, Lost: true,
+		Card: &core.FlowCard{Run: "r", Key: "engine:7", Kind: core.FlowCardEngineLost},
+	}
+	assert.Equal(t, flowQuestionKind("engine-lost"), flowSummaryOf(f).Asks)
+	f.Card = nil
+	assert.Equal(t, flowQuestionKind(""), flowSummaryOf(f).Asks)
 }

@@ -492,3 +492,4 @@ FlowAnswerBody.run?: string
 FlowResumeBody.run?: string
 POST /api/v1/sessions/{id}/flow/answer body=FlowAnswerBody resp=Notices ok=200
 POST /api/v1/sessions/{id}/flow/resume body=FlowResumeBody resp=Notices ok=200
+FlowQuestion.run: string
