@@ -191,11 +191,20 @@ func (e *engine) selection(t *flowcore.Track) ([]Selected, error) {
 	}
 }
 
-// reconShape is the shape check of the seams recon: its FINDING lines read
-// and it has a COVERAGE line.
+// reconShape is the shape check of the seams recon: its FINDING lines read,
+// each names only stories the plan has (a finding about another is never given
+// to a fixer, and stays open for good), and it has a COVERAGE line.
 func (e *engine) reconShape(r flowcore.Report) (string, error) {
-	if _, _, err := parseSeams(r.Text); err != nil {
+	found, _, err := parseSeams(r.Text)
+	if err != nil {
 		return err.Error(), nil
+	}
+	for _, f := range found {
+		for _, id := range f.Stories {
+			if e.story(id) == nil {
+				return fmt.Sprintf("a FINDING line names Story %s, which the plan does not have", id), nil
+			}
+		}
 	}
 	return "", nil
 }

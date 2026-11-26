@@ -147,7 +147,43 @@ func TestReviewStep_AReportWithNoCoverageGoesToAFreshReviewer(t *testing.T) {
 	assert.Empty(t, h.f.managers, "a shape miss asks no manager")
 }
 
-func TestReviewStep_ASelectionThatFailsOnAMechanicalStoryIsTheOwnersFormQuestion(t *testing.T) {
+func TestReviewStep_AReconFindingThatNamesAStoryThePlanLacksGoesToAFreshRecon(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.reports["p-draft-seams1"] = say("FINDING Important Story 9: its draft calls a function Story 1 never makes", "COVERAGE packet and contract read; files: none")
+	_, err := h.reviewing(t)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-seams1", "p-draft-seams2"}, h.f.submitted(), "the report is a shape miss: the recon is replaced")
+	assert.Empty(t, h.st.Findings, "a finding about a story the plan lacks is never recorded, for no fixer would get it")
+	assert.Empty(t, h.f.managers, "a shape miss asks no manager")
+}
+
+func TestReviewStep_ASelectionFailureThatKeepsNamingAStoryEndsAfterMaxSelects(t *testing.T) {
+	sk := baseSkeleton()
+	sk.Stories[0].Form = "brief"
+	h := newHarness(t, sk)
+	h.f.tools.sel = func(f *fakeFX) ([]Selected, string) {
+		return nil, "Story 1 is brief but its drafter lists Task 1.1 (risky logic): make it full, or name each task in the Form line's reason"
+	}
+	for n := 1; n < maxSelects; n++ {
+		_, err := h.reviewing(t)
+		require.ErrorIs(t, err, flowcore.ErrParked, "attempt %d asks the owner", n)
+		require.NotNil(t, h.st.Question)
+		key := "form:1"
+		if n > 1 {
+			key = fmt.Sprintf("form:1@%d", n)
+		}
+		assert.Equal(t, key+":1", h.st.Question.Key)
+		h.f.mgr[mgrName(key+":2", 1)] = say("ANSWER: the Form line names the tasks")
+		require.NoError(t, h.st.Answer("keep it", "", flowcore.FromOwner, ""))
+	}
+	_, err := h.reviewing(t)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, flowcore.ErrParked)
+	assert.ErrorContains(t, err, "plan-review --select fails")
+	assert.Empty(t, h.f.submitted(), "no agent starts before the selection holds")
+}
+
+func TestReviewStep_ASelectionFailsOnAMechanicalStoryIsTheOwnersFormQuestion(t *testing.T) {
 	sk := baseSkeleton()
 	sk.Stories[0].Form = "brief"
 	h := newHarness(t, sk)
