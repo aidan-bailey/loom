@@ -423,3 +423,99 @@ func TestCheck_TheManagerNeverAnswersContinue(t *testing.T) {
 	assert.Equal(t, "amended", v.Answer)
 	assert.Contains(t, h.f.briefs[mgrName("entry:2:1", 2)], "continue and stop are the owner's")
 }
+
+var roundSteps = []string{"p-draft-s1-draft1", "p-draft-s2-draft1", "p-draft-s3-draft1", "p-draft-skeleton1"}
+
+func TestQuestionRound_ForksOverTheStartListAndKeepsThePlan(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	require.NoError(t, h.run())
+	assert.Subset(t, h.f.submitted(), roundSteps, "one drafter a story and the skeleton reviewer")
+	assert.Contains(t, h.f.kept, QuestionsName(draftID), "the plan is copied before the round")
+	assert.Contains(t, h.f.calls, "agent p-draft-s3-draft1 drafter xhigh", "Story 3's entry names a landmine marker")
+	assert.Contains(t, h.f.calls, "agent p-draft-s1-draft1 drafter ")
+	assert.Contains(t, h.f.calls, "agent p-draft-skeleton1 skeleton-reviewer ")
+	assert.Equal(t, []string{"a.go"}, h.f.scopes["p-draft-s1-draft1"].Files, "a drafter's package rules are its story's Files")
+	assert.Contains(t, h.f.briefs["p-draft-s1-draft1"], "Question round: write only /w/drafts/questions/S1.md, then report.")
+	assert.Contains(t, h.f.briefs["p-draft-skeleton1"], "REV is base0")
+	assert.Equal(t, "p-draft-s2-draft1", h.st.Stories[1].Row.Drafter)
+	f := h.st.findingByID("K1")
+	require.NotNil(t, f)
+	assert.Equal(t, Finding{ID: "K1", Source: SourceSkeleton, Severity: "Important", Stories: []string{"2"}, Entry: true, State: f.State,
+		Text: "ENTRY Story 2 Files: it omits a file the story needs; the draft cannot compile; add it"}, *f)
+	assert.Contains(t, h.f.files["findings/skeleton.md"], "K1: FINDING Important ENTRY Story 2 Files: it omits a file")
+	assert.Contains(t, h.f.files["findings/skeleton.md"], "COVERAGE spec read")
+	assert.Len(t, h.st.Findings, 1, "a second pass does not number the findings again")
+	assert.Contains(t, h.st.Memo, "questions:kept")
+}
+
+func TestQuestionRound_AFileThatIsNotTheFiveListsGoesToAFreshDrafterOnce(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.badRound["1"] = 1
+	require.NoError(t, h.run())
+	assert.Subset(t, h.f.submitted(), []string{"p-draft-s1-draft1", "p-draft-s1-draft2"}, "the same brief goes to a fresh agent")
+	assert.Equal(t, h.f.briefs["p-draft-s1-draft1"], h.f.briefs["p-draft-s1-draft2"])
+	assert.NotContains(t, h.f.submitted(), "p-draft-s1-draft3")
+	assert.Equal(t, "p-draft-s1-draft2", h.st.Stories[0].Row.Drafter)
+	assert.Empty(t, h.f.managers, "a shape miss asks no manager")
+}
+
+func TestQuestionRound_ASecondMissParksForTheOwnerNotTheManager(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.badRound["1"] = 2
+	require.NoError(t, h.run())
+	assert.Equal(t, flowcore.Parked, h.st.Status)
+	require.NotNil(t, h.st.Question)
+	assert.Equal(t, flowcore.KindAgentFailed, h.st.Question.Kind)
+	assert.Equal(t, "failed:p-draft-s1-draft2", h.st.Question.Key)
+	assert.Contains(t, h.st.Question.Text, "five lists")
+	assert.Empty(t, h.f.managers, "a forked drafter's question never reaches the manager")
+	assert.Subset(t, h.f.submitted(), []string{"p-draft-s2-draft1", "p-draft-s3-draft1", "p-draft-skeleton1"}, "the other agents of the round ran to their ends")
+	require.NoError(t, h.st.Answer("retry", "", flowcore.FromOwner, ""))
+	require.NoError(t, h.run())
+	assert.Contains(t, h.f.submitted(), "p-draft-s1-draft3", "the owner's retry is a third drafter")
+	assert.Equal(t, "p-draft-s1-draft3", h.st.Stories[0].Row.Drafter)
+}
+
+func TestQuestionRound_ADraftersFailureParksForTheOwnerNotTheManager(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.reports["p-draft-s2-draft1"] = flowcore.Report{Status: "failed", Why: "the job was killed"}
+	require.NoError(t, h.run())
+	assert.Equal(t, flowcore.Parked, h.st.Status)
+	require.NotNil(t, h.st.Question)
+	assert.Equal(t, flowcore.KindAgentFailed, h.st.Question.Kind)
+	assert.Equal(t, "failed:p-draft-s2-draft1", h.st.Question.Key)
+	assert.Contains(t, h.st.Question.Text, "the job was killed")
+	assert.Empty(t, h.f.managers)
+	assert.Subset(t, h.f.submitted(), []string{"p-draft-s1-draft1", "p-draft-s3-draft1", "p-draft-skeleton1"})
+}
+
+func TestQuestionRound_AReviewWithNoCoverageGoesToAFreshReviewer(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.badReviews = 1
+	require.NoError(t, h.run())
+	assert.Subset(t, h.f.submitted(), []string{"p-draft-skeleton1", "p-draft-skeleton2"})
+	require.NotNil(t, h.st.findingByID("K1"), "the findings are the second review's")
+	assert.Empty(t, h.f.managers)
+}
+
+func TestTreeCheck_AnythingButThePlanParksBeforeADispatch(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.extra = []string{"stray.go"}
+	require.NoError(t, h.run())
+	assert.Equal(t, flowcore.Parked, h.st.Status)
+	require.NotNil(t, h.st.Question)
+	assert.Equal(t, flowcore.KindTreeMoved, h.st.Question.Kind)
+	assert.Equal(t, []string{"stray.go"}, h.st.Question.Paths)
+	assert.Empty(t, h.f.submitted(), "no agent started in a tree that has changes besides the plan")
+	assert.Empty(t, h.f.managers)
+}
+
+func TestTreeCheck_TheEditedPlanAloneIsNotAStray(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.planText = "plan v0, edited"
+	require.NoError(t, h.run())
+	if q := h.st.Question; q != nil {
+		assert.NotEqual(t, flowcore.KindTreeMoved, q.Kind, "the plan stays edited until the last step")
+	}
+	assert.Subset(t, h.f.submitted(), roundSteps)
+}
