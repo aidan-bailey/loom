@@ -470,6 +470,41 @@ func TestJudge_OpenKeepsTheEditOfAHandOver(t *testing.T) {
 	})
 }
 
+func TestJudge_OpenHandOverRestartedAtEverySaveIsNeverChecked(t *testing.T) {
+	n1 := MgrStep("r", "", "k", 1)
+	setup := func() *judgeHarness {
+		d := newJudged()
+		d.j.Open, d.j.Land = true, nil
+		d.fx.script(n1, says("OWNER: Which tint is it?", "READING: The spec is silent.", "RECOMMEND: blue"))
+		d.fx.onManager = func(string) { d.fx.touch("p.md") }
+		d.problems = []string{"bad A"} // a Check that ran would fail the hand-over's edit
+		return d
+	}
+	whole := setup()
+	wq := kq()
+	_, err := whole.judge(t, &wq)
+	require.NoError(t, err)
+	require.Equal(t, "Which tint is it?", wq.Ask)
+	total := whole.saves
+	require.Greater(t, total, 3, "the attempt's stages each save")
+	for k := 1; k <= total; k++ {
+		d := setup()
+		d.failAt = k
+		q := kq()
+		_, err := d.judge(t, &q)
+		require.ErrorIs(t, err, errCrash, "save %d", k)
+		d.restart(t)
+		q = kq()
+		got, err := d.judge(t, &q)
+		require.NoError(t, err, "save %d", k)
+		assert.Empty(t, got, "save %d", k)
+		assert.Empty(t, d.checked, "a hand-over is never checked, after a crash at save %d", k)
+		assert.Empty(t, d.dropped, "save %d", k)
+		assert.Equal(t, "Which tint is it?", q.Ask, "the card carries the hand-over after a crash at save %d", k)
+		assert.Contains(t, d.fx.paths, "p.md", "the edit is kept, save %d", k)
+	}
+}
+
 func TestJudge_OpenAlwaysDropsARejectedEdit(t *testing.T) {
 	n1, n2 := MgrStep("r", "", "k", 1), MgrStep("r", "", "k", 2)
 	d := newJudged()
