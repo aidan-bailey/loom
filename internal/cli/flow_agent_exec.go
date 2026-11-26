@@ -53,7 +53,42 @@ const managerPreamble = "Your report states your decision in tagged lines, each 
 	"with `AMEND: <the text that records it in the spec>` when the spec should keep it; or `OWNER: <the question as the owner should read it>` " +
 	"with `READING: <what the spec says on it>` and `RECOMMEND: <the answer you would give>`. " +
 	"Never answer `stop`, and never end NEEDS_CONTEXT: hand any question the spec does not settle to the owner with `OWNER:`. " +
+	"For a draft's settle, triage, plan-check and form questions, edit the plan or skeleton your brief names; after the edit the answer may list, " +
+	"one line each with the value on one physical line, `SETTLED: <finding id>: <what changed>`, `CLOSE: <finding id>: <why it is wrong>`, " +
+	"`SPLIT: <story id>: <half id>, <half id>`, `FIX: <story id>: <what changed for it>` and `WAVE: <finding id>: <story id>[, <story id>]`. " +
 	"Then end with `STATUS: DONE`."
+
+// drafterPreamble follows headlessPreamble for a drafter's run (flow pipeline
+// spec §13): the draft engine reads these lines.
+const drafterPreamble = "Nobody can answer a message, so what you would send goes in your report. Before your STATUS line, write one line " +
+	"`ENTRY: <the entry line>: <why it cannot hold>` per entry line that can't hold, and one line `UNAPPLIED: <finding id>: <why>` " +
+	"per finding of a fix job that you did not apply, each value on one physical line. For a gap you cannot settle, write " +
+	"`QUESTION: <the question>` as the line just before `STATUS: NEEDS_CONTEXT`."
+
+// reconPreamble follows headlessPreamble for a recon's run: a seams review's
+// lines, which the draft engine reads.
+const reconPreamble = "When the brief asks for a seams review, your report is one line per defect, each on one physical line: " +
+	"`FINDING <Critical|Important> Story <id>[, Story <id>]: <the defect, citing both lines>`, with ` ENTRY` after the ids when the finding is an entry's " +
+	"(a file outside every Files line is reported against the story that should edit it); `FINDING none` when there is none; " +
+	"and a last line before your STATUS line that starts `COVERAGE` and states what you checked."
+
+// skeletonReviewerPreamble follows headlessPreamble for a skeleton review's
+// run: the draft engine routes the findings by these lines.
+const skeletonReviewerPreamble = "Before your STATUS line, end your report with one line per defect, each on one physical line: " +
+	"`FINDING <Critical|Important> SPEC §<section>: <what it mandates or leaves out>; <the case that breaks>; <fix direction>`, " +
+	"`FINDING <Critical|Important> CONTRACT <name>: <the defect>` or `FINDING <Critical|Important> ENTRY Story <id> <line>: <the defect>`; " +
+	"`FINDING none` when there is none; and a last `COVERAGE` line stating what you checked."
+
+// riskReviewerPreamble follows headlessPreamble for a plan risk review's run.
+const riskReviewerPreamble = "Before your STATUS line, end your report with one line per defect, each on one physical line: " +
+	"`FINDING <Critical|Important|Minor> plan:<n>: <defect>; <fix direction>` and `SPEC plan:<n>: <what the spec or entry mandates, and why it breaks>`; " +
+	"on a re-check, `FIXED <finding>` or `OPEN <finding>: <why>` for each earlier finding; `FINDING none` when there is none; " +
+	"and a last `COVERAGE Tasks <x.y, …> read` line."
+
+// premiseCheckPreamble follows headlessPreamble for a premise check's run.
+const premiseCheckPreamble = "Before your STATUS line, write one line per flag, each on one physical line: " +
+	"`plan:LINE | VERDICT | COSMETIC, DESIGN, or - for HOLDS | evidence file:line | the fix, if any`, " +
+	"then the count line `N flags: X hold, Y cosmetic, Z design, W unsure`."
 
 // rolePreamble is headlessPreamble with role's own lines.
 func rolePreamble(role string) string {
@@ -66,6 +101,16 @@ func rolePreamble(role string) string {
 		return headlessPreamble + " " + developerPreamble
 	case "doc-writer":
 		return headlessPreamble + " " + docWriterPreamble
+	case "drafter":
+		return headlessPreamble + " " + drafterPreamble
+	case "recon":
+		return headlessPreamble + " " + reconPreamble
+	case "skeleton-reviewer":
+		return headlessPreamble + " " + skeletonReviewerPreamble
+	case "risk-reviewer":
+		return headlessPreamble + " " + riskReviewerPreamble
+	case "premise-check":
+		return headlessPreamble + " " + premiseCheckPreamble
 	}
 	return headlessPreamble
 }

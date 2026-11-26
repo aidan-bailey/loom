@@ -263,6 +263,46 @@ func TestRunFX_ResumeTakesAFinishedRun(t *testing.T) {
 	assert.ErrorContains(t, err, "DONE_WITH_CONCERNS")
 }
 
+// The draft roles' report lines are restated in their runs' preambles, each
+// role's own and no other's.
+func TestRolePreamble_TheDraftRolesRestateTheirLines(t *testing.T) {
+	own := map[string][]string{
+		"drafter":           {"ENTRY:", "UNAPPLIED:", "QUESTION:"},
+		"recon":             {"FINDING <Critical|Important> Story <id>[, Story <id>]", "FINDING none", "COVERAGE"},
+		"skeleton-reviewer": {"SPEC §", "CONTRACT <name>", "ENTRY Story <id>"},
+		"risk-reviewer":     {"plan:<n>", "FIXED <finding>", "OPEN <finding>"},
+		"premise-check":     {"plan:LINE |"},
+	}
+	foreign := map[string]string{
+		"drafter": "UNAPPLIED:", "recon": "Story <id>[, Story <id>]", "skeleton-reviewer": "CONTRACT <name>",
+		"risk-reviewer": "FIXED <finding>", "premise-check": "plan:LINE |",
+	}
+	for role, fragments := range own {
+		p := rolePreamble(role)
+		assert.True(t, strings.HasPrefix(p, headlessPreamble), role)
+		for _, f := range fragments {
+			assert.Contains(t, p, f, role)
+		}
+		for other, f := range foreign {
+			if other != role {
+				assert.NotContains(t, p, f, "%s carries %s's line", role, other)
+			}
+		}
+		assert.NotContains(t, p, "SETTLED:", role)
+		assert.NotContains(t, p, "RECOMMEND:", role)
+	}
+}
+
+func TestRolePreamble_TheManagerListsTheSettlementLines(t *testing.T) {
+	p := rolePreamble("manager")
+	for _, line := range []string{"SETTLED:", "CLOSE:", "SPLIT: <story id>: <half id>, <half id>", "FIX:", "WAVE:", "ANSWER:", "OWNER:", "STATUS: DONE"} {
+		assert.Contains(t, p, line)
+	}
+	for _, role := range []string{"intermediate-dev", "story-reviewer", "doc-writer", "drafter", "recon"} {
+		assert.NotContains(t, rolePreamble(role), "SETTLED:", role)
+	}
+}
+
 func TestFlowAgent_AJobWithoutAUsableReportFails(t *testing.T) {
 	agentFixture(t, "intermediate-dev")
 	for prompt, why := range map[string]string{
