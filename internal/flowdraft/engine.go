@@ -437,6 +437,9 @@ func (e *engine) run(t *flowcore.Track) error {
 	if err := e.questionRound(t); err != nil {
 		return err
 	}
+	if _, err := e.settle(t); err != nil {
+		return err
+	}
 	return e.finish(t)
 }
 
@@ -660,4 +663,173 @@ func (e *engine) shapeOf(t *flowcore.Track, name string, r flowcore.Report, shap
 		return "", err
 	}
 	return why, t.Remember("shape:"+name, why)
+}
+
+// settle asks the settle question through decide, on the main track, once
+// the question round's forks have ended: the manager edits the skeleton, and
+// reports a SETTLED: or CLOSE: line for every finding of the review and a
+// SPLIT: line for every split. It then applies the settlement to the
+// findings, takes the skeleton as it stands as the settled story list
+// (memoized as skeleton:settled; the stories are that list from here on) and
+// writes the plan's diff since the copy saved before the round to
+// settled.diff. It is whether that diff has lines. Only the settlement may
+// change the story list.
+func (e *engine) settle(t *flowcore.Track) (changed bool, err error) {
+	st := e.st
+	st.Phase = PhaseSettling
+	var paths []string
+	for _, s := range st.Stories {
+		paths = append(paths, filepath.Join(st.Drafts, questionsFile(s.ID)))
+	}
+	paths = append(paths, filepath.Join(st.Drafts, skeletonFindingsFile))
+	v, err := e.decide(t, flowcore.Question{Key: "settle", Kind: flowcore.KindSettle, Text: e.settleText(), Paths: paths})
+	if err != nil {
+		return false, err
+	}
+	owner := v.Answer == flowcore.WordContinue
+	var s settlement
+	if !owner {
+		if s, err = parseSettlement(v.Lines); err != nil {
+			return false, err
+		}
+	}
+	for i := range st.Findings {
+		f := &st.Findings[i]
+		if f.Source != SourceSkeleton {
+			continue
+		}
+		if _, closed := s.Closed[f.ID]; closed {
+			f.State = FindingClosed
+		} else {
+			f.State = FindingFixed
+		}
+	}
+	if err := e.fx.Write(skeletonFindingsFile, e.settledFile(s, owner)); err != nil {
+		return false, err
+	}
+	var sk Skeleton
+	if !t.Recall("skeleton:settled", &sk) {
+		got, fails, err := e.fx.Skeleton()
+		if err != nil {
+			return false, err
+		}
+		if fails != "" {
+			return false, fmt.Errorf("the settled skeleton fails its check:\n%s", strings.TrimSpace(fails))
+		}
+		if err := t.Remember("skeleton:settled", got); err != nil {
+			return false, err
+		}
+		sk = got
+	}
+	e.adopt(sk, s)
+	if !t.Recall("settled:diff", &changed) {
+		diff, err := e.fx.PlanDiff(QuestionsName(st.ID))
+		if err != nil {
+			return false, err
+		}
+		if changed = diff != ""; changed {
+			if err := e.fx.Write(settledDiffFile, diff); err != nil {
+				return false, err
+			}
+		}
+		if err := t.Remember("settled:diff", changed); err != nil {
+			return false, err
+		}
+	}
+	return changed, nil
+}
+
+// settleText is the settle question: what the manager reads, the files by
+// path, and the finding ids it has to name.
+func (e *engine) settleText() string {
+	st := e.st
+	var found []string
+	for _, f := range st.Findings {
+		if f.Source == SourceSkeleton {
+			found = append(found, f.ID)
+		}
+	}
+	var b strings.Builder
+	b.WriteString("Settle the skeleton after its question round.\n\nThe questions files, one a story:\n")
+	for _, s := range st.Stories {
+		fmt.Fprintf(&b, "- Story %s: %s\n", s.ID, filepath.Join(st.Drafts, questionsFile(s.ID)))
+	}
+	fmt.Fprintf(&b, "\nThe skeleton review, its findings numbered: %s\n", filepath.Join(st.Drafts, skeletonFindingsFile))
+	if len(found) > 0 {
+		fmt.Fprintf(&b, "Report a SETTLED: or CLOSE: line for each of %s.\n", strings.Join(found, ", "))
+	} else {
+		b.WriteString("The review found nothing to settle.\n")
+	}
+	b.WriteString("A SPLIT: line names every split the skeleton now holds, including one you made in an earlier round of this question.\n")
+	return b.String()
+}
+
+// settledFile is findings/skeleton.md with the settlement under it: for each
+// finding what was done, or why it was closed.
+func (e *engine) settledFile(s settlement, owner bool) string {
+	var b strings.Builder
+	b.WriteString(e.reviewFile)
+	b.WriteString("\n## The settlement\n\n")
+	for _, f := range e.st.Findings {
+		if f.Source != SourceSkeleton {
+			continue
+		}
+		switch {
+		case owner:
+			fmt.Fprintf(&b, "%s: settled by the owner, by hand\n", f.ID)
+		case s.Closed[f.ID] != "":
+			fmt.Fprintf(&b, "%s: closed: %s\n", f.ID, s.Closed[f.ID])
+		default:
+			fmt.Fprintf(&b, "%s: settled: %s\n", f.ID, s.Settled[f.ID])
+		}
+	}
+	return b.String()
+}
+
+// adopt sets the story list to sk's, the settled skeleton's. A story that was
+// in the start list keeps its row; a split's first half takes the story's row
+// and drafter, and its second half, like any id the start list lacked, is
+// new, with no drafter. The settlement's counts go to the rows: a settled
+// finding to the stories it names, a split to both halves.
+func (e *engine) adopt(sk Skeleton, s settlement) {
+	st := e.st
+	rows := map[string]Row{}
+	for _, old := range st.Stories {
+		rows[old.ID] = old.Row
+	}
+	e.splits = s.Splits
+	for _, sp := range s.Splits {
+		if _, there := rows[sp.A]; there {
+			continue
+		}
+		rows[sp.A] = rows[sp.Story]
+		if d := e.drafters[sp.Story]; d != nil {
+			e.drafters[sp.A] = &drafterRun{name: d.name, report: d.report}
+		}
+	}
+	st.Stories = make([]Story, 0, len(sk.Stories))
+	for _, en := range sk.Stories {
+		ns := en.Story()
+		ns.Row = rows[en.ID]
+		if ns.Row.Review == "" {
+			ns.Row.Review = "pending"
+		}
+		st.Stories = append(st.Stories, ns)
+	}
+	for id := range s.Settled {
+		if f := st.findingByID(id); f != nil {
+			for _, sid := range f.Stories {
+				if story := e.story(sid); story != nil {
+					story.Row.Settled++
+				}
+			}
+		}
+	}
+	for _, sp := range s.Splits {
+		for _, id := range []string{sp.A, sp.B} {
+			if story := e.story(id); story != nil {
+				story.Row.Settled++
+			}
+		}
+	}
 }

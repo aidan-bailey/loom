@@ -448,6 +448,15 @@ func TestQuestionRound_ForksOverTheStartListAndKeepsThePlan(t *testing.T) {
 	assert.Contains(t, h.st.Memo, "questions:kept")
 }
 
+// onlySettle asserts the manager was asked nothing but the settlement, which
+// runs after the question round (Task 4b.5): the round itself asks none.
+func onlySettle(t *testing.T, f *fakeFX, msg string) {
+	t.Helper()
+	for _, m := range f.managers {
+		assert.Equal(t, mgrName("settle:1", 1), m, msg)
+	}
+}
+
 func TestQuestionRound_AFileThatIsNotTheFiveListsGoesToAFreshDrafterOnce(t *testing.T) {
 	h := newHarness(t, baseSkeleton())
 	h.f.badRound["1"] = 1
@@ -456,7 +465,7 @@ func TestQuestionRound_AFileThatIsNotTheFiveListsGoesToAFreshDrafterOnce(t *test
 	assert.Equal(t, h.f.briefs["p-draft-s1-draft1"], h.f.briefs["p-draft-s1-draft2"])
 	assert.NotContains(t, h.f.submitted(), "p-draft-s1-draft3")
 	assert.Equal(t, "p-draft-s1-draft2", h.st.Stories[0].Row.Drafter)
-	assert.Empty(t, h.f.managers, "a shape miss asks no manager")
+	onlySettle(t, h.f, "a shape miss asks no manager")
 }
 
 func TestQuestionRound_ASecondMissParksForTheOwnerNotTheManager(t *testing.T) {
@@ -495,7 +504,7 @@ func TestQuestionRound_AReviewWithNoCoverageGoesToAFreshReviewer(t *testing.T) {
 	require.NoError(t, h.run())
 	assert.Subset(t, h.f.submitted(), []string{"p-draft-skeleton1", "p-draft-skeleton2"})
 	require.NotNil(t, h.st.findingByID("K1"), "the findings are the second review's")
-	assert.Empty(t, h.f.managers)
+	onlySettle(t, h.f, "a review miss asks no manager")
 }
 
 func TestTreeCheck_AnythingButThePlanParksBeforeADispatch(t *testing.T) {
@@ -518,4 +527,94 @@ func TestTreeCheck_TheEditedPlanAloneIsNotAStray(t *testing.T) {
 		assert.NotEqual(t, flowcore.KindTreeMoved, q.Kind, "the plan stays edited until the last step")
 	}
 	assert.Subset(t, h.f.submitted(), roundSteps)
+}
+
+func TestSettle_TheSettlementIsAppliedToTheFindingsRowsAndList(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	baselineScript(h.f)
+	require.NoError(t, h.run())
+	assert.Equal(t, []string{"1", "2", "3", "3b"}, ids(h.st.Stories), "the split's halves, in place")
+	k1 := h.st.findingByID("K1")
+	require.NotNil(t, k1)
+	assert.Equal(t, FindingFixed, k1.State, "a SETTLED finding is fixed")
+	assert.Equal(t, 1, h.st.Stories[1].Row.Settled, "K1 names Story 2")
+	assert.Equal(t, 1, h.st.Stories[2].Row.Settled, "an accepted split counts for each half")
+	assert.Equal(t, 1, h.st.Stories[3].Row.Settled)
+	assert.Equal(t, "xhigh", h.st.Stories[2].Effort, "the first half keeps the marker")
+	assert.Equal(t, "", h.st.Stories[3].Effort)
+	assert.Equal(t, []string{"b.go", "d.go"}, h.st.Stories[1].Files[:2], "the entry fields are the settled skeleton's")
+	notes := h.f.files["findings/skeleton.md"]
+	assert.Contains(t, notes, "K1: FINDING Important ENTRY Story 2 Files")
+	assert.Contains(t, notes, "## The settlement")
+	assert.Contains(t, notes, "K1: settled: added the file to Story 2's entry")
+	assert.Contains(t, h.st.Memo, "skeleton:settled")
+	assert.Contains(t, h.f.files["settled.diff"], "--- p-draft-questions", "the diff is from the plan the questions saw")
+	brief := h.f.briefs[mgrName("settle:1", 1)]
+	assert.Contains(t, brief, "/w/drafts/questions/S1.md")
+	assert.Contains(t, brief, "/w/drafts/questions/S3.md")
+	assert.Contains(t, brief, "/w/drafts/findings/skeleton.md")
+	assert.Contains(t, brief, "Report a SETTLED: or CLOSE: line for each of K1.")
+	assert.Equal(t, "p-draft-s3-draft1", h.st.Stories[2].Row.Drafter, "the first half keeps the story's drafter")
+}
+
+func TestSettle_AClosedFindingIsClosedAndAnOwnersContinueSettlesByHand(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.mgr[mgrName("settle:1", 1)] = say("ANSWER: settled", "CLOSE: K1: the entry already lists the file")
+	require.NoError(t, h.run())
+	assert.Equal(t, FindingClosed, h.st.findingByID("K1").State)
+	assert.Contains(t, h.f.files["findings/skeleton.md"], "K1: closed: the entry already lists the file")
+	assert.Equal(t, 0, h.st.Stories[1].Row.Settled, "a closed finding settled nothing")
+
+	owner := newHarness(t, baseSkeleton())
+	require.NoError(t, owner.run())
+	require.Equal(t, flowcore.Parked, owner.st.Status)
+	assert.Equal(t, "settle:1", owner.st.Question.Key)
+	assert.Contains(t, owner.st.Question.Paths, "/w/drafts/findings/skeleton.md")
+	owner.f.edit(func(sk *Skeleton) {
+		sk.Stories = append(sk.Stories, Entry{ID: "4", Title: "Costs", Tier: "light", Form: "brief"})
+	})
+	require.NoError(t, owner.st.Answer("continue", "", flowcore.FromOwner, ""))
+	require.NoError(t, owner.run())
+	assert.Equal(t, []string{"1", "2", "3", "4"}, ids(owner.st.Stories), "an owner's continue adopts the skeleton as it stands")
+	assert.Equal(t, FindingFixed, owner.st.findingByID("K1").State, "a finding the owner settled by hand is fixed")
+	assert.Contains(t, owner.f.files["findings/skeleton.md"], "K1: settled by the owner, by hand")
+	assert.Len(t, owner.f.managers, 1, "no manager step after the owner's continue")
+}
+
+func TestSettle_ARestartAfterTheSettleKeepsTheSplitStories(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	baselineScript(h.f)
+	h.f.crashWhen = func(st *State) bool { _, ok := st.Memo["settled:diff"]; return ok }
+	require.ErrorIs(t, h.run(), errCrash)
+	h.restart(t)
+	require.Contains(t, h.st.Memo, "skeleton:settled", "the crash is after the settled list was memoized")
+	require.NotContains(t, h.st.Memo, "settled:diff")
+	require.NoError(t, h.run())
+	assert.Equal(t, []string{"1", "2", "3", "3b"}, ids(h.st.Stories), "the settled list, once its memo exists")
+	assert.Equal(t, 1, h.f.roundCalls["3"], "Story 3's drafter ran its question round once")
+	assert.Zero(t, h.f.roundCalls["3b"], "the question round forks over the start list: the split's second half has none")
+	assert.Equal(t, 1, h.f.mgrCalls[mgrName("settle:1", 1)], "the settlement's manager step is not asked again")
+	skeletal := 0
+	for _, f := range h.st.Findings {
+		if f.Source == SourceSkeleton {
+			skeletal++
+		}
+	}
+	assert.Equal(t, 1, skeletal, "the findings are rebuilt on a pass, not added to")
+}
+
+func TestStart_AParkedDraftIsLeftParkedAndAStoppedOneEndsStopped(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	require.NoError(t, h.run())
+	assert.Equal(t, flowcore.Parked, h.st.Status)
+	require.NotNil(t, h.st.Question)
+	assert.Equal(t, "settle:1", h.st.Question.Key)
+	assert.Equal(t, PhaseSettling, h.st.Phase)
+	assert.Equal(t, flowcore.KindSettle, h.st.Question.Kind)
+	assert.Empty(t, h.st.End)
+	require.NoError(t, h.st.Answer("stop", "", flowcore.FromOwner, ""))
+	require.NoError(t, h.run())
+	assert.Equal(t, flowcore.Stopped, h.st.Status)
+	assert.NotEmpty(t, h.st.End)
+	assert.Nil(t, h.st.Question)
 }
