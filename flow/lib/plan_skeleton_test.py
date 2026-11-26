@@ -116,7 +116,7 @@ class SkeletonObjectTest(unittest.TestCase):
         head = ("# Plan", "", "**Spec:** `docs/spec.md`", "**Part:** 2 of 3", "**Budget:** draft $43; run $27 (estimate 2026-11-26)", "**Parallel:** 1+2", "")
         text = skeleton(self.CONTRACT, [
             *entry("1"),
-            *entry("2", files="`./a.py`, `a.py`, `b.py`", extra=["  - **Review:** light", "  - **Form:** brief", "  - **Drafts after:** Story 1"]),
+            *entry("2", files="`b.py`, `./a.py`, `a.py`", extra=["  - **Review:** light", "  - **Form:** brief", "  - **Drafts after:** Story 1"]),
             *entry("3", extra=["  - **Drafts after:** Story 1 and 2"]),
         ], head=head)
         got = skeleton_object_of(text, spec_text=DELIVERY)
@@ -130,7 +130,7 @@ class SkeletonObjectTest(unittest.TestCase):
         self.assertEqual(two["title"], "story 2")
         self.assertEqual([s["tier"] for s in got["stories"]], ["deep", "light", "deep"])
         self.assertEqual([s["form"] for s in got["stories"]], ["full", "brief", "full"])
-        self.assertEqual(two["files"], ["a.py", "b.py"])
+        self.assertEqual(two["files"], ["b.py", "a.py"])
         self.assertEqual(one["files"], ["a.py"])
         self.assertEqual([s["after"] for s in got["stories"]], [[], ["1"], ["1", "2"]])
 
@@ -139,7 +139,7 @@ class SkeletonObjectTest(unittest.TestCase):
         self.assertEqual((got["part"], got["budget_draft"], got["parallel"]), ("", 0, []))
 
     def test_markers_are_those_the_entrys_text_names_in_the_profiles_order(self):
-        profile = 'schema = 1\n[landmines]\nmarkers = ["os.Environ()", "loom.lock", "signal.Ignore("]\n'
+        profile = 'schema = 1\n[landmines]\nmarkers = ["loom.lock", "os.Environ()", "signal.Ignore("]\n'
         text = skeleton(self.CONTRACT, [
             *entry("1"),
             *entry("2", extra=["  - **Form:** brief (`loom.lock`)"]),
@@ -148,7 +148,7 @@ class SkeletonObjectTest(unittest.TestCase):
         text = text.replace("  - **Interfaces:** none\n  - **Verify:** `python3 -m unittest a_test.py`\n  - **Form:** brief",
                             "  - **Interfaces:** `os.Environ()`\n  - **Verify:** `python3 -m unittest a_test.py`\n  - **Form:** brief")
         got = skeleton_object_of(text, profile=profile)
-        self.assertEqual([s["markers"] for s in got["stories"]], [[], ["os.Environ()", "loom.lock"], []])
+        self.assertEqual([s["markers"] for s in got["stories"]], [[], ["loom.lock", "os.Environ()"], []])
         bare = skeleton_object_of(text)
         self.assertEqual([s["markers"] for s in bare["stories"]], [[], [], []])
 
