@@ -2,7 +2,6 @@ package flowdraft
 
 import (
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -599,60 +598,6 @@ func (e *engine) planCheck(t *flowcore.Track, pass int, who string, its []item) 
 	return e.refresh(t, key)
 }
 
-// formAsk asks the form question about story id: the manager's first round is
-// the owner's, the owner answers full or a reason, and the manager edits the
-// entry's Form line. A story that is full afterwards, and was not, is drafted
-// again by a fresh drafter. The key is form:<story>, and form:<story>@<n> for
-// the nth form question about it, so that two never share one.
-func (e *engine) formAsk(t *flowcore.Track, id, text string) error {
-	if e.forms == nil {
-		e.forms = map[string]int{}
-	}
-	e.forms[id]++
-	key := "form:" + id
-	if n := e.forms[id]; n > 1 {
-		key = fmt.Sprintf("form:%s@%d", id, n)
-	}
-	was := e.story(id).Form
-	if _, err := e.decide(t, flowcore.Question{Key: key, Kind: flowcore.KindForm, Story: id, Text: text}); err != nil {
-		return err
-	}
-	if err := e.refresh(t, key); err != nil {
-		return err
-	}
-	if s := e.story(id); s.Form == "full" && was != "full" {
-		return e.redraft(t, s, was)
-	}
-	return nil
-}
-
-// redraft sends story s, whose form is now full (it was was), to a fresh
-// drafter, and settles what it asks or fails on as a drafter's gap or failure
-// is settled on the main track.
-func (e *engine) redraft(t *flowcore.Track, s *Story, was string) error {
-	note := fmt.Sprintf("Story %s's Form is now full (it was %s): its draft was written for a story whose plan holds no code, and a full story holds the complete code and tests. Draft it again from its entry, replacing what %s holds.", s.ID, was, filepath.Join(e.st.Drafts, draftFile(s.ID)))
-	for {
-		r, err := e.freshDrafter(t, s, note)
-		if err != nil {
-			return err
-		}
-		if r.Status == "NEEDS_CONTEXT" {
-			if r, err = t.Settle(s.Row.Drafter, r); err != nil {
-				return err
-			}
-		}
-		if r.Done() {
-			e.took(s, r)
-			return nil
-		}
-		decision, err := t.Failed(s.Row.Drafter, r)
-		if err != nil {
-			return err
-		}
-		note = e.finishNote(s, "The drafter before you ended without a usable report.", decision)
-	}
-}
-
 // watchPairs runs ask, and names in the summary each **Parallel:** pair the
 // skeleton listed before it and does not list after it: the pairs the manager
 // dropped. Both readings are memoized (chk:pairs:<key>:before and :after).
@@ -694,75 +639,4 @@ func (e *engine) pairs(t *flowcore.Track, key string) ([]string, error) {
 		ps = append(ps, sk.Parallel...)
 	}
 	return ps, t.Remember("chk:pairs:"+key, ps)
-}
-
-// fixWork is the findings, by id, one story's fix job fixes.
-type fixWork struct {
-	story *Story
-	ids   []string
-}
-
-// fixJobs runs one fix job a story of work, all at once (Track.Each), each a
-// fresh drafter with fixBrief. A finding its fixer reported UNAPPLIED: for
-// becomes unapplied, with the reason in its text; any other becomes fixed. The
-// story's row names the fix step.
-func (e *engine) fixJobs(t *flowcore.Track, work []fixWork) error {
-	if len(work) == 0 {
-		return nil
-	}
-	return t.Each(len(work), func(i int, ft *flowcore.Track) error {
-		w := work[i]
-		s := w.story
-		ft.Cur = s.ID
-		var fs []Finding
-		for _, id := range w.ids {
-			if f := e.st.findingByID(id); f != nil {
-				fs = append(fs, *f)
-			}
-		}
-		name, r, err := e.fixJob(ft, s, fixBrief(e.st, s, e.profile, fs))
-		if err != nil {
-			return err
-		}
-		s.Row.Fixer = name
-		unapplied := parseDrafter(r.Text).Unapplied
-		for _, id := range w.ids {
-			f := e.st.findingByID(id)
-			if f == nil {
-				continue
-			}
-			if why, ok := unapplied[id]; ok {
-				f.State = FindingUnapplied
-				f.Text += " (unapplied: " + why + ")"
-			} else {
-				f.State = FindingFixed
-			}
-		}
-		return nil
-	})
-}
-
-// fixJob runs fix agent steps of story s from brief until one reports done,
-// and is its step name and report. A fixer that fails, or asks for context
-// (a fix job's findings are decided before it starts), asks agent-failed on t
-// (the owner, on a fork), and the retry or decision starts another.
-func (e *engine) fixJob(t *flowcore.Track, s *Story, brief string) (string, flowcore.Report, error) {
-	for {
-		name := t.Next(FixPrefix(s.ID))
-		r, err := t.Agent(name, "drafter", "", brief, e.scope(s))
-		if err != nil {
-			return name, r, err
-		}
-		if r.Done() {
-			return name, r, nil
-		}
-		if r.Status == "NEEDS_CONTEXT" {
-			r.Why = "it asked for context in a fix job, whose findings are decided before it starts: " + gapText(r)
-		}
-		decision, err := t.Failed(name, r)
-		if err != nil {
-			return name, r, err
-		}
-		brief = withDecision(brief, decision)
-	}
 }
