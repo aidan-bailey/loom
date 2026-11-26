@@ -173,3 +173,401 @@ func added(after, before []string) []string {
 	}
 	return out
 }
+
+// problemMemo is what the engine found wrong with a manager step's plan
+// edit, memoized as problem:<key>:<n>: Text is the failure ("" for none),
+// PlanOpen that the plan file is still edited and uncommitted, Kept the
+// lines the host's Check says it kept, and Saved where a hand-over dropped
+// the edit an earlier attempt left failing Check ("" for none).
+type problemMemo struct {
+	Text     string   `json:"text,omitempty"`
+	PlanOpen bool     `json:"plan_open,omitempty"`
+	Kept     []string `json:"kept,omitempty"`
+	Saved    string   `json:"saved,omitempty"`
+}
+
+// attempted is one manager attempt as the engine read it.
+type attempted struct {
+	name string      // the step's name
+	n    int         // its number
+	v    Verdict     // what it reported
+	path string      // its report, for a card when it said nothing readable
+	hand bool        // the verdict is an OWNER: hand-over, not a failure to answer
+	pm   problemMemo // what was wrong with its plan edit
+}
+
+// Ask asks the manager about q, a kind this host's manager answers, in a run
+// with a spec, up to ManagerAttempts times (spec §4). It is the answer when
+// the manager gave one, recorded (and in the spec when it had an AMEND:);
+// otherwise "" with q's Ask, Reading and Recommend (and Paths) filled in, for
+// the track to park on. It is Hooks.Judge.
+func (j *Judge) Ask(t *Track, q *Question) (string, error) {
+	if j.Spec == "" || !j.managed(q.Kind) {
+		return "", nil
+	}
+	earlier, carried := "", false
+	for n := 1; ; n++ {
+		a, err := j.attempt(t, *q, n, earlier, carried)
+		if err != nil {
+			return "", err
+		}
+		for _, k := range a.pm.Kept {
+			t.Note(k)
+		}
+		problem := a.pm.Text
+		switch {
+		case problem == "":
+			return j.verdict(t, q, a)
+		case n < ManagerAttempts:
+			earlier, carried = problem, a.pm.PlanOpen
+		default:
+			return "", j.giveUp(t, q, a, problem)
+		}
+	}
+}
+
+// Verdict is the verdict of the attempt Ask accepted for the question key,
+// read from its mgr: memo (mgrok: names the attempt): the lines a host reads
+// after Ask, or on a later pass that finds the question answered. It is false
+// when the manager did not answer the question: the owner did, the manager
+// handed it over, or it was never asked. A rejected attempt's lines are
+// never returned.
+func (j *Judge) Verdict(t *Track, key string) (Verdict, bool) {
+	var n int
+	if !t.Recall("mgrok:"+key, &n) {
+		return Verdict{}, false
+	}
+	var v Verdict
+	if !t.Recall(fmt.Sprintf("mgr:%s:%d", key, n), &v) {
+		return Verdict{}, false
+	}
+	return v, true
+}
+
+// attempt is the manager's attempt n at q, each stage memoized under the
+// question's key and n before the next one runs (a replay takes the same
+// path): mgrdirty: and mgrhead: what was changed and where HEAD stood before
+// the step, mgr: its verdict (mgrpath: its report's path, mgrhand: that it
+// hands the question to the owner), changed: the paths
+// it added, mgrseen: where HEAD stood after it, then problem: and after: what
+// the engine made of its plan edit (afterStep). earlier is the failure the
+// attempt is told of; carried says the plan was left edited and uncommitted
+// by the attempt before.
+func (j *Judge) attempt(t *Track, q Question, n int, earlier string, carried bool) (attempted, error) {
+	name := j.step(t, q.Key, n)
+	suffix := fmt.Sprintf("%s:%d", q.Key, n)
+	a := attempted{name: name, n: n}
+	var before []string
+	if !t.Recall("mgrdirty:"+suffix, &before) {
+		var err error
+		if before, err = t.fx.Dirty(); err != nil {
+			return a, err
+		}
+		if err := t.Remember("mgrdirty:"+suffix, before); err != nil {
+			return a, err
+		}
+	}
+	var headBefore string
+	if !t.Recall("mgrhead:"+suffix, &headBefore) {
+		var err error
+		if headBefore, err = t.fx.Head(t.Dir); err != nil {
+			return a, err
+		}
+		if err := t.Remember("mgrhead:"+suffix, headBefore); err != nil {
+			return a, err
+		}
+	}
+	if t.Recall("mgr:"+suffix, &a.v) {
+		t.Recall("mgrpath:"+suffix, &a.path)
+		t.Recall("mgrhand:"+suffix, &a.hand)
+	} else {
+		r, err := j.run(t, q, name, earlier)
+		if err != nil {
+			return a, err
+		}
+		a.v, a.hand = j.verdictOf(r)
+		a.path = r.Path
+		if a.path != "" {
+			if err := t.Remember("mgrpath:"+suffix, a.path); err != nil {
+				return a, err
+			}
+		}
+		if a.hand {
+			if err := t.Remember("mgrhand:"+suffix, true); err != nil {
+				return a, err
+			}
+		}
+		if err := t.Remember("mgr:"+suffix, a.v); err != nil {
+			return a, err
+		}
+	}
+	var changed []string
+	if !t.Recall("changed:"+suffix, &changed) {
+		after, err := t.fx.Dirty()
+		if err != nil {
+			return a, err
+		}
+		changed = added(after, before)
+		if err := t.Remember("changed:"+suffix, changed); err != nil {
+			return a, err
+		}
+	}
+	var headAfter string
+	if !t.Recall("mgrseen:"+suffix, &headAfter) {
+		var err error
+		if headAfter, err = t.fx.Head(t.Dir); err != nil {
+			return a, err
+		}
+		if err := t.Remember("mgrseen:"+suffix, headAfter); err != nil {
+			return a, err
+		}
+	}
+	var head string
+	if t.Recall("after:"+suffix, &head) {
+		t.Recall("problem:"+suffix, &a.pm)
+		if head != "" {
+			t.Head = head
+		}
+		var h string
+		if t.Recall("head:tree:"+name, &h) {
+			t.Head = h
+		}
+		return a, nil
+	}
+	moved := ""
+	if headAfter != headBefore { // the manager's git guard can be bypassed (spec §5)
+		moved = fmt.Sprintf("HEAD moved from %s to %s during the step", headBefore, headAfter)
+	}
+	refused := "" // an answer the question's kind refuses is a failed attempt like a failed check
+	if a.v.Answer != "" {
+		if _, err := CheckAnswer(q.Kind, a.v.Answer); err != nil {
+			refused = "your ANSWER: is refused: " + err.Error()
+		}
+	}
+	pm, head, err := j.afterStep(t, q, name, a.v, a.hand, changed, moved, carried, refused)
+	if err != nil {
+		return a, err
+	}
+	a.pm = pm
+	if err := t.Remember("problem:"+suffix, pm); err != nil {
+		return a, err
+	}
+	if err := t.Remember("after:"+suffix, head); err != nil {
+		return a, err
+	}
+	if head != "" {
+		t.Head = head
+	}
+	return a, nil
+}
+
+// run is the manager step name: its run is listed in the state's agents and
+// saved before it starts, so a cancel, the record and the board see it, the
+// host's Before runs, and the step's report is what its run ends with, past a
+// usage limit or an API error (outlast). The report the step first ended with
+// is memoized (mgrfirst:) before anything is resumed: after a restart the
+// effect follows the run to its latest report, and the resumes a replay
+// retraces (resume:<name>:<n>) are counted from the first one's.
+func (j *Judge) run(t *Track, q Question, name string, earlier string) (Report, error) {
+	if !slices.Contains(t.st.Agents, name) {
+		t.st.Agents = append(t.st.Agents, name)
+		if err := t.h.Save(); err != nil {
+			return Report{}, err
+		}
+	}
+	if j.Before != nil {
+		if err := j.Before(t, name); err != nil {
+			return Report{}, err
+		}
+	}
+	answers, err := t.fx.Answers()
+	if err != nil {
+		return Report{}, err
+	}
+	brief := q.Text
+	if j.Brief != nil {
+		brief = j.Brief(q, answers, earlier)
+	}
+	var r Report
+	if !t.Recall("mgrfirst:"+name, &r) {
+		if err := t.Wait(func() (err error) { r, err = t.fx.Manager(name, brief); return err }); err != nil {
+			return r, err
+		}
+		if err := t.Remember("mgrfirst:"+name, r); err != nil {
+			return r, err
+		}
+	}
+	return t.outlast(name, r)
+}
+
+// afterStep is what the engine makes of what a manager step left (spec §5).
+// j.Plan and j.Spec are repo-relative, clean paths, compared with Dirty's
+// paths as they are. Any path but the plan changed, or a HEAD that moved
+// during the step (moved: the manager's git guard can be bypassed), asks
+// tree-moved, and the engine changes none of it, the plan edit with it; after
+// the owner's continue a refused answer (refused) is still the attempt's
+// problem, with the plan edit open as it is below. Else a refused answer ends
+// the attempt with the plan edit left open, uncommitted, for the next attempt
+// or the drop. Under Open a verdict that hands the question to the owner
+// (hand: an OWNER: report, not a step that did not finish or a report that
+// does not read) is not checked: its edit is kept for the next round, unless
+// an earlier attempt of the question (carried) left an edit failing Check, and
+// then that edit is dropped first, its path the problem's Saved. Else the host's Check
+// runs on the plan, whether or not it was edited (a crash between the plan's
+// commit and the save leaves it clean), and the plan is landed (Land) when
+// the step edited it (changed), the attempt before left it edited and
+// uncommitted (carried), or the host's plan is open throughout. It is the
+// step's problem and the head after the plan's commit ("" when it made none).
+func (j *Judge) afterStep(t *Track, q Question, name string, v Verdict, hand bool, changed []string, moved string, carried bool, refused string) (problemMemo, string, error) {
+	open := j.Open || slices.Contains(changed, j.Plan) || carried
+	var strays []string
+	for _, p := range changed {
+		if p != j.Plan {
+			strays = append(strays, p)
+		}
+	}
+	if len(strays) > 0 || moved != "" {
+		var why []string
+		if moved != "" {
+			why = append(why, moved)
+		}
+		if len(strays) > 0 {
+			why = append(why, "it changed "+strings.Join(strays, ", "))
+		}
+		a, err := t.AskNested(Question{Key: "tree:" + name, Kind: KindTreeMoved,
+			Text: fmt.Sprintf("The manager's step %s left what the engine cannot account for, and the engine changed none of it: %s", name, strings.Join(why, "; "))})
+		if err != nil {
+			return problemMemo{}, "", err
+		}
+		if a == WordStop {
+			return problemMemo{}, "", ErrStopped
+		}
+		if _, err = t.HeadAt("tree:" + name); err != nil {
+			return problemMemo{}, "", err
+		}
+		if refused != "" { // a refused answer is never the answer, whatever else the step did
+			return problemMemo{Text: refused, PlanOpen: open}, "", nil
+		}
+		return problemMemo{}, "", nil
+	}
+	if refused != "" {
+		return problemMemo{Text: refused, PlanOpen: open}, "", nil
+	}
+	if j.Open && hand {
+		if !carried {
+			return problemMemo{PlanOpen: true}, "", nil
+		}
+		saved, err := j.dropped(t, q.Key, name)
+		if err != nil {
+			return problemMemo{}, "", err
+		}
+		return problemMemo{Saved: saved}, "", nil
+	}
+	var kept []string
+	if j.Check != nil {
+		problem, k, err := j.Check(t, q, v)
+		if err != nil {
+			return problemMemo{}, "", err
+		}
+		if problem != "" {
+			return problemMemo{Text: problem, PlanOpen: open}, "", nil
+		}
+		kept = k
+	}
+	pm := problemMemo{Kept: kept}
+	if !open || j.Land == nil {
+		return pm, "", nil
+	}
+	head, err := j.Land(t, q)
+	return pm, head, err
+}
+
+// verdictOf is the verdict a manager run's report comes to: its lines; or,
+// for a run that did not finish or a report that does not read, a verdict
+// with no answer and no question, whose Reading says why; an ANSWER: stop,
+// which is the owner's alone (spec §6), becomes an owner question. hand is
+// true for a verdict that hands the question to the owner (an OWNER: report,
+// an empty one too, and the stop above) and false for a failure to answer.
+func (j *Judge) verdictOf(r Report) (v Verdict, hand bool) {
+	if !r.Done() {
+		why := r.Why
+		if why == "" {
+			why = "it reported " + r.Status
+		}
+		return Verdict{Reading: "the manager's run did not finish: " + why}, false
+	}
+	v, err := ParseVerdict(r.Text, j.Tags)
+	if err != nil {
+		return Verdict{Reading: "the manager's report can't be read: " + err.Error()}, false
+	}
+	if v.Answer == WordStop {
+		return Verdict{Ask: "The manager would stop the run, which only the owner decides.", Reading: v.Reading, Recommend: WordStop}, true
+	}
+	return v, v.Answer == ""
+}
+
+// verdict settles q from a clean attempt: the manager's answer, recorded
+// (and in the spec when it has an AMEND:), after the attempt is named as the
+// accepted one (mgrok:), or "" with q's wording for the owner's card.
+func (j *Judge) verdict(t *Track, q *Question, a attempted) (string, error) {
+	v := a.v
+	if v.Answer == "" {
+		q.Ask, q.Reading, q.Recommend = v.Ask, v.Reading, v.Recommend
+		if v.Ask == "" && v.Reading != "" && a.path != "" {
+			q.Paths = append(slices.Clone(q.Paths), a.path) // a run that said nothing readable: its report
+		}
+		if a.pm.Saved != "" {
+			q.Paths = append(slices.Clone(q.Paths), a.pm.Saved) // the edit an earlier attempt left failing Check
+		}
+		return "", nil
+	}
+	if err := t.Remember("mgrok:"+q.Key, a.n); err != nil {
+		return "", err
+	}
+	if v.Amend != "" {
+		if err := j.AmendSpec(t, *q, "manager", v.Amend); err != nil {
+			return "", err
+		}
+	}
+	if err := t.Answered(*q, v.Answer, FromManager); err != nil {
+		return "", err
+	}
+	return v.Answer, nil
+}
+
+// giveUp readies q for the owner after a second failed attempt: the failure
+// in Reading, the manager's last wording kept, its answer (when it gave one)
+// as the recommendation, and the rejected plan edit saved and dropped.
+func (j *Judge) giveUp(t *Track, q *Question, a attempted, problem string) error {
+	if a.pm.PlanOpen {
+		saved, err := j.dropped(t, q.Key, a.name)
+		if err != nil {
+			return err
+		}
+		if saved != "" {
+			q.Paths = append(slices.Clone(q.Paths), saved)
+		}
+	}
+	q.Ask, q.Reading, q.Recommend = a.v.Ask, problem, a.v.Recommend
+	if q.Recommend == "" {
+		q.Recommend = a.v.Answer
+	}
+	return nil
+}
+
+// dropped is the host's Drop for the question key, from its first manager
+// step to last, memoized under the key: where it saved the edit.
+func (j *Judge) dropped(t *Track, key string, last string) (string, error) {
+	var saved string
+	if t.Recall("drop:"+key, &saved) {
+		return saved, nil
+	}
+	if j.Drop == nil {
+		return "", nil
+	}
+	saved, err := j.Drop(j.step(t, key, 1), last)
+	if err != nil {
+		return "", err
+	}
+	return saved, t.Remember("drop:"+key, saved)
+}
