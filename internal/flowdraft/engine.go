@@ -1064,7 +1064,7 @@ func (e *engine) gaps(t *flowcore.Track, wave []int) error {
 				return err
 			}
 			passes[d.name] = pass
-			answers[j] = fmt.Sprintf("The answer to your question (pass %d of %d): %s", pass, maxGapPasses, v.Answer)
+			answers[j] = gapAnswer(pass, v)
 		}
 		err := t.Each(len(open), func(j int, ft *flowcore.Track) error {
 			s := open[j]
@@ -1080,6 +1080,16 @@ func (e *engine) gaps(t *flowcore.Track, wave []int) error {
 			return err
 		}
 	}
+}
+
+// gapAnswer is what a drafter at NEEDS_CONTEXT is resumed with after pass: the
+// answer, or, when the owner's continue ended the question with no answer to
+// give, the word to go on without one (the literal "continue" is no answer).
+func gapAnswer(pass int, v flowcore.Verdict) string {
+	if v.Answer == flowcore.WordContinue {
+		return fmt.Sprintf("There is no answer to your question (pass %d of %d): the owner says to go on without one. Make the smallest assumption that lets you finish the draft, and keep to it.", pass, maxGapPasses)
+	}
+	return fmt.Sprintf("The answer to your question (pass %d of %d): %s", pass, maxGapPasses, v.Answer)
 }
 
 // stuck asks agent-failed, on a fork each, for the drafters still at

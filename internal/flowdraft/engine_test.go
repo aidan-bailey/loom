@@ -797,6 +797,23 @@ func TestGaps_AReplacementDraftersPassesStartAtTheFirst(t *testing.T) {
 		"the replacement's first pass is pass 1, whatever pass its predecessor was on")
 }
 
+func TestGaps_AnOwnersContinueTellsTheDrafterToGoOnWithoutAnAnswer(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	baselineScript(h.f)
+	h.f.mgr[mgrName("ctx:p-draft-s3-draft1:1:1", 1)] = ownerReport("Which file holds the key?")
+	require.NoError(t, h.run())
+	require.Equal(t, flowcore.Parked, h.st.Status)
+	require.Equal(t, "ctx:p-draft-s3-draft1:1:1", h.st.Question.Key)
+	require.NoError(t, h.st.Answer("continue", "", flowcore.FromOwner, ""))
+	require.NoError(t, h.run())
+	assert.Equal(t, flowcore.Done, h.st.Status)
+	texts := h.f.resumeTexts("p-draft-s3-draft1")
+	require.Len(t, texts, 2, "the settlement's resume and the pass's")
+	assert.Contains(t, texts[1], "There is no answer to your question (pass 1 of 3)")
+	assert.Contains(t, texts[1], "go on without one")
+	assert.NotContains(t, texts[1], "continue", "the owner's word is not an answer the drafter can use")
+}
+
 func uniq(xs []string) []string {
 	seen := map[string]bool{}
 	var out []string
