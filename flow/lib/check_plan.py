@@ -45,11 +45,13 @@ as does a second Parallel line. --json marks each pair's second story `"lane": t
 
 check_plan.py --skeleton PLAN.md checks a skeleton before /flow:draft drafts it instead: its head, its
 names contract's rules and its story list (plan_skeleton.py says which). It needs no profile, prints
-one FAIL line a problem, and on a pass `OK: <plan>: skeleton; <n> stories; contract <m> lines`.
+one FAIL line a problem, and on a pass `OK: <plan>: skeleton; <n> stories; contract <m> lines`. With --json
+a pass prints one JSON line instead, the story list the draft engine reads: `spec`, `part`, `budget_draft`,
+`contract_lines`, `parallel` and `stories` (each `id`, `title`, `tier`, `form`, `files`, `after`, `markers`).
 
 Usage: check_plan.py PLAN.md [PLAN.md ...]
        check_plan.py --json PLAN.md
-       check_plan.py --skeleton PLAN.md
+       check_plan.py --skeleton [--json] PLAN.md
 
 The markers and the exclusive builds come from the profile of the repo holding each plan
 (flowconf.py); a plan whose repo has no usable profile fails. For a plan that passes it prints the
@@ -666,7 +668,7 @@ def story_json(story: Story, markers: Sequence[str], lane: bool = False) -> dict
     return out
 
 
-USAGE = "usage: check_plan.py [--json PLAN.md | --skeleton PLAN.md | PLAN.md [PLAN.md ...]]"
+USAGE = "usage: check_plan.py [--json PLAN.md | --skeleton [--json] PLAN.md | PLAN.md [PLAN.md ...]]"
 
 
 def repo_problem(plan: Path) -> str | None:
@@ -681,10 +683,10 @@ def repo_problem(plan: Path) -> str | None:
     return None
 
 
-def skeleton_main(arg: str) -> int:
-    """`--skeleton PLAN`: plan_skeleton's problems, one FAIL line each, or the OK line."""
+def skeleton_main(arg: str, as_json: bool = False) -> int:
+    """`--skeleton PLAN`: plan_skeleton's problems, one FAIL line each, or the OK line; with `--json`, the story list as one JSON line."""
     # Imported here: plan_skeleton imports plan_join, which imports this module.
-    from plan_skeleton import lint
+    from plan_skeleton import lint, skeleton_object
 
     plan = Path(arg)
     try:
@@ -701,16 +703,21 @@ def skeleton_main(arg: str) -> int:
         print(f"FAIL [skeleton] {arg}: {problem}")
     if problems:
         return 1
+    if as_json:
+        print(json.dumps(skeleton_object(text, plan, contract)))
+        return 0
     print(f"OK: {arg}: skeleton; {stories} stories; contract {contract} lines")
     return 0
 
 
 def main(argv: list[str]) -> int:
     if argv and argv[0] == "--skeleton":
-        if len(argv) != 2:
+        as_json = argv[1:2] == ["--json"]
+        rest = argv[2:] if as_json else argv[1:]
+        if len(rest) != 1:
             print(USAGE, file=sys.stderr)
             return 2
-        return skeleton_main(argv[1])
+        return skeleton_main(rest[0], as_json)
     as_json = bool(argv) and argv[0] == "--json"
     if as_json:
         argv = argv[1:]
