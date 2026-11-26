@@ -394,6 +394,35 @@ func baseSkeleton() Skeleton {
 	}}
 }
 
+// baselineScript scripts a whole draft of baseSkeleton: the settlement splits
+// Story 3 and adds a file to Story 2's entry; Story 3's drafter asks for
+// context once, and the manager's answer touches Story 2's draft; Story 2's
+// drafter reports an entry line that cannot hold, which the manager amends.
+func baselineScript(f *fakeFX) {
+	settle := mgrName("settle:1", 1)
+	f.mgr[settle] = say("ANSWER: settled", "SETTLED: K1: added the file to Story 2's entry", "SPLIT: 3: 3, 3b")
+	f.onMgr[settle] = func() {
+		f.edit(func(sk *Skeleton) {
+			sk.Stories[1].Files = append(sk.Stories[1].Files, "d.go")
+			first := sk.Stories[2]
+			first.Title = "The engine, first half"
+			second := Entry{ID: "3b", Title: "The engine, second half", Tier: "deep", Form: "full", Files: []string{"c2.go"}}
+			sk.Stories = []Entry{sk.Stories[0], sk.Stories[1], first, second}
+		})
+	}
+	f.resumes["p-draft-s3-draft1"] = []flowcore.Report{
+		{Status: "NEEDS_CONTEXT", Question: "Which file holds the key?", Text: "QUESTION: Which file holds the key?\nSTATUS: NEEDS_CONTEXT"},
+		{Status: "DONE", Text: "STATUS: DONE"},
+	}
+	f.mgr[mgrName("ctx:p-draft-s3-draft1:1:1", 1)] = say("ANSWER: key.go", "FIX: 2: the key moved to key.go")
+	f.resumes["p-draft-s2-draft1"] = []flowcore.Report{{Status: "DONE", Text: "ENTRY: Story 2 **Files:**: add e.go; the draft calls it\nSTATUS: DONE"}}
+	entry := mgrName("entry:2:1", 1)
+	f.mgr[entry] = say("ANSWER: added e.go to Story 2's entry")
+	f.onMgr[entry] = func() {
+		f.edit(func(sk *Skeleton) { sk.Stories[1].Files = append(sk.Stories[1].Files, "e.go") })
+	}
+}
+
 // newDraftState is the state `loom flow draft start` builds from a skeleton.
 func newDraftState(sk Skeleton) *State {
 	st := &State{Common: flowcore.Common{Schema: Schema, ID: draftID, Status: flowcore.Running, Plan: planPath, Spec: specPath, Base: "base0", Start: "2026-11-26T11:00:00Z"}}

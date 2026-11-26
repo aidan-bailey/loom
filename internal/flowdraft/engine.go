@@ -19,7 +19,10 @@ const (
 	maxGapPasses = 3
 )
 
-// engine is one pass of the draft procedure over a state.
+// engine is one pass of the draft procedure over a state. It replays: every
+// step has a deterministic name and a memoized result (flowcore.Engine), so a
+// restarted engine runs the procedure again and only the first unfinished
+// step does anything.
 type engine struct {
 	st      *State
 	fx      Effects
@@ -41,21 +44,135 @@ type drafterRun struct {
 	report flowcore.Report
 }
 
-// newEngine is an engine over st; the effects it asks for are fx's.
+// Run drives st until it parks or ends, saving it after every step. It
+// returns nil when st has parked or ended, and otherwise the error it could
+// not get past (a lost daemon, a file it can't write), with st left running
+// for `loom flow draft resume`. It ends the state itself as flowrun.Run does:
+// the final status, End when it is empty, the last save.
+func Run(st *State, fx Effects) error { return newEngine(st, fx).start() }
+
+// newEngine is an engine over st; every effect it asks for is fx's. The
+// draft passes the judge's Ask and Replayed as its hooks as they are: it has
+// no lane track. A round past the fourth is answered by the owner alone, so
+// judged leaves it out.
 func newEngine(st *State, fx Effects) *engine {
 	e := &engine{st: st, fx: fx, drafters: map[string]*drafterRun{}}
-	e.core = flowcore.New(&st.Common, fx, flowcore.Hooks{Save: func() error { return fx.Save(st) }})
+	e.judge = e.newJudge()
+	e.core = flowcore.New(&st.Common, fx, flowcore.Hooks{
+		Save:      func() error { return fx.Save(st) },
+		Asked:     e.asked,
+		CheckTree: e.treeChecked,
+		Judge:     e.judged,
+		Replayed:  e.judge.Replayed,
+		Stepped:   func() { st.AutoResumed = false },
+	})
 	return e
 }
 
-// start runs the procedure and ends the state: the end of a pass that ran
-// off the end of the procedure is a done draft, and a pass that parked is
-// left parked, as flowrun.Run leaves it.
+// newJudge is the draft's side of a manager step (spec §4 to §6, P2, P5): the
+// plan is the skeleton, which stays edited and uncommitted until the last
+// step (Open), the manager's kinds are the draft's, a step's plan is copied
+// first (KeepPlan) and a rejected edit dropped to that copy (DropPlanEdit),
+// the settlement's lines are kept in the verdict, and nothing lands.
+func (e *engine) newJudge() *flowcore.Judge {
+	st := e.st
+	return &flowcore.Judge{
+		Plan:    st.Plan,
+		Spec:    st.Spec,
+		Open:    true,
+		Tags:    []string{"SETTLED:", "CLOSE:", "SPLIT:", "FIX:", "WAVE:"},
+		Managed: managed,
+		Brief: func(q flowcore.Question, answers string, earlier string) string {
+			return managerBrief(st, q, answers, earlier)
+		},
+		Before: func(t *flowcore.Track, name string) error { return e.fx.KeepPlan(name) },
+		Check:  e.check,
+		Drop:   func(first string, last string) (string, error) { return e.fx.DropPlanEdit(first, last) },
+	}
+}
+
+// managed reports whether the manager is asked about a question of kind in a
+// draft: the run's kinds, and the draft's settle, triage, plan-check and form.
+// open-finding goes straight to the owner.
+func managed(kind string) bool {
+	switch kind {
+	case flowcore.KindSettle, flowcore.KindTriage, flowcore.KindPlanCheck, flowcore.KindForm:
+		return true
+	}
+	return flowcore.Managed(kind)
+}
+
+// asked sets the story a question belongs to from the track's, unless the
+// question names one.
+func (e *engine) asked(t *flowcore.Track, q *flowcore.Question, counted bool) {
+	if q.Story == "" {
+		q.Story = t.Cur
+	}
+}
+
+// judged is the manager's answer to q (Judge.Ask: a managed kind, in a draft
+// with a spec). A question at its last round (q.Last, which decide sets) goes
+// to the owner with no manager call, whatever its kind and whatever its key
+// ends in: a needs-context key, ctx:<step>:<pass>:<round>, has a number of
+// its own before the round's.
+func (e *engine) judged(t *flowcore.Track, q *flowcore.Question) (string, error) {
+	if q.Last {
+		return "", nil
+	}
+	return e.judge.Ask(t, q)
+}
+
+// treeChecked is the check before a fresh dispatch of agent run name: it
+// looks at every path but the plan file, which the draft leaves edited until
+// its last step. A path besides the plan parks as tree-moved, for the owner.
+func (e *engine) treeChecked(t *flowcore.Track, name string) error {
+	dirty, err := e.fx.Dirty()
+	if err != nil {
+		return err
+	}
+	var strays []string
+	for _, p := range dirty {
+		if p != e.st.Plan {
+			strays = append(strays, p)
+		}
+	}
+	if len(strays) == 0 {
+		return nil
+	}
+	a, err := t.Ask(flowcore.Question{Key: "tree:" + name, Kind: flowcore.KindTreeMoved, Paths: strays,
+		Text: fmt.Sprintf("The tree has changes besides the plan, which the draft leaves edited until its last step (%s), before it starts %s", strings.Join(strays, ", "), name)})
+	if err != nil {
+		return err
+	}
+	if a == flowcore.WordStop {
+		return flowcore.ErrStopped
+	}
+	_, err = t.HeadAt("tree:" + name)
+	return err
+}
+
+// check is the judge's Check: the skeleton as the manager's step left it, held
+// to the draft's rules. This is the skeleton check alone; Task 4b.3 adds the
+// rest.
+func (e *engine) check(t *flowcore.Track, q flowcore.Question, v flowcore.Verdict) (string, []string, error) {
+	_, fails, err := e.fx.Skeleton()
+	if err != nil {
+		return "", nil, err
+	}
+	if fails != "" {
+		return "check-plan --skeleton fails on the skeleton:\n" + strings.TrimSpace(fails), nil, nil
+	}
+	return "", nil, nil
+}
+
+// start runs the procedure and ends the state: a pass that ran off the end of
+// the procedure is a done draft, a stopped one a stopped draft, and a pass
+// that parked is left parked.
 func (e *engine) start() error {
 	st := e.st
 	st.Status, st.Question, st.Why = flowcore.Running, nil, ""
 	st.Phase, st.Notes, st.Findings = "", nil, nil
-	err := e.core.Run(func(t *flowcore.Track) error { return nil })
+	err := e.core.Run(e.run)
 	switch {
 	case errors.Is(err, flowcore.ErrParked):
 		return nil
@@ -77,6 +194,79 @@ func (e *engine) end(status string) error {
 	return e.fx.Save(e.st)
 }
 
-var _ = fmt.Sprint
-var _ = slices.Contains[[]string]
-var _ = strings.Join
+// run is the draft's procedure on the main track.
+func (e *engine) run(t *flowcore.Track) error {
+	if err := e.begin(t); err != nil {
+		return err
+	}
+	return e.finish(t)
+}
+
+// begin saves the profile block and takes the skeleton the draft starts from,
+// once each (the memos profile and skeleton:start), and sets the stories to
+// that start list, whatever the plan says now: the question round forks over
+// it on every pass.
+func (e *engine) begin(t *flowcore.Track) error {
+	e.st.Phase = PhaseQuestions
+	var profile string
+	if !t.Recall("profile", &profile) {
+		var err error
+		if profile, err = e.fx.Profile(); err != nil {
+			return err
+		}
+		if err := t.Remember("profile", profile); err != nil {
+			return err
+		}
+	}
+	e.profile = profile
+	var sk Skeleton
+	if !t.Recall("skeleton:start", &sk) {
+		got, fails, err := e.fx.Skeleton()
+		if err != nil {
+			return err
+		}
+		if fails != "" {
+			return fmt.Errorf("the skeleton check fails, and a draft starts from a skeleton that passes it:\n%s", strings.TrimSpace(fails))
+		}
+		if err := t.Remember("skeleton:start", got); err != nil {
+			return err
+		}
+		sk = got
+	}
+	e.setStories(sk)
+	return nil
+}
+
+// setStories sets the story list to sk's entries, each with an empty row
+// whose plan review is pending.
+func (e *engine) setStories(sk Skeleton) {
+	e.st.Stories = make([]Story, 0, len(sk.Stories))
+	for _, en := range sk.Stories {
+		s := en.Story()
+		s.Row.Review = "pending"
+		e.st.Stories = append(e.st.Stories, s)
+	}
+}
+
+// finish is the end of what this story drafts: Story 5 replaces it with the
+// join and check, the reviews, the fix round and the commit. It leaves the
+// phase checking.
+func (e *engine) finish(t *flowcore.Track) error {
+	e.derive()
+	e.st.Phase = PhaseChecking
+	return nil
+}
+
+// derive sets each story's Row.Findings from the open findings that name it.
+// Call it after changing findings.
+func (e *engine) derive() {
+	for i := range e.st.Stories {
+		s := &e.st.Stories[i]
+		s.Row.Findings = 0
+		for _, f := range e.st.Findings {
+			if f.State == FindingOpen && slices.Contains(f.Stories, s.ID) {
+				s.Row.Findings++
+			}
+		}
+	}
+}
