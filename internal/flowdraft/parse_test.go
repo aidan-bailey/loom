@@ -213,3 +213,85 @@ func TestParseDrafter_ReadsLeniently(t *testing.T) {
 	d = parseDrafter("UNAPPLIED: R3.2 and K1: x\n")
 	assert.Equal(t, map[string]string{"R3.2 and K1": "x"}, d.Unapplied, "an id is kept as written; the re-checks of a fixed draft catch a claim that names nothing")
 }
+
+func TestParseSeams(t *testing.T) {
+	found, coverage, err := parseSeams(`FINDING Critical Story 3, Story 4: Story 4 calls Judge.Open (D/S4.md:210) that Story 3 defines as Judge.Opened (D/S3.md:88)
+- FINDING Important Story 2 ENTRY: its Files line omits d.go, which its draft edits (D/S2.md:40)
+**FINDING** Important Story 4b: plan.go lists a count (D/S4b.md:5) the story changes
+COVERAGE packet read; contract lines 120; premises checked: 6
+`)
+	require.NoError(t, err)
+	assert.Equal(t, "packet read; contract lines 120; premises checked: 6", coverage)
+	require.Len(t, found, 3)
+	assert.Equal(t, seamsFinding{Severity: "Critical", Stories: []string{"3", "4"}, Text: "Story 4 calls Judge.Open (D/S4.md:210) that Story 3 defines as Judge.Opened (D/S3.md:88)"}, found[0], "two stories, and a colon inside the defect")
+	assert.Equal(t, seamsFinding{Severity: "Important", Stories: []string{"2"}, Entry: true, Text: "its Files line omits d.go, which its draft edits (D/S2.md:40)"}, found[1], "a bulleted ENTRY finding reads too")
+	assert.Equal(t, []string{"4b"}, found[2].Stories, "a bold tag and an id with a letter")
+}
+
+func TestParseSeams_ReadsNone(t *testing.T) {
+	found, coverage, err := parseSeams("FINDING none\nCOVERAGE packet read\n")
+	require.NoError(t, err)
+	assert.Empty(t, found)
+	assert.Equal(t, "packet read", coverage)
+}
+
+func TestParseSeams_RefusesAReportItCannotTrust(t *testing.T) {
+	_, _, err := parseSeams("FINDING Critical Story 3: x\n")
+	assert.ErrorContains(t, err, "COVERAGE", "a report with no COVERAGE line is a quiet recon's")
+	for name, line := range map[string]string{
+		"minor":       "FINDING Minor Story 3: x",
+		"no story":    "FINDING Important the packet is fine: x",
+		"empty id":    "FINDING Important Story : x",
+		"no defect":   "FINDING Important Story 3:",
+		"no colon":    "FINDING Important Story 3 x",
+		"two words":   "FINDING Important Story 3 and Story 4: x",
+		"prose first": "FINDING the contracts match",
+	} {
+		_, _, err := parseSeams(line + "\nCOVERAGE x\n")
+		assert.ErrorContains(t, err, "can't read", name)
+	}
+}
+
+const goodRisk = `FINDING Critical plan:412: the rotation mints before it revokes; a crash between loses the token; revoke first
+- FINDING Minor plan:430: the test never injects the failure; inject it
+SPEC plan:398: the entry mandates one lock for both stores, which deadlocks two callers; split the lock
+FIXED R3.1
+COVERAGE Tasks 5.3, 5.4 read
+`
+
+func TestParseReview(t *testing.T) {
+	lines, coverage, err := parseReview(goodRisk)
+	require.NoError(t, err)
+	assert.Equal(t, "Tasks 5.3, 5.4 read", coverage)
+	assert.Equal(t, []reviewLine{
+		{Severity: "Critical", Plan: 412, Text: "the rotation mints before it revokes; a crash between loses the token; revoke first"},
+		{Severity: "Minor", Plan: 430, Text: "the test never injects the failure; inject it"},
+		{Severity: "SPEC", Plan: 398, Text: "the entry mandates one lock for both stores, which deadlocks two callers; split the lock"},
+	}, lines, "a bulleted line reads, a SPEC line is severity SPEC, and a re-check's FIXED line is none of its business")
+	lines, coverage, err = parseReview("FINDING none\nCOVERAGE Tasks 1.1 read\n")
+	require.NoError(t, err)
+	assert.Empty(t, lines)
+	assert.Equal(t, "Tasks 1.1 read", coverage)
+}
+
+func TestParseReview_RefusesAReportItCannotTrust(t *testing.T) {
+	_, _, err := parseReview("FINDING Critical plan:4: x; y\n")
+	assert.ErrorContains(t, err, "COVERAGE")
+	for name, line := range map[string]string{
+		"no plan line":   "FINDING Critical: the lock is wrong",
+		"a plan word":    "FINDING Important plan:x: the lock is wrong",
+		"seams severity": "FINDING Minor Story 3: x",
+		"empty defect":   "FINDING Important plan:4:",
+		"a bad SPEC":     "SPEC plan:four: the entry is wrong",
+	} {
+		_, _, err := parseReview(line + "\nCOVERAGE x\n")
+		assert.ErrorContains(t, err, "can't read", name)
+	}
+}
+
+func TestPremiseShape(t *testing.T) {
+	assert.Equal(t, "", premiseShape("plan:5 | HOLDS | - | | fine\n1 flags: 1 hold, 0 cosmetic, 0 design, 0 unsure\n"))
+	assert.Equal(t, "", premiseShape("**3 flags**: 3 hold, 0 cosmetic, 0 design, 0 unsure\n"), "a bold count line reads")
+	assert.Contains(t, premiseShape("plan:5 | HOLDS | - | | fine\n"), "N flags", "a report with no count line is cut short")
+	assert.Contains(t, premiseShape(""), "N flags")
+}

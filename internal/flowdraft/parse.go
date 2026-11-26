@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
@@ -257,4 +258,128 @@ func parseDrafter(text string) drafterLines {
 		}
 	}
 	return d
+}
+
+// seamsFinding is one FINDING line of the seams recon: the stories it names,
+// whether it is about a story's entry rather than its draft, and the defect.
+type seamsFinding struct {
+	Severity string
+	Stories  []string
+	Entry    bool
+	Text     string
+}
+
+// parseSeams reads a seams recon's FINDING lines (`FINDING <Critical|
+// Important> Story <id>[, Story <id>] [ENTRY]: <the defect>`; `FINDING none`
+// is no finding) and its COVERAGE line. A FINDING line it can't read, or a
+// report with no COVERAGE line, is an error: the engine never guesses what a
+// recon meant, and a fresh recon replaces one whose report fails.
+func parseSeams(text string) (found []seamsFinding, coverage string, err error) {
+	for _, line := range strings.Split(text, "\n") {
+		if v, ok := tagLine(line, "FINDING"); ok {
+			if strings.EqualFold(strings.TrimSuffix(v, "."), "none") {
+				continue
+			}
+			f, err := parseSeamsFinding(v)
+			if err != nil {
+				return nil, "", err
+			}
+			found = append(found, f)
+		} else if v, ok := tagLine(line, "COVERAGE"); ok && v != "" {
+			coverage = v
+		}
+	}
+	if coverage == "" {
+		return nil, "", errors.New("its report has no COVERAGE line")
+	}
+	return found, coverage, nil
+}
+
+// parseSeamsFinding reads the value of one seams FINDING line.
+func parseSeamsFinding(v string) (seamsFinding, error) {
+	bad := fmt.Errorf("a FINDING line it can't read, which is `FINDING <Critical|Important> Story <id>[, Story <id>] [ENTRY]: <the defect>`: %q", v)
+	head, text, ok := strings.Cut(v, ":")
+	fields := strings.Fields(head)
+	if !ok || len(fields) < 3 || (fields[0] != "Critical" && fields[0] != "Important") {
+		return seamsFinding{}, bad
+	}
+	f := seamsFinding{Severity: fields[0], Text: strings.TrimSpace(text)}
+	rest := strings.Join(fields[1:], " ")
+	if r, cut := strings.CutSuffix(rest, " ENTRY"); cut {
+		rest, f.Entry = r, true
+	}
+	for _, part := range strings.Split(rest, ",") {
+		id, ok := strings.CutPrefix(strings.TrimSpace(part), "Story ")
+		id = strings.TrimSpace(id)
+		if !ok || id == "" || strings.ContainsAny(id, " \t") {
+			return seamsFinding{}, bad
+		}
+		f.Stories = append(f.Stories, id)
+	}
+	if f.Text == "" {
+		return seamsFinding{}, bad
+	}
+	return f, nil
+}
+
+// reviewLine is one finding of a risk review: its severity (Critical,
+// Important, Minor or SPEC), the plan line it cites and the defect with its
+// fix direction.
+type reviewLine struct {
+	Severity string
+	Plan     int
+	Text     string
+}
+
+var (
+	// riskFindingRE reads a risk review's FINDING value.
+	riskFindingRE = regexp.MustCompile(`^(Critical|Important|Minor)\s+plan:(\d+):\s+(.+)$`)
+	// reviewSpecRE reads a risk review's SPEC value.
+	reviewSpecRE = regexp.MustCompile(`^plan:(\d+):\s+(.+)$`)
+)
+
+// parseReview reads a risk review's FINDING and SPEC lines and its COVERAGE
+// line (`FINDING none` is no finding; a re-check's FIXED and OPEN lines are
+// not read here). A line it can't read, or a report with no COVERAGE line, is
+// an error: the review goes to a fresh reviewer.
+func parseReview(text string) (lines []reviewLine, coverage string, err error) {
+	for _, line := range strings.Split(text, "\n") {
+		if v, ok := tagLine(line, "FINDING"); ok {
+			if strings.EqualFold(strings.TrimSuffix(v, "."), "none") {
+				continue
+			}
+			m := riskFindingRE.FindStringSubmatch(v)
+			if m == nil {
+				return nil, "", fmt.Errorf("a FINDING line it can't read, which is `FINDING <Critical|Important|Minor> plan:<n>: <the defect>`: %q", v)
+			}
+			n, _ := strconv.Atoi(m[2])
+			lines = append(lines, reviewLine{Severity: m[1], Plan: n, Text: m[3]})
+		} else if v, ok := tagLine(line, "SPEC"); ok && strings.HasPrefix(v, "plan:") {
+			m := reviewSpecRE.FindStringSubmatch(v)
+			if m == nil {
+				return nil, "", fmt.Errorf("a SPEC line it can't read, which is `SPEC plan:<n>: <what the spec or entry mandates>`: %q", v)
+			}
+			n, _ := strconv.Atoi(m[1])
+			lines = append(lines, reviewLine{Severity: "SPEC", Plan: n, Text: m[2]})
+		} else if v, ok := tagLine(line, "COVERAGE"); ok && v != "" {
+			coverage = v
+		}
+	}
+	if coverage == "" {
+		return nil, "", errors.New("its report has no COVERAGE line")
+	}
+	return lines, coverage, nil
+}
+
+// premiseCountRE finds a premise check's closing count line, `N flags: ...`.
+var premiseCountRE = regexp.MustCompile(`(?m)^\W*\d+ flags?\W*:`)
+
+// premiseShape is "" when a premise check's report has its count line, and
+// else why it has not: a check cut short by its turns reports only the
+// verdicts it reached, and its flags would be lost silently.
+func premiseShape(text string) string {
+	if premiseCountRE.MatchString(text) {
+		return ""
+	}
+	return "its report has no count line (`N flags: X hold, Y cosmetic, Z design, W unsure`)"
 }
