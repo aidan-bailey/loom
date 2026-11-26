@@ -1,0 +1,146 @@
+package flowdraft
+
+import (
+	"fmt"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/aidan-bailey/loom/internal/flowcore"
+)
+
+// briefHead opens every drafter's brief: the plan's path (its names contract
+// sits above its `## Stories`), the spec's, the drafts directory and the
+// file of the drafter's profile block, which the agent reads itself.
+func briefHead(st *State, profile string) string {
+	return fmt.Sprintf("The plan is %s, a skeleton whose names contract sits above its `## Stories`. The spec is %s. The drafts directory D is %s. The drafter's profile block is the file %s: read it in full before anything else; it is part of this brief.\n", st.Plan, st.Spec, st.Drafts, profile)
+}
+
+// questionBrief is a drafter's brief for the question round: only the
+// questions file, then a report.
+func questionBrief(st *State, s *Story, profile string) string {
+	return briefHead(st, profile) + fmt.Sprintf("\nYour story: Story %s (%s), whose draft goes to %s.\nQuestion round: write only %s, then report.\n",
+		s.ID, s.Title, filepath.Join(st.Drafts, draftFile(s.ID)), filepath.Join(st.Drafts, questionsFile(s.ID)))
+}
+
+// draftBrief is the brief of a drafter that drafts a story from a settled
+// contract with no question round: a split's second half, or a story whose
+// form the owner kept full.
+func draftBrief(st *State, s *Story, profile string) string {
+	var b strings.Builder
+	b.WriteString(briefHead(st, profile))
+	fmt.Fprintf(&b, "\nYour story: Story %s (%s), whose draft goes to %s. The contract is settled: read `## Names contract` and your entry, and draft the story. There is no question round.\n",
+		s.ID, s.Title, filepath.Join(st.Drafts, draftFile(s.ID)))
+	if len(s.After) > 0 {
+		b.WriteString(afterNote(st, s))
+	}
+	return b.String()
+}
+
+// resumeBrief is the text that resumes a question-round drafter once the
+// contract is settled. The diff of what the settlement changed is the file
+// settled.diff, named by its path and never pasted in (changed says it has
+// lines); a story with a **Drafts after:** line is told where to read the
+// drafts it uses.
+func resumeBrief(st *State, s *Story, changed bool) string {
+	var b strings.Builder
+	b.WriteString("The contract is settled. Re-read `## Names contract` and your entries, and draft.")
+	if changed {
+		fmt.Fprintf(&b, " The lines the settlement changed are the unified diff in %s: read it.", filepath.Join(st.Drafts, settledDiffFile))
+	} else {
+		b.WriteString(" The settlement changed no line of the skeleton.")
+	}
+	fmt.Fprintf(&b, " If %s already holds a draft, finish it against the settled contract without redoing what is there.\n", filepath.Join(st.Drafts, draftFile(s.ID)))
+	if len(s.After) > 0 {
+		b.WriteString(afterNote(st, s))
+	}
+	return b.String()
+}
+
+// afterNote tells a story's drafter that the stories on its **Drafts
+// after:** line are drafted, and where.
+func afterNote(st *State, s *Story) string {
+	paths := make([]string, len(s.After))
+	for i, id := range s.After {
+		paths[i] = filepath.Join(st.Drafts, draftFile(id))
+	}
+	return fmt.Sprintf("The stories on your **Drafts after:** line (%s) are drafted: read what you use from them in their drafts (%s).\n", strings.Join(s.After, ", "), strings.Join(paths, ", "))
+}
+
+// reviewBrief is the skeleton reviewer's brief: the plan, the spec, the
+// commit the draft starts from and the profile block's file.
+func reviewBrief(st *State, profile string) string {
+	return fmt.Sprintf("Review the design of the plan %s, a skeleton the design session committed beside its spec. The spec is %s. REV is %s, the commit the draft starts from. The drafter's profile block is the file %s. Report as your definition says, ending with the COVERAGE line.\n", st.Plan, st.Spec, st.Base, profile)
+}
+
+// managerBrief is the manager's brief for question q of the draft (the
+// judge's Brief once st is bound): the answers the spec holds since its
+// prefix, the question with the form its answer takes, the notes of q's
+// kind, and how to report. The plan is the skeleton. earlier is the failure
+// a second attempt is told of, or "".
+func managerBrief(st *State, q flowcore.Question, answers string, earlier string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Judge one question of the draft %s, as the manager. The spec is in your system prompt, as it stood at the draft's base commit; the answers recorded since are below. The plan is %s: a skeleton, and the one file you may edit, above its `## Stories` marker line only (the names contract and the story entries). You never commit, and you never edit a story's draft in %s.\n\n", st.ID, st.Plan, st.Drafts)
+	b.WriteString("## Answers so far\n\n")
+	if a := strings.TrimSpace(answers); a != "" {
+		b.WriteString(a + "\n")
+	} else {
+		b.WriteString("None yet.\n")
+	}
+	b.WriteString("\n## The question\n\n")
+	fmt.Fprintf(&b, "Kind: %s\n", q.Kind)
+	if q.Story != "" {
+		fmt.Fprintf(&b, "Story: %s\n", q.Story)
+	}
+	fmt.Fprintf(&b, "Question key: %s\n", q.Key)
+	if len(q.Paths) > 0 {
+		b.WriteString("Paths it names, which you may read:\n")
+		for _, p := range q.Paths {
+			fmt.Fprintf(&b, "- %s\n", p)
+		}
+	}
+	fmt.Fprintf(&b, "Its answer takes: %s.\n\n%s\n", flowcore.Takes(q.Kind), q.Text)
+	if n := roundOf(q.Key); n > 1 {
+		fmt.Fprintf(&b, "\nThis is round %d of the question: the owner's answer to the round before is in the answers above. Apply it to the skeleton and answer with `ANSWER:`.\n", n)
+	}
+	if note := kindNote(q); note != "" {
+		b.WriteString("\n" + note)
+	}
+	b.WriteString("\n## Your report\n\nAnswer in the form the question takes with `ANSWER: <the decision>`, and add `AMEND: <the text that records it in the spec>` when the spec should keep it; or hand the question to the owner with `OWNER: <the question, as the owner should read it>`, `READING: <what the spec says on it>` and `RECOMMEND: <the answer you would give>`. Never answer `stop` or `continue`: those are the owner's. Each value is one line. End with `STATUS: DONE`.\n")
+	if e := strings.TrimSpace(earlier); e != "" {
+		fmt.Fprintf(&b, "\n## Your last attempt failed\n\n%s\n\nFix it, or hand the question to the owner.\n", e)
+	}
+	return b.String()
+}
+
+// kindNote is what the manager is told about q's kind: the lines its report
+// adds, and what the engine checks.
+func kindNote(q flowcore.Question) string {
+	switch q.Kind {
+	case flowcore.KindSettle:
+		return "This is the settlement after the question round; the questions files and `findings/skeleton.md` are named above by path. Settle every finding of `findings/skeleton.md`: edit the names contract or the entry, and report `SETTLED: <finding id>: <what changed>`, or report `CLOSE: <finding id>: <why it is wrong>` for a finding you judge wrong. Every id needs one of the two lines, and the engine sends a report that leaves one out back once. Write each decision of the questions files into the names contract, choosing where a user's proposal and a definer's differ, and amend the entries. Accept a proposed split by replacing the entry with its two halves (ids `<id>` and `<id>b`) and moving each contract owner (`Story <id>`) to the half that defines the name, and report `SPLIT: <story id>: <half id>, <half id>`; reject one by saying why in `AMEND:`. A split is the only change you make to the story list. A gap in the spec, and a story count over the profile's budget, go to the owner with `OWNER:`: the owner gives a `**Size:**` reason or stops the draft.\n"
+	case flowcore.KindNeedsContext:
+		return "A drafter reports a gap in the names contract. Amend the names contract (in the skeleton, above `## Stories`) and answer the drafter's question. When the amendment changes a name, or what a named thing does, that another story's draft uses, add a `FIX: <story id>: <what changed for it>` line for each such story; an amended entry needs none, since the join writes the entries.\n"
+	case flowcore.KindPlanCheck:
+		return "A check failed on the skeleton, or a drafter reports an entry line that cannot hold. Amend the entry or the names contract so that it holds, and answer with what you changed. Add `FIX: <story id>: <what changed for it>` lines as for a gap in the contract.\n"
+	case flowcore.KindTriage:
+		return "Write each cross-story decision into the names contract, and name there each text a later story quotes. Report `CLOSE: <finding id>: <why it is wrong>` for each finding that is wrong. When fixers left findings unapplied, settle each with `CLOSE: <finding id>: <why it is wrong>` or `WAVE: <finding id>: <story id>[, <story id>]`, the stories whose fix waits for the wave.\n"
+	case flowcore.KindForm:
+		if roundOf(q.Key) == 1 {
+			return "A story's Form is the owner's to choose, so a `form` question's first round is always the owner's: report `OWNER:` with your reading and your recommendation, never `ANSWER:`.\n"
+		}
+		return "The owner's answer is in the answers above: `full` makes the story full; any other text is the reason to write into the entry's **Form** line. Edit the entry and answer.\n"
+	}
+	return ""
+}
+
+// roundOf is the round a draft question's key names: the number after its
+// last colon, 1 when it has none.
+func roundOf(key string) int {
+	if i := strings.LastIndex(key, ":"); i >= 0 {
+		if n, err := strconv.Atoi(key[i+1:]); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 1
+}

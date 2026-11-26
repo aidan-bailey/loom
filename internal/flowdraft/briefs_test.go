@@ -1,0 +1,122 @@
+package flowdraft
+
+import (
+	"testing"
+
+	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/stretchr/testify/assert"
+)
+
+func briefState() *State {
+	return &State{Common: flowcore.Common{ID: "p-draft", Plan: "docs/superpowers/plans/p.md", Spec: "docs/superpowers/specs/s.md", Base: "abc1234"}, Drafts: "/w/.flow/drafts/p"}
+}
+
+func TestBriefHead_NamesThePathsAndHoldsNoProfile(t *testing.T) {
+	head := briefHead(briefState(), "/w/.flow/drafts/p/profile.md")
+	for _, want := range []string{"docs/superpowers/plans/p.md", "docs/superpowers/specs/s.md", "/w/.flow/drafts/p", "/w/.flow/drafts/p/profile.md", "names contract"} {
+		assert.Contains(t, head, want)
+	}
+	assert.NotContains(t, head, "Landmine", "the block is a file the brief names, never its text")
+}
+
+func TestQuestionBrief_AsksOnlyForTheQuestionsFile(t *testing.T) {
+	st := briefState()
+	s := &Story{ID: "4b", Title: "The engine runs"}
+	b := questionBrief(st, s, "/w/.flow/drafts/p/profile.md")
+	assert.Contains(t, b, "Story 4b")
+	assert.Contains(t, b, "Question round: write only /w/.flow/drafts/p/questions/S4b.md, then report.")
+	assert.Contains(t, b, "/w/.flow/drafts/p/S4b.md", "the draft's own file is named as where its draft would go")
+	assert.Contains(t, b, "/w/.flow/drafts/p/profile.md")
+}
+
+func TestDraftBrief_AFreshDrafterHasNoQuestionRound(t *testing.T) {
+	st := briefState()
+	b := draftBrief(st, &Story{ID: "4b", Title: "The engine runs", After: []string{"2", "4"}}, "/w/profile.md")
+	assert.NotContains(t, b, "Question round")
+	assert.Contains(t, b, "/w/.flow/drafts/p/S4b.md")
+	assert.Contains(t, b, "**Drafts after:** line (2, 4)")
+	assert.Contains(t, b, "/w/.flow/drafts/p/S2.md, /w/.flow/drafts/p/S4.md")
+	assert.NotContains(t, draftBrief(st, &Story{ID: "5", Title: "T"}, "/w/profile.md"), "Drafts after", "a story with no line has no note")
+}
+
+func TestResumeBrief_NamesTheDiffByPathAndNeverHoldsIt(t *testing.T) {
+	st := briefState()
+	s := &Story{ID: "5", Title: "T", After: []string{"4"}}
+	b := resumeBrief(st, s, true)
+	assert.Contains(t, b, "The contract is settled. Re-read `## Names contract` and your entries, and draft.")
+	assert.Contains(t, b, "/w/.flow/drafts/p/settled.diff")
+	assert.Contains(t, b, "finish it against the settled contract without redoing what is there")
+	assert.Contains(t, b, "/w/.flow/drafts/p/S5.md")
+	assert.Contains(t, b, "**Drafts after:** line (4)")
+	same := resumeBrief(st, &Story{ID: "6", Title: "T"}, false)
+	assert.NotContains(t, same, "settled.diff", "no diff, no path")
+	assert.Contains(t, same, "changed no line")
+	assert.NotContains(t, same, "Drafts after")
+}
+
+func TestReviewBrief_HoldsWhatTheReviewerNeeds(t *testing.T) {
+	b := reviewBrief(briefState(), "/w/profile.md")
+	for _, want := range []string{"docs/superpowers/plans/p.md", "docs/superpowers/specs/s.md", "abc1234", "/w/profile.md", "COVERAGE"} {
+		assert.Contains(t, b, want)
+	}
+}
+
+func TestManagerBrief_AnswersAndTheQuestion(t *testing.T) {
+	st := briefState()
+	q := flowcore.Question{Key: "ctx:p-draft-s3-draft1:1:1", Kind: flowcore.KindNeedsContext, Story: "3", Text: "Which file holds the key?", Paths: []string{"a/report.md"}}
+	b := managerBrief(st, q, "", "")
+	assert.Contains(t, b, "the draft p-draft")
+	assert.Contains(t, b, "docs/superpowers/plans/p.md")
+	assert.Contains(t, b, "None yet.")
+	assert.Contains(t, b, "Kind: needs-context")
+	assert.Contains(t, b, "Story: 3")
+	assert.Contains(t, b, "Question key: ctx:p-draft-s3-draft1:1:1")
+	assert.Contains(t, b, "- a/report.md")
+	assert.Contains(t, b, "Its answer takes: an answer.")
+	assert.Contains(t, b, "Which file holds the key?")
+	assert.Contains(t, b, "FIX: <story id>: <what changed for it>")
+	assert.NotContains(t, b, "SETTLED:", "a gap's brief names no settlement line")
+	assert.NotContains(t, b, "Your last attempt failed")
+	assert.NotContains(t, b, "round 2")
+	again := managerBrief(st, q, "- settle:1 (settle): x -- owner: y", "check-plan fails on the plan")
+	assert.Contains(t, again, "- settle:1 (settle): x -- owner: y")
+	assert.NotContains(t, again, "None yet.")
+	assert.Contains(t, again, "Your last attempt failed")
+	assert.Contains(t, again, "check-plan fails on the plan")
+}
+
+func TestManagerBrief_EachKindTellsItsLines(t *testing.T) {
+	st := briefState()
+	settle := managerBrief(st, flowcore.Question{Key: "settle:1", Kind: flowcore.KindSettle, Text: "Settle."}, "", "")
+	for _, want := range []string{"SETTLED: <finding id>: <what changed>", "CLOSE: <finding id>: <why it is wrong>", "SPLIT: <story id>: <half id>, <half id>", "Every id needs one of the two lines", "OWNER:"} {
+		assert.Contains(t, settle, want)
+	}
+	assert.Contains(t, settle, "Its answer takes: a decision, continue or stop.")
+	triage := managerBrief(st, flowcore.Question{Key: "triage:1", Kind: flowcore.KindTriage, Text: "Triage."}, "", "")
+	assert.Contains(t, triage, "WAVE: <finding id>: <story id>[, <story id>]")
+	assert.Contains(t, triage, "CLOSE: <finding id>: <why it is wrong>")
+	assert.NotContains(t, triage, "SPLIT:", "only the settlement splits")
+	check := managerBrief(st, flowcore.Question{Key: "check:1:3", Kind: flowcore.KindPlanCheck, Text: "Fix."}, "", "")
+	assert.Contains(t, check, "FIX: <story id>: <what changed for it>")
+	form1 := managerBrief(st, flowcore.Question{Key: "form:3:1", Kind: flowcore.KindForm, Text: "Form?"}, "", "")
+	assert.Contains(t, form1, "first round is always the owner's")
+	assert.Contains(t, form1, "Its answer takes: a decision, full, continue or stop.")
+	form2 := managerBrief(st, flowcore.Question{Key: "form:3:2", Kind: flowcore.KindForm, Text: "Form?"}, "", "")
+	assert.Contains(t, form2, "round 2")
+	assert.Contains(t, form2, "Apply it to the skeleton")
+	assert.NotContains(t, form2, "first round is always the owner's")
+	assert.Contains(t, managerBrief(st, flowcore.Question{Key: "settle:2", Kind: flowcore.KindSettle, Text: "Settle."}, "", ""), "round 2")
+}
+
+func TestManagerBrief_NeverAnswersStopOrContinue(t *testing.T) {
+	b := managerBrief(briefState(), flowcore.Question{Key: "settle:1", Kind: flowcore.KindSettle, Text: "Settle."}, "", "")
+	assert.Contains(t, b, "Never answer `stop` or `continue`")
+	assert.Contains(t, b, "never edit a story's draft")
+}
+
+func TestRoundOf(t *testing.T) {
+	assert.Equal(t, 1, roundOf("settle:1"))
+	assert.Equal(t, 3, roundOf("ctx:p-draft-s3-draft1:2:3"))
+	assert.Equal(t, 1, roundOf("settle"), "a key with no round is round 1")
+	assert.Equal(t, 1, roundOf("entry:3:x"))
+}
