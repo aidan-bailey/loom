@@ -194,7 +194,7 @@ func (fx *runFX) Resume(name, text string) (flowrun.Report, error) {
 	}
 	if run.Current().Answer != text {
 		if !resumable(run.Status) {
-			return flowrun.Report{}, fmt.Errorf("agent run %s is %s, and only a run at NEEDS_CONTEXT, BLOCKED, TURN_CAP, USAGE_LIMIT or API_ERROR is resumed", name, run.Status)
+			return flowrun.Report{}, fmt.Errorf("agent run %s is %s, and only a run at %s is resumed", name, run.Status, resumableWhat)
 		}
 		if run.Status == flowrun.AgentAPIError {
 			fx.logf("resume %s in %s: %s", name, apiRetryPause, run.Why)

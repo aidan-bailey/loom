@@ -322,7 +322,7 @@ func printAgentEnd(out io.Writer, dir string, run *agentRun) error {
 func newFlowAgentAnswerCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "answer ID < ANSWER",
-		Short: "Resume an agent run at NEEDS_CONTEXT, BLOCKED, TURN_CAP, USAGE_LIMIT or API_ERROR with an answer on stdin",
+		Short: "Resume an agent run at " + resumableWhat + " with an answer on stdin",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
@@ -353,10 +353,15 @@ func newFlowAgentAnswerCmd() *cobra.Command {
 	}
 }
 
-// resumable reports whether a run at status takes an answer.
+// resumableWhat lists the statuses resumable accepts, for the texts that
+// refuse the others.
+const resumableWhat = "NEEDS_CONTEXT, BLOCKED, TURN_CAP, DONE, DONE_WITH_CONCERNS, USAGE_LIMIT or API_ERROR"
+
+// resumable reports whether a run at status takes an answer: a question, a
+// stop, or (the draft engine's second brief) a finished run.
 func resumable(status string) bool {
-	return status == "NEEDS_CONTEXT" || status == "BLOCKED" || status == agentTurnCap || status == flowrun.AgentUsageLimit ||
-		status == flowrun.AgentAPIError
+	return status == "NEEDS_CONTEXT" || status == "BLOCKED" || status == agentTurnCap || status == "DONE" ||
+		status == "DONE_WITH_CONCERNS" || status == flowrun.AgentUsageLimit || status == flowrun.AgentAPIError
 }
 
 // answerArgv is the command that resumes run's session with answer. A run a
@@ -390,7 +395,7 @@ func (d *client) answerAgent(out io.Writer, dir, id, root, answer string) error 
 		return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow agent: %v; the record is left as it is", err)}
 	}
 	if !resumable(run.Status) {
-		return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow agent: %s is %s; only a run at NEEDS_CONTEXT, BLOCKED, TURN_CAP, USAGE_LIMIT or API_ERROR takes an answer", id, run.Status)}
+		return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow agent: %s is %s; only a run at %s takes an answer", id, run.Status, resumableWhat)}
 	}
 	argv, err := answerArgv(run, root, answer)
 	if err != nil {

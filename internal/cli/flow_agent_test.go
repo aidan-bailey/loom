@@ -185,9 +185,82 @@ func TestFlowAgent_AQuestionIsAnsweredByAResume(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(b), "--resume\nsess-1\n")
 	assert.True(t, strings.HasPrefix(string(b), "-p\nBlue.\n"), "the answer alone is the prompt: the session holds the rest")
+}
 
-	_, _, err = runAgent(t, "Again.", "answer", "s1")
-	assert.Equal(t, exitUsage, flowExit(err), "a run that is DONE takes no answer")
+func TestResumable_StatusTable(t *testing.T) {
+	for _, s := range []string{"NEEDS_CONTEXT", "BLOCKED", agentTurnCap, "DONE", "DONE_WITH_CONCERNS", flowrun.AgentUsageLimit, flowrun.AgentAPIError} {
+		assert.True(t, resumable(s), s)
+	}
+	for _, s := range []string{agentRunning, agentFailed, flowrun.AgentCancelled, "", "MAYBE"} {
+		assert.False(t, resumable(s), "%q", s)
+	}
+}
+
+func TestFlowAgent_AFinishedRunTakesASecondBrief(t *testing.T) {
+	_, _, logDir := agentFixture(t, "intermediate-dev")
+	_, _, err := runAgent(t, "work", "run", "intermediate-dev", "--name", "d1")
+	require.NoError(t, err)
+	out, _, err := runAgent(t, "", "wait", "d1", "60")
+	require.NoError(t, err)
+	assert.Contains(t, out, "done d1: DONE\n")
+
+	out, _, err = runAgent(t, "Also this.", "answer", "d1")
+	require.NoError(t, err)
+	assert.Equal(t, "resumed d1: job 2\n", out)
+	out, _, err = runAgent(t, "", "wait", "d1", "60")
+	require.NoError(t, err)
+	assert.Contains(t, out, "done d1: DONE\n")
+
+	b, err := os.ReadFile(filepath.Join(logDir, "1.args"))
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(string(b), "-p\nAlso this.\n"), string(b))
+	assert.Contains(t, string(b), "--resume\nsess-1\n")
+}
+
+func TestFlowAgent_AFailedRunStillTakesNoAnswer(t *testing.T) {
+	_, _, logDir := agentFixture(t, "intermediate-dev")
+	_, _, err := runAgent(t, "FAILING work", "run", "intermediate-dev", "--name", "f1")
+	require.NoError(t, err)
+	_, _, err = runAgent(t, "", "wait", "f1", "60")
+	assert.Equal(t, 1, flowExit(err))
+
+	_, _, err = runAgent(t, "x", "answer", "f1")
+	assert.Equal(t, exitUsage, flowExit(err))
+	assert.ErrorContains(t, err, "DONE_WITH_CONCERNS")
+	assert.NoFileExists(t, filepath.Join(logDir, "1.args"), "no second job is queued")
+}
+
+func TestRunFX_ResumeTakesAFinishedRun(t *testing.T) {
+	agentFixture(t, "intermediate-dev")
+	for name, brief := range map[string]string{"w1": "work", "f1": "FAILING work"} {
+		_, _, err := runAgent(t, brief, "run", "intermediate-dev", "--name", name)
+		require.NoError(t, err)
+		_, _, _ = runAgent(t, "", "wait", name, "60")
+	}
+	dir, cleanup, err := agentDir()
+	require.NoError(t, err)
+	defer cleanup()
+	c := &cobra.Command{}
+	c.SetContext(context.Background())
+	fx := &runFX{c: c, root: os.Getenv(flow.EnvRoot), agents: dir, out: io.Discard}
+
+	r, err := fx.Resume("w1", "Second brief.")
+	require.NoError(t, err)
+	assert.Equal(t, "DONE", r.Status)
+	run, err := readAgentRun(agentPath(dir, "w1"))
+	require.NoError(t, err)
+	assert.Len(t, run.Jobs, 2)
+	assert.Equal(t, "Second brief.", run.Current().Answer)
+
+	r, err = fx.Resume("w1", "Second brief.")
+	require.NoError(t, err)
+	assert.Equal(t, "DONE", r.Status)
+	run, err = readAgentRun(agentPath(dir, "w1"))
+	require.NoError(t, err)
+	assert.Len(t, run.Jobs, 2, "a follow of the answer already queued")
+
+	_, err = fx.Resume("f1", "x")
+	assert.ErrorContains(t, err, "DONE_WITH_CONCERNS")
 }
 
 func TestFlowAgent_AJobWithoutAUsableReportFails(t *testing.T) {
