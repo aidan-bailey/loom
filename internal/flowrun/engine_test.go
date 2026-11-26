@@ -536,7 +536,7 @@ func story(id, developer string) Story {
 }
 
 func newState(stories ...Story) *State {
-	return &State{Schema: Schema, ID: "r", Status: Running, Plan: "p.md", Spec: "s.md", Base: "h0",
+	return &State{Common: Common{Schema: Schema, ID: "r", Status: Running, Plan: "p.md", Spec: "s.md", Base: "h0"},
 		Blocks:  Blocks{Developer: "Prefix: none\nLandmine notes (deep stories only):\n    a note", Reviewer: "rev"},
 		Stories: stories}
 }

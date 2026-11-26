@@ -473,7 +473,7 @@ func TestTakenHead(t *testing.T) {
 	gitIn(t, repo, "add", ".")
 	gitIn(t, repo, "commit", "-q", "-m", "base")
 	at := gitIn(t, repo, "rev-parse", "HEAD")
-	st := &flowrun.State{Plan: "plan.md", Spec: "spec.md", Question: &flowrun.Question{At: at}}
+	st := &flowrun.State{Common: flowrun.Common{Plan: "plan.md", Spec: "spec.md", Question: &flowrun.Question{At: at}}}
 	fx := &runFX{cwd: repo}
 	edit := func(f string) {
 		require.NoError(t, os.WriteFile(filepath.Join(repo, f), []byte("v2\n"), 0o600))
@@ -498,7 +498,7 @@ func TestTakenHead(t *testing.T) {
 	edit("plan.md")
 	assert.Empty(t, takenHead(fx, st), "a HEAD that doesn't descend from the recorded one")
 
-	assert.Empty(t, takenHead(fx, &flowrun.State{Plan: "plan.md", Question: &flowrun.Question{}}), "a question parked before At was recorded")
+	assert.Empty(t, takenHead(fx, &flowrun.State{Common: flowrun.Common{Plan: "plan.md", Question: &flowrun.Question{}}}), "a question parked before At was recorded")
 }
 
 func TestFlowRun_ARestartedEngineFollowsWhatItQueued(t *testing.T) {

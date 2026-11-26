@@ -9,7 +9,6 @@ package flowrun
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -48,40 +47,27 @@ type (
 // Ended reports whether status is a run's end (flowcore.Ended).
 func Ended(status string) bool { return flowcore.Ended(status) }
 
-// State is a run's state, <state>/runs/<id>.json (spec §4).
+// Common is flowcore.Common, the head of State: the fields a run and a draft
+// share.
+type Common = flowcore.Common
+
+// State is a run's state, <state>/runs/<id>.json (spec §4). Its first fields,
+// the id, the status, the memo, the open question and the rest a draft's state
+// holds too, are Common's.
 type State struct {
-	Schema      int                        `json:"schema"`
-	ID          string                     `json:"id"`
-	Status      string                     `json:"status"`
-	Plan        string                     `json:"plan"`
-	Spec        string                     `json:"spec"`
-	Base        string                     `json:"base"`
-	Start       string                     `json:"start"` // UTC, RFC 3339
-	End         string                     `json:"end,omitempty"`
-	Roster      string                     `json:"roster"`
-	Profile     string                     `json:"profile"`
-	DesignStage string                     `json:"design_stage,omitempty"`
-	Part        string                     `json:"part,omitempty"`        // the plan's **Part:** line, "N of M", "" for none
-	Budget      string                     `json:"budget,omitempty"`      // the plan's **Budget:** line after its label, "" for none
-	RecordCopy  string                     `json:"record_copy,omitempty"` // the profile's in-repo record dir, "" for none
-	Managers    []string                   `json:"managers"`
-	Blocks      Blocks                     `json:"blocks"`
-	Docs        bool                       `json:"docs,omitempty"`      // a doc pass after each story (doc pass spec); start sets it, so an older build's run replays without one
-	Generated   []string                   `json:"generated,omitempty"` // the profile's generated globs, whose files the engine commits when a gate run leaves only them changed (feedback thread 22); start sets them, so an older build's run replays without
-	Stories     []Story                    `json:"stories"`
-	Engine      int64                      `json:"engine,omitempty"` // the latest engine job
-	Agents      []string                   `json:"agents"`           // every agent run, in dispatch order
-	Gates       []string                   `json:"gates"`            // every gate run, in start order
-	Memo        map[string]json.RawMessage `json:"memo"`
-	Question    *Question                  `json:"question,omitempty"`
-	Answers     []Answer                   `json:"answers,omitempty"`
-	Record      string                     `json:"record,omitempty"` // the record's path, once written
-	Why         string                     `json:"why,omitempty"`
-	AutoResumed bool                       `json:"auto_resumed,omitempty"`
+	Common
+	DesignStage string   `json:"design_stage,omitempty"`
+	Part        string   `json:"part,omitempty"`        // the plan's **Part:** line, "N of M", "" for none
+	Budget      string   `json:"budget,omitempty"`      // the plan's **Budget:** line after its label, "" for none
+	RecordCopy  string   `json:"record_copy,omitempty"` // the profile's in-repo record dir, "" for none
+	Blocks      Blocks   `json:"blocks"`
+	Docs        bool     `json:"docs,omitempty"`      // a doc pass after each story (doc pass spec); start sets it, so an older build's run replays without one
+	Generated   []string `json:"generated,omitempty"` // the profile's generated globs, whose files the engine commits when a gate run leaves only them changed (feedback thread 22); start sets them, so an older build's run replays without
+	Stories     []Story  `json:"stories"`
+	Gates       []string `json:"gates"`            // every gate run, in start order
+	Record      string   `json:"record,omitempty"` // the record's path, once written
 	// Rebuilt on every pass (planning amendment 2).
-	Phase string    `json:"phase,omitempty"`
-	Notes []string  `json:"notes,omitempty"`
-	Kept  []Finding `json:"kept,omitempty"` // Minors kept for the final round
+	Kept []Finding `json:"kept,omitempty"` // Minors kept for the final round
 }
 
 // Blocks are the profile's role blocks as `loom flow conf show --for
@@ -186,41 +172,6 @@ func Save(path string, st *State) error {
 		return err
 	}
 	return config.AtomicWriteFile(path, append(b, '\n'), 0o600)
-}
-
-// Answer records text as the answer to st's open question, from session,
-// with where it came from (FromSpec, FromOwner or FromManager) and the HEAD the run
-// takes with it (Answer.Head, or ""), and sets st running; CheckAnswer has
-// passed it.
-func (st *State) Answer(text, session, from, head string) error {
-	if st.Status != Parked || st.Question == nil {
-		return errors.New("the run has no open question")
-	}
-	if from != FromSpec && from != FromOwner && from != FromManager {
-		return fmt.Errorf("an answer comes from %q, %q or %q, not %q", FromSpec, FromOwner, FromManager, from)
-	}
-	text = strings.TrimSpace(text)
-	raw, err := json.Marshal(text)
-	if err != nil {
-		return err
-	}
-	if st.Memo == nil {
-		st.Memo = map[string]json.RawMessage{}
-	}
-	st.Memo["q:"+st.Question.Key] = raw
-	if head != "" {
-		took, err := json.Marshal(head)
-		if err != nil {
-			return err
-		}
-		st.Memo["took:"+st.Question.Key] = took
-	}
-	st.Answers = append(st.Answers, Answer{Question: *st.Question, Answer: text, Session: session, From: from, Head: head})
-	if session != "" && !slices.Contains(st.Managers, session) {
-		st.Managers = append(st.Managers, session)
-	}
-	st.Question, st.Status = nil, Running
-	return nil
 }
 
 // Restory takes a parked run's stories from check-plan's fresh reading of

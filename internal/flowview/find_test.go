@@ -31,8 +31,8 @@ func branchRepo(t *testing.T) (repo, base, records string) {
 }
 
 func runState(id string, status string, stories ...flowrun.Story) *flowrun.State {
-	return &flowrun.State{Schema: flowrun.Schema, ID: id, Status: status, Plan: planP, Spec: specP, Base: "b0",
-		Start: "2026-11-09T10:00:00Z", Stories: stories, Memo: map[string]json.RawMessage{}}
+	return &flowrun.State{Common: flowrun.Common{Schema: flowrun.Schema, ID: id, Status: status, Plan: planP, Spec: specP, Base: "b0",
+		Start: "2026-11-09T10:00:00Z", Memo: map[string]json.RawMessage{}}, Stories: stories}
 }
 
 func TestFind_TheBranchsOwnPlansOnly(t *testing.T) {

@@ -253,17 +253,20 @@ func newFlowRunStartCmd() *cobra.Command {
 			}
 			blocks := splitBlocks(show)
 			st := &flowrun.State{
-				Schema: flowrun.Schema, Status: flowrun.Running, Plan: plan, Spec: spec, Base: base,
-				Start:   time.Now().UTC().Format(time.RFC3339),
-				Roster:  strings.TrimSpace(string(roster)), // the file holds the whole line (flow.RosterID)
-				Profile: blockLine(blocks["supervisor"], "Profile: "), DesignStage: designStage(string(text)),
-				Part:       partLine(string(text)),
-				Budget:     budgetLine(string(text)),
-				RecordCopy: strings.TrimSuffix(blockLine(blocks["supervisor"], "Record copy in the repo: "), "none"),
+				Common: flowrun.Common{
+					Schema: flowrun.Schema, Status: flowrun.Running, Plan: plan, Spec: spec, Base: base,
+					Start:   time.Now().UTC().Format(time.RFC3339),
+					Roster:  strings.TrimSpace(string(roster)), // the file holds the whole line (flow.RosterID)
+					Profile: blockLine(blocks["supervisor"], "Profile: "), Memo: map[string]json.RawMessage{},
+				},
+				DesignStage: designStage(string(text)),
+				Part:        partLine(string(text)),
+				Budget:      budgetLine(string(text)),
+				RecordCopy:  strings.TrimSuffix(blockLine(blocks["supervisor"], "Record copy in the repo: "), "none"),
 				Blocks: flowrun.Blocks{Developer: blocks["developer"], Verifier: blocks["verifier"], Reviewer: blocks["reviewer"],
 					Supervisor: blocks["supervisor"], DocWriter: blocks["doc-writer"], Services: services},
 				Docs:    blocks["doc-writer"] != "", // a flow root from before the doc pass prints no [doc-writer] block
-				Stories: checked.Stories, Memo: map[string]json.RawMessage{},
+				Stories: checked.Stories,
 			}
 			// The engine commits these when a gate run leaves only them changed
 			// (feedback thread 22); an older flow root prints no such line.

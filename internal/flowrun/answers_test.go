@@ -41,3 +41,12 @@ func TestForwarders_ForwardToTheCore(t *testing.T) {
 	assert.False(t, Ended(Running))
 	assert.True(t, Ended(Cancelled))
 }
+
+func TestStateAnswer_IsTheCommons(t *testing.T) {
+	st := &State{Common: Common{Status: Parked, Question: &Question{Key: "k", Kind: KindNeedsContext, Text: "Which?"}}}
+	assert.Error(t, st.Answer("Blue.", "m", "someone", ""), "only spec, owner or manager")
+	assert.NoError(t, st.Answer(" Blue.\n", "m", FromOwner, ""))
+	assert.Equal(t, Running, st.Status)
+	assert.Equal(t, []string{"m"}, st.Managers)
+	assert.JSONEq(t, `"Blue."`, string(st.Memo["q:k"]))
+}
