@@ -806,6 +806,19 @@ func TestRun_TheOwnersAnswerIsRecordedInTheSpec(t *testing.T) {
 		assert.Len(t, f.specLines, 1, "appended once")
 		assert.Equal(t, []string{"s.md"}, f.committed, "committed once")
 	})
+	t.Run("one the manager was never asked", func(t *testing.T) {
+		st, f := parked(t)
+		for k := range st.Memo { // a run from a build before the judge
+			if strings.HasPrefix(k, "mgrdirty:") {
+				delete(st.Memo, k)
+			}
+		}
+		require.NoError(t, st.Answer("teal", "", FromOwner, ""))
+		drive(t, st, f, nil)
+		require.Equal(t, Done, st.Status)
+		assert.Empty(t, f.specLines)
+		assert.Empty(t, f.committed)
+	})
 	t.Run("one from the spec", func(t *testing.T) {
 		st, f := parked(t)
 		require.NoError(t, st.Answer("teal", "m", FromSpec, ""))

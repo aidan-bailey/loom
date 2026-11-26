@@ -534,8 +534,12 @@ func (e *track) restoreHeads(key string) {
 // recordOwnerAnswer appends the owner's answer to a Managed kind's question
 // to the spec on the pass that reads it (spec §5), once: it is q's answer a,
 // and a run with no spec, or an answer from another source, records none.
+// Only a question this build asked the manager first (its mgrdirty: memo
+// exists) records: a run from a build before the judge replays its owner
+// answers too, and committing each into the spec before an in-flight agent
+// is followed would move HEAD under that agent.
 func (e *track) recordOwnerAnswer(q Question, a string) error {
-	if !Managed(q.Kind) || e.st.Spec == "" {
+	if !Managed(q.Kind) || e.st.Spec == "" || !e.askedManager(q.Key) {
 		return nil
 	}
 	for i := len(e.st.Answers) - 1; i >= 0; i-- {
@@ -547,6 +551,18 @@ func (e *track) recordOwnerAnswer(q Question, a string) error {
 		}
 	}
 	return nil
+}
+
+// askedManager reports whether the judge ran a manager attempt at key: its
+// first memo, mgrdirty:, exists for an attempt.
+func (e *track) askedManager(key string) bool {
+	for n := 1; n <= managerAttempts; n++ {
+		var before []string
+		if e.recall(fmt.Sprintf("mgrdirty:%s:%d", key, n), &before) {
+			return true
+		}
+	}
+	return false
 }
 
 // giveUp readies q for the owner after a second failed attempt: the failure
