@@ -266,6 +266,32 @@ func TestFlowCardReply_ARefusalAfterTheQuestionMovedOnSaysSo(t *testing.T) {
 	assert.Contains(t, out, "the question changed: close this and press A again")
 }
 
+// Each term of flowCardMovedOn is pinned alone: the card gone, and the same
+// question key under another run.
+func TestFlowCardReply_ARefusalWhenTheCardIsGoneOrIsAnotherRunsSaysSo(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		card *core.FlowCard
+	}{
+		{"the row shows no card", nil},
+		{"the row shows the same key under another run", &core.FlowCard{Run: "r-9", Key: "q1", Kind: "commit-failed", Words: []string{"retry", "stop"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, w, inst := flowHome(t, wordsCard())
+			runAnswerFlowCard(m)
+			pressFlowCard(t, m, "1")
+
+			w.setCard(idOf(m, inst), tc.card)
+			m.syncViews()
+			m.handleReply(core.Reply{Req: w.reqs[0], Err: errors.New("nothing was answered")})
+
+			assert.Equal(t, stateFlowCard, m.state, "the overlay stays open")
+			out := strings.Join(strings.Fields(strings.ReplaceAll(ansi.Strip(m.flowCardOverlay().Render()), "│", " ")), " ")
+			assert.Contains(t, out, "the question changed: close this and press A again")
+		})
+	}
+}
+
 func TestFlowCardReply_SuccessClosesTheOverlay(t *testing.T) {
 	m, w, _ := flowHome(t, wordsCard())
 	runAnswerFlowCard(m)

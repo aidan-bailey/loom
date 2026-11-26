@@ -582,6 +582,36 @@ func TestFlowAuto_AResultForAnEngineTheRunLeftShowsNoCard(t *testing.T) {
 	assert.Nil(t, f.m.viewOf(f.inst).Flows[0].Card)
 }
 
+// The automatic resume's end for a session removed while the command ran
+// shows nothing and keeps nothing: deliverFlowAuto's holding guard.
+func TestFlowAuto_AResultForASessionRemovedMeanwhileKeepsNoCard(t *testing.T) {
+	f := newActFixture(t, true, true)
+	f.err = errors.New("loom flow run resume: the daemon already resumed r once")
+	f.sums = f.lostRun()
+	f.m.wantFlowLook(f.inst)
+	removed := false
+	for range 20 {
+		out := f.m.Drain()
+		if len(out.Jobs) == 0 {
+			break
+		}
+		for _, j := range out.Jobs {
+			res := j()
+			if _, auto := res.(flowAutoResult); auto {
+				// The command ran (f.calls); now the session goes before its result lands.
+				f.m.removeEverywhere(f.inst)
+				removed = true
+			}
+			f.m.Deliver(res)
+		}
+	}
+	require.True(t, removed, "the automatic resume ran")
+	require.Len(t, f.calls, 1)
+	if fs := f.m.flows[f.id]; fs != nil {
+		assert.Empty(t, fs.lost, "a removed session keeps no engine card")
+	}
+}
+
 // ... and when a look shows the run no longer running.
 func TestFlowAuto_TheCardGoesWhenTheRunEnds(t *testing.T) {
 	f := newActFixture(t, true, true)
