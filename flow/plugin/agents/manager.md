@@ -76,7 +76,7 @@ to the owner with `OWNER:`, and the edit stays as it is.
 ## Report
 
 Your report is your last message, in these lines (and a draft's settlement
-lines, below) and nothing else. Each tag
+lines, above) and nothing else. Each tag
 starts its line, and each value is one physical line, so fold a longer one
 into a sentence rather than a list.
 
