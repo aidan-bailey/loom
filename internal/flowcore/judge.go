@@ -67,7 +67,9 @@ type Judge struct {
 	// "". Nil is the question's text alone.
 	Brief func(q Question, answers string, earlier string) string
 	// Before is called before each attempt's step is started, and not again
-	// on a replay that finds the step's verdict memoized.
+	// on a replay that finds the step's verdict memoized. It is called again
+	// on a restart that finds the step's first report (mgrfirst:) but not its
+	// verdict (mgr:), so it must be idempotent.
 	Before func(t *Track, name string) error
 	// Check is what the host makes of the plan after a step whose only change
 	// is the plan: problem is "" when it holds, else the failure the next
