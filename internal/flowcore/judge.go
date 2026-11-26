@@ -397,7 +397,23 @@ func (j *Judge) run(t *Track, q Question, name string, earlier string) (Report, 
 			return r, err
 		}
 	}
-	return t.outlast(name, r)
+	if r, err = t.outlast(name, r); err != nil {
+		return r, err
+	}
+	// A step that ended at its turn cap is resumed, up to ManagerContinues
+	// times, each resume memoized as any is. The agent-run effect follows an
+	// answer already queued with the same text instead of resuming, so the
+	// second continue's text differs from the first's.
+	for c := 0; r.Status == turnCap && c < ManagerContinues; c++ {
+		text := continueText
+		if c > 0 {
+			text = fmt.Sprintf("%s (continue %d of %d)", continueText, c+1, ManagerContinues)
+		}
+		if r, err = t.Resume(name, text); err != nil {
+			return r, err
+		}
+	}
+	return r, nil
 }
 
 // afterStep is what the engine makes of what a manager step left (spec §5).

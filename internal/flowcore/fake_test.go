@@ -11,17 +11,18 @@ import (
 // the engine's lock let go of, from several tracks at once, so every field
 // is guarded by mu.
 type fakeFX struct {
-	mu      sync.Mutex
-	started map[string]bool     // AgentStarted: the run exists already
-	reports map[string]Report   // Agent's report by run name; DONE when there is none
-	resumes map[string][]Report // what Resume returns for a run, in order; DONE once it is empty
-	head    string              // Head's answer
-	headDir string              // the dir Head was last asked about
-	ran     []string            // the runs Agent was called for, in call order
-	ranIn   map[string]string   // the dir each of them ran in
-	resumed []string            // "<name>: <text>" for each Resume
-	entered chan string         // when set, Agent sends its run's name here before it returns
-	release chan struct{}       // when set, Agent waits for it to close after it has entered
+	mu       sync.Mutex
+	started  map[string]bool     // AgentStarted: the run exists already
+	reports  map[string]Report   // Agent's report by run name; DONE when there is none
+	resumes  map[string][]Report // what Resume returns for a run, in order; DONE once it is empty
+	head     string              // Head's answer
+	headDir  string              // the dir Head was last asked about
+	ran      []string            // the runs Agent was called for, in call order
+	ranIn    map[string]string   // the dir each of them ran in
+	resumed  []string            // "<name>: <text>" for each Resume
+	followed map[string]Report   // the report each resume text got, which the same text gets again
+	entered  chan string         // when set, Agent sends its run's name here before it returns
+	release  chan struct{}       // when set, Agent waits for it to close after it has entered
 	// The judge's effects (spec §4, §5): a manager run's report by name (OWNER
 	// with no text when there is none), the brief it first got, the runs in
 	// the order they started, and what the step changes as it starts.
@@ -70,12 +71,24 @@ func (f *fakeFX) Agent(dir, name, role, effort, brief string, sc Scope) (Report,
 func (f *fakeFX) Resume(name, text string) (Report, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if r, ok := f.followed[name+": "+text]; ok {
+		return r, nil // the answer is already queued with that text: follow it
+	}
 	f.resumed = append(f.resumed, name+": "+text)
+	r := done
 	if q := f.resumes[name]; len(q) > 0 {
 		f.resumes[name] = q[1:]
-		return q[0], nil
+		r = q[0]
 	}
-	return done, nil
+	if f.followed == nil {
+		f.followed = map[string]Report{}
+	}
+	f.followed[name+": "+text] = r
+	if f.latest == nil {
+		f.latest = map[string]Report{}
+	}
+	f.latest[name] = r // following the run now gives this report (Manager)
+	return r, nil
 }
 
 func (f *fakeFX) Head(dir string) (string, error) {

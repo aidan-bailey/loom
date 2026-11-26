@@ -624,3 +624,93 @@ func TestJudge_ReplayedTakesTheHeadTheJudgeCommitted(t *testing.T) {
 	}))
 	assert.Equal(t, "c1", head, "a replay that skips the judge takes the plan commit's head")
 }
+
+func TestJudge_ATurnCapIsResumed(t *testing.T) {
+	n1 := MgrStep("r", "", "k", 1)
+	first := "Continue from where you stopped, and end with your report."
+	second := first + " (continue 2 of 2)"
+	t.Run("a step that stops at its turn cap is resumed and its report is read", func(t *testing.T) {
+		d := newJudged()
+		d.fx.script(n1, Report{Status: "TURN_CAP"})
+		d.fx.resumes[n1] = []Report{says("ANSWER: blue")}
+		got, err := d.ask(t, kq())
+		require.NoError(t, err)
+		assert.Equal(t, "blue", got)
+		assert.Equal(t, []string{n1 + ": " + first}, d.fx.resumedWith())
+		assert.Equal(t, []string{n1}, d.fx.mgrRan, "no second attempt: the step finished")
+	})
+	t.Run("twice at most, with a text of its own each time, and then the owner", func(t *testing.T) {
+		d := newJudged()
+		d.fx.script(n1, Report{Status: "TURN_CAP"})
+		d.fx.resumes[n1] = []Report{{Status: "TURN_CAP"}, {Status: "TURN_CAP"}, says("ANSWER: blue")}
+		q := kq()
+		got, err := d.judge(t, &q)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		assert.Equal(t, "the manager's run did not finish: it reported TURN_CAP", q.Reading)
+		assert.Equal(t, []string{n1 + ": " + first, n1 + ": " + second}, d.fx.resumedWith(), "ManagerContinues is 2")
+	})
+	t.Run("a step that ended well is never resumed", func(t *testing.T) {
+		d := newJudged()
+		d.fx.script(n1, says("ANSWER: blue"))
+		_, err := d.ask(t, kq())
+		require.NoError(t, err)
+		assert.Empty(t, d.fx.resumedWith())
+	})
+	t.Run("a restart at any save reaches the same answer, each continue resumed once", func(t *testing.T) {
+		setup := func() *judgeHarness {
+			d := newJudged()
+			d.fx.script(n1, Report{Status: "TURN_CAP"})
+			d.fx.resumes[n1] = []Report{{Status: "TURN_CAP"}, says("ANSWER: blue")}
+			return d
+		}
+		whole := setup()
+		_, err := whole.ask(t, kq())
+		require.NoError(t, err)
+		for k := 1; k <= whole.saves; k++ {
+			d := setup()
+			d.failAt = k
+			_, err := d.ask(t, kq())
+			require.ErrorIs(t, err, errCrash, "save %d", k)
+			d.restart(t)
+			got, err := d.ask(t, kq())
+			require.NoError(t, err, "save %d", k)
+			assert.Equal(t, "blue", got, "save %d", k)
+			assert.Equal(t, []string{n1 + ": " + first, n1 + ": " + second}, d.fx.resumedWith(), "save %d", k)
+		}
+	})
+	t.Run("a restart while the second continue runs, which ends in an API error, retraces the same resumes", func(t *testing.T) {
+		apiText := "The API failed and stopped you (retry 1): overloaded. Continue from where you stopped."
+		setup := func() *judgeHarness {
+			d := newJudged()
+			d.fx.script(n1, Report{Status: "TURN_CAP"})
+			d.fx.resumes[n1] = []Report{{Status: "TURN_CAP"}, {Status: AgentAPIError, Why: "overloaded"}, says("ANSWER: blue")}
+			return d
+		}
+		whole := setup()
+		_, err := whole.ask(t, kq())
+		require.NoError(t, err)
+		require.Equal(t, []string{n1 + ": " + first, n1 + ": " + second, n1 + ": " + apiText}, whole.fx.resumedWith())
+		for k := 1; k <= whole.saves; k++ {
+			d := setup()
+			d.failAt = k
+			_, err := d.ask(t, kq())
+			require.ErrorIs(t, err, errCrash, "save %d", k)
+			d.restart(t)
+			got, err := d.ask(t, kq())
+			require.NoError(t, err, "save %d", k)
+			assert.Equal(t, "blue", got, "save %d", k)
+			assert.Equal(t, []string{n1 + ": " + first, n1 + ": " + second, n1 + ": " + apiText}, d.fx.resumedWith(), "save %d", k)
+			var third, fourth Report
+			var hasThird, hasFourth bool
+			require.NoError(t, d.run(t, func(tr *Track) error {
+				hasThird = tr.Recall("resume:"+n1+":3", &third)
+				hasFourth = tr.Recall("resume:"+n1+":4", &fourth)
+				return nil
+			}), "save %d", k)
+			assert.True(t, hasThird, "the API retry is the third resume, save %d", k)
+			assert.Contains(t, third.Text, "ANSWER: blue", "the third resume is the API retry's, save %d", k)
+			assert.False(t, hasFourth, "a restart makes no resume the first pass did not, save %d", k)
+		}
+	})
+}
