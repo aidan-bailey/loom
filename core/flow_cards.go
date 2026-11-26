@@ -422,6 +422,13 @@ func flowActJob(c flowCmd, stdin string, args []string) any {
 	return flowActResult{inst: c.inst, err: runFlowAct(c.dir, c.env, stdin, args...)}
 }
 
+// flowAnswerMax is the longest answer AnswerFlow takes, in bytes: the one
+// `loom flow run answer` reads from stdin (internal/cli's maxBrief, 48 KiB,
+// since a job's argv is capped at 64 KiB). A longer one is refused here, as
+// the command would, so no client (the phone's field, the TUI's, a script)
+// finds out only from the command's failure.
+const flowAnswerMax = 48 << 10
+
 // AnswerFlow answers the open question key of run, a flow run of session
 // id's worktree, as its owner: it runs `loom flow run answer <run> --from
 // owner --key=<key>` there with the answer on stdin, so the command (which
@@ -432,6 +439,10 @@ func flowActJob(c flowCmd, stdin string, args []string) any {
 func (m *Model) AnswerFlow(id InstanceID, run string, key string, answer string, req ReqID) {
 	c, ok := m.flowCommand(opAnswerFlow, id, run, false, req)
 	if !ok {
+		return
+	}
+	if len(answer) > flowAnswerMax {
+		m.refuse(req, id, fmt.Errorf("%s %s: the answer is longer than %d KiB", opAnswerFlow, c.inst.Title, flowAnswerMax>>10))
 		return
 	}
 	args := []string{"run", "answer", run, "--from", flowrun.FromOwner, "--key=" + key}

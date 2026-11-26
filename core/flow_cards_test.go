@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -210,6 +211,21 @@ func TestAnswerFlow_TheKeyGoesAsOneWord(t *testing.T) {
 	require.Len(t, f.calls, 1)
 	require.Len(t, f.calls[0].args, 6)
 	assert.Equal(t, "--key=--from", f.calls[0].args[5])
+}
+
+// An answer past what the command takes is refused before it runs, whoever
+// sent it; one at the limit goes through.
+func TestAnswerFlow_AnAnswerPastTheCommandsLimitIsRefused(t *testing.T) {
+	f := newActFixture(t, true, true)
+	f.m.AnswerFlow(f.id, "r", "k", strings.Repeat("x", flowAnswerMax+1), 1)
+	assert.Empty(t, f.calls)
+	err := replyFor(t, f.pump(t), 1).Err
+	require.ErrorIs(t, err, ErrRefused)
+	assert.EqualError(t, err, "answer a flow of owner: the answer is longer than 48 KiB")
+
+	f.m.AnswerFlow(f.id, "r", "k", strings.Repeat("x", flowAnswerMax), 2)
+	f.pump(t)
+	assert.Len(t, f.calls, 1)
 }
 
 // Whatever the session cannot act for is refused before any command runs: the

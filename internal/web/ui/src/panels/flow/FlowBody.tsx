@@ -18,7 +18,7 @@ import { hrefFor } from "@/app/routes";
 import type { FlowAnswerArgs, FlowResumeArgs } from "@/commands/flow";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { MAX_MESSAGE_BYTES, utf8Length } from "@/lib/utf8";
+import { utf8Length } from "@/lib/utf8";
 import { elapsed } from "@/session/jobs";
 import { NoSession } from "@/session/NoSession";
 import { useSession } from "@/store/fleet";
@@ -163,7 +163,7 @@ function FreeAnswer({ session, run, qkey }: { session: number; run: string; qkey
   const off =
     busy ||
     answer === "" ||
-    utf8Length(answer) > MAX_MESSAGE_BYTES ||
+    utf8Length(answer) > FLOW_ANSWER_BYTES ||
     !commandEnabled(command, ctx);
   return (
     <div className="mt-3 flex flex-col gap-2">
@@ -185,6 +185,10 @@ function FreeAnswer({ session, run, qkey }: { session: number; run: string; qkey
     </div>
   );
 }
+
+// FLOW_ANSWER_BYTES is the longest answer the daemon takes for a flow's question (48 KiB, what
+// `loom flow run answer` reads), under the 64 KiB of a reply.
+const FLOW_ANSWER_BYTES = 48 * 1024;
 
 // Question is the card of a parked run or a lost engine: its kind and story, the manager's ask
 // (else the question), the reading and the recommendation, the paths, a button per word and,

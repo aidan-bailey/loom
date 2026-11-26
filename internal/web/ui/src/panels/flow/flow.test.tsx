@@ -20,7 +20,6 @@ import "@/commands";
 import { noticesOk, resetFleet, seed } from "@/commands/testkit";
 import { fixtureFlow, fixtureSnapshot } from "@/fixtures";
 import { allSessions } from "@/fleet/groups";
-import { MAX_MESSAGE_BYTES } from "@/lib/utf8";
 import "@/panels";
 import { SessionHead } from "@/session/SessionHead";
 
@@ -487,7 +486,9 @@ describe("FlowBody boxes", () => {
     expect(flowAnswer.mock.calls[0]?.[1]).toMatchObject({ answer: "use the kind" });
     expect(field).toHaveValue("");
 
-    fireEvent.change(field, { target: { value: "x".repeat(MAX_MESSAGE_BYTES + 1) } });
+    fireEvent.change(field, { target: { value: "x".repeat(48 * 1024) } });
+    expect(send).toBeEnabled();
+    fireEvent.change(field, { target: { value: "x".repeat(48 * 1024 + 1) } });
     expect(send).toBeDisabled();
   });
 
