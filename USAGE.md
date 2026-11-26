@@ -731,21 +731,22 @@ and answers only phones you have paired.
   `plan_join` marker or a `**Spec:**` line on its branch, a run of
   `loom flow run`, or a spec still in design), dotted amber while its run
   asks: the stage strip (design, spec, draft, run, record, each opening its
-  document), the run's open question as a card (the question, the manager's
-  reading and recommendation, the paths, a button per answer and a text
-  field when the answer is free), a row per story with its steps (dev, gate,
-  review, fix, doc) as cells, and the cost box (the run's spend at API list prices, the whole
-  flow's, a projection, and the cost per story beside the repo's past
-  runs). A row opens its steps, findings and the plan and spec sections it
-  reads. The fleet row shows a flow's chip (`flow 2/5 · asks · $4.71`), and
-  **flows** in the fleet's header opens every session's flows and the
-  host's past runs. A session with a flow card is listed under needs-you as
-  `Flow asks`, and the phone is pushed once for it and once when a run ends.
-  The board's card is the one flow screen that answers: a button sends a
-  word, the text field sends a typed answer, and an engine-lost card has a
-  resume button; the other flow screens only show. A strip under the
-  tabs shows the session's state and age, its line counts, its pull
-  request and its account's usage; tap it for the info tab. The
+  document), the run's open question as a card (the question, the
+  manager's reading and recommendation, the paths, a button per answer and
+  a text field when the answer is free), a row per story with its steps
+  (dev, gate, review, fix, doc) as cells, and the cost box (the run's
+  spend at API list prices, the whole flow's, a projection, and the cost
+  per story beside the repo's past runs). A row opens its steps, findings
+  and the plan and spec sections it reads. The fleet row shows a flow's
+  chip (`flow 2/5 · asks · $4.71`), and **flows** in the fleet's header
+  opens every session's flows and the host's past runs. A session with a
+  flow card is listed under needs-you as `Flow asks`, and the phone is
+  pushed once for it and once when a run ends. The board's card is the one
+  flow screen that answers: a button sends a word, the text field sends a
+  typed answer, and an engine-lost card has a resume button; the other
+  flow screens only show. A strip under the tabs shows the session's state
+  and age, its line counts, its pull request and its account's usage; tap
+  it for the info tab. The
   conversation is its recent turns: each prompt (yours, a background
   task's, or a subagent's report), Claude's replies as it formatted them,
   its thinking as a folded line (tap to read it), and its tool calls as
