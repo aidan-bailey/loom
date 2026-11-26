@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
@@ -845,6 +846,73 @@ func TestRun_ARestartAtEverySaveSubmitsNothingTwice(t *testing.T) {
 		assert.Equal(t, ids(base.st.Stories), ids(h.st.Stories), "save %d", failAt)
 		assert.Equal(t, base.st.Findings, h.st.Findings, "save %d", failAt)
 	}
+}
+
+// TestRun_AReplayTakesTheMemoizedSkeletonDiffAndShapeNotTheLiveOnes crashes a
+// finished draft at its last save, changes what a replay could read live (the
+// skeleton, the plan and the questions files), and restarts it: every memoized
+// read (skeleton:settled, settled:diff, skeleton:<key>, shape:<step>) must win.
+func TestRun_AReplayTakesTheMemoizedSkeletonDiffAndShapeNotTheLiveOnes(t *testing.T) {
+	base := newHarness(t, baseSkeleton())
+	baselineScript(base.f)
+	require.NoError(t, base.run())
+	require.Equal(t, flowcore.Done, base.st.Status)
+	require.True(t, strings.Contains(base.f.files["settled.diff"], "--- p-draft-questions"))
+
+	h := newHarness(t, baseSkeleton())
+	baselineScript(h.f)
+	h.f.crashWhen = func(st *State) bool { return st.Status == flowcore.Done }
+	require.ErrorIs(t, h.run(), errCrash)
+	h.restart(t)
+	for _, key := range []string{"skeleton:settled", "settled:diff", "skeleton:entry:2", "shape:p-draft-s1-draft1", "shape:p-draft-skeleton1"} {
+		require.Contains(t, h.st.Memo, key, "the crash is after every memo was saved")
+	}
+	h.f.edit(func(sk *Skeleton) {
+		sk.Stories[0].Title = "Changed after the crash"
+		sk.Stories[1].Files = []string{"zzz.go"}
+		sk.Stories = sk.Stories[:3]
+	})
+	for _, f := range []string{"questions/S1.md", "questions/S2.md", "questions/S3.md"} {
+		h.f.files[f] = "I have no questions."
+	}
+	h.f.reviews, h.f.badReviews = 0, 1
+	require.NoError(t, h.run())
+	assert.Equal(t, flowcore.Done, h.st.Status)
+	assert.Equal(t, base.st.Stories, h.st.Stories, "the settled list, and the entry fields the plan-check answer left")
+	assert.Equal(t, base.f.summary(), h.f.summary(), "a replay submits, resumes and asks nothing the first pass did not")
+}
+
+func TestSettle_AReplayTakesTheMemoizedDiffNotTheLivePlan(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	baselineScript(h.f)
+	saves := 0
+	h.f.crashWhen = func(st *State) bool {
+		_, ok := st.Memo["settled:diff"]
+		if ok {
+			saves++
+		}
+		return ok && saves == 2 // the save after the memo's own
+	}
+	require.ErrorIs(t, h.run(), errCrash)
+	h.restart(t)
+	require.Equal(t, "true", string(h.st.Memo["settled:diff"]), "the settlement changed the plan, and the memo says so")
+	h.f.planText = h.f.kept[QuestionsName(draftID)].text // the live diff since the questions is empty now
+	e := newEngine(h.st, h.f)
+	var got bool
+	err := e.core.Run(func(tr *flowcore.Track) error {
+		if err := e.begin(tr); err != nil {
+			return err
+		}
+		if err := e.questionRound(tr); err != nil {
+			return err
+		}
+		var err error
+		got, err = e.settle(tr)
+		return err
+	})
+	e.core.Drain()
+	require.NoError(t, err)
+	assert.True(t, got, "the memoized answer, not a diff of the plan as it stands")
 }
 
 func TestRun_EveryStepNameStaysInsideItsStorysPrefix(t *testing.T) {
