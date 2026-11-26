@@ -71,6 +71,11 @@ type Question struct {
 	Ask       string `json:"ask,omitempty"`
 	Reading   string `json:"reading,omitempty"`
 	Recommend string `json:"recommend,omitempty"`
+
+	// Last marks the last round of a draft question (the fifth), which takes
+	// only stop or continue whatever its kind. It is set by the engine that
+	// asks the question, never read from the key.
+	Last bool `json:"last,omitempty"`
 }
 
 // Where an answer came from (loom flow run answer --from): FromSpec when

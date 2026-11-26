@@ -27,6 +27,22 @@ const (
 	// KindLane is a laned story's lane left dirty, or a pick of its commits
 	// that conflicted (parallel pairs spec §5.6).
 	KindLane = "lane"
+	// KindSettle is the draft's settlement after its question round: the
+	// manager edits the skeleton, and the owner's answer is applied in the
+	// next round (flow pipeline part 2, P5).
+	KindSettle = "settle"
+	// KindTriage is the draft's judgement before its fixers run, and again
+	// for what they left unapplied.
+	KindTriage = "triage"
+	// KindPlanCheck is a check failure on the skeleton, or an entry line a
+	// drafter says cannot hold.
+	KindPlanCheck = "plan-check"
+	// KindForm is a landmine marker in a mechanical or brief story, whose
+	// Form line is the owner's to choose: full, or a reason for the line.
+	KindForm = "form"
+	// KindOpenFinding is a finding still open after the wave, which goes
+	// straight to the owner.
+	KindOpenFinding = "open-finding"
 )
 
 // The answer words.
@@ -41,9 +57,11 @@ const (
 	// WordRedo runs a laned story's developer again in the session's
 	// worktree (parallel pairs spec §5.6).
 	WordRedo = "redo"
+	// WordFull keeps a story's Form `full` (a `form` question's answer).
+	WordFull = "full"
 )
 
-var allWords = []string{WordStop, WordAccept, WordRetry, WordContinue, WordWait, WordRedo}
+var allWords = []string{WordStop, WordAccept, WordRetry, WordContinue, WordWait, WordRedo, WordFull}
 
 // takes is each kind's words, and whether it takes text (a decision).
 var takes = map[string]struct {
@@ -62,6 +80,11 @@ var takes = map[string]struct {
 	KindUsageLimit:    {[]string{WordWait, WordStop}, false},
 	KindLane:          {[]string{WordRetry, WordRedo, WordStop}, false},
 	KindCommitFailed:  {[]string{WordRetry, WordStop}, false},
+	KindSettle:        {[]string{WordContinue, WordStop}, true},
+	KindTriage:        {[]string{WordContinue, WordStop}, true},
+	KindPlanCheck:     {[]string{WordContinue, WordStop}, true},
+	KindForm:          {[]string{WordFull, WordContinue, WordStop}, true},
+	KindOpenFinding:   {[]string{WordAccept, WordStop}, true},
 }
 
 // CheckAnswer checks answer against kind: the word it is, or "" for a text

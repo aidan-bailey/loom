@@ -1,6 +1,7 @@
 package flowcore
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -122,4 +123,85 @@ func TestManaged(t *testing.T) {
 	for _, kind := range []string{KindTreeMoved, KindUsageLimit, KindLane, KindCommitFailed, "nope"} {
 		assert.False(t, Managed(kind), kind)
 	}
+}
+
+func TestQuestion_LastRoundTrips(t *testing.T) {
+	out, err := json.Marshal(Question{Key: "settle:5", Kind: KindSettle, Text: "Settle.", Last: true})
+	assert.NoError(t, err)
+	assert.Contains(t, string(out), `"last":true`)
+	var back Question
+	assert.NoError(t, json.Unmarshal(out, &back))
+	assert.True(t, back.Last, "the field survives a round trip")
+
+	out, err = json.Marshal(Question{Key: "settle:1", Kind: KindSettle, Text: "Settle."})
+	assert.NoError(t, err)
+	assert.NotContains(t, string(out), "last", "a question that is not the last round writes no key, so a state file from before the field is unchanged")
+}
+
+func TestCheckAnswer_DraftKinds(t *testing.T) {
+	cases := []struct {
+		kind, answer, word string
+		ok                 bool
+	}{
+		{KindSettle, "Cut Story 3 into two.", "", true},
+		{KindSettle, WordContinue, WordContinue, true},
+		{KindSettle, WordStop, WordStop, true},
+		{KindSettle, WordAccept, "", false},
+		{KindSettle, WordFull, "", false},
+		{KindTriage, "Close R2.1; it is wrong.", "", true},
+		{KindTriage, WordContinue, WordContinue, true},
+		{KindTriage, WordRetry, "", false},
+		{KindPlanCheck, "Move the file to Story 2's list.", "", true},
+		{KindPlanCheck, WordContinue, WordContinue, true},
+		{KindPlanCheck, WordAccept, "", false},
+		{KindForm, WordFull, WordFull, true},
+		{KindForm, WordContinue, WordContinue, true},
+		{KindForm, WordStop, WordStop, true},
+		{KindForm, "Its code is a table of renames.", "", true},
+		{KindForm, WordRetry, "", false},
+		{KindOpenFinding, WordAccept, WordAccept, true},
+		{KindOpenFinding, WordStop, WordStop, true},
+		{KindOpenFinding, "Keep the cap at 48 KiB.", "", true},
+		{KindOpenFinding, WordContinue, "", false},
+		{KindOpenFinding, WordFull, "", false},
+		{KindGateFailure, WordFull, "", false},
+	}
+	for _, c := range cases {
+		word, err := CheckAnswer(c.kind, c.answer)
+		if c.ok {
+			assert.NoError(t, err, "%s takes %q", c.kind, c.answer)
+			assert.Equal(t, c.word, word, "%s: %q", c.kind, c.answer)
+		} else {
+			assert.Error(t, err, "%s takes no %q", c.kind, c.answer)
+		}
+	}
+}
+
+func TestTakes_DraftKinds(t *testing.T) {
+	assert.Equal(t, "a decision, continue or stop", Takes(KindSettle))
+	assert.Equal(t, "a decision, continue or stop", Takes(KindTriage))
+	assert.Equal(t, "a decision, continue or stop", Takes(KindPlanCheck))
+	assert.Equal(t, "a decision, full, continue or stop", Takes(KindForm))
+	assert.Equal(t, "a decision, accept or stop", Takes(KindOpenFinding))
+}
+
+func TestAnswerForm_DraftKinds(t *testing.T) {
+	for kind, want := range map[string][]string{
+		KindSettle:      {WordContinue, WordStop},
+		KindTriage:      {WordContinue, WordStop},
+		KindPlanCheck:   {WordContinue, WordStop},
+		KindForm:        {WordFull, WordContinue, WordStop},
+		KindOpenFinding: {WordAccept, WordStop},
+	} {
+		words, text := AnswerForm(kind)
+		assert.Equal(t, want, words, kind)
+		assert.True(t, text, "%s takes text", kind)
+	}
+}
+
+func TestManaged_StaysTheRuns(t *testing.T) {
+	for _, kind := range []string{KindSettle, KindTriage, KindPlanCheck, KindForm, KindOpenFinding} {
+		assert.False(t, Managed(kind), "%s is managed by the draft engine's own list, not the run's", kind)
+	}
+	assert.True(t, Managed(KindNeedsContext), "the run's kinds stay managed")
 }
