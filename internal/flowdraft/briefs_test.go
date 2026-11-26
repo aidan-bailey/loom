@@ -149,3 +149,50 @@ func TestRoundOf(t *testing.T) {
 	assert.Equal(t, 1, roundOf("settle"), "a key with no round is round 1")
 	assert.Equal(t, 1, roundOf("entry:3:x"))
 }
+
+func TestPremiseBrief_HoldsTheGroupsFlagsAndTheCommit(t *testing.T) {
+	g := flowcore.PremiseGroup{Stories: []string{"1", "2"}, Text: "Story 1 (plan:10): 3 premises, 1 flagged\n  plan:20 a.go:5 stale\n"}
+	b := premiseBrief(briefState(), g)
+	for _, want := range []string{"docs/superpowers/plans/p.md", "abc1234", "Story 1 (plan:10): 3 premises, 1 flagged", "  plan:20 a.go:5 stale"} {
+		assert.Contains(t, b, want)
+	}
+}
+
+func TestReconBrief_NamesThePacketAndTheFourthQuestionOnlyForDeclaredPairs(t *testing.T) {
+	st := briefState()
+	b := reconBrief(st, "/w/.flow/drafts/p/profile.md", "/w/.flow/drafts/p/packets/seams.md", nil)
+	for _, want := range []string{"/w/.flow/drafts/p/packets/seams.md", "docs/superpowers/plans/p.md", "docs/superpowers/specs/s.md", "/w/.flow/drafts/p/profile.md", "design registries",
+		"1. Do the contracts", "2. Does the behaviour", "3. Which files outside", "FINDING <Critical|Important> Story <id>", "ENTRY", "FINDING none", "COVERAGE"} {
+		assert.Contains(t, b, want)
+	}
+	assert.NotContains(t, b, "**Parallel:**", "no pair declared, no fourth question")
+	b = reconBrief(st, "/w/.flow/drafts/p/profile.md", "/w/.flow/drafts/p/packets/seams.md", []string{"3+4", "5+6"})
+	assert.Contains(t, b, "4. ")
+	assert.Contains(t, b, "3+4, 5+6")
+}
+
+func TestRiskBrief_HoldsWhatTheReviewerNeeds(t *testing.T) {
+	s := &Story{ID: "4b", Title: "The engine runs"}
+	jr := Joined{ID: "4b", Start: 98, Lines: 30, Entry: [2]int{92, 96}}
+	b := riskBrief(briefState(), "/w/.flow/drafts/p/profile.md", s, jr, "review (landmines: os.Environ())", "/w/.flow/drafts/p/risk/S4b.md")
+	for _, want := range []string{"Story 4b", "docs/superpowers/plans/p.md", "plan lines 90 to 127", "docs/superpowers/specs/s.md", "abc1234",
+		"/w/.flow/drafts/p/profile.md", "Story 4b: review (landmines: os.Environ())", "/w/.flow/drafts/p/risk/S4b.md", "COVERAGE"} {
+		assert.Contains(t, b, want)
+	}
+}
+
+func TestFixBrief_GivesDraftLinesAndAsksForUnappliedLines(t *testing.T) {
+	s := &Story{ID: "4b", Title: "The engine runs"}
+	fs := []Finding{
+		{ID: "P1", Severity: "COSMETIC", Line: 3, Text: "plan:20 | STALE | COSMETIC | a.go:7 | moved"},
+		{ID: "M2", Severity: "Important", Text: "Story 4b calls Judge.Open that Story 2 defines as Judge.Opened"},
+		{ID: "F1", Text: "the key moved to key.go"},
+	}
+	b := fixBrief(briefState(), s, "/w/.flow/drafts/p/profile.md", fs)
+	for _, want := range []string{"/w/.flow/drafts/p/S4b.md", "/w/.flow/drafts/p/profile.md", "fix job", "edit it and nothing else",
+		"- P1 [COSMETIC] (draft line 3): plan:20 | STALE", "- M2 [Important]: Story 4b calls", "- F1: the key moved to key.go",
+		"UNAPPLIED: <finding id>: <why>", "grep it for each name", "quoted by another story"} {
+		assert.Contains(t, b, want)
+	}
+	assert.NotContains(t, b, "Question round", "a fix job has no question round")
+}

@@ -144,3 +144,59 @@ func roundOf(key string) int {
 	}
 	return 1
 }
+
+// premiseBrief is a premise-check's brief: the flags of one group, the plan
+// they are on and the commit they are checked against.
+func premiseBrief(st *State, g flowcore.PremiseGroup) string {
+	return fmt.Sprintf("Settle these flags of loom flow premises on the plan %s, against the base commit %s:\n\n%s", st.Plan, st.Base, g.Text)
+}
+
+// reconBrief is the seams recon's brief: the packet, the plan whose names
+// contract it checks, the spec, the profile block (which lists the design
+// registries) and the questions; the fourth only when the skeleton declares
+// pairs. It repeats the lines the engine reads.
+func reconBrief(st *State, profile, packet string, pairs []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Check the seams between the stories of the plan %s, a joined plan whose names contract sits above its `## Stories`. The seams packet is %s: every name one story's added code defines and another uses, cited to draft lines, the premises the drafters could not check, and every story's Files line. The spec is %s. The drafter's profile block is the file %s: the design registries are in it.\n\n", st.Plan, packet, st.Spec, profile)
+	b.WriteString("Answer these questions:\n")
+	b.WriteString("1. Do the contracts between stories match? Every name a story uses from another must be defined there, with the same name, type, signature and visibility.\n")
+	b.WriteString("2. Does the behaviour across them match? Where a story's code or test mocks, fakes, documents or asserts another story's behaviour (a status and its envelope, an order of events, what renders when, what a value means), does that story's code do it? Check first each premise the packet's \"Premises the drafters couldn't check\" section lists, against the draft of the story it names, citing both lines for each that fails.\n")
+	b.WriteString("3. Which files outside every story's Files line list or count what the plan adds or changes? Start from the design registries.\n")
+	if len(pairs) > 0 {
+		fmt.Fprintf(&b, "4. The skeleton declares the **Parallel:** pairs %s: does each pair's second story use anything its first creates? The packet's Declared pairs section lists the names; check files, flags and behaviour too.\n", strings.Join(pairs, ", "))
+	}
+	b.WriteString("\nYou do not re-check quotes of the tree, which a premise check settled, and you do not review a story's code on its own.\n\n")
+	b.WriteString("Report one line a defect: `FINDING <Critical|Important> Story <id>[, Story <id>]: <the defect, citing both lines>`, with ` ENTRY` after the last id when the defect is in a story's entry (the lines under its `## Story` heading) and not in its draft; report a file outside every Files line against the story that should edit it; write `FINDING none` when there is nothing to report; and end with one line that starts `COVERAGE`, saying what you read.\n")
+	return b.String()
+}
+
+// riskBrief is a risk reviewer's brief for story s: the plan and the story's
+// lines in it (its heading through its last line, from the join), the spec,
+// the commit, the profile block, the story's line of `plan-review --select`
+// (why is the text after `Story <id>: `) and its drafter's risk file.
+func riskBrief(st *State, profile string, s *Story, jr Joined, why, risk string) string {
+	return fmt.Sprintf("Review the riskiest tasks of Story %s (%s) of the plan %s. The story's plan lines are the plan lines %d to %d. The spec is %s. REV is %s, the commit the draft starts from. The drafter's profile block is the file %s. Its line of `loom flow plan-review --select` is: Story %s: %s. Its drafter's risk file is %s (one line a task, `none`, or missing, which `--select` says). Report as your definition says, ending with the COVERAGE line.\n",
+		s.ID, s.Title, st.Plan, jr.Entry[0]-2, jr.Start+jr.Lines-1, st.Spec, st.Base, profile, s.ID, why, risk)
+}
+
+// fixBrief is the brief of a fix job on story s: its draft, the profile block
+// and the findings, each with its id, its severity and the draft line it is
+// on when it has one (the engine has turned a plan line into a draft line, so
+// the fixer reads no join.json).
+func fixBrief(st *State, s *Story, profile string, fs []Finding) string {
+	var b strings.Builder
+	b.WriteString(briefHead(st, profile))
+	fmt.Fprintf(&b, "\nYour story: Story %s (%s), whose draft is %s. This is a fix job: fix the draft in place, edit it and nothing else, and read only what a finding sends you to. Its findings:\n", s.ID, s.Title, filepath.Join(st.Drafts, draftFile(s.ID)))
+	for _, f := range fs {
+		fmt.Fprintf(&b, "- %s", f.ID)
+		if f.Severity != "" {
+			fmt.Fprintf(&b, " [%s]", f.Severity)
+		}
+		if f.Line > 0 {
+			fmt.Fprintf(&b, " (draft line %d)", f.Line)
+		}
+		fmt.Fprintf(&b, ": %s\n", f.Text)
+	}
+	b.WriteString("\nA finding states the defect and the result it needs, and a `plan:<n>` in its text is a line of the joined plan: its draft line is given beside it. Fix what your fixes make false in your own draft: grep it for each name whose code or behaviour you changed. Leave unchanged every text the names contract names as quoted by another story. Report each finding you leave unapplied as `UNAPPLIED: <finding id>: <why>`, one line each, then end with `STATUS: DONE`.\n")
+	return b.String()
+}
