@@ -1,6 +1,6 @@
 # internal/flowdraft
 
-The draft engine of the flow pipeline's part 2 (spec `docs/superpowers/specs/2026-11-25-flow-pipeline-design.md`, §9 to §14 and the part's settlements P1 to P12). It does what `/flow:draft`'s manager session did by hand: one drafter a story, the skeleton review, the settlement of the names contract, the join and checks, the seams and risk reviews, the fix round and the commit, asking the headless manager each judgement before it parks the draft for the owner. This package so far holds the ground the procedure stands on; `Run` follows.
+The draft engine of the flow pipeline's part 2 (spec `docs/superpowers/specs/2026-11-25-flow-pipeline-design.md`, §9 to §14 and the part's settlements P1 to P12). It does what `/flow:draft`'s manager session did by hand: one drafter a story, the skeleton review, the settlement of the names contract, the join and checks, the seams and risk reviews, the fix round and the commit, asking the headless manager each judgement before it parks the draft for the owner. This package so far holds the ground the procedure stands on and `Run` up to the last drafter's report; the join, the checks, the reviews, the fix round and the commit follow.
 
 ## The model
 
