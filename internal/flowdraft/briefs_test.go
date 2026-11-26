@@ -1,22 +1,47 @@
 package flowdraft
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func briefState() *State {
 	return &State{Common: flowcore.Common{ID: "p-draft", Plan: "docs/superpowers/plans/p.md", Spec: "docs/superpowers/specs/s.md", Base: "abc1234"}, Drafts: "/w/.flow/drafts/p"}
 }
 
+// markedFile writes a file under dir whose text is a line of marker, and
+// returns its path: a brief that holds the marker has pasted the file in.
+func markedFile(t *testing.T, dir, name, marker string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(path, []byte("# header\n"+marker+"\nmore\n"), 0o644))
+	return path
+}
+
 func TestBriefHead_NamesThePathsAndHoldsNoProfile(t *testing.T) {
-	head := briefHead(briefState(), "/w/.flow/drafts/p/profile.md")
-	for _, want := range []string{"docs/superpowers/plans/p.md", "docs/superpowers/specs/s.md", "/w/.flow/drafts/p", "/w/.flow/drafts/p/profile.md", "names contract"} {
+	dir := t.TempDir()
+	const marker = "PROFILE-MARKER-7f3a9c"
+	profile := markedFile(t, dir, "profile.md", marker)
+	st := briefState()
+	st.Drafts = dir
+	head := briefHead(st, profile)
+	for _, want := range []string{"docs/superpowers/plans/p.md", "docs/superpowers/specs/s.md", dir, profile, "names contract"} {
 		assert.Contains(t, head, want)
 	}
-	assert.NotContains(t, head, "Landmine", "the block is a file the brief names, never its text")
+	assert.NotContains(t, head, marker, "the block is a file the brief names, never its text")
+	for name, b := range map[string]string{
+		"question": questionBrief(st, &Story{ID: "4b", Title: "T"}, profile),
+		"draft":    draftBrief(st, &Story{ID: "4b", Title: "T"}, profile),
+		"review":   reviewBrief(st, profile),
+	} {
+		assert.Contains(t, b, profile, name)
+		assert.NotContains(t, b, marker, name)
+	}
 }
 
 func TestQuestionBrief_AsksOnlyForTheQuestionsFile(t *testing.T) {
@@ -42,11 +67,15 @@ func TestDraftBrief_AFreshDrafterHasNoQuestionRound(t *testing.T) {
 func TestResumeBrief_NamesTheDiffByPathAndNeverHoldsIt(t *testing.T) {
 	st := briefState()
 	s := &Story{ID: "5", Title: "T", After: []string{"4"}}
+	st.Drafts = t.TempDir()
+	const marker = "DIFF-MARKER-5e21b8"
+	diff := markedFile(t, st.Drafts, "settled.diff", marker)
 	b := resumeBrief(st, s, true)
+	assert.Contains(t, b, diff, "the diff is named by its path")
+	assert.NotContains(t, b, marker, "and never pasted in")
 	assert.Contains(t, b, "The contract is settled. Re-read `## Names contract` and your entries, and draft.")
-	assert.Contains(t, b, "/w/.flow/drafts/p/settled.diff")
 	assert.Contains(t, b, "finish it against the settled contract without redoing what is there")
-	assert.Contains(t, b, "/w/.flow/drafts/p/S5.md")
+	assert.Contains(t, b, filepath.Join(st.Drafts, "S5.md"))
 	assert.Contains(t, b, "**Drafts after:** line (4)")
 	same := resumeBrief(st, &Story{ID: "6", Title: "T"}, false)
 	assert.NotContains(t, same, "settled.diff", "no diff, no path")
