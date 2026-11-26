@@ -99,3 +99,91 @@ func TestSkeletonFile(t *testing.T) {
 	assert.NotContains(t, text, "FINDING none")
 	assert.Contains(t, skeletonFile(nil, "spec read"), "FINDING none\n")
 }
+
+func TestParseSettlement(t *testing.T) {
+	s, err := parseSettlement([]string{
+		"SETTLED: K1: split the names between Story 2 and Story 3",
+		"SETTLED: K2: added the drop to the contract",
+		"CLOSE: K3: the spec's §4 already says it: the plan stays dirty",
+		"SPLIT: 4: 4, 4b",
+		"FIX: 5: Judge.Managed gained a field",
+		"FIX: 5: the memo key mgrok: is new",
+		"WAVE: R3.2: 3, 4",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"K1": "split the names between Story 2 and Story 3", "K2": "added the drop to the contract"}, s.Settled)
+	assert.Equal(t, map[string]string{"K3": "the spec's §4 already says it: the plan stays dirty"}, s.Closed, "a reason keeps its colons")
+	assert.Equal(t, []Split{{Story: "4", A: "4", B: "4b"}}, s.Splits)
+	assert.Equal(t, []Fix{{Story: "5", Text: "Judge.Managed gained a field"}, {Story: "5", Text: "the memo key mgrok: is new"}}, s.Fixes)
+	assert.Equal(t, map[string][]string{"R3.2": {"3", "4"}}, s.Waves)
+}
+
+func TestParseSettlement_NoLinesIsEmptyNotAnError(t *testing.T) {
+	s, err := parseSettlement(nil)
+	require.NoError(t, err)
+	assert.Empty(t, s.Settled)
+	assert.Empty(t, s.Closed)
+	assert.Empty(t, s.Splits)
+	assert.Empty(t, s.Fixes)
+	assert.Empty(t, s.Waves)
+	s, err = parseSettlement([]string{"ANSWER: x", "STATUS: DONE"})
+	require.NoError(t, err)
+	assert.Empty(t, s.Settled, "a line that is no settlement tag is none of its business")
+}
+
+func TestParseSettlement_RefusesALineItCannotTrust(t *testing.T) {
+	for name, line := range map[string]string{
+		"no id":             "SETTLED: split the names",
+		"no text":           "SETTLED: K1:",
+		"empty close":       "CLOSE: K1:   ",
+		"a spaced id":       "SETTLED: K1 and K2: both",
+		"split one half":    "SPLIT: 4: 4b",
+		"split empty half":  "SPLIT: 4: 4,",
+		"split same halves": "SPLIT: 4: 4b, 4b",
+		"split three":       "SPLIT: 4: 4, 4b, 4c",
+		"fix no story":      "FIX: what changed",
+		"wave no stories":   "WAVE: R3.2:",
+		"wave empty story":  "WAVE: R3.2: 3,, 4",
+	} {
+		_, err := parseSettlement([]string{line})
+		assert.Error(t, err, name)
+	}
+}
+
+func TestParseSettlement_RefusesAFindingSettledTwiceOrBothWays(t *testing.T) {
+	for name, lines := range map[string][]string{
+		"settled twice":       {"SETTLED: K1: a", "SETTLED: K1: b"},
+		"closed twice":        {"CLOSE: K1: a", "CLOSE: K1: b"},
+		"settled then closed": {"SETTLED: K1: a", "CLOSE: K1: b"},
+		"closed then settled": {"CLOSE: K1: b", "SETTLED: K1: a"},
+		"closed and waved":    {"CLOSE: R3.1: b", "WAVE: R3.1: 3"},
+		"split twice":         {"SPLIT: 4: 4, 4b", "SPLIT: 4: 4, 4c"},
+		"waved twice":         {"WAVE: M1: 3", "WAVE: M1: 4"},
+	} {
+		_, err := parseSettlement(lines)
+		assert.Error(t, err, name)
+	}
+	_, err := parseSettlement([]string{"SETTLED: K1: a", "SETTLED: K2: b", "WAVE: K1: 3"})
+	assert.NoError(t, err, "a settled finding may still be waved: the wave is a story's, not a finding's closing")
+}
+
+func TestParseDrafter(t *testing.T) {
+	d := parseDrafter("ENTRY: Story 4 **Files:**: add effects.go; the interface needs a home\n" +
+		"- ENTRY: Story 4 **Verify:**: add ./tools/claudemd/; the docs lint reads CLAUDE.md\n" +
+		"UNAPPLIED: R3.2: the finding cites a line that is no longer there\n" +
+		"UNAPPLIED: K1: contradicts K2: left to the manager\n" +
+		"QUESTION: Which file holds the key?\n" +
+		"STATUS: NEEDS_CONTEXT\n")
+	assert.Equal(t, []string{"Story 4 **Files:**: add effects.go; the interface needs a home", "Story 4 **Verify:**: add ./tools/claudemd/; the docs lint reads CLAUDE.md"}, d.Entries)
+	assert.Equal(t, map[string]string{"R3.2": "the finding cites a line that is no longer there", "K1": "contradicts K2: left to the manager"}, d.Unapplied)
+	assert.Equal(t, "Which file holds the key?", d.Question)
+}
+
+func TestParseDrafter_NothingToReport(t *testing.T) {
+	d := parseDrafter("STATUS: DONE\nENTRY:\nUNAPPLIED:\nQUESTION:\n")
+	assert.Empty(t, d.Entries, "an empty ENTRY line is no entry")
+	assert.NotNil(t, d.Unapplied, "the map is ready to read")
+	assert.Empty(t, d.Unapplied)
+	assert.Equal(t, "", d.Question)
+	assert.Equal(t, "second", parseDrafter("QUESTION: first\nQUESTION: second\n").Question, "the last gap is the one the report ends on")
+}

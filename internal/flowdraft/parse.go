@@ -106,3 +106,147 @@ func skeletonFile(found []Finding, coverage string) string {
 	fmt.Fprintf(&b, "\nCOVERAGE %s\n", coverage)
 	return b.String()
 }
+
+// settlement is the manager's settlement lines: Settled and Closed map a
+// finding id to what changed or why it is wrong, Splits are the accepted
+// splits, Fixes the drafts an amendment touches, and Waves the stories a
+// finding is left to the wave.
+type settlement struct {
+	Settled, Closed map[string]string
+	Splits          []Split
+	Fixes           []Fix
+	Waves           map[string][]string
+}
+
+// Split is an accepted split: Story's entry becomes the halves A and B.
+type Split struct {
+	Story, A, B string
+}
+
+// Fix is a draft an amendment touches: the story and what changed for it.
+type Fix struct {
+	Story, Text string
+}
+
+// parseSettlement reads lines, a manager verdict's Verdict.Lines (each a tag,
+// a space and its value), for SETTLED:, CLOSE:, SPLIT:, FIX: and WAVE:; any
+// other line is none of its business. A line it can't read, a finding named
+// twice or both settled and closed (or closed and waved), and a story split
+// twice are errors, which the judge's check hands back to the manager.
+func parseSettlement(lines []string) (settlement, error) {
+	s := settlement{Settled: map[string]string{}, Closed: map[string]string{}, Waves: map[string][]string{}}
+	for _, line := range lines {
+		if v, ok := tagLine(line, "SETTLED:"); ok {
+			id, text, err := idAndText("SETTLED:", v)
+			if err != nil {
+				return settlement{}, err
+			}
+			if _, dup := s.Settled[id]; dup {
+				return settlement{}, fmt.Errorf("%s is settled twice", id)
+			}
+			if _, both := s.Closed[id]; both {
+				return settlement{}, fmt.Errorf("%s is both settled and closed", id)
+			}
+			s.Settled[id] = text
+		} else if v, ok := tagLine(line, "CLOSE:"); ok {
+			id, text, err := idAndText("CLOSE:", v)
+			if err != nil {
+				return settlement{}, err
+			}
+			if _, dup := s.Closed[id]; dup {
+				return settlement{}, fmt.Errorf("%s is closed twice", id)
+			}
+			if _, both := s.Settled[id]; both {
+				return settlement{}, fmt.Errorf("%s is both settled and closed", id)
+			}
+			if _, both := s.Waves[id]; both {
+				return settlement{}, fmt.Errorf("%s is both closed and left to the wave", id)
+			}
+			s.Closed[id] = text
+		} else if v, ok := tagLine(line, "SPLIT:"); ok {
+			story, halves, err := idAndText("SPLIT:", v)
+			if err != nil {
+				return settlement{}, err
+			}
+			a, b, _ := strings.Cut(halves, ",")
+			a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+			if a == "" || b == "" || a == b || strings.ContainsAny(a+b, ", \t") {
+				return settlement{}, fmt.Errorf("a SPLIT: line names two different halves, as `SPLIT: <story id>: <half id>, <half id>`: %q", v)
+			}
+			for _, sp := range s.Splits {
+				if sp.Story == story {
+					return settlement{}, fmt.Errorf("Story %s is split twice", story)
+				}
+			}
+			s.Splits = append(s.Splits, Split{Story: story, A: a, B: b})
+		} else if v, ok := tagLine(line, "FIX:"); ok {
+			story, text, err := idAndText("FIX:", v)
+			if err != nil {
+				return settlement{}, err
+			}
+			s.Fixes = append(s.Fixes, Fix{Story: story, Text: text})
+		} else if v, ok := tagLine(line, "WAVE:"); ok {
+			id, list, err := idAndText("WAVE:", v)
+			if err != nil {
+				return settlement{}, err
+			}
+			if _, dup := s.Waves[id]; dup {
+				return settlement{}, fmt.Errorf("%s is left to the wave twice", id)
+			}
+			if _, both := s.Closed[id]; both {
+				return settlement{}, fmt.Errorf("%s is both closed and left to the wave", id)
+			}
+			var stories []string
+			for _, st := range strings.Split(list, ",") {
+				st = strings.TrimSpace(st)
+				if st == "" || strings.ContainsAny(st, " \t") {
+					return settlement{}, fmt.Errorf("a WAVE: line names stories, as `WAVE: <finding id>: <story id>[, <story id>]`: %q", v)
+				}
+				stories = append(stories, st)
+			}
+			s.Waves[id] = stories
+		}
+	}
+	return s, nil
+}
+
+// idAndText splits a settlement line's value at its first colon: an id with
+// no whitespace in it, and a text that is not empty.
+func idAndText(tag, v string) (id, text string, err error) {
+	id, text, ok := strings.Cut(v, ":")
+	id, text = strings.TrimSpace(id), strings.TrimSpace(text)
+	if !ok || id == "" || text == "" || strings.ContainsAny(id, " \t") {
+		return "", "", fmt.Errorf("a %s line is `%s <id>: <text>`: %q", tag, tag, v)
+	}
+	return id, text, nil
+}
+
+// drafterLines is what a drafter's report says besides its status: the
+// entry lines that cannot hold (each `<the entry line>: <why>`), the
+// findings it left unapplied by id with why, and the gap it ends on.
+type drafterLines struct {
+	Entries   []string
+	Unapplied map[string]string
+	Question  string
+}
+
+// parseDrafter reads a drafter's ENTRY:, UNAPPLIED: and QUESTION: lines. An
+// empty value is no line, and the last QUESTION: is the gap.
+func parseDrafter(text string) drafterLines {
+	d := drafterLines{Unapplied: map[string]string{}}
+	for _, line := range strings.Split(text, "\n") {
+		if v, ok := tagLine(line, "ENTRY:"); ok {
+			if v != "" {
+				d.Entries = append(d.Entries, v)
+			}
+		} else if v, ok := tagLine(line, "UNAPPLIED:"); ok {
+			id, why, _ := strings.Cut(v, ":")
+			if id = strings.TrimSpace(id); id != "" {
+				d.Unapplied[id] = strings.TrimSpace(why)
+			}
+		} else if v, ok := tagLine(line, "QUESTION:"); ok && v != "" {
+			d.Question = v
+		}
+	}
+	return d
+}
