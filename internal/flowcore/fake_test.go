@@ -1,6 +1,11 @@
 package flowcore
 
-import "sync"
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+)
 
 // fakeFX is Effects scripted per agent run. Agent and Resume are called with
 // the engine's lock let go of, from several tracks at once, so every field
@@ -17,6 +22,18 @@ type fakeFX struct {
 	resumed []string            // "<name>: <text>" for each Resume
 	entered chan string         // when set, Agent sends its run's name here before it returns
 	release chan struct{}       // when set, Agent waits for it to close after it has entered
+	// The judge's effects (spec §4, §5): a manager run's report by name (OWNER
+	// with no text when there is none), the brief it first got, the runs in
+	// the order they started, and what the step changes as it starts.
+	managers  map[string]Report
+	mgrBriefs map[string]string
+	mgrRan    []string
+	onManager func(name string)
+	latest    map[string]Report // the report of each manager run's last fresh resume: what following the run gives
+	specLines []string          // the spec's answers, each entry once
+	paths     []string          // Dirty's answer: the paths changed in the worktree
+	refuse    int               // commits a hook refuses before one succeeds
+	committed []string          // "<path>: <subject>" of each commit made
 }
 
 func newFake() *fakeFX {
@@ -68,14 +85,101 @@ func (f *fakeFX) Head(dir string) (string, error) {
 	return f.head, nil
 }
 
-func (f *fakeFX) Manager(name, brief string) (Report, error) { return done, nil }
-func (f *fakeFX) Answers() (string, error)                   { return "", nil }
-func (f *fakeFX) AmendSpec(entry string) error               { return nil }
-func (f *fakeFX) Dirty() ([]string, error)                   { return nil, nil }
+// script sets manager run name's report.
+func (f *fakeFX) script(name string, r Report) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.managers == nil {
+		f.managers = map[string]Report{}
+	}
+	f.managers[name] = r
+}
 
+// touch marks path changed in the worktree.
+func (f *fakeFX) touch(path string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.touched(path)
+}
+
+// touched is touch with f.mu held.
+func (f *fakeFX) touched(path string) {
+	if !slices.Contains(f.paths, path) {
+		f.paths = append(f.paths, path)
+	}
+}
+
+// Manager starts, or follows, manager run name: the first call for a name
+// keeps its brief and runs onManager, a later one follows the same run, as
+// the real effect does, to its latest report (the last resume's, when it has
+// been resumed).
+func (f *fakeFX) Manager(name, brief string) (Report, error) {
+	f.mu.Lock()
+	first := !slices.Contains(f.mgrRan, name)
+	if first {
+		if f.mgrBriefs == nil {
+			f.mgrBriefs = map[string]string{}
+		}
+		f.mgrBriefs[name] = brief
+		f.mgrRan = append(f.mgrRan, name)
+	}
+	hook := f.onManager
+	r, ok := f.managers[name]
+	if l, resumed := f.latest[name]; resumed {
+		r, ok = l, true
+	}
+	f.mu.Unlock()
+	if first && hook != nil {
+		hook(name)
+	}
+	if !ok {
+		r = Report{Status: "DONE", Text: "OWNER:\nSTATUS: DONE"}
+	}
+	if r.Path == "" {
+		r.Path = "/reports/" + name
+	}
+	return r, nil
+}
+
+func (f *fakeFX) Answers() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.specLines, "\n"), nil
+}
+
+// AmendSpec adds entry once, and leaves the spec file changed.
+func (f *fakeFX) AmendSpec(entry string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slices.Contains(f.specLines, entry) {
+		f.specLines = append(f.specLines, entry)
+		f.touched("s.md")
+	}
+	return nil
+}
+
+func (f *fakeFX) Dirty() ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.paths), nil
+}
+
+// Commit commits path: nothing to commit gives the current HEAD, a hook's
+// refusal (refuse) no head, and a commit moves HEAD to c<n>.
 func (f *fakeFX) Commit(path, subject string) (Committed, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	i := slices.Index(f.paths, path)
+	if i < 0 {
+		return Committed{Head: f.head}, nil
+	}
+	if f.refuse > 0 {
+		f.refuse--
+		return Committed{Refused: "hook: no"}, nil
+	}
+	f.paths = slices.Delete(f.paths, i, i+1)
+	f.committed = append(f.committed, path+": "+subject)
+	f.head = fmt.Sprintf("c%d", len(f.committed))
 	return Committed{Head: f.head}, nil
 }
 
