@@ -2,6 +2,7 @@ package flowdraft
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
@@ -88,4 +89,337 @@ func TestManaged_TheDraftsKindsOnTopOfTheRuns(t *testing.T) {
 	for _, kind := range []string{flowcore.KindOpenFinding, flowcore.KindTreeMoved, flowcore.KindCommitFailed, flowcore.KindUsageLimit, "nope"} {
 		assert.False(t, managed(kind), kind)
 	}
+}
+
+// decide is decide of q on the main track of a new engine over the harness's
+// state: its verdict, or the error that parked or stopped the draft.
+func (h *harness) decide(t *testing.T, q flowcore.Question) (flowcore.Verdict, error) {
+	t.Helper()
+	e := newEngine(h.st, h.f)
+	e.profile = "/w/drafts/profile.md"
+	var v flowcore.Verdict
+	err := e.core.Run(func(tr *flowcore.Track) error {
+		var err error
+		v, err = e.decide(tr, q)
+		return err
+	})
+	e.core.Drain()
+	return v, err
+}
+
+func entryQ() flowcore.Question {
+	return flowcore.Question{Key: "entry:2", Kind: flowcore.KindPlanCheck, Story: "2", Text: "Story 2's entry cannot hold."}
+}
+
+func settleQ() flowcore.Question {
+	return flowcore.Question{Key: "settle", Kind: flowcore.KindSettle, Text: "Settle."}
+}
+
+func ownerReport(ask string) flowcore.Report {
+	return say("OWNER: "+ask, "READING: the spec is silent", "RECOMMEND: the first")
+}
+
+func TestDecide_TheManagersAnswerEndsTheRoundAndRecordsItsFixes(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.mgr[mgrName("entry:2:1", 1)] = say("ANSWER: added the file", "FIX: 2: the file is new", "FIX: 3: its import changed")
+	v, err := h.decide(t, entryQ())
+	require.NoError(t, err)
+	assert.Equal(t, "added the file", v.Answer)
+	assert.Equal(t, []string{"FIX: 2: the file is new", "FIX: 3: its import changed"}, v.Lines)
+	require.Len(t, h.st.Findings, 2, "one finding for each FIX line, recorded once")
+	assert.Equal(t, Finding{ID: "F1", Source: SourceAmendment, Stories: []string{"2"}, Text: "the file is new", State: FindingOpen}, h.st.Findings[0])
+	assert.Equal(t, "F2", h.st.Findings[1].ID)
+	assert.Equal(t, []string{"3"}, h.st.Findings[1].Stories)
+	assert.Len(t, h.f.managers, 1)
+	assert.Contains(t, h.f.briefs[mgrName("entry:2:1", 1)], "Question key: entry:2:1")
+	require.Len(t, h.st.Answers, 1)
+	assert.Equal(t, flowcore.FromManager, h.st.Answers[0].From)
+}
+
+func TestDecide_AnOwnersTextIsAppliedByTheNextRound(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.mgr[mgrName("entry:2:1", 1)] = ownerReport("Which file?")
+	_, err := h.decide(t, entryQ())
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	require.NotNil(t, h.st.Question)
+	assert.Equal(t, "entry:2:1", h.st.Question.Key)
+	assert.Equal(t, "Which file?", h.st.Question.Ask)
+	require.NoError(t, h.st.Answer("Use b.go.", "", flowcore.FromOwner, ""))
+	h.f.mgr[mgrName("entry:2:2", 1)] = say("ANSWER: added b.go", "FIX: 2: b.go is new")
+	v, err := h.decide(t, entryQ())
+	require.NoError(t, err)
+	assert.Equal(t, "added b.go", v.Answer)
+	brief := h.f.briefs[mgrName("entry:2:2", 1)]
+	assert.Contains(t, brief, "This is round 2 of the question")
+	assert.Contains(t, brief, "Use b.go.", "the owner's answer is in the spec's answers the manager reads")
+	require.Len(t, h.st.Findings, 1, "the FIX lines of the round the manager answered, and no other")
+}
+
+// fifthRound is a draft parked on the fifth round of entryQ: four rounds the
+// manager handed to the owner, who answered each with text.
+func fifthRound(t *testing.T) *harness { return fifthRoundOf(t, entryQ()) }
+
+// fifthRoundOf is a draft parked on the fifth round of q, whatever its kind.
+func fifthRoundOf(t *testing.T, q flowcore.Question) *harness {
+	t.Helper()
+	h := newHarness(t, baseSkeleton())
+	for round := 1; round <= 4; round++ {
+		h.f.mgr[mgrName(fmt.Sprintf("%s:%d", q.Key, round), 1)] = ownerReport("Still unsure?")
+		_, err := h.decide(t, q)
+		require.ErrorIs(t, err, flowcore.ErrParked, "round %d", round)
+		require.False(t, h.st.Question.Last, "round %d", round)
+		require.NoError(t, h.st.Answer(fmt.Sprintf("Try %d.", round), "", flowcore.FromOwner, ""))
+	}
+	_, err := h.decide(t, q)
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	return h
+}
+
+// ctxQ is a gap's question, whose key ends in a pass before it ends in a round.
+func ctxQ() flowcore.Question {
+	return flowcore.Question{Key: "ctx:p-draft-s3-draft1:1", Kind: flowcore.KindNeedsContext, Story: "3", Text: "Which file holds the key?"}
+}
+
+func TestDecide_TheFifthRoundTakesOnlyStopOrContinue(t *testing.T) {
+	h := fifthRound(t)
+	assert.Equal(t, "entry:2:5", h.st.Question.Key)
+	assert.True(t, h.st.Question.Last, "decide sets Last on the fifth round's question")
+	assert.Empty(t, h.st.Question.Ask, "no manager was asked to read it")
+	assert.Len(t, h.f.managers, 4, "the fifth round asks no manager")
+	require.NoError(t, h.st.Answer("A fifth try.", "", flowcore.FromOwner, ""))
+	_, err := h.decide(t, entryQ())
+	assert.ErrorContains(t, err, "takes only stop or continue")
+	assert.Len(t, h.f.managers, 4, "and still no manager")
+}
+
+func TestDecide_TheFifthRoundOfAGapTakesOnlyStopOrContinue(t *testing.T) {
+	// needs-context takes no answer word at the CLI's table, so the fifth
+	// round's rule is the question's Last, not its kind or its key's suffix.
+	h := fifthRoundOf(t, ctxQ())
+	assert.Equal(t, "ctx:p-draft-s3-draft1:1:5", h.st.Question.Key)
+	assert.True(t, h.st.Question.Last)
+	assert.Len(t, h.f.managers, 4, "the fifth round asks no manager")
+	require.NoError(t, h.st.Answer("A fifth try.", "", flowcore.FromOwner, ""))
+	_, err := h.decide(t, ctxQ())
+	assert.ErrorContains(t, err, "takes only stop or continue")
+	assert.Len(t, h.f.managers, 4)
+
+	stop := fifthRoundOf(t, ctxQ())
+	require.NoError(t, stop.st.Answer("stop", "", flowcore.FromOwner, ""))
+	_, err = stop.decide(t, ctxQ())
+	assert.ErrorIs(t, err, flowcore.ErrStopped)
+
+	cont := fifthRoundOf(t, ctxQ())
+	require.NoError(t, cont.st.Answer("continue", "", flowcore.FromOwner, ""))
+	v, err := cont.decide(t, ctxQ())
+	require.NoError(t, err)
+	assert.Equal(t, flowcore.WordContinue, v.Answer)
+	assert.Len(t, cont.f.managers, 4, "continue at a gap's last round runs no manager")
+}
+
+func TestDecide_StopEndsAnyRound(t *testing.T) {
+	h := fifthRound(t)
+	require.NoError(t, h.st.Answer("stop", "", flowcore.FromOwner, ""))
+	_, err := h.decide(t, entryQ())
+	assert.ErrorIs(t, err, flowcore.ErrStopped)
+	first := newHarness(t, baseSkeleton())
+	first.f.mgr[mgrName("entry:2:1", 1)] = ownerReport("Which?")
+	_, err = first.decide(t, entryQ())
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	require.NoError(t, first.st.Answer("stop", "", flowcore.FromOwner, ""))
+	_, err = first.decide(t, entryQ())
+	assert.ErrorIs(t, err, flowcore.ErrStopped, "stop ends the first round too")
+}
+
+func TestDecide_ContinueEndsTheFifthRound(t *testing.T) {
+	h := fifthRound(t)
+	require.NoError(t, h.st.Answer("continue", "", flowcore.FromOwner, ""))
+	v, err := h.decide(t, entryQ())
+	require.NoError(t, err)
+	assert.Equal(t, flowcore.WordContinue, v.Answer)
+	assert.Empty(t, v.Lines)
+	assert.Len(t, h.f.managers, 4)
+}
+
+func TestDecide_ContinueRunsTheSkeletonCheck(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.mgr[mgrName("entry:2:1", 1)] = ownerReport("Which file?")
+	h.f.mgr[mgrName("entry:2@1:1", 1)] = ownerReport("Still?")
+	_, err := h.decide(t, entryQ())
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	h.f.fails = "FAIL story 2 has no Files line"
+	require.NoError(t, h.st.Answer("continue", "", flowcore.FromOwner, ""))
+	_, err = h.decide(t, entryQ())
+	require.ErrorIs(t, err, flowcore.ErrParked, "a failing check asks the round again")
+	assert.Equal(t, "entry:2@1:1", h.st.Question.Key, "the same round, under a key of its own")
+	assert.Contains(t, h.st.Question.Text, "FAIL story 2 has no Files line")
+	assert.Contains(t, h.f.briefs[mgrName("entry:2@1:1", 1)], "FAIL story 2 has no Files line", "the manager reads the failure first")
+	h.f.fails = ""
+	require.NoError(t, h.st.Answer("continue", "", flowcore.FromOwner, ""))
+	v, err := h.decide(t, entryQ())
+	require.NoError(t, err)
+	assert.Equal(t, flowcore.WordContinue, v.Answer)
+	assert.Empty(t, v.Lines, "an owner's continue has no lines")
+}
+
+func TestDecide_AFailedContinueIsNotRecheckedOnReplay(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.mgr[mgrName("entry:2:1", 1)] = ownerReport("Which file?")
+	h.f.mgr[mgrName("entry:2@1:1", 1)] = ownerReport("Still?")
+	_, err := h.decide(t, entryQ())
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	h.f.fails = "FAIL budget"
+	require.NoError(t, h.st.Answer("continue", "", flowcore.FromOwner, ""))
+	_, err = h.decide(t, entryQ())
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	h.f.fails = "" // the owner fixes the skeleton by hand, then stops the draft
+	require.NoError(t, h.st.Answer("stop", "", flowcore.FromOwner, ""))
+	_, err = h.decide(t, entryQ())
+	assert.ErrorIs(t, err, flowcore.ErrStopped, "the first round's continue failed, and a replay must not find it holds now")
+}
+
+func skeletonFindings(t *testing.T, h *harness) {
+	t.Helper()
+	h.st.addFinding(Finding{Source: SourceSkeleton, Severity: "Critical", Text: "SPEC §1: a"})
+	h.st.addFinding(Finding{Source: SourceSkeleton, Severity: "Important", Stories: []string{"2"}, Entry: true, Text: "ENTRY Story 2 Files: b"})
+}
+
+func TestCheck_TheSettlementNamesEveryFinding(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	skeletonFindings(t, h)
+	h.f.mgr[mgrName("settle:1", 1)] = say("ANSWER: settled", "SETTLED: K1: did it")
+	h.f.mgr[mgrName("settle:1", 2)] = say("ANSWER: settled", "SETTLED: K1: did it", "CLOSE: K2: the spec says it")
+	v, err := h.decide(t, settleQ())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"SETTLED: K1: did it", "CLOSE: K2: the spec says it"}, v.Lines, "the accepted attempt's lines, never the rejected one's")
+	assert.Len(t, h.f.managers, 2)
+	second := h.f.briefs[mgrName("settle:1", 2)]
+	assert.Contains(t, second, "Your last attempt failed")
+	assert.Contains(t, second, "leaves K2 without a SETTLED: or CLOSE: line")
+	assert.Empty(t, h.f.drops, "a first failure drops nothing: the edit is carried to the next attempt")
+}
+
+func TestCheck_ASecondFailureDropsTheEditAndGoesToTheOwner(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	skeletonFindings(t, h)
+	first, second := mgrName("settle:1", 1), mgrName("settle:1", 2)
+	h.f.mgr[first] = say("ANSWER: settled", "SETTLED: K1: did it")
+	h.f.mgr[second] = say("ANSWER: settled", "SETTLED: K1: did it")
+	h.f.onMgr[second] = func() { h.f.edit(func(sk *Skeleton) { sk.Stories[0].Files = []string{"x.go"} }) }
+	_, err := h.decide(t, settleQ())
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	assert.Equal(t, [][2]string{{first, second}}, h.f.drops, "the edit is dropped to the copy saved before the question's first step")
+	assert.Equal(t, h.f.basePlan, h.f.planText, "and the plan is the copy again")
+	require.NotNil(t, h.st.Question)
+	assert.Equal(t, "settle:1", h.st.Question.Key)
+	assert.Contains(t, h.st.Question.Reading, "K2")
+	assert.Contains(t, h.st.Question.Paths, "/agents/"+second+"/rejected-plan.diff")
+}
+
+func splitEdit(f *fakeFX) func() {
+	return func() {
+		f.edit(func(sk *Skeleton) {
+			first := sk.Stories[2]
+			second := Entry{ID: "3b", Title: "The engine, second half", Tier: "deep"}
+			sk.Stories = []Entry{sk.Stories[0], sk.Stories[1], first, second}
+		})
+	}
+}
+
+func TestCheck_OnlyASplitLineChangesTheStoryList(t *testing.T) {
+	// A kind that is not the settlement: a manager that adds a story is sent
+	// back, and a second attempt that takes it out again is accepted.
+	h := newHarness(t, baseSkeleton())
+	add, remove := mgrName("entry:2:1", 1), mgrName("entry:2:1", 2)
+	h.f.mgr[add], h.f.mgr[remove] = say("ANSWER: done"), say("ANSWER: done")
+	h.f.onMgr[add] = func() {
+		h.f.edit(func(sk *Skeleton) { sk.Stories = append(sk.Stories, Entry{ID: "4", Title: "New", Tier: "light"}) })
+	}
+	h.f.onMgr[remove] = func() { h.f.edit(func(sk *Skeleton) { sk.Stories = sk.Stories[:3] }) }
+	_, err := h.decide(t, entryQ())
+	require.NoError(t, err)
+	brief := h.f.briefs[remove]
+	assert.Contains(t, brief, "the story list is now 1, 2, 3, 4, and it must be 1, 2, 3")
+	assert.Contains(t, brief, "only a SPLIT: line")
+
+	// The settlement: a SPLIT line over a list changed to match is accepted at
+	// the first attempt.
+	ok := newHarness(t, baseSkeleton())
+	ok.f.mgr[mgrName("settle:1", 1)] = say("ANSWER: settled", "SPLIT: 3: 3, 3b")
+	ok.f.onMgr[mgrName("settle:1", 1)] = splitEdit(ok.f)
+	v, err := ok.decide(t, settleQ())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"SPLIT: 3: 3, 3b"}, v.Lines)
+	assert.Len(t, ok.f.managers, 1)
+
+	// A SPLIT line over a list that was not changed, and a changed list with no
+	// SPLIT line, are each sent back.
+	bad := newHarness(t, baseSkeleton())
+	bad.f.mgr[mgrName("settle:1", 1)] = say("ANSWER: settled", "SPLIT: 3: 3, 3b")
+	bad.f.mgr[mgrName("settle:1", 2)] = say("ANSWER: settled", "SPLIT: 3: 3, 3b")
+	bad.f.onMgr[mgrName("settle:1", 2)] = splitEdit(bad.f)
+	_, err = bad.decide(t, settleQ())
+	require.NoError(t, err)
+	assert.Contains(t, bad.f.briefs[mgrName("settle:1", 2)], "the story list is now 1, 2, 3, and it must be 1, 2, 3, 3b")
+	nosplit := newHarness(t, baseSkeleton())
+	nosplit.f.mgr[mgrName("settle:1", 1)] = say("ANSWER: settled")
+	nosplit.f.onMgr[mgrName("settle:1", 1)] = splitEdit(nosplit.f)
+	nosplit.f.mgr[mgrName("settle:1", 2)] = say("ANSWER: settled", "SPLIT: 3: 3, 3b")
+	_, err = nosplit.decide(t, settleQ())
+	require.NoError(t, err)
+	assert.Contains(t, nosplit.f.briefs[mgrName("settle:1", 2)], "the story list is now 1, 2, 3, 3b, and it must be 1, 2, 3")
+
+	// A split whose second half is the story's own id is sent back, whatever
+	// the list holds: the first attempt's halves are in the other order.
+	own := newHarness(t, baseSkeleton())
+	own.f.mgr[mgrName("settle:1", 1)] = say("ANSWER: settled", "SPLIT: 3: 3b, 3")
+	own.f.mgr[mgrName("settle:1", 2)] = say("ANSWER: settled", "SPLIT: 3: 3, 3b")
+	own.f.onMgr[mgrName("settle:1", 2)] = splitEdit(own.f)
+	v, err = own.decide(t, settleQ())
+	require.NoError(t, err)
+	assert.Contains(t, own.f.briefs[mgrName("settle:1", 2)], "gives the second half the story's own id")
+	assert.Equal(t, []string{"SPLIT: 3: 3, 3b"}, v.Lines, "the second attempt, with the story's id in the first half, is accepted")
+}
+
+func TestCheck_AFormsFirstRoundIsTheOwners(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	formQ := flowcore.Question{Key: "form:3", Kind: flowcore.KindForm, Story: "3", Text: "Story 3 names a marker."}
+	h.f.mgr[mgrName("form:3:1", 1)] = say("ANSWER: full")
+	h.f.mgr[mgrName("form:3:1", 2)] = ownerReport("Full, or a reason?")
+	_, err := h.decide(t, formQ)
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	assert.Contains(t, h.f.briefs[mgrName("form:3:1", 2)], "first round is the owner's: report OWNER:")
+	assert.Equal(t, "Full, or a reason?", h.st.Question.Ask)
+	require.NoError(t, h.st.Answer("full", "", flowcore.FromOwner, ""))
+	h.f.mgr[mgrName("form:3:2", 1)] = say("ANSWER: kept full")
+	v, err := h.decide(t, formQ)
+	require.NoError(t, err)
+	assert.Equal(t, "kept full", v.Answer, "a later round's manager answer is accepted")
+}
+
+func TestCheck_LinesNameKnownFindingsAndStories(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	skeletonFindings(t, h)
+	h.f.mgr[mgrName("settle:1", 1)] = say("ANSWER: settled", "SETTLED: K1: a", "CLOSE: K2: b", "CLOSE: K7: no such finding")
+	h.f.mgr[mgrName("settle:1", 2)] = say("ANSWER: settled", "SETTLED: K1: a", "CLOSE: K2: b")
+	_, err := h.decide(t, settleQ())
+	require.NoError(t, err)
+	assert.Contains(t, h.f.briefs[mgrName("settle:1", 2)], "K7, which is no finding of the draft")
+
+	other := newHarness(t, baseSkeleton())
+	other.f.mgr[mgrName("entry:2:1", 1)] = say("ANSWER: done", "FIX: 9: no such story")
+	other.f.mgr[mgrName("entry:2:1", 2)] = say("ANSWER: done", "FIX: 3: its import changed")
+	_, err = other.decide(t, entryQ())
+	require.NoError(t, err)
+	assert.Contains(t, other.f.briefs[mgrName("entry:2:1", 2)], "Story 9, which the skeleton does not list")
+}
+
+func TestCheck_TheManagerNeverAnswersContinue(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.mgr[mgrName("entry:2:1", 1)] = say("ANSWER: continue")
+	h.f.mgr[mgrName("entry:2:1", 2)] = say("ANSWER: amended")
+	v, err := h.decide(t, entryQ())
+	require.NoError(t, err)
+	assert.Equal(t, "amended", v.Answer)
+	assert.Contains(t, h.f.briefs[mgrName("entry:2:1", 2)], "continue and stop are the owner's")
 }
