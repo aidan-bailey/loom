@@ -231,7 +231,7 @@ func (e *engine) checkStep(t *flowcore.Track) error {
 func (e *engine) joinCheck(t *flowcore.Track, fix bool) error {
 	e.st.Phase = PhaseChecking
 	pass := e.nextPass()
-	jm, err := e.joined(t, strconv.Itoa(pass), fix)
+	jm, err := e.joined(t, strconv.Itoa(pass))
 	if err != nil {
 		return err
 	}
@@ -291,8 +291,7 @@ func (e *engine) joinCheck(t *flowcore.Track, fix bool) error {
 // after its answer. The third failure in a row is an error, and is not
 // memoized: the draft is left for `loom flow draft resume`, which joins the
 // plan again (the owner may have mended it) instead of recalling the failure.
-// The third parameter is the caller's fix flag, which a join no longer reads.
-func (e *engine) joined(t *flowcore.Track, key string, _ bool) (JoinMap, error) {
+func (e *engine) joined(t *flowcore.Track, key string) (JoinMap, error) {
 	for attempt := 0; ; attempt++ {
 		var res joinMemo
 		memo := fmt.Sprintf("chk:join:%s:%d", key, attempt)
@@ -549,7 +548,7 @@ func (e *engine) handle(t *flowcore.Track, pass int, its []item, fix bool) error
 		}
 	}
 	if asked {
-		jm, err := e.joined(t, fmt.Sprintf("%dre", pass), false)
+		jm, err := e.joined(t, fmt.Sprintf("%dre", pass))
 		if err != nil {
 			return err
 		}

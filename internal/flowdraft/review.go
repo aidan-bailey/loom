@@ -183,7 +183,7 @@ func (e *engine) selection(t *flowcore.Track) ([]Selected, error) {
 				return nil, err
 			}
 		}
-		jm, err := e.joined(t, fmt.Sprintf("sel%d", attempt), false)
+		jm, err := e.joined(t, fmt.Sprintf("sel%d", attempt))
 		if err != nil {
 			return nil, err
 		}
