@@ -406,6 +406,41 @@ func TestLoomFlow_AFailureCarriesTheFirstStderrLine(t *testing.T) {
 	assert.EqualError(t, err, "no binary")
 }
 
+// A CLI join says "loom: using the loom daemon as it is …" and prints the
+// daemon's notices before the command fails; the refusal is the command's own
+// line, not the join's.
+func TestLoomFlow_AFailureSkipsTheJoinsAndNoticesLines(t *testing.T) {
+	loomScript(t, `echo 'loom: using the loom daemon as it is (0.12.0, older than this loom, 0.13.0)' >&2
+echo 'loom: a notice' >&2
+echo 'loom flow run resume: the run is not lost' >&2
+echo 'a second line' >&2
+exit 1
+`)
+	_, err := loomFlow(t.TempDir(), nil, time.Minute, "", "flow")
+	assert.EqualError(t, err, "loom flow run resume: the run is not lost")
+
+	loomScript(t, "echo 'loom: only a notice' >&2\nexit 1\n")
+	_, err = loomFlow(t.TempDir(), nil, time.Minute, "", "flow")
+	assert.EqualError(t, err, "loom: only a notice", "nothing else to say: the last of them")
+}
+
+// The daemon's own variables that tie it to a Claude session are not the
+// command's: a daemon started from a Claude pane would otherwise hand its
+// session id to `flow run answer`, which records the owner's answer as a
+// manager session. What a session's env adds stays.
+func TestLoomFlow_LeavesTheDaemonsClaudeSessionVariablesOut(t *testing.T) {
+	loomScript(t, `printf 'sid=%s\n' "$CLAUDE_CODE_SESSION_ID"
+printf 'job=%s\n' "$CLAUDE_JOB_DIR"
+printf 'kept=%s\n' "$LOOM_TEST_FLOW_KEPT"
+`)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "the pane's")
+	t.Setenv("CLAUDE_JOB_DIR", "a dir")
+	t.Setenv("LOOM_TEST_FLOW_KEPT", "inherited")
+	out, err := loomFlow(t.TempDir(), nil, time.Minute, "", "flow")
+	require.NoError(t, err)
+	assert.Equal(t, "sid=\njob=\nkept=inherited\n", string(out))
+}
+
 func TestLoomFlow_AStuckCommandIsStoppedAtItsTimeout(t *testing.T) {
 	loomScript(t, "exec sleep 60\n")
 	start := time.Now()

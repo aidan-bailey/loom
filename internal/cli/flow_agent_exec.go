@@ -183,16 +183,7 @@ func pluginsOff(configDir, cwd string) (map[string]bool, error) {
 // its submitter's environment (spec §2a, 4): the parent Claude session's
 // own, which tie a process to that session (its messaging bridge, its mod
 // link, its effort).
-func scrubbedVar(name string) bool {
-	switch name {
-	case "CLAUDECODE", "AI_AGENT", "CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_JOB_DIR", "LOOM_MOD_SOCKET",
-		"CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_BRIDGE_SESSION_ID",
-		"CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
-		"CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_EXECPATH":
-		return true
-	}
-	return false
-}
+func scrubbedVar(name string) bool { return flowrun.ScrubbedVar(name) }
 
 // envCache5m makes a Claude session write its prompt cache at five minutes
 // where it would write at one hour.

@@ -525,8 +525,12 @@ func loomFlowCosts(dir string, env []string, args ...string) ([]byte, error) {
 // loomFlow runs this binary with args in dir for at most timeout, with env
 // added to the daemon's environment (a later entry wins over the daemon's
 // own) and config.EnvDaemonChild set, so its join never replaces the daemon
-// that runs it, and stdin as its input (none when empty), and returns its stdout; an
-// error carries its first stderr line.
+// that runs it, and stdin as its input (none when empty), and returns its
+// stdout. The daemon's own variables that tie a process to a Claude session
+// (flowrun.ScrubbedVar: a daemon started from a Claude pane has the pane's
+// CLAUDE_CODE_SESSION_ID) are left out, so an owner's answer is no manager
+// session of the run. An error carries the command's own refusal (its first
+// stderr line that is no join's or notice's "loom: " line).
 func loomFlow(dir string, env []string, timeout time.Duration, stdin string, args ...string) ([]byte, error) {
 	bin, err := loomExecutable()
 	if err != nil {
@@ -536,7 +540,12 @@ func loomFlow(dir string, env []string, timeout time.Duration, stdin string, arg
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
-	cmd.Env = append(append(os.Environ(), config.EnvDaemonChild+"=1"), env...)
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); !flowrun.ScrubbedVar(name) {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(append(cmd.Env, config.EnvDaemonChild+"=1"), env...)
 	cmd.WaitDelay = flowWaitDelay
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
@@ -544,13 +553,32 @@ func loomFlow(dir string, env []string, timeout time.Duration, stdin string, arg
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		line, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
+		line := refusalLine(stderr.String())
 		if line == "" {
 			line = err.Error()
 		}
 		return nil, errors.New(line)
 	}
 	return stdout.Bytes(), nil
+}
+
+// refusalLine is the command's own error in its stderr: the first line that
+// is no "loom: " line, which is how a command's join (using an older daemon
+// as it is, replacing one) and the daemon's notices speak before the command
+// fails; when every line is one, the last. "" for no output.
+func refusalLine(stderr string) string {
+	var last string
+	for _, line := range strings.Split(strings.TrimSpace(stderr), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "loom: ") {
+			return line
+		}
+		last = line
+	}
+	return last
 }
 
 // deliverFlowRead keeps what a ReadFlow priced; its Reply carries the

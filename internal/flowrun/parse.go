@@ -261,3 +261,19 @@ func PremiseVerdicts(text string) []PremiseVerdict {
 	}
 	return out
 }
+
+// ScrubbedVar reports whether a flow command or agent job drops the variable
+// name from its submitter's environment (spec §2a, 4): the parent Claude
+// session's own, which tie a process to that session (its messaging bridge,
+// its mod link, its effort), and which would make an owner's answer a
+// manager session in a run's record.
+func ScrubbedVar(name string) bool {
+	switch name {
+	case "CLAUDECODE", "AI_AGENT", "CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_JOB_DIR", "LOOM_MOD_SOCKET",
+		"CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_BRIDGE_SESSION_ID",
+		"CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+		"CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_EXECPATH":
+		return true
+	}
+	return false
+}
