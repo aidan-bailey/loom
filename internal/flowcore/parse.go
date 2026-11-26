@@ -156,14 +156,21 @@ type Verdict struct {
 	Ask       string
 	Reading   string
 	Recommend string
+	// Lines is the report's lines, in order, whose tag is one of the tags the
+	// host named to ParseVerdict, each as "<TAG> <value>" (the tag with its
+	// colon: "SETTLED: K1: split"; a tag with no value is the bare tag). A
+	// run's verdicts, which name none, carry none, and their memo is as it was.
+	Lines []string `json:",omitempty"`
 }
 
 // ParseVerdict reads report's ANSWER:, AMEND:, OWNER:, READING: and
 // RECOMMEND: lines, each through TagLine. A report with neither an ANSWER:
 // nor an OWNER: line, with both, with an empty or a second ANSWER: line, is
 // an error: the engine never guesses a decision. An OWNER: line with no
-// text is still an OWNER: (the question's own text is then the card's).
-func ParseVerdict(report string) (Verdict, error) {
+// text is still an OWNER: (the question's own text is then the card's). Every
+// other line that starts with one of tags (each with its colon, as TagLine
+// takes it) is kept in Verdict.Lines; a line is never both.
+func ParseVerdict(report string, tags []string) (Verdict, error) {
 	var v Verdict
 	answers, owners := 0, 0
 	for _, line := range strings.Split(report, "\n") {
@@ -179,6 +186,13 @@ func ParseVerdict(report string) (Verdict, error) {
 			v.Reading = t
 		} else if t, ok := TagLine(line, "RECOMMEND:"); ok {
 			v.Recommend = t
+		} else {
+			for _, tag := range tags {
+				if t, ok := TagLine(line, tag); ok {
+					v.Lines = append(v.Lines, strings.TrimSpace(tag+" "+t))
+					break
+				}
+			}
 		}
 	}
 	switch {

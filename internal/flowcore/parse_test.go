@@ -64,3 +64,40 @@ func TestPremiseVerdicts(t *testing.T) {
 	assert.Equal(t, "HOLDS", got[1].Verdict)
 	assert.Equal(t, "-", got[1].Class)
 }
+
+func TestParseVerdict(t *testing.T) {
+	settle := []string{"SETTLED:", "CLOSE:"}
+	for _, c := range []struct {
+		name, report string
+		tags         []string
+		want         Verdict
+		err          string
+	}{
+		{"an answer", "ANSWER: blue\nSTATUS: DONE", nil, Verdict{Answer: "blue"}, ""},
+		{"an answer with its amendment, in bold", "Thinking it over.\n**ANSWER:** accept\nAMEND: The tint is accepted.\nSTATUS: DONE", nil,
+			Verdict{Answer: "accept", Amend: "The tint is accepted."}, ""},
+		{"an owner question", "OWNER: Which tint is it?\nREADING: The spec says blue once and teal once.\nRECOMMEND: blue\nSTATUS: DONE", nil,
+			Verdict{Ask: "Which tint is it?", Reading: "The spec says blue once and teal once.", Recommend: "blue"}, ""},
+		{"an owner line with no text still hands the question over", "OWNER:\nSTATUS: DONE", nil, Verdict{}, ""},
+		{"neither", "I think it is blue.\nSTATUS: DONE", nil, Verdict{}, "neither an ANSWER: nor an OWNER: line"},
+		{"both", "ANSWER: blue\nOWNER: Which tint?\nSTATUS: DONE", nil, Verdict{}, "both an ANSWER: and an OWNER: line"},
+		{"an empty answer", "ANSWER:\nSTATUS: DONE", nil, Verdict{}, "its ANSWER: line is empty"},
+		{"two answers", "ANSWER: blue\nANSWER: teal\nSTATUS: DONE", nil, Verdict{}, "more than one ANSWER: line"},
+		{"the host's tagged lines are kept in order, bold or not, with an empty value as the bare tag",
+			"SETTLED: K1: split the names\nThinking.\n**CLOSE:** K2: it is wrong\nSETTLED:\nANSWER: go\nSTATUS: DONE", settle,
+			Verdict{Answer: "go", Lines: []string{"SETTLED: K1: split the names", "CLOSE: K2: it is wrong", "SETTLED:"}}, ""},
+		{"a tag the host did not name is not kept", "SETTLED: K1: split\nANSWER: go\nSTATUS: DONE", nil, Verdict{Answer: "go"}, ""},
+		{"the verdict's own tags are never lines, whatever the host names", "ANSWER: blue\nSTATUS: DONE", []string{"ANSWER:"}, Verdict{Answer: "blue"}, ""},
+		{"tagged lines do not make a report an answer", "SETTLED: K1: split\nSTATUS: DONE", settle, Verdict{}, "neither an ANSWER: nor an OWNER: line"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := ParseVerdict(c.report, c.tags)
+			if c.err != "" {
+				assert.ErrorContains(t, err, c.err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, c.want, got)
+		})
+	}
+}

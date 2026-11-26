@@ -11,34 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestParseVerdict(t *testing.T) {
-	for _, c := range []struct {
-		name, report string
-		want         Verdict
-		err          string
-	}{
-		{"an answer", "ANSWER: blue\nSTATUS: DONE", Verdict{Answer: "blue"}, ""},
-		{"an answer with its amendment, in bold", "Thinking it over.\n**ANSWER:** accept\nAMEND: The tint is accepted.\nSTATUS: DONE", Verdict{Answer: "accept", Amend: "The tint is accepted."}, ""},
-		{"an owner question", "OWNER: Which tint is it?\nREADING: The spec says blue once and teal once.\nRECOMMEND: blue\nSTATUS: DONE",
-			Verdict{Ask: "Which tint is it?", Reading: "The spec says blue once and teal once.", Recommend: "blue"}, ""},
-		{"an owner line with no text still hands the question over", "OWNER:\nSTATUS: DONE", Verdict{}, ""},
-		{"neither", "I think it is blue.\nSTATUS: DONE", Verdict{}, "neither an ANSWER: nor an OWNER: line"},
-		{"both", "ANSWER: blue\nOWNER: Which tint?\nSTATUS: DONE", Verdict{}, "both an ANSWER: and an OWNER: line"},
-		{"an empty answer", "ANSWER:\nSTATUS: DONE", Verdict{}, "its ANSWER: line is empty"},
-		{"two answers", "ANSWER: blue\nANSWER: teal\nSTATUS: DONE", Verdict{}, "more than one ANSWER: line"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			got, err := ParseVerdict(c.report)
-			if c.err != "" {
-				assert.ErrorContains(t, err, c.err)
-				return
-			}
-			assert.NoError(t, err)
-			assert.Equal(t, c.want, got)
-		})
-	}
-}
-
 func TestManagerBrief(t *testing.T) {
 	st := newState(story("1", "intermediate-dev"))
 	q := Question{Key: "gates:r-s1-gates1", Kind: KindGateFailure, Story: "1", Text: "go vet fails", Paths: []string{"/logs/vet.log"}}

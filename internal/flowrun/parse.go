@@ -166,5 +166,5 @@ func PremiseVerdicts(text string) []PremiseVerdict { return flowcore.PremiseVerd
 // ScrubbedVar is flowcore.ScrubbedVar.
 func ScrubbedVar(name string) bool { return flowcore.ScrubbedVar(name) }
 
-// ParseVerdict is flowcore.ParseVerdict.
-func ParseVerdict(report string) (Verdict, error) { return flowcore.ParseVerdict(report) }
+// ParseVerdict is flowcore.ParseVerdict with no host tags.
+func ParseVerdict(report string) (Verdict, error) { return flowcore.ParseVerdict(report, nil) }
