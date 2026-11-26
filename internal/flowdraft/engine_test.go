@@ -3,6 +3,7 @@ package flowdraft
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
@@ -617,4 +618,166 @@ func TestStart_AParkedDraftIsLeftParkedAndAStoppedOneEndsStopped(t *testing.T) {
 	assert.Equal(t, flowcore.Stopped, h.st.Status)
 	assert.NotEmpty(t, h.st.End)
 	assert.Nil(t, h.st.Question)
+}
+
+func TestWaves_OrderStoriesByDraftsAfter(t *testing.T) {
+	sk := Skeleton{Stories: []Entry{{ID: "1"}, {ID: "2", After: []string{"1"}}, {ID: "3", After: []string{"2", "1"}}, {ID: "4", After: []string{"9"}}}}
+	e := newEngine(newDraftState(sk), newFake("", sk))
+	waves, err := e.waves()
+	require.NoError(t, err)
+	assert.Equal(t, [][]int{{0, 3}, {1}, {2}}, waves, "by the longest chain of Drafts after:, in story order; an id no story has is ignored")
+	cycle := Skeleton{Stories: []Entry{{ID: "1", After: []string{"2"}}, {ID: "2", After: []string{"1"}}}}
+	_, err = newEngine(newDraftState(cycle), newFake("", cycle)).waves()
+	assert.ErrorContains(t, err, "Drafts after")
+}
+
+func TestRun_DraftsEveryStoryUpToTheLastReport(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	baselineScript(h.f)
+	require.NoError(t, h.run())
+	st := h.st
+	assert.Equal(t, flowcore.Done, st.Status)
+	assert.Equal(t, PhaseChecking, st.Phase)
+	assert.Equal(t, []string{"p-draft-s1-draft1", "p-draft-s2-draft1", "p-draft-s3-draft1", "p-draft-s3b-draft1", "p-draft-skeleton1"}, h.f.submitted(),
+		"the question round's agents, and one fresh drafter for the split's second half")
+	assert.ElementsMatch(t, []string{mgrName("settle:1", 1), mgrName("ctx:p-draft-s3-draft1:1:1", 1), mgrName("entry:2:1", 1)}, h.f.summary().Managers,
+		"the settlement, Story 3's gap and Story 2's entry line: no other story asks")
+
+	// The waves: Story 2 drafts after Story 1, so it is resumed last.
+	require.Len(t, h.f.resumed, 4)
+	assert.Equal(t, "p-draft-s2-draft1", h.f.resumed[3].name)
+	assert.Equal(t, 1, len(h.f.resumeTexts("p-draft-s1-draft1")))
+	assert.Contains(t, h.f.resumeTexts("p-draft-s1-draft1")[0], "The contract is settled.")
+	assert.Contains(t, h.f.resumeTexts("p-draft-s1-draft1")[0], "/w/drafts/settled.diff", "the diff is named by its path")
+	assert.Contains(t, h.f.resumeTexts("p-draft-s2-draft1")[0], "**Drafts after:** line (1)")
+	assert.Equal(t, []string{
+		h.f.resumeTexts("p-draft-s3-draft1")[0],
+		"The answer to your question (pass 1 of 3): key.go",
+	}, h.f.resumeTexts("p-draft-s3-draft1"), "Story 3's drafter is resumed for the settlement and then for the gap's answer")
+	assert.Contains(t, h.f.briefs["p-draft-s3b-draft1"], "Story 3b was split out of Story 3")
+	assert.NotContains(t, h.f.briefs["p-draft-s3b-draft1"], "Question round")
+
+	// The rows.
+	for i, want := range []string{"p-draft-s1-draft1", "p-draft-s2-draft1", "p-draft-s3-draft1", "p-draft-s3b-draft1"} {
+		assert.Equal(t, want, st.Stories[i].Row.Drafter)
+		assert.True(t, st.Stories[i].Row.Drafted, want)
+	}
+	assert.Equal(t, 1, st.Stories[1].Row.Findings, "F1 is open and names Story 2")
+	assert.Equal(t, []string{"b.go", "d.go", "e.go"}, st.Stories[1].Files, "the entry's file the manager added is the story's now")
+
+	// The findings: the review's, and the amendment's.
+	require.Len(t, st.Findings, 2)
+	assert.Equal(t, FindingFixed, st.findingByID("K1").State)
+	f1 := st.findingByID("F1")
+	require.NotNil(t, f1)
+	assert.Equal(t, Finding{ID: "F1", Source: SourceAmendment, Stories: []string{"2"}, Text: "the key moved to key.go", State: FindingOpen}, *f1)
+}
+
+func TestGaps_ThreePassesThenTheOwner(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	baselineScript(h.f)
+	gap := flowcore.Report{Status: "NEEDS_CONTEXT", Question: "Still which file?", Text: "QUESTION: Still which file?\nSTATUS: NEEDS_CONTEXT"}
+	h.f.resumes["p-draft-s1-draft1"] = []flowcore.Report{gap, gap, gap, gap}
+	for pass := 1; pass <= 3; pass++ {
+		h.f.mgr[mgrName(fmt.Sprintf("ctx:p-draft-s1-draft1:%d:1", pass), 1)] = say("ANSWER: use a.go")
+	}
+	require.NoError(t, h.run())
+	assert.Equal(t, flowcore.Parked, h.st.Status)
+	q := h.st.Question
+	require.NotNil(t, q)
+	assert.Equal(t, flowcore.KindAgentFailed, q.Kind)
+	assert.Equal(t, "failed:p-draft-s1-draft1", q.Key)
+	assert.Contains(t, q.Text, "NEEDS_CONTEXT")
+	assert.Len(t, h.f.managers, 5, "the settlement, Story 3's gap, and Story 1's three passes; the stuck drafter's failure is the owner's")
+	texts := h.f.resumeTexts("p-draft-s1-draft1")
+	require.Len(t, texts, 4, "the settlement's resume and one for each pass")
+	assert.Equal(t, len(texts), len(uniq(texts)), "no two resumes of a drafter carry the same text: the CLI follows a text it has sent")
+	assert.Equal(t, "The answer to your question (pass 3 of 3): use a.go", texts[3])
+	assert.NotContains(t, h.f.submitted(), "p-draft-s1-draft2", "the owner has not answered yet")
+	require.NoError(t, h.st.Answer("retry", "", flowcore.FromOwner, ""))
+	require.NoError(t, h.run())
+	assert.Contains(t, h.f.submitted(), "p-draft-s1-draft2", "the owner's retry is a fresh drafter that finishes the draft")
+	assert.Equal(t, flowcore.Done, h.st.Status)
+	assert.Equal(t, "p-draft-s1-draft2", h.st.Stories[0].Row.Drafter)
+}
+
+func TestGaps_AReplacementDraftersPassesStartAtTheFirst(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	baselineScript(h.f)
+	gap := flowcore.Report{Status: "NEEDS_CONTEXT", Question: "Which file?", Text: "QUESTION: Which file?\nSTATUS: NEEDS_CONTEXT"}
+	// Story 1's drafter asks once (pass 1), then its resume with the answer
+	// fails; the owner's retry is a fresh drafter that asks again.
+	h.f.resumes["p-draft-s1-draft1"] = []flowcore.Report{gap, {Status: "failed", Why: "the job was killed"}}
+	h.f.reports["p-draft-s1-draft2"] = gap
+	h.f.mgr[mgrName("ctx:p-draft-s1-draft1:1:1", 1)] = say("ANSWER: use a.go")
+	h.f.mgr[mgrName("ctx:p-draft-s1-draft2:1:1", 1)] = say("ANSWER: use b.go")
+	require.NoError(t, h.run())
+	require.Equal(t, flowcore.Parked, h.st.Status)
+	assert.Equal(t, "failed:p-draft-s1-draft1", h.st.Question.Key)
+	require.NoError(t, h.st.Answer("retry", "", flowcore.FromOwner, ""))
+	require.NoError(t, h.run())
+	assert.Equal(t, flowcore.Done, h.st.Status)
+	assert.Equal(t, []string{"The answer to your question (pass 1 of 3): use b.go"}, h.f.resumeTexts("p-draft-s1-draft2"),
+		"the replacement's first pass is pass 1, whatever pass its predecessor was on")
+}
+
+func uniq(xs []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range xs {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func TestDrafting_AFailedResumeIsAskedOnTheForkAndReplaced(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	baselineScript(h.f)
+	h.f.resumes["p-draft-s1-draft1"] = []flowcore.Report{{Status: "failed", Why: "the job was killed"}}
+	require.NoError(t, h.run())
+	require.Equal(t, flowcore.Parked, h.st.Status, "a drafter that fails in a wave parks for the owner")
+	assert.Equal(t, "failed:p-draft-s1-draft1", h.st.Question.Key)
+	require.NoError(t, h.st.Answer("Check the file before you start.", "", flowcore.FromOwner, ""))
+	require.NoError(t, h.run())
+	assert.Equal(t, flowcore.Done, h.st.Status)
+	assert.Equal(t, "p-draft-s1-draft2", h.st.Stories[0].Row.Drafter)
+	assert.Contains(t, h.f.briefs["p-draft-s1-draft2"], "Finish /w/drafts/S1.md without redoing what is there.")
+	assert.Contains(t, h.f.briefs["p-draft-s1-draft2"], "Check the file before you start.", "the decision is in the replacement's brief")
+	assert.NotContains(t, h.f.briefs["p-draft-s1-draft2"], "Question round")
+	assert.True(t, h.st.Stories[0].Row.Drafted)
+	assert.Equal(t, []string{"b.go", "d.go", "e.go"}, h.st.Stories[1].Files)
+}
+
+func TestRun_ARestartAtEverySaveSubmitsNothingTwice(t *testing.T) {
+	base := newHarness(t, baseSkeleton())
+	baselineScript(base.f)
+	require.NoError(t, base.run())
+	want := base.f.summary()
+	total := base.f.saves
+	require.Greater(t, total, 20, "the baseline saves at every step")
+	for failAt := 1; failAt <= total; failAt++ {
+		h := newHarness(t, baseSkeleton())
+		baselineScript(h.f)
+		h.f.failAt = failAt
+		require.ErrorIs(t, h.run(), errCrash, "save %d", failAt)
+		h.restart(t)
+		require.NoError(t, h.run(), "save %d", failAt)
+		assert.Equal(t, flowcore.Done, h.st.Status, "save %d", failAt)
+		assert.Equal(t, want, h.f.summary(), "a draft crashed at save %d submits the steps of one that never crashed, each once", failAt)
+		assert.Equal(t, ids(base.st.Stories), ids(h.st.Stories), "save %d", failAt)
+		assert.Equal(t, base.st.Findings, h.st.Findings, "save %d", failAt)
+	}
+}
+
+func TestRun_EveryStepNameStaysInsideItsStorysPrefix(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	baselineScript(h.f)
+	require.NoError(t, h.run())
+	prefix := regexp.MustCompile(`^p-draft-(s(1|2|3|3b)-draft[0-9]+|skeleton[0-9]+)$`)
+	for _, name := range h.f.submitted() {
+		assert.Regexp(t, prefix, name)
+	}
 }
