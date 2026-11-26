@@ -6,17 +6,9 @@ import { useId, useState, type ReactElement } from "react";
 import type { Flow, FlowCosts, FlowStage, FlowStory, Session } from "@/api/gen";
 import { flowKey, useFlow } from "@/api/reads";
 import { CommandButton } from "@/app/CommandButton";
-import {
-  commandById,
-  commandEnabled,
-  runCommand,
-  useCommandBusy,
-  useCommandContext,
-} from "@/app/commands";
 import type { PanelProps } from "@/app/panels";
 import { hrefFor } from "@/app/routes";
 import type { FlowAnswerArgs, FlowResumeArgs } from "@/commands/flow";
-import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { utf8Length } from "@/lib/utf8";
 import { elapsed } from "@/session/jobs";
@@ -150,21 +142,14 @@ function Labelled({ label, text }: { label: string; text: string }): ReactElemen
 }
 
 // FreeAnswer is the card's text field and its Send. It is keyed by the card's key where it is
-// drawn, so a new question starts with an empty field; the text goes when Send's command ran.
+// drawn, so a new question starts with an empty field; the text goes when the answer was taken,
+// and stays after a refusal.
 function FreeAnswer({ session, run, qkey }: { session: number; run: string; qkey: string }) {
   const [text, setText] = useState("");
   const id = useId();
-  const ctx = useCommandContext();
-  const command = commandById("flow.answer");
-  if (command === undefined) throw new Error("loom: unknown command flow.answer");
   const answer = text.trim();
   const args: FlowAnswerArgs = { session, run, key: qkey, answer };
-  const busy = useCommandBusy(command, ctx, args);
-  const off =
-    busy ||
-    answer === "" ||
-    utf8Length(answer) > FLOW_ANSWER_BYTES ||
-    !commandEnabled(command, ctx);
+  const off = answer === "" || utf8Length(answer) > FLOW_ANSWER_BYTES;
   return (
     <div className="mt-3 flex flex-col gap-2">
       <label htmlFor={id} className={LEGEND}>
@@ -172,15 +157,14 @@ function FreeAnswer({ session, run, qkey }: { session: number; run: string; qkey
       </label>
       <Textarea id={id} value={text} onChange={(e) => setText(e.target.value)} />
       <div>
-        <Button
+        <CommandButton
+          id="flow.answer"
+          args={args}
+          label="Send"
           variant="secondary"
           disabled={off}
-          onClick={() => {
-            void runCommand(command, ctx, args).then(() => setText(""));
-          }}
-        >
-          Send
-        </Button>
+          onRan={() => setText("")}
+        />
       </div>
     </div>
   );

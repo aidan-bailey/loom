@@ -16,7 +16,8 @@ import {
 // every button of the command and key goes off together and a double tap runs
 // it once). `disabled` is the caller's own form state (an empty reply, an
 // unanswered question), joined to the command's enablement and never a
-// replacement for it. Confirmation and toasts are runCommand's, so every
+// replacement for it. `onRan` is called once the command ran and did not refuse (a declined
+// sheet, a refusal or a failure does not call it). Confirmation and toasts are runCommand's, so every
 // command behaves alike.
 export function CommandButton({
   id,
@@ -25,6 +26,7 @@ export function CommandButton({
   variant,
   size,
   label,
+  onRan,
 }: {
   id: string;
   args?: unknown;
@@ -32,6 +34,7 @@ export function CommandButton({
   variant?: "default" | "secondary" | "ghost" | "outline" | "destructive";
   size?: "default" | "sm" | "lg" | "icon";
   label?: string;
+  onRan?: () => void;
 }): ReactElement {
   const ctx = useCommandContext();
   const command = commandById(id);
@@ -42,7 +45,9 @@ export function CommandButton({
   const Icon = command.icon;
 
   const run = (): void => {
-    void runCommand(command, ctx, args);
+    void runCommand(command, ctx, args).then((ran) => {
+      if (ran) onRan?.();
+    });
   };
 
   return (

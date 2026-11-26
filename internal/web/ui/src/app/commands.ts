@@ -50,8 +50,10 @@ export interface Command<A = void> {
   when: (ctx: CommandContext) => boolean;
   // confirm is the sheet's spec; null runs `run` with no sheet and an empty input.
   confirm?: (ctx: CommandContext, args: A) => ConfirmSpec | null;
-  // run gets the sheet's field value as `input` ("" with no field or no sheet).
-  run: (ctx: CommandContext, args: A, input: string) => Promise<void>;
+  // run gets the sheet's field value as `input` ("" with no field or no sheet). It resolves
+  // false when the action was refused, so a caller that keeps something for a retry (a typed
+  // answer) can tell; any other value, including none, is done.
+  run: (ctx: CommandContext, args: A, input: string) => Promise<void | boolean>;
 }
 
 const registry = new Map<string, Command<unknown>>();
@@ -158,15 +160,16 @@ function freshContext(ctx: CommandContext): CommandContext {
 // state (a yes given after the view went stale, or the session changed, toasts
 // that nothing was done), then its `run` with that fresh context and the
 // sheet's value. A `run` that throws is an error toast, never an unhandled
-// rejection.
+// rejection. It resolves true only when `run` ran and did not resolve false: not when
+// nothing ran, the sheet was declined, `run` threw or it reported a refusal.
 export async function runCommand<A>(
   command: Command<A>,
   ctx: CommandContext,
   args: A,
-): Promise<void> {
-  if (!commandEnabled(command, ctx)) return;
+): Promise<boolean> {
+  if (!commandEnabled(command, ctx)) return false;
   const key = busyKey(command, ctx, args);
-  if (inflight.has(key)) return;
+  if (inflight.has(key)) return false;
   inflight.add(key);
   emitBusy();
   try {
@@ -175,17 +178,18 @@ export async function runCommand<A>(
     const spec = command.confirm === undefined ? null : command.confirm(ctx, args);
     if (spec !== null) {
       const value = await askConfirm(spec);
-      if (value === null) return;
+      if (value === null) return false;
       input = value;
       at = freshContext(ctx);
       if (!commandEnabled(command, at)) {
         showMessage("loom changed while you were deciding, so nothing was done.", true);
-        return;
+        return false;
       }
     }
-    await command.run(at, args, input);
+    return (await command.run(at, args, input)) !== false;
   } catch (err) {
     showMessage(err instanceof Error ? err.message : String(err), true);
+    return false;
   } finally {
     inflight.delete(key);
     emitBusy();

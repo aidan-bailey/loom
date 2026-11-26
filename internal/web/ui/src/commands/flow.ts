@@ -34,6 +34,8 @@ defineCommand<FlowAnswerArgs>({
       answer: args.answer,
     });
     showOutcome(outcome, "Answer");
+    // A refused, failed or timed-out answer reached no run: the caller keeps what was typed.
+    return outcome.kind === "ok" || outcome.kind === "pending";
   },
 });
 

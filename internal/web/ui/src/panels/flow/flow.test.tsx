@@ -492,6 +492,26 @@ describe("FlowBody boxes", () => {
     expect(send).toBeDisabled();
   });
 
+  it("a refused answer keeps the typed text for another try", async () => {
+    const flowAnswer = vi
+      .spyOn(api, "flowAnswer")
+      .mockResolvedValueOnce({ kind: "refused", status: 409, message: "The question changed." })
+      .mockResolvedValueOnce(noticesOk());
+    show({
+      flow: board((f) => {
+        if (f.question !== null) f.question.free = true;
+      }),
+    });
+    const field = screen.getByRole("textbox", { name: "Your answer" });
+    await userEvent.type(field, "use the kind");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(flowAnswer).toHaveBeenCalledTimes(1);
+    expect(field).toHaveValue("use the kind");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(flowAnswer).toHaveBeenCalledTimes(2);
+    expect(field).toHaveValue("");
+  });
+
   it("a card that takes no text draws no field", () => {
     show({
       flow: board((f) => {
