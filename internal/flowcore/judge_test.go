@@ -73,7 +73,7 @@ func newJudged() *judgeHarness {
 			return "/drops/" + last, nil
 		},
 	}
-	d.hooks.Judge = d.j.Ask
+	d.hooks.Judge, d.hooks.Replayed = d.j.Ask, d.j.Replayed
 	return d
 }
 
@@ -549,4 +549,78 @@ func TestJudge_ARestartAtEverySaveAsksTheManagerOnce(t *testing.T) {
 		assert.Len(t, d.fx.specLines, 1, "save %d", k)
 		assert.Len(t, d.st.Answers, 1, "save %d", k)
 	}
+}
+
+func TestJudge_ReplayedRecordsAnOwnersAnswerOnce(t *testing.T) {
+	t.Run("the owner's answer to a question the manager handed over", func(t *testing.T) {
+		d := newJudged() // the fake's manager says OWNER with no text
+		_, err := d.ask(t, kq())
+		require.ErrorIs(t, err, ErrParked)
+		require.NoError(t, d.st.Answer("teal", "", FromOwner, ""))
+		want := "- k (needs-context): Which colour? -- " + FromOwner + ": teal"
+		for pass := 1; pass <= 2; pass++ {
+			got, err := d.ask(t, kq())
+			require.NoError(t, err)
+			assert.Equal(t, "teal", got)
+			assert.Equal(t, []string{want}, d.fx.specLines, "pass %d: recorded once", pass)
+			assert.Equal(t, []string{"s.md: docs(flow): record the answer to k in the spec"}, d.fx.committed, "pass %d", pass)
+		}
+	})
+	t.Run("an answer from the manager is recorded when it is given, not again", func(t *testing.T) {
+		d := newJudged()
+		d.fx.script(MgrStep("r", "", "k", 1), says("ANSWER: blue", "AMEND: Blue it is."))
+		for pass := 1; pass <= 2; pass++ {
+			_, err := d.ask(t, kq())
+			require.NoError(t, err)
+			assert.Len(t, d.fx.specLines, 1, "pass %d", pass)
+			assert.Len(t, d.fx.committed, 1, "pass %d", pass)
+		}
+	})
+	t.Run("a kind the host's manager does not answer is never recorded", func(t *testing.T) {
+		d := newJudged()
+		lane := Question{Key: "l", Kind: KindLane, Text: "The lane is dirty."}
+		_, err := d.ask(t, lane)
+		require.ErrorIs(t, err, ErrParked)
+		require.NoError(t, d.st.Answer("redo", "", FromOwner, ""))
+		got, err := d.ask(t, lane)
+		require.NoError(t, err)
+		assert.Equal(t, "redo", got)
+		assert.Empty(t, d.fx.specLines)
+	})
+	t.Run("a question this build never asked the manager is not recorded", func(t *testing.T) {
+		d := newJudged()
+		d.st.Memo = map[string]json.RawMessage{"q:k": json.RawMessage(`"teal"`)}
+		d.st.Answers = []Answer{{Question: kq(), Answer: "teal", From: FromOwner}}
+		got, err := d.ask(t, kq())
+		require.NoError(t, err)
+		assert.Equal(t, "teal", got)
+		assert.Empty(t, d.fx.specLines, "an older build's owner answers are replayed, not committed under a developer")
+	})
+	t.Run("a run with no spec records nothing", func(t *testing.T) {
+		d := newJudged()
+		_, err := d.ask(t, kq())
+		require.ErrorIs(t, err, ErrParked)
+		require.NoError(t, d.st.Answer("teal", "", FromOwner, ""))
+		d.j.Spec = ""
+		got, err := d.ask(t, kq())
+		require.NoError(t, err)
+		assert.Equal(t, "teal", got)
+		assert.Empty(t, d.fx.specLines)
+	})
+}
+
+func TestJudge_ReplayedTakesTheHeadTheJudgeCommitted(t *testing.T) {
+	d := newJudged()
+	d.fx.script(MgrStep("r", "", "k", 1), says("ANSWER: blue"))
+	d.fx.onManager = func(string) { d.fx.touch("p.md") }
+	_, err := d.ask(t, kq())
+	require.NoError(t, err)
+	require.Equal(t, []string{"p.md: docs(flow): edit the plan for k"}, d.fx.committed)
+	var head string
+	require.NoError(t, d.run(t, func(tr *Track) error {
+		_, err := tr.Ask(kq())
+		head = tr.Head
+		return err
+	}))
+	assert.Equal(t, "c1", head, "a replay that skips the judge takes the plan commit's head")
 }

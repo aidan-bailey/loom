@@ -571,3 +571,66 @@ func (j *Judge) dropped(t *Track, key string, last string) (string, error) {
 	}
 	return saved, t.Remember("drop:"+key, saved)
 }
+
+// Replayed is what the engine does when a question's answer comes from the
+// memo (Hooks.Replayed): it takes the heads the manager's commits made, and
+// records an owner's answer to a question this host's manager answers.
+func (j *Judge) Replayed(t *Track, q Question, a string) error {
+	j.restoreHeads(t, q.Key)
+	return j.recordOwnerAnswer(t, q, a)
+}
+
+// restoreHeads sets the head the engine took for the question key, on a
+// replay that skips the judge: a manager step's own tree decision, its plan's
+// commit, the HEAD an answer took, and the spec's amendment, in that order.
+func (j *Judge) restoreHeads(t *Track, key string) {
+	var h string
+	for n := 1; n <= ManagerAttempts; n++ {
+		if t.Recall("head:tree:"+j.step(t, key, n), &h) && h != "" {
+			t.Head = h
+		}
+		if t.Recall(fmt.Sprintf("after:%s:%d", key, n), &h) && h != "" {
+			t.Head = h
+		}
+	}
+	if t.Recall("took:"+key, &h) && h != "" {
+		t.Head = h // the manager's own commits, taken with its answer
+	}
+	if t.Recall("head:amend:"+key, &h) && h != "" {
+		t.Head = h
+	}
+}
+
+// recordOwnerAnswer appends the owner's answer to a question this host's
+// manager answers to the spec on the pass that reads it (spec §5), once: it is
+// q's answer a, and a run with no spec, or an answer from another source,
+// records none. Only a question this build asked the manager first (its
+// mgrdirty: memo exists) records: a run from a build before the judge replays
+// its owner answers too, and committing each into the spec before an
+// in-flight agent is followed would move HEAD under that agent.
+func (j *Judge) recordOwnerAnswer(t *Track, q Question, a string) error {
+	if !j.managed(q.Kind) || j.Spec == "" || !j.askedManager(t, q.Key) {
+		return nil
+	}
+	for i := len(t.st.Answers) - 1; i >= 0; i-- {
+		if got := t.st.Answers[i]; got.Key == q.Key {
+			if got.From != FromOwner {
+				return nil
+			}
+			return j.AmendSpec(t, q, FromOwner, a)
+		}
+	}
+	return nil
+}
+
+// askedManager reports whether the judge ran a manager attempt at key: its
+// first memo, mgrdirty:, exists for an attempt.
+func (j *Judge) askedManager(t *Track, key string) bool {
+	for n := 1; n <= ManagerAttempts; n++ {
+		var before []string
+		if t.Recall(fmt.Sprintf("mgrdirty:%s:%d", key, n), &before) {
+			return true
+		}
+	}
+	return false
+}
