@@ -303,6 +303,39 @@ func TestRolePreamble_TheManagerListsTheSettlementLines(t *testing.T) {
 	}
 }
 
+// The definitions the draft engine's agents run from say what its preambles
+// say, and a drafter's no longer reads a hand-back or SendMessage.
+func TestShippedDefinitions_NameTheDraftEnginesLines(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "flow")
+	require.NoError(t, flow.Write(root))
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(root, "plugin", "agents", name))
+		require.NoError(t, err)
+		return string(b)
+	}
+
+	drafter := read("drafter.md")
+	front, body, ok := strings.Cut(strings.TrimPrefix(drafter, "---\n"), "\n---\n")
+	require.True(t, ok, "front matter")
+	for _, s := range []string{"ENTRY:", "UNAPPLIED:", "QUESTION:", "STATUS: NEEDS_CONTEXT"} {
+		assert.Contains(t, body, s)
+	}
+	assert.NotContains(t, body, "hand-back")
+	assert.NotContains(t, body, "SendMessage")
+	assert.Regexp(t, `(?m)^tools:.*SendMessage`, front)
+
+	recon := read("recon.md")
+	for _, s := range []string{"FINDING <Critical|Important> Story <id>[, Story <id>]", "FINDING none", "COVERAGE"} {
+		assert.Contains(t, recon, s)
+	}
+
+	manager := read("manager.md")
+	for _, s := range []string{"the plan or skeleton your brief names", "SETTLED:", "CLOSE:", "SPLIT:", "FIX:", "WAVE:", "first round", "story budget"} {
+		assert.Contains(t, manager, s)
+	}
+	assert.NotContains(t, manager, "continue")
+}
+
 func TestFlowAgent_AJobWithoutAUsableReportFails(t *testing.T) {
 	agentFixture(t, "intermediate-dev")
 	for prompt, why := range map[string]string{
