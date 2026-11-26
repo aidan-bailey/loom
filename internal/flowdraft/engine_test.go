@@ -29,7 +29,7 @@ func TestRun_EndsTheStateAsARunDoes(t *testing.T) {
 	assert.Equal(t, flowcore.Done, h.st.Status)
 	assert.Nil(t, h.st.Question)
 	assert.NotEmpty(t, h.st.End)
-	assert.Equal(t, PhaseFixing, h.st.Phase, "finish leaves the phase fixing, for the fix round")
+	assert.Equal(t, PhaseCommitted, h.st.Phase, "finish ends with the commit")
 	saved, err := Load(h.f.path)
 	require.NoError(t, err)
 	assert.Equal(t, flowcore.Done, saved.Status, "the end is saved")
@@ -39,9 +39,11 @@ func TestRun_EndsTheStateAsARunDoes(t *testing.T) {
 func TestRun_KeepsAnEndItAlreadyHas(t *testing.T) {
 	h := newHarness(t, baseSkeleton())
 	baselineScript(h.f)
-	h.st.End = "2026-11-26T12:00:00Z"
+	end, err := json.Marshal("2026-11-26T12:00:00Z")
+	require.NoError(t, err)
+	h.st.Memo = map[string]json.RawMessage{"end": end}
 	require.NoError(t, h.run())
-	assert.Equal(t, "2026-11-26T12:00:00Z", h.st.End, "the commit step sets the end, and Run only fills one in")
+	assert.Equal(t, "2026-11-26T12:00:00Z", h.st.End, "the commit step sets the end from its memo, and Run only fills one in")
 }
 
 func TestBegin_SavesTheProfileAndTheStartListOnce(t *testing.T) {
@@ -713,11 +715,11 @@ func TestRun_DraftsEveryStoryUpToTheLastReport(t *testing.T) {
 	require.NoError(t, h.run())
 	st := h.st
 	assert.Equal(t, flowcore.Done, st.Status)
-	assert.Equal(t, PhaseFixing, st.Phase)
-	assert.Equal(t, []string{"p-draft-s1-draft1", "p-draft-s2-draft1", "p-draft-s3-draft1", "p-draft-s3b-draft1", "p-draft-seams1", "p-draft-skeleton1"}, h.f.submitted(),
-		"the question round's agents, one fresh drafter for the split's second half, and the seams recon")
-	assert.ElementsMatch(t, []string{mgrName("settle:1", 1), mgrName("ctx:p-draft-s3-draft1:1:1", 1), mgrName("entry:2:1", 1)}, h.f.summary().Managers,
-		"the settlement, Story 3's gap and Story 2's entry line: no other story asks")
+	assert.Equal(t, PhaseCommitted, st.Phase)
+	assert.Equal(t, []string{"p-draft-s1-draft1", "p-draft-s2-draft1", "p-draft-s2-fix1", "p-draft-s3-draft1", "p-draft-s3b-draft1", "p-draft-seams1", "p-draft-skeleton1"}, h.f.submitted(),
+		"the question round's agents, one fresh drafter for the split's second half, the seams recon, and Story 2's fixer for F1")
+	assert.ElementsMatch(t, []string{mgrName("settle:1", 1), mgrName("ctx:p-draft-s3-draft1:1:1", 1), mgrName("entry:2:1", 1), mgrName("triage:1", 1)}, h.f.summary().Managers,
+		"the settlement, Story 3's gap, Story 2's entry line, and the triage of the one finding the draft has")
 
 	// The waves: Story 2 drafts after Story 1, so it is resumed last.
 	require.Len(t, h.f.resumed, 4)
@@ -738,7 +740,7 @@ func TestRun_DraftsEveryStoryUpToTheLastReport(t *testing.T) {
 		assert.Equal(t, want, st.Stories[i].Row.Drafter)
 		assert.True(t, st.Stories[i].Row.Drafted, want)
 	}
-	assert.Equal(t, 1, st.Stories[1].Row.Findings, "F1 is open and names Story 2")
+	assert.Equal(t, 0, st.Stories[1].Row.Findings, "F1 named Story 2, and its fixer has fixed it")
 	assert.Equal(t, []string{"b.go", "d.go", "e.go"}, st.Stories[1].Files, "the entry's file the manager added is the story's now")
 
 	// The findings: the review's, and the amendment's.
@@ -746,7 +748,7 @@ func TestRun_DraftsEveryStoryUpToTheLastReport(t *testing.T) {
 	assert.Equal(t, FindingFixed, st.findingByID("K1").State)
 	f1 := st.findingByID("F1")
 	require.NotNil(t, f1)
-	assert.Equal(t, Finding{ID: "F1", Source: SourceAmendment, Stories: []string{"2"}, Text: "the key moved to key.go", State: FindingOpen}, *f1)
+	assert.Equal(t, Finding{ID: "F1", Source: SourceAmendment, Stories: []string{"2"}, Text: "the key moved to key.go", State: FindingFixed}, *f1)
 }
 
 func TestGaps_ThreePassesThenTheOwner(t *testing.T) {
@@ -936,7 +938,7 @@ func TestRun_EveryStepNameStaysInsideItsStorysPrefix(t *testing.T) {
 	h := newHarness(t, baseSkeleton())
 	baselineScript(h.f)
 	require.NoError(t, h.run())
-	prefix := regexp.MustCompile(`^p-draft-(s(1|2|3|3b)-draft[0-9]+|skeleton[0-9]+|seams[0-9]+)$`)
+	prefix := regexp.MustCompile(`^p-draft-(s(1|2|3|3b)-(draft|fix|recheck)[0-9]+|skeleton[0-9]+|seams[0-9]+)$`)
 	for _, name := range h.f.submitted() {
 		assert.Regexp(t, prefix, name)
 	}

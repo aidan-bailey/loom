@@ -257,7 +257,7 @@ func (e *engine) setStories(sk Skeleton) {
 }
 
 // finish is what follows the drafting: the join and check, the seams and the
-// reviews, the fix round.
+// reviews, the fix round, the commit.
 func (e *engine) finish(t *flowcore.Track) error {
 	if err := e.checkStep(t); err != nil {
 		return err
@@ -265,14 +265,35 @@ func (e *engine) finish(t *flowcore.Track) error {
 	if err := e.reviewStep(t); err != nil {
 		return err
 	}
-	return e.fixRound(t)
+	if err := e.fixRound(t); err != nil {
+		return err
+	}
+	return e.commit(t)
 }
 
-// fixRound is the fix round. This is a temporary stub: it leaves the phase
-// fixing, and Story 5b's fix round replaces it.
+// fixRound is the fix round, once: it saves the plan (the seams re-check reads
+// whether the round changed it), then the triage, the fixers and the leftover,
+// the join and check, the seams re-check, the wave, the join and check again,
+// the risk re-check, and one question for each finding still open. The phase is
+// fixing.
 func (e *engine) fixRound(t *flowcore.Track) error {
-	e.derive()
 	e.st.Phase = PhaseFixing
+	var kept bool
+	if !t.Recall("fix:kept", &kept) {
+		if err := e.fx.KeepPlan(fixRoundName(e.st.ID)); err != nil {
+			return err
+		}
+		if err := t.Remember("fix:kept", true); err != nil {
+			return err
+		}
+	}
+	for _, step := range []func(*flowcore.Track) error{e.fixStage, e.checkStep, e.seamsRecheck, e.fixWave, e.checkStep, e.riskRecheck, e.askOpen} {
+		if err := step(t); err != nil {
+			return err
+		}
+	}
+	e.st.Phase = PhaseFixing
+	e.derive()
 	return nil
 }
 

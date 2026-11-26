@@ -275,21 +275,21 @@ func TestRun_ChecksAndReviewsTheDraft(t *testing.T) {
 	require.NoError(t, h.run())
 	st := h.st
 	assert.Equal(t, flowcore.Done, st.Status)
-	assert.Equal(t, PhaseFixing, st.Phase)
+	assert.Equal(t, PhaseCommitted, st.Phase)
 	assert.ElementsMatch(t, []string{"p-draft-s1-draft1", "p-draft-s2-draft1", "p-draft-s3-draft1", "p-draft-s3b-draft1", "p-draft-skeleton1",
-		"p-draft-premise1", "p-draft-s1-fix1", "p-draft-s3b-fix1", "p-draft-seams1", "p-draft-s3-risk1"}, h.f.submitted())
+		"p-draft-premise1", "p-draft-s1-fix1", "p-draft-s3b-fix1", "p-draft-seams1", "p-draft-s3-risk1",
+		"p-draft-s2-fix1", "p-draft-s3-fix1", "p-draft-s3-recheck1"}, h.f.submitted(), "the fix round's fixers for Stories 2 and 3 and the re-check of Story 3 come after the review")
 	states := map[string]string{}
 	for _, f := range st.Findings {
 		states[f.ID] = f.State
 	}
-	assert.Equal(t, map[string]string{"K1": FindingFixed, "F1": FindingOpen, "P1": FindingFixed, "P2": FindingFixed, "M1": FindingOpen, "R3.1": FindingOpen, "R3.2": FindingOpen}, states,
-		"the checks' findings are fixed by their fix jobs; the seams and the review's wait for the fix round")
+	assert.Equal(t, map[string]string{"K1": FindingFixed, "F1": FindingFixed, "P1": FindingFixed, "P2": FindingFixed, "M1": FindingFixed, "R3.1": FindingFixed, "R3.2": FindingFixed}, states,
+		"the checks' findings are fixed by their fix jobs, and the seams and the review's by the fix round's")
 	assert.Equal(t, []string{"3"}, st.Summary.Reviewed)
 	assert.Equal(t, []string{"1", "2", "3b"}, st.Summary.Skipped)
-	assert.Equal(t, "findings", st.Stories[2].Row.Review)
+	assert.Equal(t, "clean", st.Stories[2].Row.Review, "the re-check found Story 3's Important finding fixed")
 	assert.Equal(t, "p-draft-s1-fix1", st.Stories[0].Row.Fixer)
-	assert.Equal(t, []int{0, 2, 3, 0}, []int{st.Stories[0].Row.Findings, st.Stories[1].Row.Findings, st.Stories[2].Row.Findings, st.Stories[3].Row.Findings},
-		"the open findings that name each story: Story 1 none, Story 2's F1 and M1, Story 3's M1, R3.1 and R3.2, Story 3b none")
+	assert.Equal(t, []int{0, 0, 0, 0}, []int{st.Stories[0].Row.Findings, st.Stories[1].Row.Findings, st.Stories[2].Row.Findings, st.Stories[3].Row.Findings}, "no finding is open once the fix round has run")
 }
 
 func TestRun_AChecksAndReviewsRestartAtEverySave(t *testing.T) {
@@ -311,5 +311,88 @@ func TestRun_AChecksAndReviewsRestartAtEverySave(t *testing.T) {
 		assert.Equal(t, base.st.Findings, h.st.Findings, "findings numbered and settled as a draft that never crashed numbers them, at save %d", failAt)
 		assert.Equal(t, base.st.Summary.Reviewed, h.st.Summary.Reviewed, "save %d", failAt)
 		assert.Equal(t, fmt.Sprint(base.st.Stories), fmt.Sprint(h.st.Stories), "the rows, at save %d", failAt)
+	}
+}
+
+// fixScript is reviewScript with the fix round scripted: the triage closes
+// F1 and changes the plan (so the seams re-check is the full recon), Story 2's
+// fixer leaves M1 unapplied (a finding it shares with Story 3, whose fixer
+// applied it), the leftover sends M1 to the wave, and the draft is priced.
+func fixScript(f *fakeFX) {
+	reviewScript(f)
+	triage := mgrName("triage:1", 1)
+	f.mgr[triage] = say("ANSWER: decided where the key lives", "CLOSE: F1: the key's move needs no fix of its own")
+	f.onMgr[triage] = func() { f.edit(func(sk *Skeleton) { sk.Stories[1].Title = "The judge, decided" }) }
+	f.reports["p-draft-s2-fix1"] = say("UNAPPLIED: M1: it is the contract's to change")
+	f.mgr[mgrName("leftover:1", 1)] = say("ANSWER: wave it", "WAVE: M1: 2")
+	f.tools.priced = Priced{USD: 20, WithThinking: 24, Skeleton: 1.5, Risk: 3, Manager: 4, Forms: []FormCost{{Form: "full", Stories: 4, USD: 11}}}
+}
+
+func TestRun_FixesAndCommitsTheDraft(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	fixScript(h.f)
+	presetEnd(t, h)
+	require.NoError(t, h.run())
+	st := h.st
+	assert.Equal(t, flowcore.Done, st.Status)
+	assert.Equal(t, PhaseCommitted, st.Phase)
+	assert.ElementsMatch(t, []string{"p-draft-s1-draft1", "p-draft-s2-draft1", "p-draft-s3-draft1", "p-draft-s3b-draft1", "p-draft-skeleton1",
+		"p-draft-premise1", "p-draft-s1-fix1", "p-draft-s3b-fix1", "p-draft-seams1", "p-draft-s3-risk1",
+		"p-draft-s2-fix1", "p-draft-s3-fix1", "p-draft-seams2", "p-draft-s2-fix2", "p-draft-s3-recheck1"}, h.f.submitted(),
+		"the fixers, the full recon again (the triage changed the plan), the wave job for the finding left to it, and the re-check")
+	assert.ElementsMatch(t, []string{mgrName("settle:1", 1), mgrName("ctx:p-draft-s3-draft1:1:1", 1), mgrName("entry:2:1", 1), mgrName("spec:3:1:1", 1),
+		mgrName("triage:1", 1), mgrName("leftover:1", 1)}, h.f.summary().Managers)
+	states := map[string]string{}
+	for _, f := range st.Findings {
+		states[f.ID] = f.State
+	}
+	assert.Equal(t, map[string]string{"K1": FindingFixed, "F1": FindingClosed, "P1": FindingFixed, "P2": FindingFixed, "M1": FindingFixed, "R3.1": FindingFixed, "R3.2": FindingFixed}, states)
+	assert.Equal(t, []SourceCount{
+		{Source: SourceSkeleton, Found: 2, Closed: 1, Fixed: 1},
+		{Source: SourcePremises, Found: 2, Fixed: 2},
+		{Source: SourceSeams, Found: 1, Fixed: 1},
+		{Source: SourceReview, Found: 2, Fixed: 2},
+	}, st.Summary.Sources)
+	assert.True(t, st.Summary.SeamsFull)
+	assert.Equal(t, 1, st.Summary.WaveJobs)
+	assert.Equal(t, []string{"3"}, st.Summary.Reviewed)
+	assert.Empty(t, st.Summary.Open)
+	assert.Equal(t, 20.0, st.Summary.USD)
+	assert.Equal(t, 4, st.Summary.Drafted)
+	assert.Equal(t, DesignStage(st, h.f.tools.priced, 100, "a71e5c0a4f9b", "2026-11-26T12:30:00Z"), st.DesignStage)
+	assert.Contains(t, h.f.tools.commits, planPath+"|docs(flow): draft p")
+	assert.Contains(t, h.f.files["findings/seams-rerun.md"], "COVERAGE")
+	assert.Contains(t, h.f.files["findings/wave-S2.md"], "M1")
+	assert.Contains(t, h.f.files["findings/S3.md"], "M1")
+	assert.NotEmpty(t, SummaryText(st))
+	assert.Contains(t, StateDoc(st), "## Summary")
+}
+
+func TestRun_AFixAndCommitRestartAtEverySave(t *testing.T) {
+	base := newHarness(t, baseSkeleton())
+	fixScript(base.f)
+	presetEnd(t, base)
+	require.NoError(t, base.run())
+	want := base.f.summary()
+	total := base.f.saves
+	require.Greater(t, total, 40, "the baseline saves at every step")
+	for failAt := 1; failAt <= total; failAt++ {
+		h := newHarness(t, baseSkeleton())
+		fixScript(h.f)
+		presetEnd(t, h)
+		h.f.failAt = failAt
+		require.ErrorIs(t, h.run(), errCrash, "save %d", failAt)
+		h.restart(t)
+		if h.st.Memo["end"] == nil {
+			presetEnd(t, h) // a crash at the first save left no state file to restart from
+		}
+		require.NoError(t, h.run(), "save %d", failAt)
+		assert.Equal(t, flowcore.Done, h.st.Status, "save %d", failAt)
+		assert.Equal(t, want, h.f.summary(), "a draft crashed at save %d submits the steps of one that never crashed, each once", failAt)
+		assert.Equal(t, base.st.Findings, h.st.Findings, "save %d", failAt)
+		assert.Equal(t, base.st.Summary, h.st.Summary, "save %d", failAt)
+		assert.Equal(t, base.st.DesignStage, h.st.DesignStage, "save %d", failAt)
+		assert.Equal(t, fmt.Sprint(base.st.Stories), fmt.Sprint(h.st.Stories), "the rows, at save %d", failAt)
+		assert.Contains(t, h.f.tools.commits, planPath+"|docs(flow): draft p", "the plan is committed, at save %d", failAt)
 	}
 }

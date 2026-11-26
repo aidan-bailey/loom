@@ -1,10 +1,12 @@
 package flowdraft
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func stageState() *State {
@@ -44,4 +46,143 @@ func TestDesignStage_LeavesOutWhatItDoesNotHave(t *testing.T) {
 
 func TestDesignStage_NoLinesIsNoDivision(t *testing.T) {
 	assert.Contains(t, DesignStage(stageState(), stagePrice(), 0, "r", "e"), "0 plan lines, $0.00 per 1,000 lines")
+}
+
+// commitHarness is a draft ready to commit: its end time already memoized (the
+// step reads the clock once, after its final check), a price, a plan of 480 lines and three drafted
+// stories.
+func commitHarness(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.priced = stagePrice()
+	h.f.tools.planLines = 480
+	presetEnd(t, h)
+	return h
+}
+
+func presetEnd(t *testing.T, h *harness) {
+	t.Helper()
+	end, err := json.Marshal("2026-11-26T12:30:00Z")
+	require.NoError(t, err)
+	h.st.Memo = map[string]json.RawMessage{"end": end}
+}
+
+func commitStep(e *engine, tr *flowcore.Track) error {
+	for i := range e.st.Stories {
+		e.st.Stories[i].Row.Drafted = true
+	}
+	seed(e,
+		Finding{Source: SourceSkeleton, State: FindingClosed, Text: "k"},
+		Finding{Source: SourceAmendment, Stories: []string{"2"}, State: FindingFixed, Text: "f"},
+		Finding{Source: SourcePremises, Stories: []string{"1"}, State: FindingFixed, Text: "p"},
+		Finding{Source: SourceSeams, Stories: []string{"2"}, State: FindingAccepted, Text: "m"},
+		Finding{Source: SourceReview, Stories: []string{"3"}, State: FindingOpen, Text: "r"})
+	e.st.Summary.Open = []string{"M1"}
+	return e.commit(tr)
+}
+
+func TestCommit_StampsPricesAndCommitsThePlanAndFillsTheSummary(t *testing.T) {
+	h := commitHarness(t)
+	_, err := h.on(t, commitStep)
+	require.NoError(t, err)
+	want := "**Design stage:** draft run p-draft, 2026-11-26T11:00:00Z to 2026-11-26T12:30:00Z UTC: $12.50 logged, $15.00 with estimated thinking; " +
+		"480 plan lines, $26.04 per 1,000 lines; skeleton review $1.25; risk review $2.00; manager $3.50; budget $43; " +
+		"forms: full 2 stories $9.00, mechanical 1 story $3.50; loom flow roster a71e5c0a4f9b."
+	assert.Equal(t, []string{provisionalStage, want}, h.f.tools.stamps, "a provisional line to learn the plan's line count, then the real one")
+	assert.Equal(t, want, h.st.DesignStage)
+	assert.Equal(t, "2026-11-26T12:30:00Z", h.st.End, "the end time is the memoized one")
+	assert.Equal(t, []string{planPath + "|docs(flow): draft p"}, h.f.tools.commits, "the plan, alone, with the subject of the contract")
+	assert.GreaterOrEqual(t, h.f.tools.joins, 1, "the plan is joined, by the final check, before the stamp")
+	assert.Equal(t, PhaseCommitted, h.st.Phase)
+	sm := h.st.Summary
+	assert.Equal(t, 3, sm.Drafted)
+	assert.Equal(t, 12.5, sm.USD)
+	assert.Equal(t, []SourceCount{
+		{Source: SourceSkeleton, Found: 2, Closed: 1, Fixed: 1},
+		{Source: SourcePremises, Found: 1, Fixed: 1},
+		{Source: SourceSeams, Found: 1, Open: 1},
+		{Source: SourceReview, Found: 1, Open: 1},
+	}, sm.Sources, "an amendment is counted with the skeleton, an accepted or open finding as open")
+	assert.Equal(t, []string{"M1"}, sm.Open)
+}
+
+func TestCommit_ARestartAfterTheStampStampsAndCommitsNothingTwice(t *testing.T) {
+	h := commitHarness(t)
+	_, err := h.on(t, commitStep)
+	require.NoError(t, err)
+	_, err = h.on(t, commitStep)
+	require.NoError(t, err)
+	assert.Len(t, h.f.tools.stamps, 2, "the provisional stamp and the real one are each made once, and a replay makes neither")
+	assert.Len(t, h.f.tools.commits, 1, "the commit is made once")
+}
+
+func TestCommit_AHookThatRefusesTheCommitIsACommitFailedQuestion(t *testing.T) {
+	h := commitHarness(t)
+	h.f.tools.refusals = 1
+	_, err := h.on(t, commitStep)
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	assert.Equal(t, flowcore.KindCommitFailed, h.st.Question.Kind)
+	assert.Equal(t, "commit:plan:draft:1", h.st.Question.Key)
+	assert.Contains(t, h.st.Question.Text, "pre-commit: the plan fails lint")
+	assert.Empty(t, h.f.tools.commits)
+	require.NoError(t, h.st.Answer("retry", "", flowcore.FromOwner, ""))
+	_, err = h.on(t, commitStep)
+	require.NoError(t, err)
+	assert.Len(t, h.f.tools.commits, 1, "the owner's retry commits again, once")
+	assert.Equal(t, PhaseCommitted, h.st.Phase)
+}
+
+func TestCommit_ACheckThatFailsBeforeTheCommitIsAPlanCheckQuestionOnce(t *testing.T) {
+	h := commitHarness(t)
+	key := mgrName("check:1:head:1", 1)
+	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
+		if _, ok := f.mgrSeen[key]; ok {
+			return "", nil
+		}
+		return "FAIL [plan] " + planPath + ": line 3: a second **Spec:** line", nil
+	}
+	h.f.mgr[key] = say("ANSWER: removed the second Spec line")
+	var endAsked, endPriced string
+	h.f.onMgr[key] = func() { endAsked = h.st.End }
+	h.f.tools.onPrice = func() { endPriced = h.st.End }
+	_, err := h.on(t, commitStep)
+	require.NoError(t, err)
+	assert.Equal(t, []string{key}, h.f.summary().Managers)
+	assert.Equal(t, 1, h.f.tools.pricedAt, "the price is read after the check's question, so it counts the manager's call")
+	assert.Empty(t, endAsked, "the draft has no end while the final check's question is open")
+	assert.Equal(t, "2026-11-26T12:30:00Z", endPriced, "the end is set before the price, which counts nothing after it")
+	assert.Len(t, h.f.tools.stamps, 2, "and the stamp's line holds that price")
+	assert.Len(t, h.f.tools.commits, 1, "the plan is committed once the check holds")
+}
+
+func TestCommit_ACheckQuestionThatParksLeavesTheDraftWithNoEnd(t *testing.T) {
+	h := commitHarness(t)
+	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
+		return "FAIL [plan] " + planPath + ": line 3: a second **Spec:** line", nil
+	}
+	_, err := h.on(t, commitStep)
+	require.ErrorIs(t, err, flowcore.ErrParked, "the manager has no answer, so the check's question is the owner's")
+	assert.Empty(t, h.st.End, "a draft parked in the final check is still live: it has no end")
+	assert.Zero(t, h.f.tools.pricedAt, "nothing is priced before the check holds")
+	assert.Empty(t, h.f.tools.stamps)
+	assert.Empty(t, h.f.tools.commits)
+}
+
+func TestCommit_ACheckThatStillFailsAfterTheAnswerIsAnErrorAndNothingIsCommitted(t *testing.T) {
+	h := commitHarness(t)
+	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
+		return draftFail(jm, "3", 4, "task heading outside any story: ### Task 9.9"), nil
+	}
+	h.f.mgr[mgrName("check:1:head:1", 1)] = say("ANSWER: nothing to amend")
+	_, err := h.on(t, commitStep)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, flowcore.ErrParked)
+	assert.ErrorContains(t, err, "fails its check")
+	assert.Empty(t, h.f.tools.commits, "a plan that fails its check is not committed")
+}
+
+func TestSourceCounts_OmitsASourceWithNoFindings(t *testing.T) {
+	assert.Empty(t, sourceCounts(nil))
+	got := sourceCounts([]Finding{{Source: SourceSeams, State: FindingWave}, {Source: SourceSeams, State: FindingUnapplied}})
+	assert.Equal(t, []SourceCount{{Source: SourceSeams, Found: 2, Open: 2}}, got, "a finding waiting for the wave, or unapplied, is open")
 }

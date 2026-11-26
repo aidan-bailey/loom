@@ -283,7 +283,12 @@ func (f *fakeFX) Dirty() ([]string, error) {
 func (f *fakeFX) Commit(path, subject string) (flowcore.Committed, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if path == planPath && f.tools.refusals > 0 {
+		f.tools.refusals--
+		return flowcore.Committed{Refused: "pre-commit: the plan fails lint"}, nil
+	}
 	f.head++
+	f.tools.commits = append(f.tools.commits, path+"|"+subject)
 	return flowcore.Committed{Head: fmt.Sprintf("h%d", f.head)}, nil
 }
 
@@ -351,10 +356,8 @@ func (f *fakeFX) DropPlanEdit(first, last string) (string, error) {
 	return "/agents/" + last + "/rejected-plan.diff", nil
 }
 
-// What follows is Story 5b's: nothing before it calls it.
-func (f *fakeFX) Price() (Priced, error)         { return Priced{}, nil }
-func (f *fakeFX) Stamp(line string) (int, error) { return 0, nil }
-func (f *fakeFX) RosterID() (string, error)      { return "a71e5c0a4f9b", nil }
+// RosterID is the roster of the draft's flow copy: the same for every draft.
+func (f *fakeFX) RosterID() (string, error) { return "a71e5c0a4f9b", nil }
 
 // submitted is the agent steps submitted, sorted.
 func (f *fakeFX) submitted() []string {
@@ -705,4 +708,31 @@ func (f *fakeFX) Differs(dir, id string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return dir == reviewingDir && f.fixed(id), nil
+}
+
+// Price is the script's price, zero by default; it notes how many manager
+// steps had run, which is what the real price would count, and calls the
+// script's onPrice (outside the fake's lock) so a test can read the state as
+// the real price sees it.
+func (f *fakeFX) Price() (Priced, error) {
+	f.mu.Lock()
+	f.tools.pricedAt = len(f.managers)
+	hook, p := f.tools.onPrice, f.tools.priced
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return p, nil
+}
+
+// Stamp records the line it is given and is the script's line count, 100 by
+// default.
+func (f *fakeFX) Stamp(line string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tools.stamps = append(f.tools.stamps, line)
+	if f.tools.planLines > 0 {
+		return f.tools.planLines, nil
+	}
+	return 100, nil
 }
