@@ -240,6 +240,9 @@ func (f *fakeFX) Manager(name, brief string) (flowcore.Report, error) {
 	r, ok := f.mgr[name]
 	if !ok {
 		r = flowcore.Report{Status: "DONE", Text: "OWNER: unscripted\nREADING: none\nRECOMMEND: none\nSTATUS: DONE"}
+		if strings.Contains(brief, "Kind: triage") {
+			r = say("ANSWER: triaged")
+		}
 	}
 	r.Path = "/reports/" + name
 	f.mgrSeen[name] = r
@@ -551,6 +554,19 @@ type fakeTools struct {
 	copies      map[string][]string
 	quietRecon  int
 	recons      int
+	// The commit step's: what Price and Stamp report, the lines the plan was
+	// stamped with, the commits made (as path|subject), how many commits of
+	// the plan a hook refuses, how many shared names a changed-names packet
+	// lists, how many manager steps had run when the draft was priced, and a
+	// hook Price calls.
+	priced       Priced
+	planLines    int
+	stamps       []string
+	commits      []string
+	refusals     int
+	changedNames int
+	pricedAt     int
+	onPrice      func()
 }
 
 // fixed says a fix agent of story id has been submitted. A script's check

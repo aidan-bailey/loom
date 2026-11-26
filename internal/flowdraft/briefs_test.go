@@ -196,3 +196,15 @@ func TestFixBrief_GivesDraftLinesAndAsksForUnappliedLines(t *testing.T) {
 	}
 	assert.NotContains(t, b, "Question round", "a fix job has no question round")
 }
+
+func TestFixNotes_NameTheFileAndWhatTheJobIs(t *testing.T) {
+	assert.Contains(t, findingsNote("/w/.flow/drafts/p/findings/S4b.md"), "/w/.flow/drafts/p/findings/S4b.md")
+	wave := waveNote("/w/.flow/drafts/p/findings/wave-S4b.md")
+	for _, want := range []string{"wave job", "/w/.flow/drafts/p/findings/wave-S4b.md", "runs once", "UNAPPLIED: <finding id>: <why>"} {
+		assert.Contains(t, wave, want)
+	}
+	owner := ownerNote("/w/.flow/drafts/p/findings/owner-S4b.md")
+	for _, want := range []string{"owner", "/w/.flow/drafts/p/findings/owner-S4b.md", "decision"} {
+		assert.Contains(t, owner, want)
+	}
+}

@@ -200,3 +200,22 @@ func fixBrief(st *State, s *Story, profile string, fs []Finding) string {
 	b.WriteString("\nA finding states the defect and the result it needs, and a `plan:<n>` in its text is a line of the joined plan: its draft line is given beside it. Fix what your fixes make false in your own draft: grep it for each name whose code or behaviour you changed. Leave unchanged every text the names contract names as quoted by another story. Report each finding you leave unapplied as `UNAPPLIED: <finding id>: <why>`, one line each, then end with `STATUS: DONE`.\n")
 	return b.String()
 }
+
+// findingsNote is what a fix job's brief says beside its findings: the file
+// the same findings are in.
+func findingsNote(path string) string {
+	return fmt.Sprintf("\nThe same findings are in the file %s.\n", path)
+}
+
+// waveNote is a wave job's note: the findings are the seams re-check's and the
+// ones settled for the wave, the wave runs once, and a fix that would change a
+// text another story uses is reported as unapplied instead.
+func waveNote(path string) string {
+	return fmt.Sprintf("\nThis is a wave job: its findings are in the file %s. The wave runs once. A fix that would change a name, a type or a behaviour another story's draft uses is not yours to make: report it as `UNAPPLIED: <finding id>: <why>` instead, and it goes to the owner.\n", path)
+}
+
+// ownerNote is the note of a fix job on the owner's decision: the findings
+// carry it, and the file holds them.
+func ownerNote(path string) string {
+	return fmt.Sprintf("\nThe owner decided what to do about these findings, and each carries the owner's decision: apply it. They are in the file %s. Your fix is joined and checked once and is not reviewed again.\n", path)
+}
