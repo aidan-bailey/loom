@@ -382,6 +382,61 @@ func TestCheck_OnlyASplitLineChangesTheStoryList(t *testing.T) {
 	assert.Equal(t, []string{"SPLIT: 3: 3, 3b"}, v.Lines, "the second attempt, with the story's id in the first half, is accepted")
 }
 
+// settleSecond is a settlement whose first attempt says first (with no edit of
+// the skeleton) and whose second is a plain split of Story 3: it returns the
+// second attempt's brief, which holds why the first was sent back.
+func settleSecond(t *testing.T, first string) string {
+	t.Helper()
+	h := newHarness(t, baseSkeleton())
+	h.f.mgr[mgrName("settle:1", 1)] = say("ANSWER: settled", first)
+	h.f.mgr[mgrName("settle:1", 2)] = say("ANSWER: settled", "SPLIT: 3: 3, 3b")
+	h.f.onMgr[mgrName("settle:1", 2)] = splitEdit(h.f)
+	_, err := h.decide(t, settleQ())
+	require.NoError(t, err)
+	require.Len(t, h.f.managers, 2, "%q is sent back once", first)
+	return h.f.briefs[mgrName("settle:1", 2)]
+}
+
+func TestCheck_ASplitNamesAStoryTheSkeletonListsAndTakesNoIdAStoryHas(t *testing.T) {
+	assert.Contains(t, settleSecond(t, "SPLIT: 9: 9, 9b"), "SPLIT: names Story 9, which the skeleton does not list")
+	assert.Contains(t, settleSecond(t, "SPLIT: 3: 3, 2"), "which names a story twice", "a half takes another story's id")
+	assert.Contains(t, settleSecond(t, "SPLIT: 3: 2, 3b"), "which names a story twice", "the first half too")
+}
+
+func TestCheck_LinesNameKnownWaveFindings(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	skeletonFindings(t, h)
+	h.f.mgr[mgrName("settle:1", 1)] = say("ANSWER: settled", "SETTLED: K1: a", "CLOSE: K2: b", "WAVE: K7: 2")
+	h.f.mgr[mgrName("settle:1", 2)] = say("ANSWER: settled", "SETTLED: K1: a", "CLOSE: K2: b", "WAVE: K1: 2")
+	_, err := h.decide(t, settleQ())
+	require.NoError(t, err)
+	assert.Contains(t, h.f.briefs[mgrName("settle:1", 2)], "K7, which is no finding of the draft")
+}
+
+func TestCheck_AnOwnersContinueAtTheSettlementNeedsAStoryList(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.mgr[mgrName("settle:1", 1)] = ownerReport("Which stories?")
+	_, err := h.decide(t, settleQ())
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	h.f.skeleton.Stories = nil // the owner emptied the list by hand
+	require.NoError(t, h.st.Answer("continue", "", flowcore.FromOwner, ""))
+	_, err = h.decide(t, settleQ())
+	require.ErrorIs(t, err, flowcore.ErrParked, "a continue over an empty list asks the round again")
+	assert.Equal(t, "settle@1:1", h.st.Question.Key)
+	assert.Contains(t, h.st.Question.Text, "the skeleton lists no story")
+
+	// Any list that is not empty passes: the owner may change it here.
+	ok := newHarness(t, baseSkeleton())
+	ok.f.mgr[mgrName("settle:1", 1)] = ownerReport("Which stories?")
+	_, err = ok.decide(t, settleQ())
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	ok.f.skeleton.Stories = ok.f.skeleton.Stories[:1]
+	require.NoError(t, ok.st.Answer("continue", "", flowcore.FromOwner, ""))
+	v, err := ok.decide(t, settleQ())
+	require.NoError(t, err)
+	assert.Equal(t, flowcore.WordContinue, v.Answer)
+}
+
 func TestCheck_AFormsFirstRoundIsTheOwners(t *testing.T) {
 	h := newHarness(t, baseSkeleton())
 	formQ := flowcore.Question{Key: "form:3", Kind: flowcore.KindForm, Story: "3", Text: "Story 3 names a marker."}
@@ -445,7 +500,7 @@ func TestQuestionRound_ForksOverTheStartListAndKeepsThePlan(t *testing.T) {
 		Text: "ENTRY Story 2 Files: it omits a file the story needs; the draft cannot compile; add it"}, *f)
 	assert.Contains(t, h.f.files["findings/skeleton.md"], "K1: FINDING Important ENTRY Story 2 Files: it omits a file")
 	assert.Contains(t, h.f.files["findings/skeleton.md"], "COVERAGE spec read")
-	assert.Len(t, h.st.Findings, 1, "a second pass does not number the findings again")
+	assert.Len(t, h.st.Findings, 1, "the review's one finding is numbered once")
 	assert.Contains(t, h.st.Memo, "questions:kept")
 }
 
@@ -580,6 +635,26 @@ func TestSettle_AClosedFindingIsClosedAndAnOwnersContinueSettlesByHand(t *testin
 	assert.Equal(t, FindingFixed, owner.st.findingByID("K1").State, "a finding the owner settled by hand is fixed")
 	assert.Contains(t, owner.f.files["findings/skeleton.md"], "K1: settled by the owner, by hand")
 	assert.Len(t, owner.f.managers, 1, "no manager step after the owner's continue")
+}
+
+func TestSettle_ASplitsRenamedFirstHalfKeepsTheStorysRowAndDrafter(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.mgr[mgrName("settle:1", 1)] = say("ANSWER: settled", "SETTLED: K1: did it", "SPLIT: 3: 3a, 3b")
+	h.f.onMgr[mgrName("settle:1", 1)] = func() {
+		h.f.edit(func(sk *Skeleton) {
+			first := sk.Stories[2]
+			first.ID, first.Title = "3a", "The engine, first half"
+			second := Entry{ID: "3b", Title: "The engine, second half", Tier: "deep", Form: "full", Files: []string{"c2.go"}}
+			sk.Stories = []Entry{sk.Stories[0], sk.Stories[1], first, second}
+		})
+	}
+	require.NoError(t, h.run())
+	require.Equal(t, []string{"1", "2", "3a", "3b"}, ids(h.st.Stories))
+	assert.Equal(t, "p-draft-s3-draft1", h.st.Stories[2].Row.Drafter, "the first half keeps the story's drafter, whatever its new id")
+	assert.True(t, h.st.Stories[2].Row.Drafted)
+	assert.Contains(t, h.f.resumeTexts("p-draft-s3-draft1")[0], "/w/drafts/S3a.md", "the first half's draft resumes the question round's drafter, under its new id")
+	assert.NotContains(t, h.f.submitted(), "p-draft-s3a-draft1", "no fresh drafter for the first half")
+	assert.Contains(t, h.f.submitted(), "p-draft-s3b-draft1", "the second half is new")
 }
 
 func TestSettle_ARestartAfterTheSettleKeepsTheSplitStories(t *testing.T) {
