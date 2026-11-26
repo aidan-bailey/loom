@@ -281,15 +281,21 @@ type Track struct {
 	Head string // the head last recorded
 	Dir  string // the worktree it runs agents in; "" for the session's
 	Cur  string // the story in hand, "" outside one
+
+	forked bool     // made by Each
+	notes  []string // a forked track's notes, which Each appends to its caller's in index order
 }
 
 // Note adds a line to the run's notes, or hands it to Hooks.Note.
 func (t *Track) Note(line string) {
-	if t.h.Note != nil {
+	switch {
+	case t.forked:
+		t.notes = append(t.notes, line)
+	case t.h.Note != nil:
 		t.h.Note(t, line)
-		return
+	default:
+		t.st.Notes = append(t.st.Notes, line)
 	}
-	t.st.Notes = append(t.st.Notes, line)
 }
 
 // HeadAt is HEAD in the track's dir, memoized under key, which becomes the
@@ -328,14 +334,14 @@ func (t *Track) question(q Question, counted bool) (string, error) {
 	}
 	var a string
 	if t.Recall("q:"+q.Key, &a) {
-		if t.h.Replayed != nil {
+		if !t.forked && t.h.Replayed != nil {
 			if err := t.h.Replayed(t, q, a); err != nil {
 				return "", err
 			}
 		}
 		return a, nil
 	}
-	if t.h.Judge != nil {
+	if !t.forked && t.h.Judge != nil {
 		a, err := t.h.Judge(t, &q)
 		if err != nil {
 			return "", err
@@ -343,6 +349,9 @@ func (t *Track) question(q Question, counted bool) (string, error) {
 		if a != "" {
 			return a, nil
 		}
+	}
+	if t.forked && t.st.Question != nil {
+		return "", ErrParked // an earlier fork's question is the one the owner sees
 	}
 	q.At = t.questionAt()
 	t.st.Question, t.st.Status = &q, Parked
@@ -591,4 +600,62 @@ func (t *Track) Failed(name string, r Report) (string, error) {
 		return "", nil
 	}
 	return a, nil
+}
+
+// Forked reports whether t was made by Each. A forked track's questions never
+// reach Hooks.Judge or Hooks.Replayed, and it keeps its notes for Each.
+func (t *Track) Forked() bool { return t.forked }
+
+// Each runs fn once for each i from 0 to n-1, each on a forked track of its
+// own that starts where t is (Head, Dir, Cur), all at once, each under the
+// engine's lock while it runs engine code and letting go of it only in a
+// wait, as a lane does. t lets go of the lock while it waits for them. It
+// returns when all have ended, with the first non-nil error in index order,
+// after appending the forks' notes to t's in index order; a run that is
+// closed, before or while they run, is ErrClosed, with nothing appended.
+//
+// A forked track's Ask never reaches Hooks.Judge: the manager runs in the
+// session's worktree beside the forks' agents. Its question parks for the
+// owner, and only the first fork's does: a second would overwrite the card
+// the owner sees, so a fork that asks with a question already open returns
+// ErrParked and asks again on the next pass, from its memo. A fork's step
+// names come from a prefix only it uses, or are taken before Each.
+func (t *Track) Each(n int, fn func(i int, t *Track) error) error {
+	e := t.Engine
+	if e.closed {
+		return ErrClosed
+	}
+	forks := make([]*Track, n)
+	errs := make([]error, n)
+	var all sync.WaitGroup
+	all.Add(n)
+	for i := range forks {
+		forks[i] = &Track{Engine: e, Head: t.Head, Dir: t.Dir, Cur: t.Cur, forked: true}
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			defer all.Done()
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			if e.closed {
+				errs[i] = ErrClosed
+				return
+			}
+			errs[i] = fn(i, forks[i])
+		}()
+	}
+	if err := e.idle(func() error { all.Wait(); return nil }); err != nil {
+		return err
+	}
+	for _, f := range forks {
+		for _, line := range f.notes {
+			t.Note(line)
+		}
+	}
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

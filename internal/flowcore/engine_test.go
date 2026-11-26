@@ -3,6 +3,8 @@ package flowcore
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sort"
 	"testing"
 	"time"
 
@@ -518,4 +520,246 @@ func TestReport_Done(t *testing.T) {
 	for _, s := range []string{"NEEDS_CONTEXT", "BLOCKED", "TURN_CAP", "USAGE_LIMIT", "failed", "cancelled", ""} {
 		assert.False(t, Report{Status: s}.Done(), s)
 	}
+}
+
+func TestEach_RunsEveryForkAtOnce(t *testing.T) {
+	h := newHarness()
+	h.fx.entered, h.fx.release = make(chan string, 3), make(chan struct{})
+	go func() { // every fork is inside Agent before any is let go
+		for i := 0; i < 3; i++ {
+			<-h.fx.entered
+		}
+		close(h.fx.release)
+	}()
+	counter := 0
+	require.NoError(t, h.run(t, func(tr *Track) error {
+		return tr.Each(3, func(i int, f *Track) error {
+			counter++ // engine code under the lock: a fork outside it is a race
+			return agent(f, fmt.Sprintf("r-a%d", i), nil)
+		})
+	}))
+	ran := h.fx.agentsRun()
+	sort.Strings(ran)
+	assert.Equal(t, []string{"r-a0", "r-a1", "r-a2"}, ran)
+	assert.Equal(t, 3, counter)
+}
+
+func TestEach_ReturnsTheFirstErrorInIndexOrder(t *testing.T) {
+	errB, errC := errors.New("b"), errors.New("c")
+	h := newHarness()
+	two := make(chan struct{})
+	var got error
+	require.NoError(t, h.run(t, func(tr *Track) error {
+		got = tr.Each(3, func(i int, f *Track) error {
+			switch i {
+			case 2:
+				defer close(two)
+				return errC
+			case 1:
+				if err := f.Wait(func() error { <-two; return nil }); err != nil { // fork 1 ends after fork 2
+					return err
+				}
+				return errB
+			}
+			return nil
+		})
+		return nil
+	}))
+	assert.Equal(t, errB, got, "the lowest index's error, not the first to end")
+
+	called := false
+	require.NoError(t, newHarness().run(t, func(tr *Track) error {
+		got = tr.Each(0, func(int, *Track) error { called = true; return nil })
+		return nil
+	}))
+	assert.NoError(t, got)
+	assert.False(t, called, "no forks, no calls")
+}
+
+func TestEach_AppendsNotesInIndexOrder(t *testing.T) {
+	forks := func(tr *Track) error {
+		done := []chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+		return tr.Each(3, func(i int, f *Track) error {
+			if i < 2 { // fork i ends after fork i+1
+				if err := f.Wait(func() error { <-done[i+1]; return nil }); err != nil {
+					return err
+				}
+			}
+			f.Note(fmt.Sprintf("note %d", i))
+			close(done[i])
+			return nil
+		})
+	}
+	t.Run("into the run's notes", func(t *testing.T) {
+		h := newHarness()
+		require.NoError(t, h.run(t, forks))
+		assert.Equal(t, []string{"note 0", "note 1", "note 2"}, h.st.Notes, "the order of the forks, not of their ends")
+	})
+	t.Run("through the host's hook, on the calling track", func(t *testing.T) {
+		h := newHarness()
+		var got []string
+		var main *Track
+		h.hooks.Note = func(tr *Track, line string) { got = append(got, line); assert.Same(t, main, tr) }
+		require.NoError(t, h.run(t, func(tr *Track) error { main = tr; return forks(tr) }))
+		assert.Equal(t, []string{"note 0", "note 1", "note 2"}, got)
+		assert.Empty(t, h.st.Notes)
+	})
+}
+
+func TestEach_OnlyTheFirstForkedQuestionParks(t *testing.T) {
+	t.Run("a lone fork's question parks the run", func(t *testing.T) {
+		h := newHarness()
+		var got error
+		_ = h.run(t, func(tr *Track) error {
+			got = tr.Each(1, func(i int, f *Track) error {
+				_, err := f.Ask(Question{Key: "k0", Kind: KindBlocked, Text: "x"})
+				return err
+			})
+			return got
+		})
+		assert.ErrorIs(t, got, ErrParked)
+		require.NotNil(t, h.st.Question)
+		assert.Equal(t, "k0", h.st.Question.Key)
+		assert.Equal(t, Parked, h.st.Status)
+	})
+	t.Run("a second fork's question leaves the first's", func(t *testing.T) {
+		h := newHarness()
+		asked0 := make(chan struct{})
+		var got error
+		_ = h.run(t, func(tr *Track) error {
+			got = tr.Each(2, func(i int, f *Track) error {
+				if i == 0 {
+					defer close(asked0)
+					_, err := f.Ask(Question{Key: "k0", Kind: KindBlocked, Text: "x"})
+					return err
+				}
+				if err := f.Wait(func() error { <-asked0; return nil }); err != nil {
+					return err
+				}
+				_, err := f.Ask(Question{Key: "k1", Kind: KindBlocked, Text: "y"})
+				return err
+			})
+			return got
+		})
+		assert.ErrorIs(t, got, ErrParked)
+		require.NotNil(t, h.st.Question)
+		assert.Equal(t, "k0", h.st.Question.Key, "the card the owner sees is the first fork's")
+	})
+	t.Run("a policy answer on another fork leaves the open question and the park", func(t *testing.T) {
+		h := newHarness()
+		at := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+		h.fx.reports["r-b"] = Report{Status: AgentUsageLimit, Limit: &Limit{Window: "five_hour", Resets: at.Add(7 * time.Hour), At: at}}
+		asked0 := make(chan struct{})
+		var got error
+		var report Report
+		_ = h.run(t, func(tr *Track) error {
+			got = tr.Each(2, func(i int, f *Track) error {
+				if i == 0 {
+					defer close(asked0)
+					_, err := f.Ask(Question{Key: "k0", Kind: KindBlocked, Text: "x"})
+					return err
+				}
+				if err := f.Wait(func() error { <-asked0; return nil }); err != nil {
+					return err
+				}
+				return agent(f, "r-b", &report) // a known reset past LimitWaitWithin: waited out by policy
+			})
+			return got
+		})
+		assert.ErrorIs(t, got, ErrParked)
+		assert.Equal(t, "DONE", report.Status, "the policy answer let fork 1 go on")
+		require.NotNil(t, h.st.Question, "the policy answer must not clear the open question")
+		assert.Equal(t, "k0", h.st.Question.Key)
+		assert.Equal(t, Parked, h.st.Status, "the run stays parked for the owner")
+		require.Len(t, h.st.Answers, 1)
+		assert.Equal(t, "limit:r-b:1", h.st.Answers[0].Key)
+		assert.Equal(t, FromManager, h.st.Answers[0].From)
+		assert.Contains(t, h.st.Memo, "q:limit:r-b:1", "the policy answer is memoized, so a replay reads it")
+		assert.NotContains(t, h.st.Memo, "q:k0")
+	})
+}
+
+func TestEach_AForkedAskNeverReachesTheJudge(t *testing.T) {
+	h := newHarness()
+	h.st.Memo = map[string]json.RawMessage{"q:mr": json.RawMessage(`"red"`), "q:fr": json.RawMessage(`"blue"`)}
+	judged, replays := 0, 0
+	h.hooks.Judge = func(*Track, *Question) (string, error) { judged++; return "x", nil }
+	h.hooks.Replayed = func(*Track, Question, string) error { replays++; return nil }
+	var main1, main2, memoed string
+	var forked error
+	require.NoError(t, h.run(t, func(tr *Track) error {
+		var err error
+		if main1, err = tr.Ask(Question{Key: "m1", Kind: KindBlocked}); err != nil {
+			return err
+		}
+		if main2, err = tr.Ask(Question{Key: "mr", Kind: KindBlocked}); err != nil {
+			return err
+		}
+		forked = tr.Each(2, func(i int, f *Track) error {
+			if i == 0 {
+				var err error
+				memoed, err = f.Ask(Question{Key: "fr", Kind: KindBlocked})
+				return err
+			}
+			_, err := f.Ask(Question{Key: "f1", Kind: KindBlocked})
+			return err
+		})
+		return nil
+	}))
+	assert.Equal(t, "x", main1, "the main track's question is judged")
+	assert.Equal(t, "red", main2)
+	assert.Equal(t, "blue", memoed, "a forked track reads a memoized answer")
+	assert.ErrorIs(t, forked, ErrParked, "a forked question the memo lacks parks for the owner, whatever the judge would say")
+	assert.Equal(t, 1, judged, "only the main track's question reached the judge")
+	assert.Equal(t, 1, replays, "only the main track's replay reached the host")
+}
+
+func TestEach_AClosedRunIsErrClosed(t *testing.T) {
+	boom := errors.New("boom")
+	t.Run("closed before the forks start", func(t *testing.T) {
+		h := newHarness()
+		called := false
+		var got error
+		err := h.run(t, func(tr *Track) error {
+			tr.Finish(boom)
+			got = tr.Each(2, func(int, *Track) error { called = true; return nil })
+			return nil
+		})
+		assert.ErrorIs(t, err, boom)
+		assert.ErrorIs(t, got, ErrClosed)
+		assert.False(t, called)
+	})
+	t.Run("closed while they run", func(t *testing.T) {
+		h := newHarness()
+		var got error
+		err := h.run(t, func(tr *Track) error {
+			got = tr.Each(1, func(i int, f *Track) error { f.Finish(boom); return nil })
+			return nil
+		})
+		assert.ErrorIs(t, err, boom)
+		assert.ErrorIs(t, got, ErrClosed, "the caller finds the run closed, not the fork's nil")
+	})
+}
+
+func TestEach_AForkStartsWhereItsParentIs(t *testing.T) {
+	h := newHarness()
+	h.fx.head = "h9"
+	require.NoError(t, h.run(t, func(tr *Track) error {
+		tr.Cur = "3"
+		parent := tr.NewTrack("/lanes/a", "h3")
+		parent.Cur = "4"
+		assert.False(t, parent.Forked())
+		return parent.Each(1, func(i int, f *Track) error {
+			assert.True(t, f.Forked())
+			assert.Equal(t, "/lanes/a", f.Dir)
+			assert.Equal(t, "h3", f.Head)
+			assert.Equal(t, "4", f.Cur)
+			if _, err := f.HeadAt("k"); err != nil {
+				return err
+			}
+			assert.Equal(t, "h9", f.Head)
+			assert.Equal(t, "h3", parent.Head, "a fork's head is its own")
+			return nil
+		})
+	}))
 }
