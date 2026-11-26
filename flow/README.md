@@ -31,7 +31,7 @@ Claude namespaces a plugin's names: the skills are `/flow:init`, `/flow:draft`, 
 | Tool | Runs |
 |---|---|
 | `conf` | `flowconf.py`: key, status, show, state, drafts, vacuous, roster, gates, docs-check, doctor |
-| `check-plan` | `check_plan.py`, with three lints over the stories' text, printed as `WARN [lint]` lines: a `Fails without:` test that neither the plan nor the tree holds, a `pub` Rust item's doc link to an item the plan keeps private, and a mechanical story's task whose fenced code passes the cap; each story's **Form** (full, mechanical or brief); a lint warning for a plan's `**Plan review:**` line, which a plan drafted before 2026-11-20 may carry and the run ignores; `--skeleton PLAN` checks a skeleton's names contract, story list, **Drafts after:** lines, an epic's Part line and the story budget (`plan_skeleton.py`) |
+| `check-plan` | `check_plan.py`, with three lints over the stories' text, printed as `WARN [lint]` lines: a `Fails without:` test that neither the plan nor the tree holds, a `pub` Rust item's doc link to an item the plan keeps private, and a mechanical story's task whose fenced code passes the cap; each story's **Form** (full, mechanical or brief); a lint warning for a plan's `**Plan review:**` line, which a plan drafted before 2026-11-20 may carry and the run ignores; `--skeleton PLAN` checks a skeleton's names contract, story list, **Drafts after:** lines, an epic's Part line and the story budget (`plan_skeleton.py`); `--skeleton --json PLAN` prints the story list the draft engine reads (spec, part, budget, contract lines, `**Parallel:**` pairs, and each entry's id, title, tier, form, files, **Drafts after:** ids and landmine markers) |
 | `packet` | `plan_packet.py`: the seams packet, the drafters' unchecked premises (`D/premises/`) included; with `--changed`, the seams re-check's: only the shared names a fix changed since the plan review (`D/reviewing/`) |
 | `join` | `plan_join.py`: the stories from the drafts, each story's opening lines from its skeleton entry |
 | `premises` | `plan_premises.py`, which also flags a type a step adds that a generated file (the profile's `generated` globs) already declares |
@@ -42,7 +42,7 @@ Claude namespaces a plugin's names: the skills are `/flow:init`, `/flow:draft`, 
 | `doctor` | `flowconf.py doctor` |
 | `check-agents` | `lib/check-agents.sh` |
 | `wait start NAME -- CMD`, `wait wait (NAME \| --job N) [SECONDS]` | Go: a step as a job in loom's queue, and a bounded wait for it |
-| `agent run ROLE < BRIEF`, `agent wait\|answer\|show\|list\|cancel` | Go: a flow agent run headless as an agent job in loom's queue (at its definition's pinned effort unless `--effort` names another, and with a five-minute prompt cache when it pins `cacheTtl: 5m`), its report, and an answer that resumes it |
+| `agent run ROLE < BRIEF`, `agent wait\|answer\|show\|list\|cancel` | Go: a flow agent run headless as an agent job in loom's queue (at its definition's pinned effort unless `--effort` names another, and with a five-minute prompt cache when it pins `cacheTtl: 5m`), its report, and an answer that resumes it, or a second brief that resumes a run that finished (DONE or DONE_WITH_CONCERNS) |
 | `gates start (--story COMMIT… \| --final)`, `gates wait [RUN] [SECONDS]`, `gates cancel [RUN]` | Go: the gates as a chain of jobs, each step's verdict, and the resubmission after a final FAIL |
 | `guard` | Go: the PreToolUse hook |
 | `path FILE` | Go: the absolute path of a file in this session's plugin (inside a session only) |
