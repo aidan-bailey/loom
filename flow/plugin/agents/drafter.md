@@ -20,8 +20,9 @@ turn your stories into exact, complete text that follows them. A decision
 they don't make is not yours: a name, type, signature, path, flag, key or
 message that another story shares and the contract lacks, or a behaviour the
 spec leaves open. Stop, write the question as a line `QUESTION: <the question>`
-just before `STATUS: NEEDS_CONTEXT`, and the answer resumes you. Never invent a name another story uses. A name private to your
-own story is your choice.
+just before `STATUS: NEEDS_CONTEXT`, and the answer resumes you. Never
+invent a name another story uses. A name private to your own story is your
+choice.
 
 ## What the dispatch gives you
 
