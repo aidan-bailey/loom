@@ -106,3 +106,42 @@ func TestFindingByID(t *testing.T) {
 	assert.Nil(t, st.findingByID("K9"))
 	assert.Nil(t, st.findingByID(""))
 }
+
+func TestSkeleton_DecodesCheckPlansJSON(t *testing.T) {
+	const out = `{"spec": "docs/s.md", "part": "2 of 3", "budget_draft": 43.5, "contract_lines": 152, "parallel": ["3+4"],
+ "stories": [{"id": "1", "title": "The core", "tier": "deep", "form": "mechanical", "files": ["a.go", "b.go"], "after": ["0"], "markers": ["os.Environ()"]},
+  {"id": "2", "title": "The judge", "tier": "light", "form": "", "files": [], "after": [], "markers": []}]}`
+	var sk Skeleton
+	require.NoError(t, json.Unmarshal([]byte(out), &sk))
+	assert.Equal(t, "docs/s.md", sk.Spec)
+	assert.Equal(t, "2 of 3", sk.Part)
+	assert.Equal(t, 43.5, sk.BudgetDraft)
+	assert.Equal(t, 152, sk.ContractLines)
+	assert.Equal(t, []string{"3+4"}, sk.Parallel)
+	if assert.Len(t, sk.Stories, 2) {
+		assert.Equal(t, Entry{ID: "1", Title: "The core", Tier: "deep", Form: "mechanical", Files: []string{"a.go", "b.go"}, After: []string{"0"}, Markers: []string{"os.Environ()"}}, sk.Stories[0])
+		assert.Equal(t, "light", sk.Stories[1].Tier)
+	}
+}
+
+func TestJoinMapAndChecked_DecodeTheToolsJSON(t *testing.T) {
+	var jm JoinMap
+	require.NoError(t, json.Unmarshal([]byte(`{"stories": [{"id": "1", "start": 300, "lines": 40, "entry": [170, 178]}]}`), &jm))
+	assert.Equal(t, []Joined{{ID: "1", Start: 300, Lines: 40, Entry: [2]int{170, 178}}}, jm.Stories)
+	var ck []Checked
+	require.NoError(t, json.Unmarshal([]byte(`[{"id": "2", "line": 341, "end": 380}]`), &ck))
+	assert.Equal(t, []Checked{{ID: "2", Line: 341, End: 380}}, ck)
+}
+
+func TestEntry_Story_EffortFollowsTheMarkers(t *testing.T) {
+	marked := Entry{ID: "6", Title: "The commands", Tier: "deep", Form: "full", Files: []string{"a.go"}, After: []string{"4"}, Markers: []string{"os.Environ()"}}
+	s := marked.Story()
+	assert.Equal(t, "xhigh", s.Effort)
+	assert.Equal(t, Story{ID: "6", Title: "The commands", Tier: "deep", Form: "full", Effort: "xhigh", After: []string{"4"}, Markers: []string{"os.Environ()"}, Files: []string{"a.go"}}, s, "an empty Row")
+	plain := Entry{ID: "7", Title: "Costs", Tier: "light", Markers: []string{}}
+	assert.Equal(t, "", plain.Story().Effort, "no marker, no effort")
+	s.Files[0], s.After[0], s.Markers[0] = "changed", "changed", "changed"
+	assert.Equal(t, []string{"a.go"}, marked.Files, "the story's slices are copies")
+	assert.Equal(t, []string{"4"}, marked.After)
+	assert.Equal(t, []string{"os.Environ()"}, marked.Markers)
+}
