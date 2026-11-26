@@ -216,6 +216,116 @@ An epic of 3 parts, each a plan merged to main before the next part is designed.
 2. **Part 2: the draft engine.** The shared core (§10); the steps (§11); the state and `loom flow draft` (§12); the agent and tool changes (§13); costs (§14). It ends with `/flow:draft` needing no session after its start.
 3. **Part 3: the pipeline and the gates.** The record, submit, the two gates, the end and cancel (§15–§18); the pipeline's flow copy (§19); the removal of the two skills (§20). It ends with one approval carrying a skeleton to the second gate, and one tap from there to a finished run.
 
+### Part 2 settlements (2026-11-26)
+
+From a recon of the tree as part 1 landed (`aidanb/enforced-flow` at 61917f2b, the tree main takes by fast-forward) and decisions made with the owner the same day. Where one differs from §9–§14, it holds. Sections are numbered P1 to P12.
+
+**What the recon found.** Part 1 landed with every name its contract gave, unchanged. A headless agent run that reported DONE takes no further prompt (`resumable`, `internal/cli/flow_agent.go`), though the mechanism (`--resume <session>`) is there. `internal/flowview` reads only `<state>/runs/*.json` through `flowrun.Load`, and `Core`'s `AnswerFlow`, `ResumeFlow`, the automatic resume and the pricing hard-code `flow run …`. No engine code runs more than two agents at once, and a lane runs in its own worktree. `rolePreamble` has no case for the drafter, the recon or the three plan reviewers. The seams report is prose. `internal/cli/CLAUDE.md`, `core/CLAUDE.md` and `internal/web/CLAUDE.md` are within 5, 17 and 85 bytes of their budgets. Part 1's own draft left two files the skill never named, `D/profile.md` and `D/findings/owner-S<id>.md`; the engine keeps both ideas (P4, P8).
+
+#### P1 The shared core (§10)
+
+A new package, `internal/flowcore`, holds what both engines use; `internal/flowrun` keeps a type alias or a forwarding function for every name that moves, so no importer outside it changes in that story.
+
+- **Moved as they are:** the agent report and records (`Report`, `Limit`, `AgentRecord` and its helpers), `TagLine`, `ScrubbedVar`, the statuses, `Question`, `Answer`, the answer sources, the kinds' table (`CheckAnswer`, `Takes`, `AnswerForm`), `Verdict`, `ParseVerdict`, `Committed`, `Scope`, and the premise-check parsers (`PremiseGroups`, `PremiseVerdicts`).
+- **The state both engines save** is one embedded struct, `flowcore.Common` (the id, status, plan, spec, base, times, roster, profile, managers, engine job, agent names, memo, open question, answers, the reason, the automatic-resume mark, the phase and the notes). Its JSON keys are the ones `flowrun.State` has today, so a run's state file reads and writes unchanged. Each engine keeps its own `Load`, `Save` and schema.
+- **The engine's generic half** becomes `flowcore.Engine` (the memo, `next`, the lock, `wait`, the first outcome) and `flowcore.Track` (`ask`, `policy`, `agent`, `resume`, `outlast`, `settle`, `failed`, the head). What is the run's alone reaches them through a `Hooks` value the engine is built with: which story a question belongs to and whether it counts, where a note goes, the head a question records, the tree check before a fresh dispatch, and the judge's hooks (P2).
+- **Forked tracks.** `Track.Each` runs a function on n tracks at once, each holding the engine's lock while it runs engine code and letting go of it only in a wait, and returns when all have ended, with the first error in index order; each forked track's notes are appended in index order at the join. A forked track's question never goes to the manager: it parks for the owner, as a lane track's does. The run engine's lane keeps its own code and is not rebuilt on `Each`.
+- The story changes no behaviour. Its gate is `internal/flowrun`'s, `internal/cli`'s and `internal/flowview`'s tests, unchanged but for the names they import; the replay rules move to `internal/flowcore/CLAUDE.md` with the tests that enforce them, which stay in `internal/flowrun` and drive the core through the run engine.
+
+#### P2 The judge is shared too
+
+§12 holds the draft to §3–§6, so the judge moves into the core in a second story, behind hooks: the file the manager may edit, the check the engine runs on it after a step (the run: `check-plan` and `Restory`; the draft: the skeleton check and its own re-read), whether and how an accepted edit is committed, how a rejected one is saved and dropped, the brief, and the scope a manager step is named by. The run's behaviour stays as part 1 left it, with three additions that both engines get:
+
+- **A manager step that ends at its turn cap is resumed** with "continue" up to twice before it counts as unfinished. `flow:manager`'s pin stays as it is (40 turns); a settlement edits more than a judgement does.
+- **A verdict keeps the report's other tagged lines** the host names (`Verdict.Lines`), memoized with it, so an engine reads a manager's `CLOSE:` or `FIX:` line from the memo and never from the report file.
+- **A manager call is never made while a forked track runs** (P1): the manager edits the skeleton the drafters read, and two calls at once would each see the other's edit as a stray.
+
+#### P3 The draft's state, ids and lock (§12)
+
+- The engine is `internal/flowdraft`. Its state is `<state>/drafts/<id>.json`, written whole; its lock is `<state>/drafts/drafts.lock`; its agent records share `<state>/agents/` with the runs'.
+- A draft's id is `<plan stem>-draft`, then `-draft-2` and on. `start` refuses when a run state or a draft state already has the id, and when another draft of the plan has not ended.
+- Step names: `<id>-s<story>-draft<k>` (a story's drafter: its question round, and the drafting that resumes it), `<id>-s<story>-fix<k>`, `<id>-s<story>-risk<k>`, `<id>-s<story>-recheck<k>`, `<id>-skeleton<k>`, `<id>-premise<k>`, `<id>-seams<k>`, and the manager's as P2 names them. A story's cost is read from the `-s<story>-` part.
+- `loom flow draft start` refuses as `run start` does (the tree, the permission mode, the doctor), and also when the skeleton check fails, the plan has no `**Spec:**` file, or the drafts directory already holds a draft (`S<id>.md`) the engine did not write: an older `/flow:draft`'s drafts are finished by hand or removed, never adopted. The tree is checked clean only here: the plan file stays modified until the last step.
+- The engine job carries `LOOM_FLOW_RUN` as a run's does, so a pause of the session does not cancel its agents.
+
+#### P4 The steps, where §11 left a choice
+
+- **Briefs.** The engine saves the drafter's profile block once as `D/profile.md` and every brief names that path. A brief holds what the skill's holds today.
+- **Questions.** One drafter per story (Decision 7) and one skeleton reviewer, all forked at once. The engine checks a questions file for its five headings (`## Names used`, `## Names defined`, `## Proposed`, `## Entry lines`, `## Size`) and a review for its `COVERAGE` line; a miss goes to a fresh agent once, then is an `agent-failed` question.
+- **Settle.** One `settle` question (P5). The skeleton review is saved as `D/findings/skeleton.md` with its findings numbered `K1`, `K2`, …; the manager's report names every one in a `SETTLED: <id>: <what changed>` or a `CLOSE: <id>: <why it is wrong>` line, and the engine sends back, once, a report that leaves one out. An accepted split is a `SPLIT: <story>: <half>, <half>` line: the story's drafter is resumed for the first half and a fresh drafter drafts the second with no question round. Only the settle may change the story list; any later edit that adds, removes or reorders stories fails its attempt.
+- **Drafting.** The engine resumes each drafter with the text the skill sends, and the lines of the names contract and of its entry that the settlement changed (a line diff of the skeleton as the questions saw it against the settled one), in waves ordered by `Drafts after:`. Resuming needs `resumable` to accept a run that reported DONE or DONE_WITH_CONCERNS; nothing else about a resume changes. The drafter's five-minute cache has lapsed by then; the resume still costs less than a fresh drafter reading its files again.
+- **Gaps.** A drafter that reports NEEDS_CONTEXT waits until its wave's other drafters have ended; the engine then asks the manager each gap in story order (`needs-context`), resumes each drafter with its answer, and repeats until none asks. The answer's `FIX: <story>: <what changed for it>` lines name the drafts an amendment touches; each becomes a finding of that story's first fix job. An entry line a drafting report says cannot hold (`ENTRY: <line>: <why>`) is one `plan-check` question per story.
+- **Join and check.** A `check-plan` failure or a premise flag is placed by `join.json`: a line inside a story's draft is that story's finding, given as a draft line; a line in an entry or above the marker is a `plan-check` question for the manager. A landmine marker in a light story is a `plan-check` question; in a mechanical or brief story it is a `form` question, which the manager always hands to the owner. Premise flags go to one `flow:premise-check` per group as the run engine groups them (`PremiseGroups`); a COSMETIC verdict is a finding, a DESIGN or UNSURE one a `premise-design` question. The live-check recon the skill allowed for a premise is dropped: an UNSURE verdict is the manager's.
+- **Seams and review.** As §11. The engine copies every draft to `D/reviewing/` before the batch, and a risk reviewer's `SPEC` finding is a `design-finding` question asked before the triage.
+- **Fix.** The engine numbers every open finding (`P<n>` a premise row, `M<n>` a seams finding, `R<story>.<n>` a review finding, `F<n>` an amendment's `FIX:` line) in `D/findings/index.md`, which the one `triage` question names. The manager edits the contract and the entries, closes what is wrong (`CLOSE:`), and names each text a later story quotes in the contract. The engine then writes each story's `D/findings/S<id>.md` from what is still open and runs the fixers. A fixer reports what it left as `UNAPPLIED: <id>: <why>`; when any did, a second `triage` question settles each: `CLOSE:`, or `WAVE: <id>: <stories>`. Then the join and check once more, the seams re-check, the wave once (`D/findings/wave-S<id>.md`), the join and check again, and the risk re-check (`D/rechecking/`).
+- **What is still open after the wave** is one `open-finding` question a finding, straight to the owner (P8).
+- **A `**Parallel:**` pair** that the check or the seams findings refute is dropped by the manager in the question that reports it, and the draft's summary names it.
+- **Commit.** The engine prices the draft (P10), writes the Design stage line above `## Stories` itself, joins and checks, and commits the plan by pathspec with the subject `docs(flow): draft <plan stem>`; a hook's refusal is `commit-failed`. The spec's answers were committed as they were recorded.
+- **The summary.** The state keeps what the skill's hand-over said (what was drafted, each source's findings and how many were closed, fixed or left open, which stories the review read, the seams re-check's counts, the pairs dropped, the cost against the budget), `loom flow draft show` prints it, and part 3's second gate shows it.
+
+#### P5 Questions in the draft
+
+Every judgement of the draft is a question, so the judge's rules (two attempts, the check after an edit, the rejected edit saved, the tree check, the answer recorded in the spec) hold for all of them. Five kinds are new:
+
+| Kind | Asked | Takes |
+|---|---|---|
+| `settle` | once, after the question round | a decision or `stop` |
+| `triage` | before the fixers, and once more for what they left | a decision or `stop` |
+| `plan-check` | a check failure or an entry line that is the skeleton's | a decision or `stop` |
+| `form` | a landmine marker in a mechanical or brief story | `full`, a reason for the Form line, or `stop` |
+| `open-finding` | a finding open after the wave | `accept`, a decision or `stop` |
+
+The draft also asks `needs-context`, `premise-design`, `design-finding`, `agent-failed`, `usage-limit`, `tree-moved` and `commit-failed` as the run does. `settle`, `triage`, `plan-check` and `form` are managed; `open-finding` goes straight to the owner.
+
+**An owner's answer is applied by the manager.** For a managed draft kind the answer the engine wants is the manager's `ANSWER:` after it has edited the skeleton. When the manager hands the question to the owner, the owner's answer is recorded in the spec's `## Answers` as part 1 records it, and the engine asks the same question again as its next round (`<key>:2`), whose manager call reads that answer and applies it. `stop` stops the draft at any round. A `form` question's first round always comes back as the owner's.
+
+A story count over the profile's budget fails the skeleton check after a settlement; the manager is told to hand such a settlement to the owner, who gives a `**Size:**` reason or stops the draft to cut an epic.
+
+#### P6 The agents and the tools (§13)
+
+- **`flow:drafter`** gets a `rolePreamble` case and its definition the same lines: `ENTRY: <entry line>: <why it cannot hold>` and `UNAPPLIED: <finding id>: <why>`, a gap as `QUESTION:` before `STATUS: NEEDS_CONTEXT`, and no word of a hand-back or of SendMessage, which reaches no one in a headless run. Its tools and pins do not change.
+- **The seams recon's lines**, given in the engine's brief and in `recon.md`: `FINDING <Critical|Important> Story <id>[, Story <id>…]: <the defect, citing both lines>`, with `ENTRY` after the ids when the finding is an entry's, a file outside every Files line reported against the story that should edit it, `FINDING none`, and a last `COVERAGE` line.
+- **`flow:manager`**'s definition says "the plan or skeleton your brief names" and lists the settlement lines (`SETTLED:`, `CLOSE:`, `SPLIT:`, `FIX:`, `WAVE:`); `managerPreamble` with it.
+- **The skeleton reviewer, the risk reviewer and the premise check** keep their formats, which already read by line, and get preamble cases that restate them.
+- **`loom flow check-plan --skeleton --json <plan>`** is new: the spec, the part, the budget's draft figure, the count of contract lines, and each entry's id, title, tier, form, files, `Drafts after:` ids and the landmine markers its entry names. The engine reads the story list from it and from nothing else.
+- Each definition change is recorded in `flow/PROVENANCE.md` with this date; no pin changes.
+
+#### P7 The board and the cards
+
+Decided with the owner: the board shows a draft's phase line and its cards, and no rows.
+
+- `flowview.Summary` gains `Kind`, `run` or `draft`, saying which engine its run, engine job, status, phase and open question are; a plan's draft is shown until a run of the plan exists. The phase is the engine's (`questions`, `settling`, `drafting 4 of 9`, `checking`, `reviewing`, `fixing`, `committed`).
+- `AnswerFlow`, `ResumeFlow`, the automatic resume and the pricing take their subcommand (`run` or `draft`) from the summary's `Kind`. Nothing is added to `Core`'s interface or to the web routes.
+- The `drafts-state` document is the engine's state rendered as the table `STATE.md` held, and the old `STATE.md` when a drafts directory has no engine state.
+- The PWA's question kinds gain the five of P5; its lost-engine hint names the right command; the end of a draft pushes `<plan title>: drafted` once, as the end of a run pushes.
+- The TUI's overlay takes any card and needs no change.
+
+#### P8 The open-finding card
+
+Decided with the owner: `accept` leaves the finding, since the run reviews every story in full; `stop` stops the draft; a typed decision is recorded in the spec's `## Answers` and goes, as `D/findings/owner-S<id>.md`, to one fresh fixer for each story the finding names. Those fixes are joined and checked once and get no further review; a check that fails then is a `plan-check` question.
+
+#### P9 The lost engine and the end
+
+- The daemon resumes a lost draft engine once, by the rules of part 1's answers (the 24 hours, once per loss), through `loom flow draft resume <id> --auto`.
+- `loom flow draft cancel` stops the engine and its agent runs and leaves the drafts and the plan file as they are.
+- `/flow:draft` checks that the repo has no roster of its own and that the plan is under the worktree, runs `loom flow draft start`, names the board, and ends.
+
+#### P10 Costs (§14)
+
+`loom flow costs draft <id> [--json]` prices a draft from its agent records as `costs run` prices a run: a row a role, the manager's among them, each story's from its step names, the per-form split from the stories' forms, with the manager, the skeleton review, the seams recon and the premise checks in no form. The Design stage line becomes `**Design stage:** draft run <id>, <start> to <end> UTC: …`, with `manager $<X>` after the risk review's figure; every reader takes both shapes, and `costs design` excludes nothing for a draft run, which leaves no session of its own.
+
+#### P11 Bounds
+
+- A question round, a drafting wave and a fix round each run every story's agent at once: the work queue admits them as it admits any agent job.
+- A managed question gets two manager attempts a round and at most five rounds; the fifth round's hand-over is the owner's to answer or stop, with no further manager call.
+- A fresh agent replaces one whose file fails its shape check once; the second failure is `agent-failed`.
+- The gap loop of a wave ends after three passes; a drafter still at NEEDS_CONTEXT then is `agent-failed`.
+- An answer is at most 48 KiB, as a run's.
+
+#### P12 Rules and docs
+
+`internal/flowcore` and `internal/flowdraft` each get a `CLAUDE.md` and a `README.md`, a row in `docs/ARCHITECTURE.md`, and a `TestMain` that isolates loom's dirs. `internal/cli/CLAUDE.md` and `core/CLAUDE.md` have no room: a rule that today names `loom flow run` is reworded to cover both engines within its budget, and supporting text goes to `docs/claude/flow-agent-jobs.md`.
+
 ## Answers
 
 Settled while part 1 was drafted, 2026-11-25. Where one differs from a section above, the answer holds.
