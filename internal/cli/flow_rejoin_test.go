@@ -83,9 +83,9 @@ func (r *restartable) start() {
 // stopOnJoin stops the daemon once a command has joined it, then runs
 // then (nil: nothing) once the command has been refused a join, which is
 // after it has noticed the loss and said so; the returned channel closes
-// when that is done. Without the wait, then can finish before a loaded
+// when that is done; a command not refused within 10 s fails t. Without the wait, then can finish before a loaded
 // command first reads the state, and the command never sees the loss.
-func (r *restartable) stopOnJoin(then func()) <-chan struct{} {
+func (r *restartable) stopOnJoin(t *testing.T, then func()) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -95,6 +95,7 @@ func (r *restartable) stopOnJoin(then func()) <-chan struct{} {
 			select {
 			case <-r.refused:
 			case <-time.After(10 * time.Second):
+				t.Error("the command was never refused a join within 10 s: it did not notice the loss")
 			}
 			then()
 		}
@@ -119,7 +120,7 @@ func TestFlowRunWait_FollowsTheRunAcrossADaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	d.waitLog(t, 1, "up")
 	r := restartableDaemon(t, d)
-	restarted := r.stopOnJoin(func() {
+	restarted := r.stopOnJoin(t, func() {
 		setRunStatus(t, state, "plan", flowrun.Done) // the run ends while the daemon is away
 		r.start()
 	})
@@ -142,7 +143,7 @@ func TestFlowRunWait_GivesUpWhenTheDaemonStaysAway(t *testing.T) {
 	r := restartableDaemon(t, d)
 	defer func(f time.Duration) { rejoinFor = f }(rejoinFor)
 	rejoinFor = 300 * time.Millisecond
-	stopped := r.stopOnJoin(nil)
+	stopped := r.stopOnJoin(t, nil)
 
 	_, _, err = runRun(t, "", "wait", "plan")
 	<-stopped
@@ -159,7 +160,7 @@ func TestFlowGatesWait_FollowsTheRunAcrossADaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	d.waitLog(t, 1, "up")
 	r := restartableDaemon(t, d)
-	restarted := r.stopOnJoin(func() {
+	restarted := r.stopOnJoin(t, func() {
 		d.waitFinished(t, 1) // the gate ends while the daemon is away
 		r.start()
 	})
@@ -179,7 +180,7 @@ func TestFlowGatesWait_StillAwayAtTheBoundIs75(t *testing.T) {
 	require.NoError(t, err)
 	d.waitLog(t, 1, "up")
 	r := restartableDaemon(t, d)
-	stopped := r.stopOnJoin(nil)
+	stopped := r.stopOnJoin(t, nil)
 
 	out, _, err := runFlow(t, "gates", "wait", "1")
 	<-stopped
@@ -195,7 +196,7 @@ func TestFlowWaitWait_FollowsTheJobAcrossADaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	d.waitLog(t, 1, "up")
 	r := restartableDaemon(t, d)
-	restarted := r.stopOnJoin(func() {
+	restarted := r.stopOnJoin(t, func() {
 		d.waitFinished(t, 1)
 		r.start()
 	})
@@ -214,7 +215,7 @@ func TestFlowWaitWait_StillAwayAtTheBoundIs75(t *testing.T) {
 	require.NoError(t, err)
 	d.waitLog(t, 1, "up")
 	r := restartableDaemon(t, d)
-	stopped := r.stopOnJoin(nil)
+	stopped := r.stopOnJoin(t, nil)
 
 	out, _, err := runFlow(t, "wait", "wait", "build", "1")
 	<-stopped
@@ -333,7 +334,7 @@ func TestFlowAgentWait_FollowsTheRunAcrossADaemonRestart(t *testing.T) {
 	_, _, err := runAgent(t, "Build Story 1.", "run", "intermediate-dev")
 	require.NoError(t, err)
 	r := restartableDaemon(t, d)
-	restarted := r.stopOnJoin(func() {
+	restarted := r.stopOnJoin(t, func() {
 		d.waitFinished(t, 1) // the agent ends while the daemon is away
 		r.start()
 	})
