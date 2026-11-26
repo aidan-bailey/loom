@@ -193,7 +193,10 @@ func board(d *FlowDetail, st *flowrun.State, h planHeader, agents, gates string)
 		v := StoryView{ID: s.ID, Developer: s.Developer, Tier: s.Tier, Review: "full", Line: s.Line, End: s.End,
 			Reading: h.Readings[s.ID], Row: s.Row, Steps: ordered(byStory[s.ID])}
 		v.Cells = cells(v.Steps, rowKinds, kindReached(s.Row.Status))
-		if hasAsk && !asks.Final && asks.Kind != flowrun.KindPremise && asks.Story == s.ID {
+		// A manager step is no kind of the row (rowKinds lists none): it
+		// shows among the story's steps, and a question about one has no
+		// cell to turn amber, so d.Question and d.Asks carry it.
+		if hasAsk && !asks.Final && asks.Kind != flowrun.KindPremise && asks.Kind != flowrun.KindMgr && asks.Story == s.ID {
 			v.Cells[asks.Kind] = CellAsks
 		}
 		d.Stories = append(d.Stories, v)

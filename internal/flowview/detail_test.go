@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aidan-bailey/loom/internal/flowrun"
@@ -102,6 +103,33 @@ func TestDetail_TheBoard(t *testing.T) {
 	assert.Equal(t, []GateLine{{Text: "go test ./...", Verdict: "FAIL", Job: 3}}, gate.Gates)
 	assert.Equal(t, "spec §1", d.Stories[0].Reading)
 	assert.Equal(t, 7, d.Stories[0].Row.Commits)
+}
+
+// A manager step is listed among its story's steps and takes no cell of the
+// row, parked on it or not.
+func TestDetail_AManagerStepHasNoCell(t *testing.T) {
+	repo, base, records, state := boardRepo(t)
+	st := runState("r", flowrun.Parked,
+		flowrun.Story{ID: "1", Developer: "intermediate-dev", Tier: "deep", Row: flowrun.Row{Status: "developing"}})
+	st.Agents = []string{"r-s1-dev1", "r-s1-mgr-0123abcd-1"}
+	st.Question = &flowrun.Question{Key: "tree:r-s1-mgr-0123abcd-1", Kind: flowrun.KindTreeMoved, Story: "1", Text: "the tree moved"}
+	for _, name := range st.Agents {
+		role := "intermediate-dev"
+		if strings.Contains(name, "-mgr-") {
+			role = "manager"
+		}
+		agentRec(t, state, name, role, "DONE", 1)
+		memo(t, st, "agent:"+name, flowrun.Report{Status: "DONE"})
+	}
+	writeRun(t, state, st)
+
+	d, err := Detail(repo, base, records, planP)
+	require.NoError(t, err)
+	require.Len(t, d.Stories, 1)
+	assert.Equal(t, map[string]string{"dev": CellPassed, "gates": CellTodo, "review": CellTodo, "fix": CellTodo, "docs": CellTodo}, d.Stories[0].Cells)
+	require.Len(t, d.Stories[0].Steps, 2)
+	assert.Equal(t, flowrun.KindMgr, d.Stories[0].Steps[1].Kind)
+	require.NotNil(t, d.Question)
 }
 
 // A doc pass has its cell, and a story gated again after it shows the kinds
