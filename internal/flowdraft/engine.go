@@ -36,6 +36,18 @@ type engine struct {
 	reviewFile string
 	// splits are the splits the settlement accepted.
 	splits []Split
+
+	// checks counts the batches of questions the checks have asked, from 1:
+	// the keys check:<pass>:<who> and premise:<pass>:<line> hold it.
+	checks int
+	// jm is the join map of the plan as it was last joined.
+	jm JoinMap
+	// premiseLog is findings/premises.md as the checks have written it.
+	premiseLog string
+	// forms counts the form questions asked about each story, for their keys.
+	forms map[string]int
+	// reviews is each story's findings/review-S<id>.md as written.
+	reviews map[string]string
 }
 
 // drafterRun is a story's drafter step and the report it ended with.
@@ -244,10 +256,13 @@ func (e *engine) setStories(sk Skeleton) {
 	}
 }
 
-// finish is the end of what this story drafts: Story 5 replaces it with the
-// join and check, the reviews, the fix round and the commit. It leaves the
-// phase checking.
+// finish is what follows the drafting: the join and check (Task 5.4 of the
+// plan; the reviews, the fix round and the commit follow in the tasks after
+// it). It leaves the phase checking.
 func (e *engine) finish(t *flowcore.Track) error {
+	if err := e.checkStep(t); err != nil {
+		return err
+	}
 	e.derive()
 	e.st.Phase = PhaseChecking
 	return nil

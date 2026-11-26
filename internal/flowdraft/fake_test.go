@@ -87,6 +87,9 @@ type fakeFX struct {
 	skeletonReads int
 	profiles      int
 
+	// tools scripts the plan tools Story 5 drives (see fakeTools).
+	tools fakeTools
+
 	saves     int
 	failAt    int
 	crashed   bool
@@ -173,6 +176,8 @@ func (f *fakeFX) reportOf(name, role, brief string) flowcore.Report {
 			}
 			f.files["questions/S"+m[1]+".md"] = text
 		}
+	case role == "premise-check":
+		r.Text = "0 flags: 0 hold, 0 cosmetic, 0 design, 0 unsure\n"
 	case role == "skeleton-reviewer":
 		f.reviews++
 		r.Text = reviewText
@@ -330,16 +335,13 @@ func (f *fakeFX) DropPlanEdit(first, last string) (string, error) {
 }
 
 // What follows is Story 5's: nothing in this story calls it.
-func (f *fakeFX) Copy(dir string, ids []string) error             { return nil }
-func (f *fakeFX) Differs(dir, id string) (bool, error)            { return false, nil }
-func (f *fakeFX) Join() (JoinMap, string, error)                  { return JoinMap{}, "", nil }
-func (f *fakeFX) CheckPlan() ([]Checked, string, []string, error) { return nil, "", nil, nil }
-func (f *fakeFX) Premises() (string, error)                       { return "", nil }
-func (f *fakeFX) Packet(changed bool) (string, int, error)        { return "", 0, nil }
-func (f *fakeFX) Select() ([]Selected, string, error)             { return nil, "", nil }
-func (f *fakeFX) Price() (Priced, error)                          { return Priced{}, nil }
-func (f *fakeFX) Stamp(line string) (int, error)                  { return 0, nil }
-func (f *fakeFX) RosterID() (string, error)                       { return "a71e5c0a4f9b", nil }
+func (f *fakeFX) Copy(dir string, ids []string) error      { return nil }
+func (f *fakeFX) Differs(dir, id string) (bool, error)     { return false, nil }
+func (f *fakeFX) Packet(changed bool) (string, int, error) { return "", 0, nil }
+func (f *fakeFX) Select() ([]Selected, string, error)      { return nil, "", nil }
+func (f *fakeFX) Price() (Priced, error)                   { return Priced{}, nil }
+func (f *fakeFX) Stamp(line string) (int, error)           { return 0, nil }
+func (f *fakeFX) RosterID() (string, error)                { return "a71e5c0a4f9b", nil }
 
 // submitted is the agent steps submitted, sorted.
 func (f *fakeFX) submitted() []string {
@@ -525,4 +527,106 @@ func TestFake_AManagerStepAndAResumeAreFollowedNotRepeated(t *testing.T) {
 	assert.Equal(t, r1, again, "the same text follows the same resume")
 	assert.Equal(t, "DONE", r2.Status, "another text is the next resume")
 	assert.Equal(t, []string{"text one", "text two"}, f.resumeTexts("s"))
+}
+
+// fakeTools scripts what the join, the checks, the premises and the
+// selection report, as functions of the fake's state (a step it has run
+// before reports the same, so a step run again after a crash that lost its
+// memo comes to the same result). A nil function reports a clean plan.
+type fakeTools struct {
+	join   func(f *fakeFX) string
+	check  func(f *fakeFX, jm JoinMap) (fails string, warns []string)
+	flags  func(f *fakeFX, jm JoinMap) string
+	sel    func(f *fakeFX) (sel []Selected, fails string)
+	joins  int
+	checks int
+
+	packets     []bool
+	packetFails string
+	copies      map[string][]string
+	quietRecon  int
+	recons      int
+}
+
+// fixed says a fix agent of story id has been submitted. A script's check
+// calls it with the fake's lock held.
+func (f *fakeFX) fixed(id string) bool {
+	for name := range f.started {
+		if strings.Contains(name, "-s"+id+"-fix") {
+			return true
+		}
+	}
+	return false
+}
+
+// joinMap places each story of the skeleton as it stands: story i's heading
+// is plan line 10+40i, its entry the lines 12+40i to 16+40i and its draft the
+// 30 lines from 18+40i.
+func (f *fakeFX) joinMap() JoinMap {
+	var jm JoinMap
+	for i, e := range f.skeleton.Stories {
+		h := 10 + 40*i
+		jm.Stories = append(jm.Stories, Joined{ID: e.ID, Start: h + 8, Lines: 30, Entry: [2]int{h + 2, h + 6}})
+	}
+	return jm
+}
+
+func (f *fakeFX) Join() (JoinMap, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tools.joins++
+	if f.tools.join != nil {
+		if fails := f.tools.join(f); fails != "" {
+			return JoinMap{}, fails, nil
+		}
+	}
+	return f.joinMap(), "", nil
+}
+
+func (f *fakeFX) CheckPlan() ([]Checked, string, []string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tools.checks++
+	jm := f.joinMap()
+	var fails string
+	var warns []string
+	if f.tools.check != nil {
+		fails, warns = f.tools.check(f, jm)
+	}
+	if fails != "" {
+		return nil, fails, warns, nil
+	}
+	var out []Checked
+	for _, j := range jm.Stories {
+		out = append(out, Checked{ID: j.ID, Line: j.Entry[0] - 2, End: j.Start + j.Lines - 1})
+	}
+	return out, "", warns, nil
+}
+
+func (f *fakeFX) Premises() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tools.flags == nil {
+		return "", nil
+	}
+	return f.tools.flags(f, f.joinMap()), nil
+}
+
+// draftFail is a check's FAIL line for draft line k of story id.
+func draftFail(jm JoinMap, id string, k int, text string) string {
+	j, _ := spanOf(jm, id)
+	return fmt.Sprintf("FAIL [plan] %s: line %d: %s", planPath, j.Start+k-1, text)
+}
+
+// entryFail is a check's FAIL line for story id's heading, a line of its entry.
+func entryFail(jm JoinMap, id string, text string) string {
+	j, _ := spanOf(jm, id)
+	return fmt.Sprintf("FAIL [plan] %s: Story %s (line %d): %s", planPath, id, j.Entry[0]-2, text)
+}
+
+// markerFail is a check's FAIL line for a landmine marker in story id of the
+// given tier, whose form or review line is named by line.
+func markerFail(jm JoinMap, id, tier, line string) string {
+	j, _ := spanOf(jm, id)
+	return fmt.Sprintf("FAIL [plan] %s: Story %s (line %d): %s, but its code has os.RemoveAll( (line %d): make it full, or name the marker in the %s line's reason", planPath, id, j.Entry[0]-2, tier, j.Start+3, line)
 }

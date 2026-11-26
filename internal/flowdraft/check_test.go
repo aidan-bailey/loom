@@ -6,6 +6,7 @@ import (
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // testJM places two stories: Story 1's heading is plan line 10, its entry the
@@ -97,4 +98,423 @@ func TestPlaceItem(t *testing.T) {
 	} {
 		assert.Equal(t, c.want, placeItem(testJM, c.it, known("1", "2")), c.name)
 	}
+}
+
+// on runs fn on the main track of a new engine over the harness's state,
+// with the stories as the drafting leaves them (the skeleton's, in order) and
+// the findings reset as a pass does.
+func (h *harness) on(t *testing.T, fn func(e *engine, tr *flowcore.Track) error) (*engine, error) {
+	t.Helper()
+	h.st.Findings = nil
+	e := newEngine(h.st, h.f)
+	e.profile = "/w/drafts/profile.md"
+	e.setStories(h.sk)
+	err := e.core.Run(func(tr *flowcore.Track) error { return fn(e, tr) })
+	e.core.Drain()
+	return e, err
+}
+
+func checkStep(e *engine, tr *flowcore.Track) error { return e.checkStep(tr) }
+
+func TestJoinCheck_AFailureInADraftIsThatStorysFixJob(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
+		if f.fixed("3") {
+			return "", nil
+		}
+		return draftFail(jm, "3", 4, "task heading outside any story: ### Task 9.9"), nil
+	}
+	_, err := h.on(t, checkStep)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-s3-fix1"}, h.f.submitted(), "one fix job, for the story whose draft failed")
+	brief := h.f.briefs["p-draft-s3-fix1"]
+	assert.Contains(t, brief, "(draft line 4)", "a plan line is given to the fixer as the draft's line")
+	assert.Contains(t, brief, "task heading outside any story: ### Task 9.9")
+	assert.Contains(t, brief, "/w/drafts/S3.md")
+	assert.Equal(t, flowcore.Scope{Files: []string{"c.go"}}, h.f.scopes["p-draft-s3-fix1"])
+	assert.Contains(t, h.f.calls, "agent p-draft-s3-fix1 drafter ", "a fix job runs at the drafter's pinned effort")
+	assert.Equal(t, []Finding{{ID: "P1", Source: SourcePremises, Severity: "FAIL", Stories: []string{"3"}, Line: 4, Text: "line 101: task heading outside any story: ### Task 9.9", State: FindingFixed}}, h.st.Findings)
+	assert.Equal(t, "p-draft-s3-fix1", h.st.Stories[2].Row.Fixer)
+	assert.Zero(t, h.st.Stories[2].Row.Findings)
+	assert.Equal(t, 2, h.f.tools.joins, "the join and check run once more after the fix jobs")
+	assert.Equal(t, 2, h.f.tools.checks)
+}
+
+func TestCheckStep_TheSecondRunIsOneMoreCheckAndNoSecondFixRound(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
+		return draftFail(jm, "3", 4, "task heading outside any story: ### Task 9.9"), nil
+	}
+	_, err := h.on(t, checkStep)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-s3-fix1"}, h.f.submitted(), "the failure that outlasts the fix job is not fixed again")
+	require.Len(t, h.st.Findings, 2)
+	assert.Equal(t, FindingFixed, h.st.findingByID("P1").State)
+	p2 := h.st.findingByID("P2")
+	assert.Equal(t, FindingOpen, p2.State, "the second run's finding stays open for the fix round")
+	assert.Equal(t, 1, h.st.Stories[2].Row.Findings)
+}
+
+func TestJoinCheck_AFixerThatLeavesAFindingUnappliedSaysSo(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
+		if f.fixed("3") {
+			return "", nil
+		}
+		return draftFail(jm, "3", 4, "a lint") + "\n" + draftFail(jm, "3", 9, "another"), nil
+	}
+	h.f.reports["p-draft-s3-fix1"] = say("UNAPPLIED: P2: it is the contract's to change")
+	_, err := h.on(t, func(e *engine, tr *flowcore.Track) error { return e.joinCheck(tr, true) })
+	require.NoError(t, err)
+	assert.Equal(t, FindingFixed, h.st.findingByID("P1").State)
+	p2 := h.st.findingByID("P2")
+	assert.Equal(t, FindingUnapplied, p2.State)
+	assert.Contains(t, p2.Text, "unapplied: it is the contract's to change")
+	assert.Contains(t, h.f.briefs["p-draft-s3-fix1"], "- P1 [FAIL] (draft line 4)")
+	assert.Contains(t, h.f.briefs["p-draft-s3-fix1"], "- P2 [FAIL] (draft line 9)", "one fix job for everything found in the draft")
+}
+
+func TestJoinCheck_AFailureInAnEntryIsAPlanCheckQuestion(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	key := mgrName("check:1:2:1", 1)
+	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
+		if _, ok := f.mgrSeen[key]; ok {
+			return "", nil
+		}
+		return entryFail(jm, "2", "Developer 'x' is not one of junior-dev, intermediate-dev"), nil
+	}
+	h.f.mgr[key] = say("ANSWER: fixed the Developer line")
+	h.f.onMgr[key] = func() { h.f.edit(func(sk *Skeleton) { sk.Stories[1].Title = "The judge, amended" }) }
+	_, err := h.on(t, checkStep)
+	require.NoError(t, err)
+	assert.Equal(t, []string{key}, h.f.summary().Managers, "the manager is asked about the entry, once")
+	assert.Contains(t, h.f.briefs[key], "Developer 'x' is not one of junior-dev, intermediate-dev")
+	assert.Empty(t, h.f.submitted(), "an entry's failure is no drafter's fix job")
+	assert.Equal(t, []Finding{{ID: "P1", Source: SourcePremises, Severity: "FAIL", Stories: []string{"2"}, Entry: true,
+		Text: "Story 2 (line 50): Developer 'x' is not one of junior-dev, intermediate-dev", State: FindingFixed}}, h.st.Findings)
+	assert.Equal(t, "The judge, amended", h.st.Stories[1].Title, "the amended entry is read into the story")
+	assert.Equal(t, 3, h.f.tools.joins, "the plan is joined again after the answer, and once more for the second run")
+}
+
+func TestJoinCheck_AFailureInTheHeadIsAPlanCheckQuestionOnTheHead(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	key := mgrName("check:1:head:1", 1)
+	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
+		if _, ok := f.mgrSeen[key]; ok {
+			return "", nil
+		}
+		return "FAIL [plan] " + planPath + ": line 3: a second **Spec:** line", nil
+	}
+	h.f.mgr[key] = say("ANSWER: removed the second Spec line")
+	_, err := h.on(t, func(e *engine, tr *flowcore.Track) error { return e.joinCheck(tr, true) })
+	require.NoError(t, err)
+	assert.Equal(t, []string{key}, h.f.summary().Managers)
+	assert.Equal(t, FindingFixed, h.st.findingByID("P1").State)
+	assert.Empty(t, h.st.findingByID("P1").Stories)
+}
+
+func TestJoinCheck_ALightStorysMarkerIsAPlanCheckQuestion(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	key := mgrName("check:1:2:1", 1)
+	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
+		return markerFail(jm, "2", "light", "Review"), nil
+	}
+	h.f.mgr[key] = say("ANSWER: named the marker in the Review line")
+	_, err := h.on(t, func(e *engine, tr *flowcore.Track) error { return e.joinCheck(tr, true) })
+	require.NoError(t, err)
+	assert.Equal(t, []string{key}, h.f.summary().Managers, "a marker in a light story is the manager's to settle")
+	assert.Empty(t, h.f.submitted())
+}
+
+func TestJoinCheck_AMarkerInAMechanicalStoryIsTheOwnersFormQuestion(t *testing.T) {
+	sk := baseSkeleton()
+	sk.Stories[0].Form = "mechanical"
+	h := newHarness(t, sk)
+	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
+		if f.skeleton.Stories[0].Form == "full" {
+			return "", nil
+		}
+		return markerFail(jm, "1", "mechanical", "Form"), nil
+	}
+	run := func(e *engine, tr *flowcore.Track) error { return e.joinCheck(tr, true) }
+	_, err := h.on(t, run)
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	q := h.st.Question
+	require.NotNil(t, q)
+	assert.Equal(t, flowcore.KindForm, q.Kind, "a story's Form is the owner's")
+	assert.Equal(t, "form:1:1", q.Key)
+	assert.Equal(t, "1", q.Story)
+	assert.Contains(t, q.Text, "os.RemoveAll(")
+	assert.Empty(t, h.f.submitted())
+
+	round2 := mgrName("form:1:2", 1)
+	h.f.mgr[round2] = say("ANSWER: made Story 1 full")
+	h.f.onMgr[round2] = func() { h.f.edit(func(sk *Skeleton) { sk.Stories[0].Form = "full" }) }
+	require.NoError(t, h.st.Answer("full", "", flowcore.FromOwner, ""))
+	_, err = h.on(t, run)
+	require.NoError(t, err)
+	assert.Equal(t, "full", h.st.Stories[0].Form)
+	assert.Equal(t, []string{"p-draft-s1-draft1"}, h.f.submitted(), "a story that is full now goes to a fresh drafter")
+	assert.Contains(t, h.f.briefs["p-draft-s1-draft1"], "Story 1's Form is now full (it was mechanical)")
+	assert.NotContains(t, h.f.briefs["p-draft-s1-draft1"], "Question round")
+	assert.True(t, h.st.Stories[0].Row.Drafted)
+	assert.Equal(t, FindingFixed, h.st.findingByID("P1").State)
+}
+
+func premiseSkeleton() Skeleton {
+	sk := baseSkeleton()
+	sk.Stories = append(sk.Stories, Entry{ID: "4", Title: "The doc", Tier: "light", Form: "full", Files: []string{"d.go"}})
+	return sk
+}
+
+// flaggedStories is `loom flow premises`'s output for one flagged line in each
+// of the four stories of premiseSkeleton: Story i's draft starts at plan line
+// 18+40(i-1), and the flag is on its second line.
+const flaggedStories = `Story 1 (plan:10): 3 premises, 1 flagged
+  plan:19 a.go:5 stale
+Story 2 (plan:50): 3 premises, 1 flagged
+  plan:59 b.go:5 stale
+Story 3 (plan:90): 3 premises, 1 flagged
+  plan:99 c.go:5 stale
+Story 4 (plan:130): 3 premises, 1 flagged
+  plan:139 d.go:5 stale
+`
+
+func TestPremiseChecks_NamesAreTakenBeforeTheFork(t *testing.T) {
+	h := newHarness(t, premiseSkeleton())
+	h.f.tools.flags = func(f *fakeFX, jm JoinMap) string { return flaggedStories }
+	_, err := h.on(t, func(e *engine, tr *flowcore.Track) error { return e.joinCheck(tr, false) })
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-premise1", "p-draft-premise2"}, h.f.submitted(), "three stories to a premise check, so two groups")
+	assert.Contains(t, h.f.briefs["p-draft-premise1"], "Story 1 (plan:10)")
+	assert.Contains(t, h.f.briefs["p-draft-premise1"], "Story 3 (plan:90)")
+	assert.NotContains(t, h.f.briefs["p-draft-premise1"], "Story 4")
+	assert.Contains(t, h.f.briefs["p-draft-premise2"], "Story 4 (plan:130)", "the groups' names are in group order, whichever fork starts first")
+	assert.Contains(t, h.f.briefs["p-draft-premise1"], "base0", "against the draft's base commit")
+}
+
+func TestPremiseChecks_AFailedCheckIsRetriedAfterTheFork(t *testing.T) {
+	h := newHarness(t, premiseSkeleton())
+	h.f.tools.flags = func(f *fakeFX, jm JoinMap) string { return flaggedStories }
+	h.f.reports["p-draft-premise1"] = flowcore.Report{Status: "failed", Why: "the job was killed"}
+	failed := mgrName("failed:p-draft-premise1", 1)
+	h.f.mgr[failed] = say("ANSWER: retry")
+	_, err := h.on(t, func(e *engine, tr *flowcore.Track) error { return e.joinCheck(tr, false) })
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-premise1", "p-draft-premise2", "p-draft-premise3"}, h.f.submitted(), "only the failed group runs again, under the next name")
+	assert.Equal(t, h.f.briefs["p-draft-premise1"], h.f.briefs["p-draft-premise3"], "with the same flags")
+	assert.Equal(t, []string{failed}, h.f.summary().Managers, "the failure is asked on the main track, once the fork has ended")
+}
+
+func TestPremiseChecks_AReportWithNoCountLineIsRetried(t *testing.T) {
+	h := newHarness(t, premiseSkeleton())
+	h.f.tools.flags = func(f *fakeFX, jm JoinMap) string { return flaggedStories }
+	h.f.reports["p-draft-premise2"] = say("plan:139 | HOLDS | - | |")
+	failed := mgrName("failed:p-draft-premise2", 1)
+	h.f.mgr[failed] = say("ANSWER: retry")
+	_, err := h.on(t, func(e *engine, tr *flowcore.Track) error { return e.joinCheck(tr, false) })
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-premise1", "p-draft-premise2", "p-draft-premise3"}, h.f.submitted(), "the cut-short check is replaced")
+	assert.Contains(t, h.f.briefs["p-draft-premise3"], "Story 4 (plan:130)")
+}
+
+func TestJoinCheck_ACosmeticPremiseRowIsAFixJobForItsStory(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.flags = func(f *fakeFX, jm JoinMap) string {
+		if f.fixed("1") {
+			return ""
+		}
+		return "Story 1 (plan:10): 3 premises, 1 flagged\n  plan:20 a.go:5 the quoted block is stale\n"
+	}
+	h.f.reports["p-draft-premise1"] = say("plan:20 | STALE | COSMETIC | a.go:7 | the block moved to line 7", "1 flags: 0 hold, 1 cosmetic, 0 design, 0 unsure")
+	_, err := h.on(t, checkStep)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-premise1", "p-draft-s1-fix1"}, h.f.submitted())
+	assert.Equal(t, []Finding{{ID: "P1", Source: SourcePremises, Severity: "COSMETIC", Stories: []string{"1"}, Line: 3,
+		Text: "plan:20 | STALE | COSMETIC | a.go:7 | the block moved to line 7", State: FindingFixed}}, h.st.Findings)
+	assert.Contains(t, h.f.briefs["p-draft-s1-fix1"], "(draft line 3)")
+	assert.Contains(t, h.f.files["findings/premises.md"], "plan:20 | STALE | COSMETIC", "the report is kept on arrival")
+}
+
+func TestJoinCheck_ADesignPremiseRowIsTheManagersAndItsAnswerGoesToTheFixer(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.flags = func(f *fakeFX, jm JoinMap) string {
+		if f.fixed("1") {
+			return ""
+		}
+		return "Story 1 (plan:10): 3 premises, 1 flagged\n  plan:20 a.go:5 the story defines Item\n"
+	}
+	h.f.reports["p-draft-premise1"] = say("plan:20 | CLASH | DESIGN | a.go:7 | the story defines Item, which a.go already has", "1 flags: 0 hold, 0 cosmetic, 1 design, 0 unsure")
+	key := mgrName("premise:1:20:1", 1)
+	h.f.mgr[key] = say("ANSWER: reuse Item; do not define it again")
+	_, err := h.on(t, func(e *engine, tr *flowcore.Track) error { return e.joinCheck(tr, true) })
+	require.NoError(t, err)
+	assert.Equal(t, []string{key}, h.f.summary().Managers)
+	assert.Contains(t, h.f.briefs[key], "Kind: premise-design")
+	assert.Contains(t, h.f.briefs[key], "Story: 1")
+	assert.Contains(t, h.f.briefs["p-draft-s1-fix1"], "Decision: reuse Item; do not define it again", "the answer is the finding's decision, in its fixer's brief")
+	assert.Equal(t, FindingFixed, h.st.findingByID("P1").State)
+}
+
+func TestJoinCheck_ADesignPremiseRowParksForTheOwnerWhenTheManagerHandsItOver(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.flags = func(f *fakeFX, jm JoinMap) string {
+		return "Story 1 (plan:10): 3 premises, 1 flagged\n  plan:20 a.go:5 the story defines Item\n"
+	}
+	h.f.reports["p-draft-premise1"] = say("plan:20 | UNSURE | - | a.go:7 | the story may define Item", "1 flags: 0 hold, 0 cosmetic, 0 design, 1 unsure")
+	_, err := h.on(t, func(e *engine, tr *flowcore.Track) error { return e.joinCheck(tr, true) })
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	assert.Equal(t, flowcore.KindPremiseDesign, h.st.Question.Kind, "an UNSURE verdict is asked as a design question")
+	assert.Equal(t, "premise:1:20:1", h.st.Question.Key)
+	assert.Equal(t, "1", h.st.Question.Story)
+	assert.NotContains(t, h.f.submitted(), "p-draft-s1-fix1", "no fix job runs while the question is open")
+}
+
+func TestJoinCheck_AParallelPairTheCheckRefutesIsDroppedByTheManagerAndNamed(t *testing.T) {
+	sk := baseSkeleton()
+	sk.Parallel = []string{"1+2"}
+	h := newHarness(t, sk)
+	key := mgrName("check:1:head:1", 1)
+	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
+		if len(f.skeleton.Parallel) == 0 {
+			return "", nil
+		}
+		return "FAIL [plan] " + planPath + ": the **Parallel:** pair 1+2: both stories' **Files** name a.go", nil
+	}
+	h.f.mgr[key] = say("ANSWER: dropped the pair 1+2 from the Parallel line")
+	h.f.onMgr[key] = func() { h.f.edit(func(sk *Skeleton) { sk.Parallel = nil }) }
+	_, err := h.on(t, func(e *engine, tr *flowcore.Track) error { return e.joinCheck(tr, true) })
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1+2"}, h.st.Summary.Dropped, "the draft's summary names the pair the manager dropped")
+	assert.Contains(t, h.f.briefs[key], "**Parallel:**")
+}
+
+func TestJoinCheck_AParallelPairTheManagerKeepsIsNotNamedDropped(t *testing.T) {
+	sk := baseSkeleton()
+	sk.Parallel = []string{"1+2"}
+	h := newHarness(t, sk)
+	key := mgrName("check:1:head:1", 1)
+	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
+		return "FAIL [plan] " + planPath + ": the **Parallel:** pair 1+2: both stories' **Files** name a.go", nil
+	}
+	h.f.mgr[key] = say("ANSWER: the pair stands; the Files lines are amended")
+	h.f.onMgr[key] = func() { h.f.edit(func(sk *Skeleton) { sk.Stories[1].Files = []string{"z.go"} }) }
+	_, err := h.on(t, func(e *engine, tr *flowcore.Track) error { return e.joinCheck(tr, true) })
+	require.NoError(t, err)
+	assert.Empty(t, h.st.Summary.Dropped)
+}
+
+func TestJoinCheck_AStoryTheOwnerMakesFullIsGivenNoFixJobForItsOldDraftsFindings(t *testing.T) {
+	sk := baseSkeleton()
+	sk.Stories[0].Form = "mechanical"
+	h := newHarness(t, sk)
+	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
+		return markerFail(jm, "1", "mechanical", "Form") + "\n" + draftFail(jm, "1", 4, "a lint on the old draft"), nil
+	}
+	run := func(e *engine, tr *flowcore.Track) error { return e.joinCheck(tr, true) }
+	_, err := h.on(t, run)
+	require.ErrorIs(t, err, flowcore.ErrParked)
+
+	round2 := mgrName("form:1:2", 1)
+	h.f.mgr[round2] = say("ANSWER: made Story 1 full")
+	h.f.onMgr[round2] = func() { h.f.edit(func(sk *Skeleton) { sk.Stories[0].Form = "full" }) }
+	require.NoError(t, h.st.Answer("full", "", flowcore.FromOwner, ""))
+	_, err = h.on(t, run)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-s1-draft1"}, h.f.submitted(), "a fresh drafter, and no fix job about a draft that is gone")
+	var old *Finding
+	for i := range h.st.Findings {
+		if f := &h.st.Findings[i]; !f.Entry && f.Line == 4 {
+			old = f
+		}
+	}
+	require.NotNil(t, old, "the old draft's finding is kept")
+	assert.Equal(t, FindingClosed, old.State)
+	assert.Contains(t, old.Text, "drafted again as a full story")
+	assert.Zero(t, h.st.Stories[0].Row.Findings, "nothing is left open about Story 1")
+}
+
+func TestJoinCheck_TwoDesignVerdictsOnOneLineAreTwoQuestions(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.flags = func(f *fakeFX, jm JoinMap) string {
+		if f.fixed("1") {
+			return ""
+		}
+		return "Story 1 (plan:10): 3 premises, 2 flagged\n  plan:20 a.go:5 the story defines Item\n  plan:20 b.go:5 the story defines Other\n"
+	}
+	h.f.reports["p-draft-premise1"] = say("plan:20 | CLASH | DESIGN | a.go:7 | the story defines Item, which a.go already has",
+		"plan:20 | CLASH | DESIGN | b.go:7 | the story defines Other, which b.go already has", "2 flags: 0 hold, 0 cosmetic, 2 design, 0 unsure")
+	first, second := mgrName("premise:1:20:1", 1), mgrName("premise:1:20@2:1", 1)
+	h.f.mgr[first] = say("ANSWER: reuse Item")
+	h.f.mgr[second] = say("ANSWER: reuse Other")
+	_, err := h.on(t, func(e *engine, tr *flowcore.Track) error { return e.joinCheck(tr, true) })
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{first, second}, h.f.summary().Managers, "each verdict is asked, though both are on plan line 20")
+	assert.Contains(t, h.f.briefs["p-draft-s1-fix1"], "Decision: reuse Item")
+	assert.Contains(t, h.f.briefs["p-draft-s1-fix1"], "Decision: reuse Other", "the second verdict's own answer, not the first's")
+}
+
+func TestJoined_AFailureThatNamesADraftIsThatStorysFixJob(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.join = func(f *fakeFX) string {
+		if f.fixed("3") {
+			return ""
+		}
+		return "S3.md holds the marker line outside a fence (plan line 101); quote it inside a fence"
+	}
+	_, err := h.on(t, checkStep)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-s3-fix1"}, h.f.submitted())
+	assert.Equal(t, []Finding{{ID: "P1", Source: SourcePremises, Severity: "FAIL", Stories: []string{"3"}, Entry: false,
+		Text: "S3.md holds the marker line outside a fence (plan line 101); quote it inside a fence", State: FindingFixed}}, h.st.Findings)
+	assert.Equal(t, 3, h.f.tools.joins, "the failed join, the join after the fix job, and the second run's")
+}
+
+func TestJoined_AFailureThatNamesNoDraftIsAPlanCheckQuestionAndThreeFailuresStopTheDraft(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.join = func(f *fakeFX) string {
+		return "a draft holds the marker line outside a fence (plan line 5); quote it inside a fence"
+	}
+	h.f.mgr[mgrName("check:2:head:1", 1)] = say("ANSWER: nothing in the skeleton to amend")
+	h.f.mgr[mgrName("check:3:head:1", 1)] = say("ANSWER: nothing in the skeleton to amend")
+	_, err := h.on(t, checkStep)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, flowcore.ErrParked)
+	assert.ErrorContains(t, err, "does not join after 3 tries")
+	assert.Equal(t, 3, h.f.tools.joins)
+	assert.Empty(t, h.f.submitted(), "no drafter is given a failure that names none")
+}
+
+func TestJoined_AFailureThatNamesADraftOnTheSecondRunIsThatStorysFixJobToo(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.join = func(f *fakeFX) string {
+		if f.tools.joins < 2 || f.fixed("3") {
+			return ""
+		}
+		return "S3.md holds the marker line outside a fence (plan line 101); quote it inside a fence"
+	}
+	_, err := h.on(t, checkStep)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-s3-fix1"}, h.f.submitted(), "the second run gives no fix round, but a join that fails on a draft needs its fixer")
+	assert.Empty(t, h.f.summary().Managers, "the manager edits no draft: it is not asked")
+	assert.Equal(t, 3, h.f.tools.joins, "the first run's join, the second run's failed join, and the join after the fix job")
+	assert.Equal(t, FindingFixed, h.st.findingByID("P1").State)
+}
+
+func TestJoined_TheThirdFailureIsNotMemoizedSoAResumeJoinsTheMendedPlanAgain(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.join = func(f *fakeFX) string {
+		return "a draft holds the marker line outside a fence (plan line 5); quote it inside a fence"
+	}
+	h.f.mgr[mgrName("check:2:head:1", 1)] = say("ANSWER: nothing in the skeleton to amend")
+	h.f.mgr[mgrName("check:3:head:1", 1)] = say("ANSWER: nothing in the skeleton to amend")
+	_, err := h.on(t, checkStep)
+	require.ErrorContains(t, err, "does not join after 3 tries")
+	assert.Equal(t, 3, h.f.tools.joins)
+
+	h.f.tools.join = nil
+	_, err = h.on(t, checkStep)
+	require.NoError(t, err, "the owner mended the plan: the resumed draft joins it again")
+	assert.Equal(t, 5, h.f.tools.joins, "the two failures it asked about are recalled, the third attempt is a new join, and the second run joins once more")
+	assert.Len(t, h.f.summary().Managers, 2, "the answered questions are not asked again")
 }
