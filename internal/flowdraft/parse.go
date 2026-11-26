@@ -9,11 +9,15 @@ import (
 	"github.com/aidan-bailey/loom/internal/flowcore"
 )
 
+// bulletRE is a list bullet at the start of a line: `- `, `* `, `+ `, or a
+// number and a `.` or `)`.
+var bulletRE = regexp.MustCompile(`^([-*+]|\d+[.)])\s+`)
+
 // tagLine is flowcore.TagLine with a leading list bullet taken off: a report
-// line that starts `- FINDING` is still a FINDING line, and a line the reader
-// skipped would lose a finding silently.
+// line that starts `- FINDING`, `* FINDING` or `1. FINDING` is still a
+// FINDING line, and a line the reader skipped would lose a finding silently.
 func tagLine(line, tag string) (string, bool) {
-	return flowcore.TagLine(strings.TrimPrefix(strings.TrimSpace(line), "- "), tag)
+	return flowcore.TagLine(bulletRE.ReplaceAllString(strings.TrimSpace(line), ""), tag)
 }
 
 // questionHeadings are the five lists of a question round's file, in order.
@@ -55,15 +59,17 @@ func checkQuestions(text string) error {
 // <line>), and the rest after the first colon and a space.
 var reviewFindingRE = regexp.MustCompile(`^(Critical|Important)\s+(SPEC|CONTRACT|ENTRY)\s+(.+?):\s+(.+)$`)
 
-// entryStoryRE reads the story id of an ENTRY finding's subject.
-var entryStoryRE = regexp.MustCompile(`^Story\s+(\S+)`)
+// entryStoryRE reads the story id of an ENTRY finding's subject: `Story <id>`
+// and what the line is, an id being letters and digits in dotted parts, so
+// that `Story 4,` or `Story 4's` is no id.
+var entryStoryRE = regexp.MustCompile(`^Story\s+([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)(?:\s|$)`)
 
 // parseSkeletonReview reads a skeleton review's FINDING lines and its
 // COVERAGE line. The findings come back unnumbered (the caller numbers them
 // with addFinding): Source skeleton, the severity, the story an ENTRY
 // finding names, and Text the kind, the subject and the rest (`SPEC §5: ...`).
-// A FINDING line it can't read, or a report with no COVERAGE line, is an
-// error.
+// A FINDING line it can't read (an ENTRY finding whose subject is not
+// `Story <id>` included), or a report with no COVERAGE line, is an error.
 func parseSkeletonReview(text string) (found []Finding, coverage string, err error) {
 	for _, line := range strings.Split(text, "\n") {
 		if v, ok := tagLine(line, "FINDING"); ok {
@@ -76,9 +82,11 @@ func parseSkeletonReview(text string) (found []Finding, coverage string, err err
 			}
 			f := Finding{Source: SourceSkeleton, Severity: m[1], Entry: m[2] == "ENTRY", Text: m[2] + " " + m[3] + ": " + m[4]}
 			if f.Entry {
-				if s := entryStoryRE.FindStringSubmatch(m[3]); s != nil {
-					f.Stories = []string{s[1]}
+				s := entryStoryRE.FindStringSubmatch(m[3])
+				if s == nil {
+					return nil, "", fmt.Errorf("an ENTRY finding names its story as `ENTRY Story <id> <line>`: %q", v)
 				}
+				f.Stories = []string{s[1]}
 			}
 			found = append(found, f)
 		} else if v, ok := tagLine(line, "COVERAGE"); ok && v != "" {

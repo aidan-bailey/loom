@@ -86,6 +86,25 @@ func TestParseSkeletonReview_RefusesAReportItCannotTrust(t *testing.T) {
 	assert.ErrorContains(t, err, "can't read")
 	_, _, err = parseSkeletonReview("FINDING Critical NOTE §5: x\nCOVERAGE x\n")
 	assert.ErrorContains(t, err, "can't read", "a finding is about the spec, the contract or an entry")
+	_, _, err = parseSkeletonReview("FINDING Critical ENTRY the Files line: it omits effects.go\nCOVERAGE x\n")
+	assert.ErrorContains(t, err, "Story <id>", "an ENTRY finding names its story")
+	_, _, err = parseSkeletonReview("FINDING Critical ENTRY Story 4, Files: x\nCOVERAGE x\n")
+	assert.ErrorContains(t, err, "Story <id>", "`4,` is no story id")
+	_, _, err = parseSkeletonReview("FINDING Critical ENTRY Story 4's Files: x\nCOVERAGE x\n")
+	assert.ErrorContains(t, err, "Story <id>", "`4's` is no story id")
+}
+
+func TestParseSkeletonReview_ReadsEveryBullet(t *testing.T) {
+	for _, bullet := range []string{"- ", "* ", "+ ", "1. ", "12) ", ""} {
+		found, _, err := parseSkeletonReview(bullet + "FINDING Important ENTRY Story 4.1 Files: it omits effects.go\nCOVERAGE x\n")
+		require.NoError(t, err, bullet)
+		if assert.Len(t, found, 1, "a %q-bulleted FINDING is still the line", bullet) {
+			assert.Equal(t, []string{"4.1"}, found[0].Stories, bullet)
+		}
+	}
+	found, _, err := parseSkeletonReview("* FINDING Critical SPEC §5: x; y; z\n* COVERAGE spec read\n")
+	require.NoError(t, err)
+	assert.Len(t, found, 1)
 }
 
 func TestSkeletonFile(t *testing.T) {
