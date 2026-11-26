@@ -235,7 +235,12 @@ func TestRunFX_ResumeTakesAFinishedRun(t *testing.T) {
 	for name, brief := range map[string]string{"w1": "work", "f1": "FAILING work"} {
 		_, _, err := runAgent(t, brief, "run", "intermediate-dev", "--name", name)
 		require.NoError(t, err)
-		_, _, _ = runAgent(t, "", "wait", name, "60")
+		_, _, err = runAgent(t, "", "wait", name, "60")
+		want := 0
+		if name == "f1" {
+			want = 1
+		}
+		assert.Equal(t, want, flowExit(err), "the setup wait for %s", name)
 	}
 	dir, cleanup, err := agentDir()
 	require.NoError(t, err)
