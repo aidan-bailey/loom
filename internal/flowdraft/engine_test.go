@@ -29,7 +29,7 @@ func TestRun_EndsTheStateAsARunDoes(t *testing.T) {
 	assert.Equal(t, flowcore.Done, h.st.Status)
 	assert.Nil(t, h.st.Question)
 	assert.NotEmpty(t, h.st.End)
-	assert.Equal(t, PhaseChecking, h.st.Phase, "finish leaves the phase checking")
+	assert.Equal(t, PhaseFixing, h.st.Phase, "finish leaves the phase fixing, for the fix round")
 	saved, err := Load(h.f.path)
 	require.NoError(t, err)
 	assert.Equal(t, flowcore.Done, saved.Status, "the end is saved")
@@ -713,9 +713,9 @@ func TestRun_DraftsEveryStoryUpToTheLastReport(t *testing.T) {
 	require.NoError(t, h.run())
 	st := h.st
 	assert.Equal(t, flowcore.Done, st.Status)
-	assert.Equal(t, PhaseChecking, st.Phase)
-	assert.Equal(t, []string{"p-draft-s1-draft1", "p-draft-s2-draft1", "p-draft-s3-draft1", "p-draft-s3b-draft1", "p-draft-skeleton1"}, h.f.submitted(),
-		"the question round's agents, and one fresh drafter for the split's second half")
+	assert.Equal(t, PhaseFixing, st.Phase)
+	assert.Equal(t, []string{"p-draft-s1-draft1", "p-draft-s2-draft1", "p-draft-s3-draft1", "p-draft-s3b-draft1", "p-draft-seams1", "p-draft-skeleton1"}, h.f.submitted(),
+		"the question round's agents, one fresh drafter for the split's second half, and the seams recon")
 	assert.ElementsMatch(t, []string{mgrName("settle:1", 1), mgrName("ctx:p-draft-s3-draft1:1:1", 1), mgrName("entry:2:1", 1)}, h.f.summary().Managers,
 		"the settlement, Story 3's gap and Story 2's entry line: no other story asks")
 
@@ -936,7 +936,7 @@ func TestRun_EveryStepNameStaysInsideItsStorysPrefix(t *testing.T) {
 	h := newHarness(t, baseSkeleton())
 	baselineScript(h.f)
 	require.NoError(t, h.run())
-	prefix := regexp.MustCompile(`^p-draft-(s(1|2|3|3b)-draft[0-9]+|skeleton[0-9]+)$`)
+	prefix := regexp.MustCompile(`^p-draft-(s(1|2|3|3b)-draft[0-9]+|skeleton[0-9]+|seams[0-9]+)$`)
 	for _, name := range h.f.submitted() {
 		assert.Regexp(t, prefix, name)
 	}

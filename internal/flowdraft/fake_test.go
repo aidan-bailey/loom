@@ -178,6 +178,14 @@ func (f *fakeFX) reportOf(name, role, brief string) flowcore.Report {
 		}
 	case role == "premise-check":
 		r.Text = "0 flags: 0 hold, 0 cosmetic, 0 design, 0 unsure\n"
+	case role == "recon":
+		f.tools.recons++
+		r.Text = "FINDING none\nCOVERAGE packet and contract read; files: none\n"
+		if f.tools.recons <= f.tools.quietRecon {
+			r.Text = "The contracts match."
+		}
+	case role == "risk-reviewer":
+		r.Text = "FINDING none\nCOVERAGE Tasks 1.1 read\n"
 	case role == "skeleton-reviewer":
 		f.reviews++
 		r.Text = reviewText
@@ -334,14 +342,11 @@ func (f *fakeFX) DropPlanEdit(first, last string) (string, error) {
 	return "/agents/" + last + "/rejected-plan.diff", nil
 }
 
-// What follows is Story 5's: nothing in this story calls it.
-func (f *fakeFX) Copy(dir string, ids []string) error      { return nil }
-func (f *fakeFX) Differs(dir, id string) (bool, error)     { return false, nil }
-func (f *fakeFX) Packet(changed bool) (string, int, error) { return "", 0, nil }
-func (f *fakeFX) Select() ([]Selected, string, error)      { return nil, "", nil }
-func (f *fakeFX) Price() (Priced, error)                   { return Priced{}, nil }
-func (f *fakeFX) Stamp(line string) (int, error)           { return 0, nil }
-func (f *fakeFX) RosterID() (string, error)                { return "a71e5c0a4f9b", nil }
+// What follows is Story 5b's: nothing before it calls it.
+func (f *fakeFX) Differs(dir, id string) (bool, error) { return false, nil }
+func (f *fakeFX) Price() (Priced, error)               { return Priced{}, nil }
+func (f *fakeFX) Stamp(line string) (int, error)       { return 0, nil }
+func (f *fakeFX) RosterID() (string, error)            { return "a71e5c0a4f9b", nil }
 
 // submitted is the agent steps submitted, sorted.
 func (f *fakeFX) submitted() []string {
@@ -629,4 +634,40 @@ func entryFail(jm JoinMap, id string, text string) string {
 func markerFail(jm JoinMap, id, tier, line string) string {
 	j, _ := spanOf(jm, id)
 	return fmt.Sprintf("FAIL [plan] %s: Story %s (line %d): %s, but its code has os.RemoveAll( (line %d): make it full, or name the marker in the %s line's reason", planPath, id, j.Entry[0]-2, tier, j.Start+3, line)
+}
+
+func (f *fakeFX) Copy(dir string, ids []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tools.copies == nil {
+		f.tools.copies = map[string][]string{}
+	}
+	f.tools.copies[dir] = slices.Clone(ids)
+	f.calls = append(f.calls, "copy "+dir)
+	return nil
+}
+
+func (f *fakeFX) Packet(changed bool) (string, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tools.packets = append(f.tools.packets, changed)
+	if f.tools.packetFails != "" {
+		return "", 0, errors.New(f.tools.packetFails)
+	}
+	return "/w/drafts/packets/seams.md", 0, nil
+}
+
+// Select is the script's selection, else every story skipped.
+func (f *fakeFX) Select() ([]Selected, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tools.sel != nil {
+		sel, fails := f.tools.sel(f)
+		return sel, fails, nil
+	}
+	var sel []Selected
+	for _, e := range f.skeleton.Stories {
+		sel = append(sel, Selected{ID: e.ID, Why: "skip"})
+	}
+	return sel, "", nil
 }

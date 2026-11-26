@@ -256,15 +256,23 @@ func (e *engine) setStories(sk Skeleton) {
 	}
 }
 
-// finish is what follows the drafting: the join and check (Task 5.4 of the
-// plan; the reviews, the fix round and the commit follow in the tasks after
-// it). It leaves the phase checking.
+// finish is what follows the drafting: the join and check, the seams and the
+// reviews, the fix round.
 func (e *engine) finish(t *flowcore.Track) error {
 	if err := e.checkStep(t); err != nil {
 		return err
 	}
+	if err := e.reviewStep(t); err != nil {
+		return err
+	}
+	return e.fixRound(t)
+}
+
+// fixRound is the fix round. This is a temporary stub: it leaves the phase
+// fixing, and Story 5b's fix round replaces it.
+func (e *engine) fixRound(t *flowcore.Track) error {
 	e.derive()
-	e.st.Phase = PhaseChecking
+	e.st.Phase = PhaseFixing
 	return nil
 }
 
