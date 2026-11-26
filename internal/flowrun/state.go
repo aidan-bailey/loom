@@ -16,22 +16,37 @@ import (
 	"strings"
 
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/internal/flowcore"
 )
 
 // Schema is the run state's version.
 const Schema = 1
 
-// A run's statuses.
+// The run's statuses, the question and the answer, and the commit a hook may
+// refuse are flowcore's; flowrun keeps each under its own name.
 const (
-	Running   = "running" // an engine works on it, or is to
-	Parked    = "parked"  // an open question waits for the manager
-	Done      = "done"
-	Stopped   = "stopped"   // the manager answered stop
-	Cancelled = "cancelled" // loom flow run cancel
+	Running   = flowcore.Running
+	Parked    = flowcore.Parked
+	Done      = flowcore.Done
+	Stopped   = flowcore.Stopped
+	Cancelled = flowcore.Cancelled
+
+	FromSpec    = flowcore.FromSpec
+	FromOwner   = flowcore.FromOwner
+	FromManager = flowcore.FromManager
 )
 
-// Ended reports whether status is a run's end.
-func Ended(status string) bool { return status == Done || status == Stopped || status == Cancelled }
+type (
+	// Question is flowcore.Question.
+	Question = flowcore.Question
+	// Answer is flowcore.Answer.
+	Answer = flowcore.Answer
+	// Committed is flowcore.Committed.
+	Committed = flowcore.Committed
+)
+
+// Ended reports whether status is a run's end (flowcore.Ended).
+func Ended(status string) bool { return flowcore.Ended(status) }
 
 // State is a run's state, <state>/runs/<id>.json (spec §4).
 type State struct {
@@ -129,52 +144,6 @@ type Row struct {
 	Docs        int      `json:"docs,omitempty"`    // its doc pass's DOC lines
 	Lessons     int      `json:"lessons,omitempty"` // and LESSON lines
 	Lane        string   `json:"lane,omitempty"`    // a laned story's lane path
-}
-
-// Question is a parked run's open question (spec §5.4).
-type Question struct {
-	Key   string   `json:"key"`
-	Kind  string   `json:"kind"`
-	Story string   `json:"story,omitempty"`
-	Text  string   `json:"text"`
-	Paths []string `json:"paths,omitempty"`
-	// At is the head the engine last recorded when it parked on the
-	// question, which loom flow run answer compares HEAD with.
-	At string `json:"at,omitempty"`
-
-	// Ask, Reading and Recommend are what the manager made of the question
-	// when it handed it to the owner (spec §4): the question as the owner
-	// should read it, what the spec says on it, and the answer it would give.
-	// Empty when the manager was not asked, or said nothing.
-	Ask       string `json:"ask,omitempty"`
-	Reading   string `json:"reading,omitempty"`
-	Recommend string `json:"recommend,omitempty"`
-}
-
-// Where an answer came from (loom flow run answer --from): FromSpec when
-// the manager settled it without the owner (from the spec, the plan or the
-// code), FromOwner when it asked the owner. The record counts them, so a
-// run says how many questions a judge could have answered (part 3c's
-// evidence).
-const (
-	FromSpec  = "spec"
-	FromOwner = "owner"
-	// FromManager is an answer the engine's judge took from flow:manager's
-	// ANSWER: line, or from a policy (usage-limit's wait): no session
-	// answered it. The record counts answers by source (spec §8).
-	FromManager = "manager"
-)
-
-// Answer is an answered question, with the session that answered it and
-// where the answer came from.
-type Answer struct {
-	Question
-	Answer  string `json:"answer"`
-	Session string `json:"session,omitempty"`
-	From    string `json:"from,omitempty"`
-	// Head is the HEAD the run took with the answer: the manager's own
-	// commits to the run's spec and plan since At, or "".
-	Head string `json:"head,omitempty"`
 }
 
 // Finding is one FINDING line (spec §5.6).
