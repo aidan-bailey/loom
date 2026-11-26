@@ -71,46 +71,13 @@ type attempted struct {
 func (e *track) mgrStep(key string, n int) string {
 	scope := ""
 	switch {
-	case e.cur != "":
-		scope = storyPrefix(e.cur) + "-"
+	case e.Cur != "":
+		scope = storyPrefix(e.Cur) + "-"
 	case e.st.Phase == "final":
 		scope = finalStory + "-"
 	}
 	h := sha256.Sum256([]byte(key))
 	return fmt.Sprintf("%s-%smgr-%x-%d", e.st.ID, scope, h[:4], n)
-}
-
-// questionAt is the head a question records when it parks: the main
-// track's, which answer compares HEAD in the session's worktree with (spec
-// §5.4), also for a lane track's question.
-func (e *track) questionAt() string {
-	if e.lane != nil {
-		return e.main.head
-	}
-	return e.head
-}
-
-// answered records a as q's answer, from from, and saves; q.At is the head
-// the track holds.
-func (e *track) answered(q Question, a, from string) error {
-	q.At = e.questionAt()
-	e.st.Question, e.st.Status = &q, Parked
-	if err := e.st.Answer(a, "", from, ""); err != nil {
-		return err
-	}
-	return e.fx.Save(e.st)
-}
-
-// policy is q's answer when the engine answers it by policy, without
-// parking: word, recorded as the manager's (spec §6), or the answer already
-// recorded.
-func (e *track) policy(q Question, word string) (string, error) {
-	q.Story = e.cur
-	var a string
-	if e.recall("q:"+q.Key, &a) {
-		return a, nil
-	}
-	return word, e.answered(q, word, FromManager)
 }
 
 // judge asks the manager about q, a Managed kind on the main track of a run
@@ -152,27 +119,27 @@ func (e *track) attempt(q Question, n int, earlier string, carried bool) (attemp
 	suffix := fmt.Sprintf("%s:%d", q.Key, n)
 	a := attempted{name: name}
 	var before []string
-	if !e.recall("mgrdirty:"+suffix, &before) {
+	if !e.Recall("mgrdirty:"+suffix, &before) {
 		var err error
 		if before, err = e.fx.Dirty(); err != nil {
 			return a, err
 		}
-		if err := e.remember("mgrdirty:"+suffix, before); err != nil {
+		if err := e.Remember("mgrdirty:"+suffix, before); err != nil {
 			return a, err
 		}
 	}
 	var headBefore string
-	if !e.recall("mgrhead:"+suffix, &headBefore) {
+	if !e.Recall("mgrhead:"+suffix, &headBefore) {
 		var err error
-		if headBefore, err = e.fx.Head(e.dir); err != nil {
+		if headBefore, err = e.fx.Head(e.Dir); err != nil {
 			return a, err
 		}
-		if err := e.remember("mgrhead:"+suffix, headBefore); err != nil {
+		if err := e.Remember("mgrhead:"+suffix, headBefore); err != nil {
 			return a, err
 		}
 	}
-	if e.recall("mgr:"+suffix, &a.v) {
-		e.recall("mgrpath:"+suffix, &a.path)
+	if e.Recall("mgr:"+suffix, &a.v) {
+		e.Recall("mgrpath:"+suffix, &a.path)
 	} else {
 		if !slices.Contains(e.st.Agents, name) {
 			e.st.Agents = append(e.st.Agents, name)
@@ -186,54 +153,54 @@ func (e *track) attempt(q Question, n int, earlier string, carried bool) (attemp
 		}
 		brief := ManagerBrief(e.st, q, answers, earlier)
 		var r Report
-		if err := e.wait(func() (err error) { r, err = e.fx.Manager(name, brief); return err }); err != nil {
+		if err := e.Wait(func() (err error) { r, err = e.fx.Manager(name, brief); return err }); err != nil {
 			return a, err
 		}
 		// A usage limit or an API error ends the step with no report to judge:
 		// it is resumed like any agent run, and only its outcome is memoized.
-		if r, err = e.outlast(name, r); err != nil {
+		if r, err = e.Outlast(name, r); err != nil {
 			return a, err
 		}
 		a.v, a.path = verdictOf(r), r.Path
 		if a.path != "" {
-			if err := e.remember("mgrpath:"+suffix, a.path); err != nil {
+			if err := e.Remember("mgrpath:"+suffix, a.path); err != nil {
 				return a, err
 			}
 		}
-		if err := e.remember("mgr:"+suffix, a.v); err != nil {
+		if err := e.Remember("mgr:"+suffix, a.v); err != nil {
 			return a, err
 		}
 	}
 	var changed []string
-	if !e.recall("changed:"+suffix, &changed) {
+	if !e.Recall("changed:"+suffix, &changed) {
 		after, err := e.fx.Dirty()
 		if err != nil {
 			return a, err
 		}
 		changed = added(after, before)
-		if err := e.remember("changed:"+suffix, changed); err != nil {
+		if err := e.Remember("changed:"+suffix, changed); err != nil {
 			return a, err
 		}
 	}
 	var headAfter string
-	if !e.recall("mgrseen:"+suffix, &headAfter) {
+	if !e.Recall("mgrseen:"+suffix, &headAfter) {
 		var err error
-		if headAfter, err = e.fx.Head(e.dir); err != nil {
+		if headAfter, err = e.fx.Head(e.Dir); err != nil {
 			return a, err
 		}
-		if err := e.remember("mgrseen:"+suffix, headAfter); err != nil {
+		if err := e.Remember("mgrseen:"+suffix, headAfter); err != nil {
 			return a, err
 		}
 	}
 	var head string
-	if e.recall("after:"+suffix, &head) {
-		e.recall("problem:"+suffix, &a.pm)
+	if e.Recall("after:"+suffix, &head) {
+		e.Recall("problem:"+suffix, &a.pm)
 		if head != "" {
-			e.head = head
+			e.Head = head
 		}
 		var h string
-		if e.recall("head:tree:"+name, &h) {
-			e.head = h
+		if e.Recall("head:tree:"+name, &h) {
+			e.Head = h
 		}
 		return a, nil
 	}
@@ -252,14 +219,14 @@ func (e *track) attempt(q Question, n int, earlier string, carried bool) (attemp
 		return a, err
 	}
 	a.pm = pm
-	if err := e.remember("problem:"+suffix, pm); err != nil {
+	if err := e.Remember("problem:"+suffix, pm); err != nil {
 		return a, err
 	}
-	if err := e.remember("after:"+suffix, head); err != nil {
+	if err := e.Remember("after:"+suffix, head); err != nil {
 		return a, err
 	}
 	if head != "" {
-		e.head = head
+		e.Head = head
 	}
 	return a, nil
 }
@@ -295,7 +262,7 @@ func (e *track) afterStep(q Question, name string, changed []string, moved strin
 		if len(strays) > 0 {
 			why = append(why, "it changed "+strings.Join(strays, ", "))
 		}
-		a, err := e.askNested(Question{Key: "tree:" + name, Kind: KindTreeMoved,
+		a, err := e.AskNested(Question{Key: "tree:" + name, Kind: KindTreeMoved,
 			Text: fmt.Sprintf("The manager's step %s left what the engine cannot account for, and the engine changed none of it: %s", name, strings.Join(why, "; "))})
 		if err != nil {
 			return problemMemo{}, "", err
@@ -303,7 +270,7 @@ func (e *track) afterStep(q Question, name string, changed []string, moved strin
 		if a == WordStop {
 			return problemMemo{}, "", errStopped
 		}
-		if _, err = e.headAt("tree:" + name); err != nil {
+		if _, err = e.HeadAt("tree:" + name); err != nil {
 			return problemMemo{}, "", err
 		}
 		if refused != "" { // a refused answer is never the answer, whatever else the step did
@@ -342,7 +309,7 @@ func (e *track) commit(key, what, path, subject string) (string, error) {
 	for c := 1; ; c++ {
 		qk := fmt.Sprintf("commit:%s:%s:%d", what, key, c)
 		var prior string
-		if e.recall("q:"+qk, &prior) {
+		if e.Recall("q:"+qk, &prior) {
 			if prior == WordStop {
 				return "", errStopped
 			}
@@ -355,7 +322,7 @@ func (e *track) commit(key, what, path, subject string) (string, error) {
 		if cm.Refused == "" {
 			return cm.Head, nil
 		}
-		_, err = e.askNested(Question{Key: qk, Kind: KindCommitFailed,
+		_, err = e.AskNested(Question{Key: qk, Kind: KindCommitFailed,
 			Text: fmt.Sprintf("A hook refused the commit of the %s (%s); the end of its output:\n%s", what, path, strings.TrimSpace(cm.Refused))})
 		return "", err // errParked: the question is the owner's
 	}
@@ -377,7 +344,7 @@ func added(after, before []string) []string {
 // with no answer and no question, whose Reading says why; an ANSWER: stop,
 // which is the owner's alone (spec §6), becomes an owner question.
 func verdictOf(r Report) Verdict {
-	if !r.done() {
+	if !r.Done() {
 		why := r.Why
 		if why == "" {
 			why = "it reported " + r.Status
@@ -411,7 +378,7 @@ func (e *track) verdict(q *Question, a attempted) (string, error) {
 			return "", err
 		}
 	}
-	if err := e.answered(*q, v.Answer, FromManager); err != nil {
+	if err := e.Answered(*q, v.Answer, FromManager); err != nil {
 		return "", err
 	}
 	return v.Answer, nil
@@ -423,10 +390,10 @@ func (e *track) verdict(q *Question, a attempted) (string, error) {
 // its head. The entry is one line (the Effects contract).
 func (e *track) amendSpec(q Question, who, text string) error {
 	var done bool
-	if e.recall("amend:"+q.Key, &done) {
+	if e.Recall("amend:"+q.Key, &done) {
 		var h string
-		if e.recall("head:amend:"+q.Key, &h) && h != "" {
-			e.head = h
+		if e.Recall("head:amend:"+q.Key, &h) && h != "" {
+			e.Head = h
 		}
 		return nil
 	}
@@ -443,12 +410,12 @@ func (e *track) amendSpec(q Question, who, text string) error {
 		return err
 	}
 	if head != "" {
-		e.head = head
+		e.Head = head
 	}
-	if err := e.remember("head:amend:"+q.Key, head); err != nil {
+	if err := e.Remember("head:amend:"+q.Key, head); err != nil {
 		return err
 	}
-	return e.remember("amend:"+q.Key, true)
+	return e.Remember("amend:"+q.Key, true)
 }
 
 // restoreHeads sets the head the engine took for the question key, on a
@@ -457,18 +424,18 @@ func (e *track) amendSpec(q Question, who, text string) error {
 func (e *track) restoreHeads(key string) {
 	var h string
 	for n := 1; n <= managerAttempts; n++ {
-		if e.recall("head:tree:"+e.mgrStep(key, n), &h) && h != "" {
-			e.head = h
+		if e.Recall("head:tree:"+e.mgrStep(key, n), &h) && h != "" {
+			e.Head = h
 		}
-		if e.recall(fmt.Sprintf("after:%s:%d", key, n), &h) && h != "" {
-			e.head = h
+		if e.Recall(fmt.Sprintf("after:%s:%d", key, n), &h) && h != "" {
+			e.Head = h
 		}
 	}
-	if e.recall("took:"+key, &h) && h != "" {
-		e.head = h // the manager's own commits, taken with its answer
+	if e.Recall("took:"+key, &h) && h != "" {
+		e.Head = h // the manager's own commits, taken with its answer
 	}
-	if e.recall("head:amend:"+key, &h) && h != "" {
-		e.head = h
+	if e.Recall("head:amend:"+key, &h) && h != "" {
+		e.Head = h
 	}
 }
 
@@ -499,7 +466,7 @@ func (e *track) recordOwnerAnswer(q Question, a string) error {
 func (e *track) askedManager(key string) bool {
 	for n := 1; n <= managerAttempts; n++ {
 		var before []string
-		if e.recall(fmt.Sprintf("mgrdirty:%s:%d", key, n), &before) {
+		if e.Recall(fmt.Sprintf("mgrdirty:%s:%d", key, n), &before) {
 			return true
 		}
 	}
@@ -528,12 +495,12 @@ func (e *track) giveUp(q *Question, a attempted, problem string) error {
 // question's key: the path of the diff it saved.
 func (e *track) dropped(key, name string) (string, error) {
 	var saved string
-	if e.recall("drop:"+key, &saved) {
+	if e.Recall("drop:"+key, &saved) {
 		return saved, nil
 	}
 	saved, err := e.fx.DropPlanEdit(name)
 	if err != nil {
 		return "", err
 	}
-	return saved, e.remember("drop:"+key, saved)
+	return saved, e.Remember("drop:"+key, saved)
 }

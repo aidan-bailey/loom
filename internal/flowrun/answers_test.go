@@ -17,6 +17,7 @@ func TestAliases_AreTheCores(t *testing.T) {
 	assert.Equal(t, flowcore.Running, Running)
 	assert.Equal(t, flowcore.FromManager, FromManager)
 	assert.Equal(t, flowcore.AgentAPIError, AgentAPIError)
+	assert.Equal(t, flowcore.LimitWaitWithin, LimitWaitWithin)
 	var q flowcore.Question = Question{Key: "k"}
 	assert.Equal(t, "k", q.Key)
 }

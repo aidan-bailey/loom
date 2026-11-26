@@ -130,7 +130,10 @@ func ctxRun() (*State, *fakeFX) {
 // mgrName is the name of the manager's attempt n at key, in story id's
 // scope ("" for a step outside any story), as the engine names it.
 func mgrName(st *State, f *fakeFX, id, key string, n int) string {
-	return (&track{engine: newEngine(st, f), cur: id}).mgrStep(key, n)
+	e := newEngine(st, f)
+	t := e.wrap(e.core.NewTrack("", st.Base), nil)
+	t.Cur = id
+	return t.mgrStep(key, n)
 }
 
 // mgrSays is a manager report of lines, ending as the manager's does.

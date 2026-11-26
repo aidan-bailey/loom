@@ -165,7 +165,7 @@ func (f *fakeFX) Agent(dir, name, role, effort, brief string, sc Scope) (Report,
 	}
 	f.started[name], f.roles[name], f.briefs[name], f.dirs[name], f.scopes[name] = true, role, brief, dir, sc
 	f.calls = append(f.calls, strings.TrimSpace(fmt.Sprintf("agent %s %s %s", name, role, effort)))
-	if commits(role) && (r.done() || f.commitsOn[name]) && !f.noCommit[name] {
+	if commits(role) && (r.Done() || f.commitsOn[name]) && !f.noCommit[name] {
 		if l := f.lanes[dir]; l != nil {
 			l.n++
 			l.dirty = f.dirtyAfter[name]
@@ -198,7 +198,7 @@ func (f *fakeFX) Resume(name, text string) (Report, error) {
 	if r.Path == "" {
 		r.Path = "/reports/" + name
 	}
-	if commits(f.roles[name]) && r.done() {
+	if commits(f.roles[name]) && r.Done() {
 		if l := f.lanes[f.dirs[name]]; l != nil {
 			l.n++
 		} else {
@@ -546,7 +546,7 @@ func newState(stories ...Story) *State {
 func runSettled(st *State, fx Effects) error {
 	e := newEngine(st, fx)
 	err := e.start()
-	e.wg.Wait()
+	e.core.Drain()
 	return err
 }
 
@@ -1810,7 +1810,7 @@ func TestRun_ALaneQuestionParksWhileItsPartnerWorks(t *testing.T) {
 	assert.Equal(t, "h1", st.Question.At, "the main track's head, which answer compares HEAD with, not the lane's h0")
 	assert.Empty(t, f.managerRuns(), "a lane track's question goes to the owner with no manager call")
 	close(release)
-	e.wg.Wait()
+	e.core.Drain()
 	require.NoError(t, st.Answer("the users table", "m", FromSpec, ""))
 	drive(t, st, f, nil)
 	require.Equal(t, Done, st.Status)
@@ -1846,7 +1846,7 @@ func TestRun_AMainQuestionParksWhileTheLaneWorks(t *testing.T) {
 	require.Equal(t, Parked, st.Status)
 	assert.Equal(t, "1", st.Question.Story)
 	close(laneGo)
-	e.wg.Wait()
+	e.core.Drain()
 	require.NoError(t, st.Answer("blue", "m", FromSpec, ""))
 	drive(t, st, f, nil)
 	require.Equal(t, Done, st.Status)

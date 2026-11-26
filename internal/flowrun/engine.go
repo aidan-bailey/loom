@@ -1,29 +1,14 @@
 package flowrun
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/aidan-bailey/loom/sched"
+	"github.com/aidan-bailey/loom/internal/flowcore"
 )
-
-// Report is an agent run's end, as 3a's record holds it.
-type Report struct {
-	Status   string `json:"status"` // DONE, DONE_WITH_CONCERNS, NEEDS_CONTEXT, BLOCKED, TURN_CAP, USAGE_LIMIT, failed, cancelled
-	Text     string `json:"text,omitempty"`
-	Question string `json:"question,omitempty"`
-	Path     string `json:"path,omitempty"` // report.md
-	Why      string `json:"why,omitempty"`
-	Limit    *Limit `json:"limit,omitempty"` // at USAGE_LIMIT: which limit, and when it resets
-}
-
-func (r Report) done() bool { return r.Status == "DONE" || r.Status == "DONE_WITH_CONCERNS" }
 
 // GateResult is a gate run's end.
 type GateResult struct {
@@ -56,27 +41,13 @@ type Conformance struct {
 	Path string `json:"path"`
 }
 
-// Scope is what an agent's package rules cover (package rules spec
-// §2.1): the plan's paths for it, and the files Base..Head changed, which
-// the CLI lists. No Base, no diff.
-type Scope struct {
-	Files []string `json:"files,omitempty"`
-	Base  string   `json:"base,omitempty"`
-	Head  string   `json:"head,omitempty"`
-}
-
-// Effects is everything the engine does outside its state. Every wait is
-// the effect's: Agent, Resume and Gates return once the run they start, or
-// follow, has ended.
+// Effects is everything the engine does outside its state: the core's
+// (flowcore.Effects: agent runs, the manager, the spec's answers, git's
+// status and commits) and the run's own, below. Every wait is the effect's:
+// Agent, Resume and Gates return once the run they start, or follow, has
+// ended.
 type Effects interface {
-	AgentStarted(name string) (bool, error)
-	// Agent starts agent run name in dir ("" for the session's worktree;
-	// parallel pairs spec §5.3), with the package rules sc covers, or
-	// follows it.
-	Agent(dir, name, role, effort, brief string, sc Scope) (Report, error)
-	// Resume answers the ended agent run name with text, or follows the
-	// answer already queued with that text.
-	Resume(name, text string) (Report, error)
+	flowcore.Effects
 	GatesStarted(name string) (bool, error)
 	Services(commands []string) error
 	// Gates runs a story's gates over commits, or the final gates when
@@ -88,7 +59,6 @@ type Effects interface {
 	// is clean or holds any other change. Its commit at HEAD, found again
 	// after a crash, is given again.
 	CommitGenerated(name string, globs []string) (Regenerated, error)
-	Head(dir string) (string, error)
 	Clean(dir string) (bool, error)
 	Commits(base, head string) ([]string, error)
 	Conformance(story, base, head string) (Conformance, error)
@@ -111,23 +81,6 @@ type Effects interface {
 	// OnlyPlanCommits reports whether head descends from base and every
 	// commit in base..head touches only the run's spec and plan (spec §5.7).
 	OnlyPlanCommits(base, head string) (bool, error)
-	// Manager starts or follows the flow:manager agent run name in the
-	// session's worktree with brief (the judge step, spec §4). The judge
-	// appends name to State.Agents and saves before it calls Manager, so a
-	// cancel, the record and the board see the run; there is no tree check.
-	Manager(name, brief string) (Report, error)
-	// Answers is the text under the spec's `## Answers` heading, or "" when
-	// it has none.
-	Answers() (string, error)
-	// AmendSpec appends entry on a line of its own under the spec's
-	// `## Answers` heading, adding the heading at the file's end when it is
-	// missing, and changes nothing when the section already holds entry as a
-	// whole line.
-	AmendSpec(entry string) error
-	// Dirty is the repo-relative paths `git status --porcelain=v1 -z
-	// --untracked-files=all` lists in the session's worktree, both paths of a
-	// rename or a copy.
-	Dirty() ([]string, error)
 	// DropPlanEdit writes the plan's uncommitted diff against HEAD to
 	// <agents dir>/<name>/rejected-plan.diff, name a manager step's, restores
 	// the plan file to HEAD, and is the diff's path.
@@ -135,11 +88,6 @@ type Effects interface {
 	// CheckPlan is check-plan's stories for the run's plan, and its FAIL
 	// lines when it fails.
 	CheckPlan() (stories []Story, fails string, err error)
-	// Commit commits the repo-relative path (State.Plan or State.Spec) alone
-	// by pathspec with subject, never with --no-verify. A path with nothing
-	// to commit gives Committed{Head: the current HEAD} and no error, so a
-	// replayed commit is idempotent.
-	Commit(path string, subject string) (Committed, error)
 	Save(st *State) error
 }
 
@@ -158,55 +106,48 @@ func (c *PickConflict) Error() string {
 	return fmt.Sprintf("the lane commit %s conflicts on %s", short(c.Commit), files)
 }
 
-// LimitWaitWithin is how far off a usage limit's reset may be, from when
-// the agent stopped on it, for the engine to retry the step on its own
-// (usage-limit hold spec §3): any 5-hour window's. A reset further away, or
-// an unknown one, asks the manager.
-const LimitWaitWithin = 6 * time.Hour
+// Report and Scope, the usage-limit constants and the run's outcomes are
+// flowcore's, where the engine's generic half runs.
+type (
+	// Report is flowcore.Report.
+	Report = flowcore.Report
+	// Scope is flowcore.Scope.
+	Scope = flowcore.Scope
+)
 
-// APIRetries is how many times the engine resumes an agent run that ended
-// on an API error (AgentAPIError) before it asks the manager.
-const APIRetries = 2
+// LimitWaitWithin and APIRetries are flowcore's.
+const (
+	LimitWaitWithin = flowcore.LimitWaitWithin
+	APIRetries      = flowcore.APIRetries
+)
 
 var (
-	errParked  = errors.New("the run parked")
-	errStopped = errors.New("the manager stopped the run")
+	errParked   = flowcore.ErrParked
+	errStopped  = flowcore.ErrStopped
+	storyPrefix = flowcore.StoryPrefix
 )
 
 // finalStory is the pseudo-story the final round's fixes run under
 // (planning amendment 14).
 const finalStory = "final"
 
-var notName = regexp.MustCompile(`[^A-Za-z0-9._-]`)
-
-var errClosed = errors.New("the run closed while this track waited")
-
+// engine is the run's: its state, its effects, the core's engine that runs
+// the generic half, and the run's own parts, which the core reaches through
+// the Hooks newEngine builds.
 type engine struct {
-	st      *State
-	fx      Effects
-	seq     map[string]int // attempts at each name prefix, this pass
-	resumes map[string]int // resumes of each agent run, this pass
-	limits  map[string]int // usage limits each agent run stopped on, this pass
-	// apiErrors is the API errors each agent run ended on, this pass.
-	apiErrors map[string]int
-	// lastReset is the reset of the last usage limit each agent run stopped
-	// on, this pass.
-	lastReset map[string]time.Time
-	final     Story
+	st   *State
+	fx   Effects
+	core *flowcore.Engine
+	// tracks is the run's track around each core track, which the hooks
+	// look up: the lane a core track runs, if any. Read and written only
+	// under the core engine's lock.
+	tracks map[*flowcore.Track]*track
+	final  Story
 	// accepted is each story's gate steps the manager accepted failing, by
 	// step line, with the gate run they were accepted at. A replay rebuilds
 	// it from the recalled gate results and answers (thread 20).
 	accepted map[string]map[string]string
-
-	// mu is held by whichever track runs engine code. A track lets go of it
-	// only while it waits (wait), so another track can run meanwhile
-	// (parallel pairs spec §5.3).
-	mu      sync.Mutex
-	closed  bool  // the run parked, stopped, ended or failed: no track touches the state again
-	outcome error // what closed it: nil when the main track ended
-	over    chan struct{}
-	wg      sync.WaitGroup // the tracks' goroutines, which tests wait for
-	main    *track
+	main     *track
 }
 
 // track is one line of the engine's work (parallel pairs spec §5.3): the
@@ -214,10 +155,8 @@ type engine struct {
 // story's developer in its lane.
 type track struct {
 	*engine
-	head string        // the head last recorded
-	cur  string        // the story in hand, "" outside one
+	*flowcore.Track
 	sent []SentFinding // the story in hand's findings sent to a fix round, for its doc pass
-	dir  string        // the lane's path; "" for the session's worktree
 	lane *laneRun      // the lane it runs, for a lane track; nil for the main track
 }
 
@@ -255,10 +194,18 @@ type pickResult struct {
 func Run(st *State, fx Effects) error { return newEngine(st, fx).start() }
 
 func newEngine(st *State, fx Effects) *engine {
-	e := &engine{st: st, fx: fx, seq: map[string]int{}, resumes: map[string]int{}, limits: map[string]int{}, apiErrors: map[string]int{},
-		lastReset: map[string]time.Time{}, final: Story{ID: finalStory}, accepted: map[string]map[string]string{},
-		over: make(chan struct{})}
-	e.main = &track{engine: e, head: st.Base}
+	e := &engine{st: st, fx: fx, final: Story{ID: finalStory}, accepted: map[string]map[string]string{},
+		tracks: map[*flowcore.Track]*track{}}
+	e.core = flowcore.New(&st.Common, fx, flowcore.Hooks{
+		Save:       func() error { return fx.Save(st) },
+		Asked:      e.asked,
+		Note:       e.noted,
+		QuestionAt: e.questionHead,
+		CheckTree:  e.treeChecked,
+		Judge:      e.judged,
+		Replayed:   e.replayed,
+		Stepped:    func() { st.AutoResumed = false }, // a step it dispatched ended: the daemon's one automatic resume is spent (Story 3 sets it)
+	})
 	return e
 }
 
@@ -269,17 +216,10 @@ func (e *engine) start() error {
 	for i := range st.Stories {
 		st.Stories[i].Row = Row{}
 	}
-	e.wg.Add(1)
-	go func() {
-		defer e.wg.Done()
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		e.finish(e.main.run())
-	}()
-	<-e.over
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	switch err := e.outcome; {
+	switch err := e.core.Run(func(t *flowcore.Track) error {
+		e.main = e.wrap(t, nil)
+		return e.main.run()
+	}); {
 	case errors.Is(err, errParked):
 		return nil
 	case errors.Is(err, errStopped):
@@ -290,38 +230,81 @@ func (e *engine) start() error {
 	return e.end(Done)
 }
 
-// finish closes the run with err, its first outcome (nil: the main track
-// ended); a later outcome changes nothing.
-func (e *engine) finish(err error) {
-	if e.closed {
-		return
-	}
-	e.closed, e.outcome = true, err
-	close(e.over)
-}
-
-// wait runs fn, which waits on a job or a track, without the engine's lock.
-// It is errClosed when the run closed meanwhile; the caller then returns
-// at once, touching nothing.
-func (e *engine) wait(fn func() error) error {
-	e.mu.Unlock()
-	err := fn()
-	e.mu.Lock()
-	if e.closed {
-		return errClosed
-	}
-	if err == nil {
-		e.st.AutoResumed = false // a step it dispatched ended: the daemon's one automatic resume is spent (Story 3 sets it)
-	}
-	return err
-}
-
 func (e *engine) end(status string) error {
 	e.st.Status, e.st.Question = status, nil
 	e.st.End = time.Now().UTC().Format(time.RFC3339)
 	e.st.Phase = "ended"
 	return e.fx.Save(e.st)
 }
+
+// wrap is the run's track around core track t, for lane (nil for the main
+// track), and registers it for the hooks.
+func (e *engine) wrap(t *flowcore.Track, lane *laneRun) *track {
+	tr := &track{engine: e, Track: t, lane: lane}
+	e.tracks[t] = tr
+	return tr
+}
+
+// asked sets q's story from the story in hand, and counts it in the story's
+// Row.Escalated when counted.
+func (e *engine) asked(t *flowcore.Track, q *Question, counted bool) {
+	q.Story = t.Cur
+	if s := e.storyOf(t.Cur); counted && s != nil {
+		s.Row.Escalated++
+	}
+}
+
+// noted adds a line to the run's notes; a lane track's go to its lane, for
+// the join to append, so their order doesn't depend on which track woke
+// first.
+func (e *engine) noted(t *flowcore.Track, line string) {
+	if l := e.tracks[t].lane; l != nil {
+		l.notes = append(l.notes, line)
+		return
+	}
+	e.st.Notes = append(e.st.Notes, line)
+}
+
+// questionHead is the head a question records when it parks: the main
+// track's, which answer compares HEAD in the session's worktree with (spec
+// §5.4), also for a lane track's question.
+func (e *engine) questionHead(t *flowcore.Track) string {
+	if e.tracks[t].lane != nil {
+		return e.main.Head
+	}
+	return t.Head
+}
+
+// treeChecked is checkTree for the core's Agent, before a fresh dispatch.
+func (e *engine) treeChecked(t *flowcore.Track, name string) error {
+	return e.tracks[t].checkTree(name)
+}
+
+// judged is the manager's answer to q (judge) when q is a Managed kind on the
+// main track of a run with a spec; every other question parks for the owner,
+// with no manager call.
+func (e *engine) judged(t *flowcore.Track, q *Question) (string, error) {
+	tr := e.tracks[t]
+	if tr.lane != nil || e.st.Spec == "" || !Managed(q.Kind) {
+		return "", nil
+	}
+	return tr.judge(q)
+}
+
+// replayed is what the engine does when an answer comes from the memo: take
+// the heads the manager's commits made, and record an owner's answer to a
+// managed kind in the spec. A lane track does neither.
+func (e *engine) replayed(t *flowcore.Track, q Question, a string) error {
+	tr := e.tracks[t]
+	if tr.lane != nil {
+		return nil
+	}
+	tr.restoreHeads(q.Key)
+	return tr.recordOwnerAnswer(q, a)
+}
+
+// note adds a formatted line to the run's notes (Track.Note).
+func (e *track) note(format string, args ...any) { e.Note(fmt.Sprintf(format, args...)) }
 
 func (e *track) run() error {
 	if err := e.premises(); err != nil {
@@ -330,7 +313,7 @@ func (e *track) run() error {
 	var lane *laneRun
 	for i := range e.st.Stories {
 		s := &e.st.Stories[i]
-		base, dev, joined := e.head, Report{}, lane != nil
+		base, dev, joined := e.Head, Report{}, lane != nil
 		if joined {
 			var err error
 			if base, dev, err = e.join(lane); err != nil {
@@ -348,120 +331,17 @@ func (e *track) run() error {
 	return e.finalRound()
 }
 
-// note adds a line to the run's notes; a lane track's go to its lane, for
-// the join to append, so their order doesn't depend on which track woke
-// first.
-func (e *track) note(format string, args ...any) {
-	n := fmt.Sprintf(format, args...)
-	if e.lane != nil {
-		e.lane.notes = append(e.lane.notes, n)
-		return
-	}
-	e.st.Notes = append(e.st.Notes, n)
-}
-
-// recall unmarshals key's memoized result into v.
-func (e *engine) recall(key string, v any) bool {
-	raw, ok := e.st.Memo[key]
-	return ok && json.Unmarshal(raw, v) == nil
-}
-
-// remember memoizes v under key and saves the state.
-func (e *engine) remember(key string, v any) error {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	if e.st.Memo == nil {
-		e.st.Memo = map[string]json.RawMessage{}
-	}
-	e.st.Memo[key] = raw
-	return e.fx.Save(e.st)
-}
-
-// next is the name of prefix's next attempt this pass: <run>-<prefix><k>.
-func (e *engine) next(prefix string) string {
-	e.seq[prefix]++
-	return fmt.Sprintf("%s-%s%d", e.st.ID, prefix, e.seq[prefix])
-}
-
-// storyPrefix is story id as a name part: s<id>.
-func storyPrefix(id string) string { return "s" + notName.ReplaceAllString(id, "-") }
-
-// headAt is HEAD memoized under key, which becomes the head last recorded.
-func (e *track) headAt(key string) (string, error) {
-	var h string
-	if !e.recall("head:"+key, &h) {
-		var err error
-		if h, err = e.fx.Head(e.dir); err != nil {
-			return "", err
-		}
-		if err := e.remember("head:"+key, h); err != nil {
-			return "", err
-		}
-	}
-	e.head = h
-	return h, nil
-}
-
 // commitsAt is base..HEAD's commits memoized under key.
 func (e *track) commitsAt(key, base string) ([]string, error) {
 	var cs []string
-	if e.recall("commits:"+key, &cs) {
+	if e.Recall("commits:"+key, &cs) {
 		return cs, nil
 	}
-	cs, err := e.fx.Commits(base, e.head)
+	cs, err := e.fx.Commits(base, e.Head)
 	if err != nil {
 		return nil, err
 	}
-	return cs, e.remember("commits:"+key, cs)
-}
-
-// ask is the answer to q, or parks the run on it, and counts it in its
-// story's Row.Escalated. A Managed kind on the main track of a run with a
-// spec goes to the manager first (judge); every other question parks for the
-// owner.
-func (e *track) ask(q Question) (string, error) { return e.question(q, true) }
-
-// askNested is ask for a question the engine asks inside another's
-// judgement or recording (the judge's tree-moved and commit-failed): the
-// question it sits in is the one counted. A pass that replays the judged
-// question from its memo skips the nested ones, so counting them would make
-// the record's count depend on which pass the run ended on.
-func (e *track) askNested(q Question) (string, error) { return e.question(q, false) }
-
-// question is ask and askNested; counted says whether it adds to its story's
-// Row.Escalated.
-func (e *track) question(q Question, counted bool) (string, error) {
-	q.Story = e.cur
-	if s := e.storyOf(e.cur); counted && s != nil {
-		s.Row.Escalated++
-	}
-	var a string
-	if e.recall("q:"+q.Key, &a) {
-		if e.lane == nil {
-			e.restoreHeads(q.Key)
-			if err := e.recordOwnerAnswer(q, a); err != nil {
-				return "", err
-			}
-		}
-		return a, nil
-	}
-	if e.lane == nil && e.st.Spec != "" && Managed(q.Kind) {
-		a, err := e.judge(&q)
-		if err != nil {
-			return "", err
-		}
-		if a != "" {
-			return a, nil
-		}
-	}
-	q.At = e.questionAt()
-	e.st.Question, e.st.Status = &q, Parked
-	if err := e.fx.Save(e.st); err != nil {
-		return "", err
-	}
-	return "", errParked
+	return cs, e.Remember("commits:"+key, cs)
 }
 
 func (e *engine) storyOf(id string) *Story {
@@ -476,202 +356,40 @@ func (e *engine) storyOf(id string) *Story {
 // checkTree parks as tree-moved when HEAD or the tree isn't what the
 // engine recorded, before a fresh dispatch of name (planning amendment 12).
 func (e *track) checkTree(name string) error {
-	head, err := e.fx.Head(e.dir)
+	head, err := e.fx.Head(e.Dir)
 	if err != nil {
 		return err
 	}
-	clean, err := e.fx.Clean(e.dir)
+	clean, err := e.fx.Clean(e.Dir)
 	if err != nil {
 		return err
 	}
-	if head == e.head && clean {
+	if head == e.Head && clean {
 		return nil
 	}
 	if clean {
-		only, err := e.fx.OnlyPlanCommits(e.head, head)
+		only, err := e.fx.OnlyPlanCommits(e.Head, head)
 		if err != nil {
 			return err
 		}
 		if only {
-			_, err := e.headAt("adopt:" + name)
+			_, err := e.HeadAt("adopt:" + name)
 			return err
 		}
 	}
-	why := fmt.Sprintf("HEAD is %s, and the engine last recorded %s", head, e.head)
+	why := fmt.Sprintf("HEAD is %s, and the engine last recorded %s", head, e.Head)
 	if !clean {
 		why = "the tree has uncommitted changes; " + why
 	}
-	a, err := e.ask(Question{Key: "tree:" + name, Kind: KindTreeMoved, Text: why + ", before it starts " + name})
+	a, err := e.Ask(Question{Key: "tree:" + name, Kind: KindTreeMoved, Text: why + ", before it starts " + name})
 	if err != nil {
 		return err
 	}
 	if a == WordStop {
 		return errStopped
 	}
-	_, err = e.headAt("tree:" + name)
+	_, err = e.HeadAt("tree:" + name)
 	return err
-}
-
-// retake is the head the tree check before step name took, when it took
-// one (a continue, or spec and plan commits it adopted), set again on a
-// replay that skips the check, and the note an adoption leaves (spec §5.7).
-func (e *track) retake(name string) {
-	var h string
-	if e.recall("head:tree:"+name, &h) {
-		e.head = h
-	}
-	if e.recall("head:adopt:"+name, &h) {
-		e.head = h
-		e.note("took the spec and plan commits up to %s before %s", short(h), name)
-	}
-}
-
-// agent is agent run name's report: memoized, followed when it exists, else
-// started after the tree check.
-func (e *track) agent(name, role, effort, brief string, sc Scope) (Report, error) {
-	var r Report
-	if e.recall("agent:"+name, &r) {
-		return e.outlast(name, r)
-	}
-	started, err := e.fx.AgentStarted(name)
-	if err != nil {
-		return r, err
-	}
-	if !started {
-		if err := e.checkTree(name); err != nil {
-			return r, err
-		}
-	}
-	e.retake(name)
-	if !slices.Contains(e.st.Agents, name) {
-		e.st.Agents = append(e.st.Agents, name)
-		if err := e.fx.Save(e.st); err != nil {
-			return r, err
-		}
-	}
-	if err := e.wait(func() (err error) { r, err = e.fx.Agent(e.dir, name, role, effort, brief, sc); return err }); err != nil {
-		return r, err
-	}
-	if err := e.remember("agent:"+name, r); err != nil {
-		return r, err
-	}
-	return e.outlast(name, r)
-}
-
-// resume is the report of name resumed with text (planning amendment 13),
-// past any usage limit it stops on (outlast).
-func (e *track) resume(name, text string) (Report, error) {
-	r, err := e.resumeOnce(name, text)
-	if err != nil {
-		return r, err
-	}
-	return e.outlast(name, r)
-}
-
-// outlast retries name past each usage limit it stops on (usage-limit hold
-// spec §3), and is its report once it ends otherwise. A reset within
-// LimitWaitWithin of the stop is waited out with a note: the retry's job
-// waits in the queue, which holds the account's agents until the reset. A
-// reset further away is waited out as a policy (spec §6): the question is
-// answered wait, recorded as the manager's, with no park. An unknown reset,
-// or the reset the run's last limit named (its retry ran unheld), parks for
-// the owner: wait retries the same way, stop stops. The retry resumes the
-// run's session (the CLI
-// starts the run again from its brief when it has none), with a text of
-// its own for each limit, so a follow after a restart never takes one
-// retry for another.
-//
-// An API error (AgentAPIError: an overload, a Cloudflare 403, a dropped
-// connection) is no broken agent either: it is resumed on its own, with a
-// note, up to APIRetries times, the CLI pausing before each; past them the
-// report goes back as it ended, and its caller asks the manager about it as
-// about any failure (the 2026-11-20 retro: four Cloudflare 403s each became
-// a question).
-func (e *track) outlast(name string, r Report) (Report, error) {
-	for {
-		var text string
-		switch r.Status {
-		case AgentUsageLimit:
-			e.limits[name]++
-			n := e.limits[name]
-			l := Limit{}
-			if r.Limit != nil {
-				l = *r.Limit
-			}
-			window := sched.WindowLabel(l.Window)
-			when := sched.ResetText(l.Resets, l.At)
-			// The same reset twice means the retry ran before it: the queue did
-			// not hold it (a daemon that keeps no hold), so a further retry would
-			// only be refused again, every few seconds until the reset.
-			again := !l.Resets.IsZero() && l.Resets.Equal(e.lastReset[name])
-			e.lastReset[name] = l.Resets
-			if !again && !l.Resets.IsZero() && l.Resets.Sub(l.At) <= LimitWaitWithin {
-				e.note("%s: usage limit (%s), waiting for the reset at %s", name, window, when)
-			} else {
-				text := fmt.Sprintf("%s stopped on the account's usage limit (%s limit, resets %s)", name, window, when)
-				if again {
-					text += ", again before that reset: the queue did not hold its retry"
-				}
-				q := Question{Key: fmt.Sprintf("limit:%s:%d", name, n), Kind: KindUsageLimit, Text: text}
-				var a string
-				var err error
-				if !again && !l.Resets.IsZero() { // a known reset that was not hit before: waiting is the policy
-					a, err = e.policy(q, WordWait)
-				} else {
-					a, err = e.ask(q)
-				}
-				if err != nil {
-					return r, err
-				}
-				if a == WordStop {
-					return r, errStopped
-				}
-			}
-			text = fmt.Sprintf("The usage limit that stopped you has reset (retry %d). Continue from where you stopped.", n)
-		case AgentAPIError:
-			e.apiErrors[name]++
-			n := e.apiErrors[name]
-			if n > APIRetries {
-				return r, nil
-			}
-			e.note("%s: the API failed, resuming it (retry %d of %d): %s", name, n, APIRetries, r.Why)
-			text = fmt.Sprintf("The API failed and stopped you (retry %d): %s. Continue from where you stopped.", n, r.Why)
-		default:
-			return r, nil
-		}
-		var err error
-		if r, err = e.resumeOnce(name, text); err != nil {
-			return r, err
-		}
-	}
-}
-
-// resumeOnce is the report of name resumed with text, memoized.
-func (e *track) resumeOnce(name, text string) (Report, error) {
-	e.resumes[name]++
-	key := fmt.Sprintf("resume:%s:%d", name, e.resumes[name])
-	var r Report
-	if e.recall(key, &r) {
-		return r, nil
-	}
-	if err := e.wait(func() (err error) { r, err = e.fx.Resume(name, text); return err }); err != nil {
-		return r, err
-	}
-	return r, e.remember(key, r)
-}
-
-// settle answers name's NEEDS_CONTEXT questions until it reports otherwise.
-func (e *track) settle(name string, r Report) (Report, error) {
-	for n := 1; r.Status == "NEEDS_CONTEXT"; n++ {
-		a, err := e.ask(Question{Key: fmt.Sprintf("ctx:%s:%d", name, n), Kind: KindNeedsContext, Text: r.Question, Paths: paths(r.Path)})
-		if err != nil {
-			return r, err
-		}
-		if r, err = e.resume(name, a); err != nil {
-			return r, err
-		}
-	}
-	return r, nil
 }
 
 func paths(p ...string) []string {
@@ -684,52 +402,32 @@ func paths(p ...string) []string {
 	return out
 }
 
-// failed asks the manager about name's failure, and is the decision the
-// retry takes: "" for a plain retry, else the manager's text, for the next
-// attempt's brief (feedback thread 12).
-func (e *track) failed(name string, r Report) (string, error) {
-	why := r.Why
-	if why == "" {
-		why = "it reported " + r.Status
-	}
-	a, err := e.ask(Question{Key: "failed:" + name, Kind: KindAgentFailed, Text: name + " ended without a usable report: " + why, Paths: paths(r.Path)})
-	switch {
-	case err != nil:
-		return "", err
-	case a == WordStop:
-		return "", errStopped
-	case a == WordRetry:
-		return "", nil
-	}
-	return a, nil
-}
-
 // storyScope is a story's scope from base to the head last recorded: its
 // Files line and what its commits changed (package rules spec §2.1).
 func (e *track) storyScope(s *Story, base string) Scope {
-	return Scope{Files: s.Files, Base: base, Head: e.head}
+	return Scope{Files: s.Files, Base: base, Head: e.Head}
 }
 
 // review runs a reviewer at prefix until its report reads (spec §5.6).
 func (e *track) review(prefix, role, brief string, sc Scope) (Review, Report, error) {
 	next := brief
 	for {
-		name := e.next(prefix)
-		r, err := e.agent(name, role, "", next, sc)
+		name := e.Next(prefix)
+		r, err := e.Agent(name, role, "", next, sc)
 		if err == nil {
-			r, err = e.settle(name, r)
+			r, err = e.Settle(name, r)
 		}
 		if err != nil {
 			return Review{}, r, err
 		}
-		if r.done() {
+		if r.Done() {
 			rev, perr := ParseReview(r.Text)
 			if perr == nil {
 				return rev, r, nil
 			}
 			r.Why = perr.Error()
 		}
-		decision, err := e.failed(name, r)
+		decision, err := e.Failed(name, r)
 		if err != nil {
 			return Review{}, r, err
 		}
@@ -750,7 +448,7 @@ func developerEffort(s *Story, role string) string {
 // escalating as spec §5.3 step 2 says. fix is true for a fix round, whose
 // developers stay at their pinned effort.
 func (e *track) build(s *Story, prefix, role, brief string, fix bool, sc Scope) (Report, error) {
-	before := e.head
+	before := e.Head
 	var earlier []string
 	decision := ""
 	effort := func() string {
@@ -759,19 +457,19 @@ func (e *track) build(s *Story, prefix, role, brief string, fix bool, sc Scope) 
 		}
 		return developerEffort(s, role)
 	}
-	name := e.next(prefix)
-	r, err := e.agent(name, role, effort(), brief, sc)
+	name := e.Next(prefix)
+	r, err := e.Agent(name, role, effort(), brief, sc)
 	resumed := false
 	for {
 		if err == nil {
-			r, err = e.settle(name, r)
+			r, err = e.Settle(name, r)
 		}
 		if err != nil {
 			return r, err
 		}
 		switch {
-		case r.done():
-			head, err := e.headAt(name)
+		case r.Done():
+			head, err := e.HeadAt(name)
 			if err != nil {
 				return r, err
 			}
@@ -788,7 +486,7 @@ func (e *track) build(s *Story, prefix, role, brief string, fix bool, sc Scope) 
 				s.Row.Deviations += Deviations(r.Text)
 				return r, nil
 			}
-			d, err := e.failed(name, Report{Status: r.Status, Why: "it reported done with no commits", Path: r.Path})
+			d, err := e.Failed(name, Report{Status: r.Status, Why: "it reported done with no commits", Path: r.Path})
 			if err != nil {
 				return r, err
 			}
@@ -797,7 +495,7 @@ func (e *track) build(s *Story, prefix, role, brief string, fix bool, sc Scope) 
 			}
 		case r.Status == "TURN_CAP" && role == "intermediate-dev" && !resumed:
 			s.Row.TurnCap, resumed = true, true
-			r, err = e.resume(name, "Continue from where you stopped.")
+			r, err = e.Resume(name, "Continue from where you stopped.")
 			continue
 		case (r.Status == "TURN_CAP" || r.Status == "BLOCKED") && role == "junior-dev":
 			s.Row.TurnCap = s.Row.TurnCap || r.Status == "TURN_CAP"
@@ -809,7 +507,7 @@ func (e *track) build(s *Story, prefix, role, brief string, fix bool, sc Scope) 
 			e.note("%s: %s was BLOCKED with the manager's decision; senior-dev took it", storyName(s), name)
 			earlier, role = append(earlier, r.Path), "senior-dev"
 		case r.Status == "BLOCKED":
-			a, err := e.ask(Question{Key: "blocked:" + name, Kind: KindBlocked, Text: name + " is BLOCKED: its report says on what", Paths: paths(r.Path)})
+			a, err := e.Ask(Question{Key: "blocked:" + name, Kind: KindBlocked, Text: name + " is BLOCKED: its report says on what", Paths: paths(r.Path)})
 			if err != nil {
 				return r, err
 			}
@@ -819,7 +517,7 @@ func (e *track) build(s *Story, prefix, role, brief string, fix bool, sc Scope) 
 			earlier, decision = append(earlier, r.Path), a
 		default:
 			s.Row.TurnCap = s.Row.TurnCap || r.Status == "TURN_CAP"
-			d, err := e.failed(name, r)
+			d, err := e.Failed(name, r)
 			if err != nil {
 				return r, err
 			}
@@ -827,8 +525,8 @@ func (e *track) build(s *Story, prefix, role, brief string, fix bool, sc Scope) 
 				decision = d
 			}
 		}
-		name = e.next(prefix)
-		r, err = e.agent(name, role, effort(), withEarlier(brief, earlier, decision), sc)
+		name = e.Next(prefix)
+		r, err = e.Agent(name, role, effort(), withEarlier(brief, earlier, decision), sc)
 		resumed = false
 	}
 }
@@ -837,7 +535,7 @@ func (e *track) build(s *Story, prefix, role, brief string, fix bool, sc Scope) 
 // started after the profile's services.
 func (e *track) gates(name string, commits []string) (GateResult, error) {
 	var r GateResult
-	if e.recall("gates:"+name, &r) {
+	if e.Recall("gates:"+name, &r) {
 		return r, nil
 	}
 	started, err := e.fx.GatesStarted(name)
@@ -849,18 +547,18 @@ func (e *track) gates(name string, commits []string) (GateResult, error) {
 	}
 	if !started {
 		var serr error
-		if err := e.wait(func() error { serr = e.fx.Services(e.st.Blocks.Services); return nil }); err != nil {
+		if err := e.Wait(func() error { serr = e.fx.Services(e.st.Blocks.Services); return nil }); err != nil {
 			return r, err
 		}
 		if serr != nil {
 			r = GateResult{Ended: "infra", Table: "FAIL (infra): a service failed: " + serr.Error()}
-			return r, e.remember("gates:"+name, r)
+			return r, e.Remember("gates:"+name, r)
 		}
 	}
-	if err := e.wait(func() (err error) { r, err = e.fx.Gates(name, commits); return err }); err != nil {
+	if err := e.Wait(func() (err error) { r, err = e.fx.Gates(name, commits); return err }); err != nil {
 		return r, err
 	}
-	return r, e.remember("gates:"+name, r)
+	return r, e.Remember("gates:"+name, r)
 }
 
 // regenerated is the engine's commit of the generated files gate run name
@@ -872,17 +570,17 @@ func (e *track) regenerated(name string) (Regenerated, error) {
 	if len(e.st.Generated) == 0 {
 		return r, nil
 	}
-	if !e.recall("regen:"+name, &r) {
+	if !e.Recall("regen:"+name, &r) {
 		var err error
 		if r, err = e.fx.CommitGenerated(name, e.st.Generated); err != nil {
 			return r, err
 		}
-		if err := e.remember("regen:"+name, r); err != nil {
+		if err := e.Remember("regen:"+name, r); err != nil {
 			return r, err
 		}
 	}
 	if r.Head != "" {
-		e.head = r.Head
+		e.Head = r.Head
 	}
 	return r, nil
 }
@@ -902,7 +600,7 @@ func (e *track) gateLoop(s *Story, prefix, base string) error {
 	final := s.ID == finalStory
 	retried := false // the run once more after generated files were committed
 	for failures := 0; ; {
-		name := e.next(prefix + "-gates")
+		name := e.Next(prefix + "-gates")
 		var commits []string
 		if !final {
 			var err error
@@ -947,7 +645,7 @@ func (e *track) gateLoop(s *Story, prefix, base string) error {
 			if at != nil {
 				text = name + " failed only on steps the manager accepted at " + strings.Join(at, ", ") + ":\n" + res.Table
 			}
-			a, err := e.ask(Question{Key: "gates:" + name, Kind: KindGateFailure, Text: text, Paths: logsOf(res)})
+			a, err := e.Ask(Question{Key: "gates:" + name, Kind: KindGateFailure, Text: text, Paths: logsOf(res)})
 			if err != nil {
 				return err
 			}
@@ -963,7 +661,7 @@ func (e *track) gateLoop(s *Story, prefix, base string) error {
 			}
 			decision = a
 		}
-		if _, err := e.build(s, prefix+"-fix", "intermediate-dev", FixGatesBrief(e.st, s, base, e.head, res, decision), true, e.storyScope(s, base)); err != nil {
+		if _, err := e.build(s, prefix+"-fix", "intermediate-dev", FixGatesBrief(e.st, s, base, e.Head, res, decision), true, e.storyScope(s, base)); err != nil {
 			return err
 		}
 	}
@@ -1006,12 +704,12 @@ func (e *engine) acceptedAt(s *Story, res GateResult) []string {
 func (e *track) premises() error {
 	e.st.Phase = "premises"
 	var flagged string
-	if !e.recall("premises", &flagged) {
+	if !e.Recall("premises", &flagged) {
 		out, err := e.fx.Premises(e.st.Base)
 		if err != nil {
 			return err
 		}
-		if err := e.remember("premises", out); err != nil {
+		if err := e.Remember("premises", out); err != nil {
 			return err
 		}
 		flagged = out
@@ -1042,7 +740,7 @@ func (e *track) premises() error {
 	for _, v := range design {
 		b.WriteString(v.Text + "\n")
 	}
-	a, err := e.ask(Question{Key: "premise-design", Kind: KindPremiseDesign, Text: b.String()})
+	a, err := e.Ask(Question{Key: "premise-design", Kind: KindPremiseDesign, Text: b.String()})
 	if err != nil {
 		return err
 	}
@@ -1062,15 +760,15 @@ func (e *track) premises() error {
 func (e *track) dispatchReport(prefix, role, brief string, sc Scope) (Report, error) {
 	next := brief
 	for {
-		name := e.next(prefix)
-		r, err := e.agent(name, role, "", next, sc)
+		name := e.Next(prefix)
+		r, err := e.Agent(name, role, "", next, sc)
 		if err == nil {
-			r, err = e.settle(name, r)
+			r, err = e.Settle(name, r)
 		}
-		if err != nil || r.done() {
+		if err != nil || r.Done() {
 			return r, err
 		}
-		decision, err := e.failed(name, r)
+		decision, err := e.Failed(name, r)
 		if err != nil {
 			return r, err
 		}
@@ -1093,14 +791,14 @@ func (e *engine) storyAtLine(line int) *Story {
 // conformance is story s's conformance output, memoized under key.
 func (e *track) conformance(key string, s *Story, base, head string) (Conformance, error) {
 	var c Conformance
-	if e.recall("conformance:"+key, &c) {
+	if e.Recall("conformance:"+key, &c) {
 		return c, nil
 	}
 	c, err := e.fx.Conformance(s.ID, base, head)
 	if err != nil {
 		return c, err
 	}
-	return c, e.remember("conformance:"+key, c)
+	return c, e.Remember("conformance:"+key, c)
 }
 
 // story runs one story: developer, gates, review, findings, doc pass (spec
@@ -1109,8 +807,8 @@ func (e *track) conformance(key string, s *Story, base, head string) (Conformanc
 // story's to absorb. A joined story's developer ran in its lane (parallel
 // pairs spec §5.5): dev is its report, and base the head before its pick.
 func (e *track) story(s *Story, base string, dev Report, joined bool) error {
-	e.cur, e.st.Phase, e.sent = s.ID, "story "+s.ID, nil
-	defer func() { e.cur = "" }()
+	e.Cur, e.st.Phase, e.sent = s.ID, "story "+s.ID, nil
+	defer func() { e.Cur = "" }()
 	p := storyPrefix(s.ID)
 	s.Row.Base = base
 	if !joined {
@@ -1124,14 +822,14 @@ func (e *track) story(s *Story, base string, dev Report, joined bool) error {
 		return err
 	}
 	s.Row.Status = "reviewing"
-	conf, err := e.conformance(p, s, base, e.head)
+	conf, err := e.conformance(p, s, base, e.Head)
 	if err != nil {
 		return err
 	}
 	// Every story's first review is the full one: /flow:draft no longer
 	// reviews a plan's code (2026-11-20). A run an older build started may
 	// hold a story-reviewer's: its memo is by name, so a replay takes it.
-	rev, rep, err := e.review(p+"-review", "code-quality-reviewer", ReviewBrief(e.st, s, base, e.head, conf.Path, dev.Path), e.storyScope(s, base))
+	rev, rep, err := e.review(p+"-review", "code-quality-reviewer", ReviewBrief(e.st, s, base, e.Head, conf.Path, dev.Path), e.storyScope(s, base))
 	if err != nil {
 		return err
 	}
@@ -1154,31 +852,25 @@ func (e *track) story(s *Story, base string, dev Report, joined bool) error {
 	if err != nil {
 		return err
 	}
-	s.Row.Head, s.Row.Commits, s.Row.Status = e.head, len(commits), "done"
+	s.Row.Head, s.Row.Commits, s.Row.Status = e.Head, len(commits), "done"
 	return nil
 }
 
 // startLane starts s's developer phase in a lane at the main track's head,
 // beside partner, on a goroutine of its own (parallel pairs spec §5.3).
 func (e *track) startLane(s, partner *Story) *laneRun {
-	l := &laneRun{s: s, partner: partner, base: e.head, done: make(chan struct{})}
-	l.t = &track{engine: e.engine, head: e.head, cur: s.ID, lane: l}
-	e.wg.Add(1)
-	go func() {
-		defer e.wg.Done()
-		e.mu.Lock()
-		defer e.mu.Unlock()
+	l := &laneRun{s: s, partner: partner, base: e.Head, done: make(chan struct{})}
+	l.t = e.wrap(e.core.NewTrack("", e.Head), l)
+	l.t.Cur = s.ID
+	e.core.Go(func() error {
 		defer close(l.done)
-		if e.closed {
-			return
-		}
 		dev, err := l.t.laneDev()
 		if err != nil {
-			e.finish(err)
-			return
+			return err
 		}
 		l.dev = dev
-	}()
+		return nil
+	})
 	return l
 }
 
@@ -1186,16 +878,16 @@ func (e *track) startLane(s, partner *Story) *laneRun {
 func (e *track) laneDev() (Report, error) {
 	s := e.lane.s
 	var dir string
-	if !e.recall("lane:"+s.ID, &dir) {
+	if !e.Recall("lane:"+s.ID, &dir) {
 		name := e.st.ID + "-" + storyPrefix(s.ID)
-		if err := e.wait(func() (err error) { dir, err = e.fx.Lane(name, e.lane.base); return err }); err != nil {
+		if err := e.Wait(func() (err error) { dir, err = e.fx.Lane(name, e.lane.base); return err }); err != nil {
 			return Report{}, err
 		}
-		if err := e.remember("lane:"+s.ID, dir); err != nil {
+		if err := e.Remember("lane:"+s.ID, dir); err != nil {
 			return Report{}, err
 		}
 	}
-	e.dir = dir
+	e.Dir = dir
 	s.Row.Status, s.Row.Lane = "developing", dir
 	return e.build(s, storyPrefix(s.ID)+"-dev", s.Developer, DeveloperBrief(e.st, s)+LaneNote(dir, e.lane.base), false, Scope{Files: s.Files})
 }
@@ -1205,20 +897,20 @@ func (e *track) laneDev() (Report, error) {
 // base (the head before the pick) and its developer's report.
 func (e *track) join(l *laneRun) (string, Report, error) {
 	s := l.s
-	e.cur, e.st.Phase = s.ID, "story "+s.ID
-	if err := e.wait(func() error { <-l.done; return nil }); err != nil {
+	e.Cur, e.st.Phase = s.ID, "story "+s.ID
+	if err := e.Wait(func() error { <-l.done; return nil }); err != nil {
 		return "", Report{}, err // a lane that failed has closed the run
 	}
 	e.st.Notes = append(e.st.Notes, l.notes...)
 	for attempt := 1; ; attempt++ {
 		key := fmt.Sprintf("%s:%d", s.ID, attempt)
 		var c laneCheck
-		if !e.recall("lane-check:"+key, &c) {
+		if !e.Recall("lane-check:"+key, &c) {
 			var err error
-			if c.Head, err = e.fx.Head(l.t.dir); err != nil {
+			if c.Head, err = e.fx.Head(l.t.Dir); err != nil {
 				return "", Report{}, err
 			}
-			if c.Clean, err = e.fx.Clean(l.t.dir); err != nil {
+			if c.Clean, err = e.fx.Clean(l.t.Dir); err != nil {
 				return "", Report{}, err
 			}
 			if c.Clean {
@@ -1226,7 +918,7 @@ func (e *track) join(l *laneRun) (string, Report, error) {
 					return "", Report{}, err
 				}
 			}
-			if err := e.remember("lane-check:"+key, c); err != nil {
+			if err := e.Remember("lane-check:"+key, c); err != nil {
 				return "", Report{}, err
 			}
 		}
@@ -1241,8 +933,8 @@ func (e *track) join(l *laneRun) (string, Report, error) {
 			}
 			problem = "didn't apply: " + r.Conflict
 		}
-		a, err := e.ask(Question{Key: "lane:" + key, Kind: KindLane,
-			Text: fmt.Sprintf("The lane of %s at %s (head %s) %s", storyName(s), l.t.dir, short(c.Head), problem)})
+		a, err := e.Ask(Question{Key: "lane:" + key, Kind: KindLane,
+			Text: fmt.Sprintf("The lane of %s at %s (head %s) %s", storyName(s), l.t.Dir, short(c.Head), problem)})
 		if err != nil {
 			return "", Report{}, err
 		}
@@ -1250,10 +942,10 @@ func (e *track) join(l *laneRun) (string, Report, error) {
 		case WordStop:
 			return "", Report{}, errStopped
 		case WordRedo:
-			e.note("%s: its lane at %s didn't land, and is kept; its developer runs again here", storyName(s), l.t.dir)
-			base := e.head
+			e.note("%s: its lane at %s didn't land, and is kept; its developer runs again here", storyName(s), l.t.Dir)
+			base := e.Head
 			s.Row.Base, s.Row.Status = base, "developing"
-			dev, err := e.build(s, storyPrefix(s.ID)+"-dev", s.Developer, withEarlier(DeveloperBrief(e.st, s), paths(l.dev.Path), RedoDecision(l.t.dir)), false, Scope{Files: s.Files})
+			dev, err := e.build(s, storyPrefix(s.ID)+"-dev", s.Developer, withEarlier(DeveloperBrief(e.st, s), paths(l.dev.Path), RedoDecision(l.t.Dir)), false, Scope{Files: s.Files})
 			return base, dev, err
 		}
 		// retry: the manager fixed the lane by hand; look at it again.
@@ -1268,19 +960,19 @@ func (e *track) pick(s *Story, attempt int, commits []string) (pickResult, error
 	key := fmt.Sprintf("%s:%d", s.ID, attempt)
 	name := fmt.Sprintf("%s-%s-pick%d", e.st.ID, storyPrefix(s.ID), attempt)
 	var r pickResult
-	if e.recall("pick:"+key, &r) {
-		e.retake(name)
+	if e.Recall("pick:"+key, &r) {
+		e.Retake(name)
 		return r, nil
 	}
-	if e.recall("picking:"+key, &r.Onto) {
-		e.retake(name)
+	if e.Recall("picking:"+key, &r.Onto) {
+		e.Retake(name)
 	} else {
 		if err := e.checkTree(name); err != nil {
 			return r, err
 		}
-		e.retake(name)
-		r.Onto = e.head
-		if err := e.remember("picking:"+key, r.Onto); err != nil {
+		e.Retake(name)
+		r.Onto = e.Head
+		if err := e.Remember("picking:"+key, r.Onto); err != nil {
 			return r, err
 		}
 	}
@@ -1294,21 +986,21 @@ func (e *track) pick(s *Story, attempt int, commits []string) (pickResult, error
 	default:
 		r.Picked = picked
 	}
-	return r, e.remember("pick:"+key, r)
+	return r, e.Remember("pick:"+key, r)
 }
 
 // landed records a pick that applied (spec §5.5): the head after it, the
 // lane removed, and the notes.
 func (e *track) landed(l *laneRun, key string, r pickResult) error {
-	if _, err := e.headAt("picked:" + key); err != nil {
+	if _, err := e.HeadAt("picked:" + key); err != nil {
 		return err
 	}
 	var why string
-	if !e.recall("dropped:"+l.s.ID, &why) {
-		if err := e.fx.DropLane(l.t.dir); err != nil {
+	if !e.Recall("dropped:"+l.s.ID, &why) {
+		if err := e.fx.DropLane(l.t.Dir); err != nil {
 			why = err.Error()
 		}
-		if err := e.remember("dropped:"+l.s.ID, why); err != nil {
+		if err := e.Remember("dropped:"+l.s.ID, why); err != nil {
 			return err
 		}
 	}
@@ -1318,7 +1010,7 @@ func (e *track) landed(l *laneRun, key string, r pickResult) error {
 	}
 	e.note("%s: its developer ran in a lane beside %s; %s picked onto %s", storyName(l.s), storyName(l.partner), commits, short(r.Onto))
 	if why != "" {
-		e.note("%s: its lane at %s is left: %s", storyName(l.s), l.t.dir, why)
+		e.note("%s: its lane at %s is left: %s", storyName(l.s), l.t.Dir, why)
 	}
 	return nil
 }
@@ -1345,7 +1037,7 @@ func (e *track) findings(s *Story, p, base string, rev Review, rep Report, plan 
 	}
 	decision := ""
 	if slices.ContainsFunc(blocking(rev.Findings), func(f Finding) bool { return f.Design }) {
-		a, err := e.ask(Question{Key: "design:" + s.ID, Kind: KindDesignFinding, Text: "A review of " + storyName(s) + " found a design-level issue; its report has the FINDING lines", Paths: paths(rep.Path)})
+		a, err := e.Ask(Question{Key: "design:" + s.ID, Kind: KindDesignFinding, Text: "A review of " + storyName(s) + " found a design-level issue; its report has the FINDING lines", Paths: paths(rep.Path)})
 		if err != nil {
 			return err
 		}
@@ -1367,14 +1059,14 @@ func (e *track) findings(s *Story, p, base string, rev Review, rep Report, plan 
 func (e *track) fixRound(s *Story, p, base string, findings []Finding, planFix []string, decision string, plan *planNotes) error {
 	for round := 1; ; round++ {
 		s.Row.Status = "fixing"
-		fixBase := e.head
-		if _, err := e.build(s, p+"-fix", "intermediate-dev", FixFindingsBrief(e.st, s, fixBase, e.head, findings, planFix, decision), true, e.storyScope(s, base)); err != nil {
+		fixBase := e.Head
+		if _, err := e.build(s, p+"-fix", "intermediate-dev", FixFindingsBrief(e.st, s, fixBase, e.Head, findings, planFix, decision), true, e.storyScope(s, base)); err != nil {
 			return err
 		}
 		if err := e.gateLoop(s, p, base); err != nil {
 			return err
 		}
-		rev, rep, err := e.review(p+"-review", "story-reviewer", ReReviewBrief(e.st, s, fixBase, e.head, findings, planFix), e.storyScope(s, base))
+		rev, rep, err := e.review(p+"-review", "story-reviewer", ReReviewBrief(e.st, s, fixBase, e.Head, findings, planFix), e.storyScope(s, base))
 		if err != nil {
 			return err
 		}
@@ -1383,7 +1075,7 @@ func (e *track) fixRound(s *Story, p, base string, findings []Finding, planFix [
 			e.st.Kept = append(e.st.Kept, rev.Minors()...)
 			return nil
 		}
-		a, err := e.ask(Question{Key: fmt.Sprintf("unresolved:%s:%d", p, round), Kind: KindUnresolved, Text: listed("After a fix round, a re-review of "+storyName(s)+" still finds Critical or Important issues:", blocking(rev.Findings)), Paths: paths(rep.Path)})
+		a, err := e.Ask(Question{Key: fmt.Sprintf("unresolved:%s:%d", p, round), Kind: KindUnresolved, Text: listed("After a fix round, a re-review of "+storyName(s)+" still finds Critical or Important issues:", blocking(rev.Findings)), Paths: paths(rep.Path)})
 		if err != nil {
 			return err
 		}
@@ -1414,7 +1106,7 @@ func (e *track) planLines(s *Story, p, base string, notes planNotes, kept int) e
 	case kept > 1:
 		text += fmt.Sprintf("\nThey also kept %d Minor findings, which the final round fixes; their reports have the FINDING lines.", kept)
 	}
-	a, err := e.ask(Question{Key: "plan:" + s.ID, Kind: KindUnresolved, Text: text, Paths: notes.reports})
+	a, err := e.Ask(Question{Key: "plan:" + s.ID, Kind: KindUnresolved, Text: text, Paths: notes.reports})
 	if err != nil {
 		return err
 	}
@@ -1448,14 +1140,14 @@ func (e *track) sendFindings(rev Review, rep Report) {
 // it committed. Its findings join the kept ones, for the final round.
 func (e *track) docs(s *Story, p, base, devReport string) error {
 	s.Row.Status = "documenting"
-	before := e.head
+	before := e.Head
 	brief := DocsBrief(e.st, s, base, before, devReport, e.sent)
 	sc := Scope{Base: base, Head: before}
 	next := brief
 	var found []Finding
 	var earlier []string // every attempt's report, for the next one's brief
 	for {
-		name := e.next(p + "-docs")
+		name := e.Next(p + "-docs")
 		r, d, err := e.docPass(name, next, sc)
 		if err != nil {
 			return err
@@ -1465,10 +1157,10 @@ func (e *track) docs(s *Story, p, base, devReport string) error {
 			// Whatever a failed pass did, its commits are its own: take them,
 			// so its retry goes on from them rather than parking as
 			// tree-moved; docs-check spans every attempt from before.
-			if _, err := e.headAt(name); err != nil {
+			if _, err := e.HeadAt(name); err != nil {
 				return err
 			}
-			decision, err := e.failed(name, r)
+			decision, err := e.Failed(name, r)
 			if err != nil {
 				return err
 			}
@@ -1481,7 +1173,7 @@ func (e *track) docs(s *Story, p, base, devReport string) error {
 				found = append(found, f)
 			}
 		}
-		head, err := e.headAt(name)
+		head, err := e.HeadAt(name)
 		if err != nil {
 			return err
 		}
@@ -1494,7 +1186,7 @@ func (e *track) docs(s *Story, p, base, devReport string) error {
 			return err
 		}
 		if len(strays) > 0 {
-			a, err := e.ask(Question{Key: "strays:" + name, Kind: KindDocsStrayed, Text: name + " changed paths that aren't doc paths:\n- " + strings.Join(strays, "\n- "), Paths: paths(r.Path)})
+			a, err := e.Ask(Question{Key: "strays:" + name, Kind: KindDocsStrayed, Text: name + " changed paths that aren't doc paths:\n- " + strings.Join(strays, "\n- "), Paths: paths(r.Path)})
 			if err != nil {
 				return err
 			}
@@ -1528,11 +1220,11 @@ func (e *track) docs(s *Story, p, base, devReport string) error {
 // when the run failed: it didn't report done, or its lines don't parse,
 // which r.Why then says.
 func (e *track) docPass(name, brief string, sc Scope) (Report, *DocPass, error) {
-	r, err := e.agent(name, "doc-writer", "", brief, sc)
+	r, err := e.Agent(name, "doc-writer", "", brief, sc)
 	if err == nil {
-		r, err = e.settle(name, r)
+		r, err = e.Settle(name, r)
 	}
-	if err != nil || !r.done() {
+	if err != nil || !r.Done() {
 		return r, nil, err
 	}
 	d, perr := ParseDocs(r.Text)
@@ -1546,14 +1238,14 @@ func (e *track) docPass(name, brief string, sc Scope) (Report, *DocPass, error) 
 // docsCheck is DocsCheck over base..head, memoized under name.
 func (e *track) docsCheck(name, base, head string) ([]string, error) {
 	var strays []string
-	if e.recall("docs:"+name, &strays) {
+	if e.Recall("docs:"+name, &strays) {
 		return strays, nil
 	}
 	strays, err := e.fx.DocsCheck(base, head)
 	if err != nil {
 		return nil, err
 	}
-	return strays, e.remember("docs:"+name, strays)
+	return strays, e.Remember("docs:"+name, strays)
 }
 
 // finalRound runs the final gates, the anti-seam review and the final fix
@@ -1564,7 +1256,7 @@ func (e *track) finalRound() error {
 	if err := e.gateLoop(s, "final", e.st.Base); err != nil {
 		return err
 	}
-	rev, rep, err := e.review("final-review", "code-quality-reviewer", AntiSeamBrief(e.st, e.head), Scope{Base: e.st.Base, Head: e.head})
+	rev, rep, err := e.review("final-review", "code-quality-reviewer", AntiSeamBrief(e.st, e.Head), Scope{Base: e.st.Base, Head: e.Head})
 	if err != nil {
 		return err
 	}
@@ -1574,7 +1266,7 @@ func (e *track) finalRound() error {
 	}
 	decision := ""
 	if slices.ContainsFunc(blocking(rev.Findings), func(f Finding) bool { return f.Design }) {
-		a, err := e.ask(Question{Key: "design:final", Kind: KindDesignFinding, Text: "The whole-implementation review found a design-level issue; its report has the FINDING lines", Paths: paths(rep.Path)})
+		a, err := e.Ask(Question{Key: "design:final", Kind: KindDesignFinding, Text: "The whole-implementation review found a design-level issue; its report has the FINDING lines", Paths: paths(rep.Path)})
 		if err != nil {
 			return err
 		}
@@ -1588,23 +1280,23 @@ func (e *track) finalRound() error {
 		}
 	}
 	for round := 1; ; round++ {
-		roundBase := e.head
+		roundBase := e.Head
 		for _, group := range fixBatches(findings, finalFixBatch) {
-			if _, err := e.build(s, "final-fix", "intermediate-dev", FixFindingsBrief(e.st, s, e.st.Base, e.head, group, nil, decision), true, e.storyScope(s, e.st.Base)); err != nil {
+			if _, err := e.build(s, "final-fix", "intermediate-dev", FixFindingsBrief(e.st, s, e.st.Base, e.Head, group, nil, decision), true, e.storyScope(s, e.st.Base)); err != nil {
 				return err
 			}
 		}
 		if err := e.gateLoop(s, "final", e.st.Base); err != nil {
 			return err
 		}
-		rev, rep, err = e.review("final-review", "story-reviewer", ReReviewBrief(e.st, s, roundBase, e.head, findings, nil), Scope{Base: e.st.Base, Head: e.head})
+		rev, rep, err = e.review("final-review", "story-reviewer", ReReviewBrief(e.st, s, roundBase, e.Head, findings, nil), Scope{Base: e.st.Base, Head: e.Head})
 		if err != nil {
 			return err
 		}
 		if !rev.Blocking() {
 			return nil
 		}
-		a, err := e.ask(Question{Key: fmt.Sprintf("unresolved:final:%d", round), Kind: KindUnresolved, Text: listed("After the final fix round, its re-review still finds Critical or Important issues:", blocking(rev.Findings)), Paths: paths(rep.Path)})
+		a, err := e.Ask(Question{Key: fmt.Sprintf("unresolved:final:%d", round), Kind: KindUnresolved, Text: listed("After the final fix round, its re-review still finds Critical or Important issues:", blocking(rev.Findings)), Paths: paths(rep.Path)})
 		if err != nil {
 			return err
 		}
