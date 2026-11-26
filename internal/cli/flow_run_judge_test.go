@@ -725,7 +725,8 @@ func TestFlowRun_CancelCommitsTheRecordsCopyAndSaysWhenAHookRefuses(t *testing.T
 
 // A cancel that crashed after the copy's commit and before it saved the state
 // runs again: it finds the commit among the run's own and writes no second
-// copy (<name>-2.md) or commit.
+// copy (<name>-2.md) or commit, in the repository or among the private
+// records, whose path the state keeps.
 func TestFlowRun_ACancelReplayedAfterTheCopysCommitCommitsNoSecondCopy(t *testing.T) {
 	state := copyRun(t, runStory("2", "intermediate-dev"))
 	path := filepath.Join(state, "runs", "plan.json")
@@ -739,10 +740,15 @@ func TestFlowRun_ACancelReplayedAfterTheCopysCommitCommitsNoSecondCopy(t *testin
 
 	st, err := flowrun.Load(path) // the crash: the commit was made, the state not saved
 	require.NoError(t, err)
+	first := st.Record
+	require.NotEmpty(t, first)
 	st.Status, st.Record, st.End = flowrun.Running, "", ""
 	require.NoError(t, flowrun.Save(path, st))
 	out, _, err = runRun(t, "", "cancel", "plan")
 	require.NoError(t, err, out)
+	privates, err := os.ReadDir(filepath.Dir(first))
+	require.NoError(t, err)
+	assert.Len(t, privates, 1, "no second private record")
 
 	assert.Equal(t, committed, gitIn(t, ".", "rev-parse", "HEAD"), "no second commit")
 	copies, err := os.ReadDir(filepath.Join("docs", "runs"))
@@ -751,6 +757,7 @@ func TestFlowRun_ACancelReplayedAfterTheCopysCommitCommitsNoSecondCopy(t *testin
 	st, err = flowrun.Load(path)
 	require.NoError(t, err)
 	assert.Equal(t, flowrun.Cancelled, st.Status)
+	assert.Equal(t, first, st.Record, "the replay keeps the record the first pass wrote")
 	assert.Empty(t, st.Why)
 }
 

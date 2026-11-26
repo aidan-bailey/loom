@@ -550,10 +550,19 @@ func (fx *runFX) record(st *flowrun.State) error {
 		date = date[:10]
 	}
 	base := date + "-" + leadingDate.ReplaceAllString(planStem(st.Plan), "")
+	// A replay after a crash between the copy's commit and the state's save
+	// finds its own record already written: it keeps that one, so the retro
+	// does not count the run twice (<name>-2.md).
+	committed := st.RecordCopy != "" && fx.recordCommitted(st)
 	name := base + ".md"
 	for n := 2; ; n++ {
-		if _, err := os.Stat(filepath.Join(dir, name)); errors.Is(err, fs.ErrNotExist) {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if errors.Is(err, fs.ErrNotExist) {
 			break
+		}
+		if committed && err == nil && strings.Contains(string(b), "# Run: "+st.ID+"\n") {
+			st.Record = filepath.Join(dir, name)
+			return nil
 		}
 		name = fmt.Sprintf("%s-%d.md", base, n)
 	}
@@ -563,8 +572,8 @@ func (fx *runFX) record(st *flowrun.State) error {
 	}
 	st.Record = path
 	if st.RecordCopy != "" {
-		if fx.recordCommitted(st) {
-			return nil // a replay after a crash between that commit and the state's save: the copy is in the repository already
+		if committed {
+			return nil // a replay after a crash between that commit and the state's save, whose own record was not found above: the copy is in the repository already
 		}
 		top, err := fx.git("rev-parse", "--show-toplevel")
 		if err != nil {
@@ -1030,8 +1039,12 @@ func newFlowRunResumeCmd() *cobra.Command {
 					st.AutoResumed = true // in the save that follows the queueing: a loss before the engine makes progress is the owner's
 				}
 				if err := flowrun.Save(runStatePath(dirs.runs, id), st); err != nil {
-					_ = d.cancelJobs([]sched.JobID{sched.JobID(st.Engine)}) // the state names the old, ended engine: a live one it doesn't name would be resumed onto
-					return &ExitError{Code: exitNotRun, Msg: "loom flow run: the state: " + err.Error()}
+					msg := "loom flow run: the state: " + err.Error()
+					// The state names the old, ended engine: a live one it doesn't name would be resumed onto.
+					if cerr := d.cancelJobs([]sched.JobID{sched.JobID(st.Engine)}); cerr != nil {
+						msg += fmt.Sprintf("; and the engine just queued, job %d, was not cancelled (%v): it may still run, and loom job cancel %d cancels it", st.Engine, cerr, st.Engine)
+					}
+					return &ExitError{Code: exitNotRun, Msg: msg}
 				}
 				fmt.Fprintf(c.OutOrStdout(), "resumed %s: engine job %d\n", id, st.Engine)
 				return nil
