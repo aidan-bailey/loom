@@ -962,22 +962,23 @@ amendment, and each owner's answer to a question the manager is asked first,
 to `## Answers` and commits the spec by pathspec. The manager may edit the
 plan, the one file its guard lets it write (`LOOM_FLOW_PLAN`); a plan that
 fails check-plan or changes the story list goes back to it once, then to the
-owner. A tree that moved, a lane, a commit a hook refused, a `stop` and a
-question the manager hands over park the run as a card, which the owner
-answers from the PWA's flow board, the TUI's overlay or `loom flow run answer
-RUN --from owner [--key KEY] < answer`; `--key` refuses an answer to any
-question but the one its sender saw. No session waits on the run: `/flow:run`
-starts it and ends. The daemon resumes a lost engine once per loss (`loom flow
-run resume RUN --auto`; the engine clears the mark of that resume on its first
-save after a step ends), and a loss of the resumed engine before that is a card
-too. The record counts the
-answers by source, and its in-repo copy, when the profile names a directory,
-is committed by pathspec when the run ends or is cancelled. A failed agent's
-question takes a decision, which its retry's brief carries. A plan the
-manager edits moves the stories' line ranges for the later briefs; a run
-can't add, remove or reorder its stories. `start` refuses a
-`claude_permission_mode` other than
-`auto` or `bypassPermissions`, in which headless agents can't write.
+owner. A tree that moved, a lane, a commit a hook refused, a `stop`, a lane
+track's question, any question of a run with no spec, a usage-limit whose reset
+is unknown or the one the last limit named, and a question the manager hands
+over park the run as a card (every one but the last at once, with no manager
+call), which the owner answers from the PWA's flow board, the TUI's overlay or
+`loom flow run answer RUN --from owner [--key KEY] < answer`; `--key` refuses
+an answer to any question but the one its sender saw. No session waits on the
+run: `/flow:run` starts it and ends. The daemon resumes a lost engine once per
+loss (`loom flow run resume RUN --auto`; the engine clears the mark of that
+resume on its first save after a step ends), and a loss of the resumed engine
+before that is a card too. The record counts the answers by source, and its
+in-repo copy, when the profile names a directory, is committed by pathspec when
+the run ends or is cancelled. A failed agent's question takes a decision, which
+its retry's brief carries. A plan the manager edits moves the stories' line
+ranges for the later briefs; a run can't add, remove or reorder its stories.
+`start` refuses a `claude_permission_mode` other than `auto` or
+`bypassPermissions`, in which headless agents can't write.
 
 The engine replays. Each step has a fixed name (`<run>-s3-dev2`) and a
 memoized result in `<state>/runs/<run>.json`, so an engine lost mid-run

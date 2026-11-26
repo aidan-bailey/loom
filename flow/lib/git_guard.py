@@ -36,8 +36,8 @@ question and may edit the plan file. Its Bash calls are held to the same
 read-only git, and Write and Edit are allowed only on the file the environment
 variable `LOOM_FLOW_PLAN` names, symlinks resolved (a relative path is read
 against the call's cwd). With the variable unset or empty every Write and Edit
-is blocked, and so is a path that can't be resolved. Anything else the manager changes the engine finds
-afterwards.
+is blocked, and so is a path that can't be resolved. Anything else the manager
+changes, the engine finds afterwards.
 """
 
 from __future__ import annotations
