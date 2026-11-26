@@ -108,18 +108,27 @@ func (fx *runFX) Agent(dir, name, role, effort, brief string, sc flowrun.Scope) 
 			return flowrun.Report{}, err
 		}
 		fx.logf("start %s: flow:%s %s, %d package rules dirs", name, role, effort, len(rules))
-		err = fx.daemon(func(d *client) error {
-			if ok, err := fx.AgentStarted(name); err != nil || ok {
-				return err // a start the lost daemon took after all
-			}
-			return d.startAgent(io.Discard, fx.agents, fx.root, &agentRun{Schema: agentRunSchema, ID: name, Role: role, Effort: effort, Cwd: cwd, Rules: rules, RulesBytes: size}, argv, []byte(brief))
-		})
-		if msg, ok := refused(err); ok {
-			return flowrun.Report{Status: agentFailed, Why: msg}, nil
+		return fx.startAndFollow(name, &agentRun{Schema: agentRunSchema, ID: name, Role: role, Effort: effort, Cwd: cwd, Rules: rules, RulesBytes: size}, argv, brief)
+	}
+	return fx.follow(name)
+}
+
+// startAndFollow starts agent run name (record run, command argv, stdin
+// brief) through the daemon, unless the daemon already holds it, and follows
+// it to its report. A refused submit is a failed report, never an engine
+// error (the engine's rule: a refusal must not stop it).
+func (fx *runFX) startAndFollow(name string, run *agentRun, argv []string, brief string) (flowrun.Report, error) {
+	err := fx.daemon(func(d *client) error {
+		if ok, err := fx.AgentStarted(name); err != nil || ok {
+			return err // a start the lost daemon took after all
 		}
-		if err != nil {
-			return flowrun.Report{}, err
-		}
+		return d.startAgent(io.Discard, fx.agents, fx.root, run, argv, []byte(brief))
+	})
+	if msg, ok := refused(err); ok {
+		return flowrun.Report{Status: agentFailed, Why: msg}, nil
+	}
+	if err != nil {
+		return flowrun.Report{}, err
 	}
 	return fx.follow(name)
 }

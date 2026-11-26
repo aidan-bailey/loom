@@ -56,18 +56,7 @@ func (fx *runFX) Manager(name, brief string) (flowrun.Report, error) {
 			return flowrun.Report{}, err
 		}
 		fx.logf("start %s: flow:%s, its prefix the spec at %s", name, managerRole, shortSHA(fx.base))
-		err = fx.daemon(func(d *client) error {
-			if ok, err := fx.AgentStarted(name); err != nil || ok {
-				return err // a start the lost daemon took after all
-			}
-			return d.startAgent(io.Discard, fx.agents, fx.root, &agentRun{Schema: agentRunSchema, ID: name, Role: managerRole, Cwd: fx.cwd, Prefix: prefix, Plan: plan}, argv, []byte(brief))
-		})
-		if msg, ok := refused(err); ok {
-			return flowrun.Report{Status: agentFailed, Why: msg}, nil
-		}
-		if err != nil {
-			return flowrun.Report{}, err
-		}
+		return fx.startAndFollow(name, &agentRun{Schema: agentRunSchema, ID: name, Role: managerRole, Cwd: fx.cwd, Prefix: prefix, Plan: plan}, argv, brief)
 	}
 	return fx.follow(name)
 }
