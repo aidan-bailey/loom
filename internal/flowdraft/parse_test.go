@@ -206,3 +206,10 @@ func TestParseDrafter_NothingToReport(t *testing.T) {
 	assert.Equal(t, "", d.Question)
 	assert.Equal(t, "second", parseDrafter("QUESTION: first\nQUESTION: second\n").Question, "the last gap is the one the report ends on")
 }
+
+func TestParseDrafter_ReadsLeniently(t *testing.T) {
+	d := parseDrafter("UNAPPLIED: : x\n")
+	assert.Empty(t, d.Unapplied, "a line with no id is no entry, and nothing is refused")
+	d = parseDrafter("UNAPPLIED: R3.2 and K1: x\n")
+	assert.Equal(t, map[string]string{"R3.2 and K1": "x"}, d.Unapplied, "an id is kept as written; the re-checks of a fixed draft catch a claim that names nothing")
+}
