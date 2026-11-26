@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -102,10 +103,11 @@ func ctxRun() (*State, *fakeFX) {
 // mgrName is the name of the manager's attempt n at key, in story id's
 // scope ("" for a step outside any story), as the engine names it.
 func mgrName(st *State, f *fakeFX, id, key string, n int) string {
-	e := newEngine(st, f)
-	t := e.wrap(e.core.NewTrack("", st.Base), nil)
-	t.Cur = id
-	return t.mgrStep(key, n)
+	scope := ""
+	if id != "" {
+		scope = storyPrefix(id) + "-"
+	}
+	return flowcore.MgrStep(st.ID, scope, key, n)
 }
 
 // mgrSays is a manager report of lines, ending as the manager's does.
@@ -875,4 +877,38 @@ func TestRun_AManagersStepsReplayAtEverySave(t *testing.T) {
 			assert.Len(t, st.Answers, 1)
 		})
 	}
+}
+
+// A manager step that ends at its turn cap is resumed before it counts as
+// unfinished: the judge resumes it with "continue", up to flowcore's
+// ManagerContinues times, each with a text of its own.
+func TestRun_AManagerAtItsTurnCapIsResumed(t *testing.T) {
+	first := "Continue from where you stopped, and end with your report."
+	t.Run("and its report is the judgement", func(t *testing.T) {
+		st, f := ctxRun()
+		name := mgrName(st, f, "1", ctxKey, 1)
+		f.mgrScript[ctxKey] = []Report{{Status: "TURN_CAP"}}
+		f.resumes[name] = []Report{mgrSays("ANSWER: blue")}
+		drive(t, st, f, nil) // a question that parks fails the test
+		require.Equal(t, Done, st.Status)
+		assert.Equal(t, []string{"resume " + name + " " + first}, f.resumesOf(name))
+		assert.Equal(t, []string{name}, f.managerRuns(), "no second attempt: the stop was no failed judgement")
+		require.Len(t, st.Answers, 1)
+		assert.Equal(t, "blue", st.Answers[0].Answer)
+		assert.Equal(t, FromManager, st.Answers[0].From)
+	})
+	t.Run("twice at most, and then the owner", func(t *testing.T) {
+		st, f := ctxRun()
+		name := mgrName(st, f, "1", ctxKey, 1)
+		f.mgrScript[ctxKey] = []Report{{Status: "TURN_CAP"}}
+		f.resumes[name] = []Report{{Status: "TURN_CAP"}, {Status: "TURN_CAP"}, mgrSays("ANSWER: blue")}
+		require.NoError(t, runSettled(st, f))
+		require.Equal(t, Parked, st.Status)
+		assert.Equal(t, ctxKey, st.Question.Key)
+		assert.Equal(t, "the manager's run did not finish: it reported TURN_CAP", st.Question.Reading)
+		assert.Equal(t, []string{"resume " + name + " " + first, "resume " + name + " " + first + " (continue 2 of 2)"}, f.resumesOf(name))
+		drive(t, st, f, map[string]string{ctxKey: "blue"})
+		assert.Equal(t, Done, st.Status)
+		assert.Len(t, f.resumesOf(name), 2, "the replay resumes nothing again")
+	})
 }

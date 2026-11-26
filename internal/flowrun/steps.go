@@ -36,7 +36,7 @@ var attempt = regexp.MustCompile(`^(dev|gates|review|fix|docs)([1-9][0-9]*)$`)
 var premiseAttempt = regexp.MustCompile(`^premise([1-9][0-9]*)$`)
 
 // mgrAttempt is a manager step's tail: mgr, the first 8 hex digits of its
-// question key's SHA-256 and the attempt from 1 (the judge's mgrStep).
+// question key's SHA-256 and the attempt from 1 (flowcore.MgrStep).
 var mgrAttempt = regexp.MustCompile(`^mgr-[0-9a-f]{8}-([1-9][0-9]*)$`)
 
 // StepOf parses run's attempt name <run>-<prefix><k> (engine.next), with

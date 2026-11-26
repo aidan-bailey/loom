@@ -138,6 +138,9 @@ type engine struct {
 	st   *State
 	fx   Effects
 	core *flowcore.Engine
+	// judge is the run's manager judge (newJudge): judged and replayed reach
+	// its Ask and Replayed.
+	judge *flowcore.Judge
 	// tracks is the run's track around each core track, which the hooks
 	// look up: the lane a core track runs, if any. Read and written only
 	// under the core engine's lock.
@@ -196,6 +199,7 @@ func Run(st *State, fx Effects) error { return newEngine(st, fx).start() }
 func newEngine(st *State, fx Effects) *engine {
 	e := &engine{st: st, fx: fx, final: Story{ID: finalStory}, accepted: map[string]map[string]string{},
 		tracks: map[*flowcore.Track]*track{}}
+	e.judge = e.newJudge()
 	e.core = flowcore.New(&st.Common, fx, flowcore.Hooks{
 		Save:       func() error { return fx.Save(st) },
 		Asked:      e.asked,
@@ -280,27 +284,66 @@ func (e *engine) treeChecked(t *flowcore.Track, name string) error {
 	return e.tracks[t].checkTree(name)
 }
 
-// judged is the manager's answer to q (judge) when q is a Managed kind on the
-// main track of a run with a spec; every other question parks for the owner,
-// with no manager call.
+// judged is the manager's answer to q (Judge.Ask: a Managed kind in a run
+// with a spec); every other question, and every question of a lane track,
+// parks for the owner with no manager call.
 func (e *engine) judged(t *flowcore.Track, q *Question) (string, error) {
-	tr := e.tracks[t]
-	if tr.lane != nil || e.st.Spec == "" || !Managed(q.Kind) {
+	if e.tracks[t].lane != nil {
 		return "", nil
 	}
-	return tr.judge(q)
+	return e.judge.Ask(t, q)
 }
 
-// replayed is what the engine does when an answer comes from the memo: take
-// the heads the manager's commits made, and record an owner's answer to a
-// managed kind in the spec. A lane track does neither.
+// replayed is what the engine does when an answer comes from the memo (Judge.
+// Replayed): take the heads the manager's commits made, and record an owner's
+// answer to a managed kind in the spec. A lane track does neither.
 func (e *engine) replayed(t *flowcore.Track, q Question, a string) error {
-	tr := e.tracks[t]
-	if tr.lane != nil {
+	if e.tracks[t].lane != nil {
 		return nil
 	}
-	tr.restoreHeads(q.Key)
-	return tr.recordOwnerAnswer(q, a)
+	return e.judge.Replayed(t, q, a)
+}
+
+// newJudge is the run's side of a manager step (spec §5): the plan is the one
+// file the manager may edit, a step is named by the story in hand or the final
+// round, its brief is ManagerBrief, the check after a plan edit is check-plan
+// and Restory (the stories' ranges are re-read, the story list may not
+// change), an accepted edit is committed, and a rejected one is saved and
+// dropped by DropPlanEdit for the last step.
+func (e *engine) newJudge() *flowcore.Judge {
+	st := e.st
+	return &flowcore.Judge{
+		Plan: st.Plan,
+		Spec: st.Spec,
+		Scope: func(t *flowcore.Track) string {
+			switch {
+			case t.Cur != "":
+				return storyPrefix(t.Cur) + "-"
+			case st.Phase == "final":
+				return finalStory + "-"
+			}
+			return ""
+		},
+		Brief: func(q Question, answers string, earlier string) string { return ManagerBrief(st, q, answers, earlier) },
+		Check: func(t *flowcore.Track, q Question, v Verdict) (string, []string, error) {
+			stories, fails, err := e.fx.CheckPlan()
+			if err != nil {
+				return "", nil, err
+			}
+			if fails != "" {
+				return "check-plan fails on the plan:\n" + strings.TrimSpace(fails), nil, nil
+			}
+			kept, err := st.Restory(stories)
+			if err != nil {
+				return "the plan's story list changed: " + err.Error(), nil, nil
+			}
+			return "", kept, nil
+		},
+		Land: func(t *flowcore.Track, q Question) (string, error) {
+			return e.judge.Commit(t, q.Key, "plan", st.Plan, "docs(flow): edit the plan for "+q.Key)
+		},
+		Drop: func(first string, last string) (string, error) { return e.fx.DropPlanEdit(last) },
+	}
 }
 
 // note adds a formatted line to the run's notes (Track.Note).

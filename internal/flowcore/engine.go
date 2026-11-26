@@ -463,11 +463,6 @@ func (t *Track) Resume(name, text string) (Report, error) {
 	return t.outlast(name, r)
 }
 
-// Outlast is outlast for flowrun's judge, which still runs a manager step's
-// report through it until the judge moves into this package, and goes with
-// it.
-func (t *Track) Outlast(name string, r Report) (Report, error) { return t.outlast(name, r) }
-
 // outlast retries name past each usage limit it stops on (usage-limit hold
 // spec §3), and is its report once it ends otherwise. A reset within
 // LimitWaitWithin of the stop is waited out with a note: the retry's job
