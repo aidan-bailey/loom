@@ -219,3 +219,34 @@ func waveNote(path string) string {
 func ownerNote(path string) string {
 	return fmt.Sprintf("\nThe owner decided what to do about these findings, and each carries the owner's decision: apply it. They are in the file %s. Your fix is joined and checked once and is not reviewed again.\n", path)
 }
+
+// reconChangedBrief is the brief of the seams re-check's recon when the
+// contract did not change: the packet lists the names one story defines and
+// another uses where a fix changed the definition or a line that uses it, and
+// the recon asks the first two questions of the pairs it lists.
+func reconChangedBrief(st *State, profile, packet string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Re-check the seams of the plan %s after the fixes. The changed-names packet is %s: the names one story defines and another uses where a fix since the plan review changed the definition or a line that uses it. The spec is %s. The drafter's profile block is the file %s.\n\n", st.Plan, packet, st.Spec, profile)
+	b.WriteString("Answer these questions of the listed pairs only:\n")
+	b.WriteString("1. Do the pairs' contracts still match: is every listed name defined where its users expect, with the same name, type, signature and visibility?\n")
+	b.WriteString("2. Does the behaviour across them still match: where a story's code or test mocks, fakes, documents or asserts another story's behaviour (a status and its envelope, an order of events, what renders when, what a value means), does that story's code do it?\n")
+	b.WriteString("\nReport one line a defect: `FINDING <Critical|Important> Story <id>[, Story <id>]: <the defect, citing both lines>`, with ` ENTRY` after the last id when the defect is in a story's entry and not its draft; write `FINDING none` when there is nothing to report; and end with one line that starts `COVERAGE`, saying what you read.\n")
+	return b.String()
+}
+
+// recheckBrief is a risk reviewer's brief for the re-check of story s after
+// its fixes: the review's brief without its select line (the reviewer reads
+// the tasks the diff touches), the diff to run, and the story's earlier
+// Critical and Important findings by id, each to be answered FIXED or OPEN.
+func recheckBrief(st *State, profile string, s *Story, jr Joined, risk string, fs []Finding) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Re-check the fixes to Story %s (%s) of the plan %s. The story's plan lines are the plan lines %d to %d of the plan as it stands. The spec is %s. REV is %s, the commit the draft starts from. The drafter's profile block is the file %s. Its drafter's risk file is %s.\n\n",
+		s.ID, s.Title, st.Plan, jr.Entry[0]-2, jr.Start+jr.Lines-1, st.Spec, st.Base, profile, risk)
+	fmt.Fprintf(&b, "This is a re-check: re-check: `diff -u %s %s`. Its earlier findings that are Critical or Important:\n",
+		filepath.Join(st.Drafts, reviewingDir, draftFile(s.ID)), filepath.Join(st.Drafts, recheckingDir, draftFile(s.ID)))
+	for _, f := range fs {
+		fmt.Fprintf(&b, "- %s [%s]: %s\n", f.ID, f.Severity, f.Text)
+	}
+	b.WriteString("\nAnswer each by its id, one line each: `FIXED <id>` or `OPEN <id>: <why>`. Then check the changed spans as your definition says, and report anything new as a `FINDING` line, its plan line one of the plan as it stands; end with the COVERAGE line.\n")
+	return b.String()
+}

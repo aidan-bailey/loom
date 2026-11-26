@@ -208,3 +208,24 @@ func TestFixNotes_NameTheFileAndWhatTheJobIs(t *testing.T) {
 		assert.Contains(t, owner, want)
 	}
 }
+
+func TestReconChangedBrief_AsksTheTwoQuestionsOfTheListedPairs(t *testing.T) {
+	b := reconChangedBrief(briefState(), "/w/.flow/drafts/p/profile.md", "/w/.flow/drafts/p/packets/seams-changed.md")
+	for _, want := range []string{"/w/.flow/drafts/p/packets/seams-changed.md", "docs/superpowers/plans/p.md", "/w/.flow/drafts/p/profile.md",
+		"still match", "behaviour across them", "FINDING <Critical|Important> Story <id>", "FINDING none", "COVERAGE"} {
+		assert.Contains(t, b, want)
+	}
+	assert.NotContains(t, b, "Which files outside", "the changed-names recon asks about the listed pairs only")
+}
+
+func TestRecheckBrief_GivesTheDiffAndTheEarlierFindingsByID(t *testing.T) {
+	s := &Story{ID: "4b", Title: "The engine runs"}
+	jr := Joined{ID: "4b", Start: 98, Lines: 30, Entry: [2]int{92, 96}}
+	fs := []Finding{{ID: "R4b.1", Severity: "Critical", Text: "the lock is released early"}, {ID: "R4b.2", Severity: "Important", Text: "the test never fails"}}
+	b := recheckBrief(briefState(), "/w/.flow/drafts/p/profile.md", s, jr, "/w/.flow/drafts/p/risk/S4b.md", fs)
+	for _, want := range []string{"Story 4b", "plan lines 90 to 127", "abc1234", "/w/.flow/drafts/p/risk/S4b.md",
+		"re-check: `diff -u /w/.flow/drafts/p/reviewing/S4b.md /w/.flow/drafts/p/rechecking/S4b.md`",
+		"- R4b.1 [Critical]: the lock is released early", "- R4b.2 [Important]: the test never fails", "FIXED <id>", "OPEN <id>: <why>", "COVERAGE"} {
+		assert.Contains(t, b, want)
+	}
+}

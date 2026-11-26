@@ -184,6 +184,12 @@ func (f *fakeFX) reportOf(name, role, brief string) flowcore.Report {
 		if f.tools.recons <= f.tools.quietRecon {
 			r.Text = "The contracts match."
 		}
+	case role == "risk-reviewer" && strings.Contains(brief, "re-check: "):
+		r.Text = ""
+		for _, m := range recheckAskRE.FindAllStringSubmatch(brief, -1) {
+			r.Text += "FIXED " + m[1] + "\n"
+		}
+		r.Text += "FINDING none\nCOVERAGE Tasks 1.1 read\n"
 	case role == "risk-reviewer":
 		r.Text = "FINDING none\nCOVERAGE Tasks 1.1 read\n"
 	case role == "skeleton-reviewer":
@@ -346,10 +352,9 @@ func (f *fakeFX) DropPlanEdit(first, last string) (string, error) {
 }
 
 // What follows is Story 5b's: nothing before it calls it.
-func (f *fakeFX) Differs(dir, id string) (bool, error) { return false, nil }
-func (f *fakeFX) Price() (Priced, error)               { return Priced{}, nil }
-func (f *fakeFX) Stamp(line string) (int, error)       { return 0, nil }
-func (f *fakeFX) RosterID() (string, error)            { return "a71e5c0a4f9b", nil }
+func (f *fakeFX) Price() (Priced, error)         { return Priced{}, nil }
+func (f *fakeFX) Stamp(line string) (int, error) { return 0, nil }
+func (f *fakeFX) RosterID() (string, error)      { return "a71e5c0a4f9b", nil }
 
 // submitted is the agent steps submitted, sorted.
 func (f *fakeFX) submitted() []string {
@@ -670,7 +675,11 @@ func (f *fakeFX) Packet(changed bool) (string, int, error) {
 	if f.tools.packetFails != "" {
 		return "", 0, errors.New(f.tools.packetFails)
 	}
-	return "/w/drafts/packets/seams.md", 0, nil
+	names := 0
+	if changed {
+		names = f.tools.changedNames
+	}
+	return "/w/drafts/packets/seams.md", names, nil
 }
 
 // Select is the script's selection, else every story skipped.
@@ -686,4 +695,14 @@ func (f *fakeFX) Select() ([]Selected, string, error) {
 		sel = append(sel, Selected{ID: e.ID, Why: "skip"})
 	}
 	return sel, "", nil
+}
+
+var recheckAskRE = regexp.MustCompile(`(?m)^- (R\S+) \[`)
+
+// Differs says a story's draft differs from its review copy once a fixer of
+// the story has run.
+func (f *fakeFX) Differs(dir, id string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return dir == reviewingDir && f.fixed(id), nil
 }

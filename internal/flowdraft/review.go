@@ -115,7 +115,7 @@ func (e *engine) reviewStep(t *flowcore.Track) error {
 	if err != nil {
 		return err
 	}
-	if err := e.seamsFindings(reports[0]); err != nil {
+	if err := e.seamsFindings(reports[0], seamsFile); err != nil {
 		return err
 	}
 	for i, s := range reviewed {
@@ -219,9 +219,9 @@ func (e *engine) riskShape(r flowcore.Report) (string, error) {
 }
 
 // seamsFindings records the seams recon's findings (M<n>, open) and writes
-// findings/seams.md: each finding on a line with its id, then the recon's
-// COVERAGE line.
-func (e *engine) seamsFindings(r flowcore.Report) error {
+// file (findings/seams.md for the plan review's recon): each finding on a
+// line with its id, then the recon's COVERAGE line.
+func (e *engine) seamsFindings(r flowcore.Report, file string) error {
 	found, coverage, err := parseSeams(r.Text)
 	if err != nil {
 		return err
@@ -244,7 +244,7 @@ func (e *engine) seamsFindings(r flowcore.Report) error {
 		fmt.Fprintf(&b, "%s: FINDING %s %s%s: %s\n", id, f.Severity, strings.Join(ids, ", "), mark, f.Text)
 	}
 	fmt.Fprintf(&b, "\nCOVERAGE %s\n", coverage)
-	return e.fx.Write(seamsFile, b.String())
+	return e.fx.Write(file, b.String())
 }
 
 // reviewFindings records story s's risk review (R<story>.<n>, open; a plan

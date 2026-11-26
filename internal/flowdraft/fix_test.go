@@ -269,3 +269,205 @@ func TestFixStage_AnUnappliedFindingOfAnEarlierFixJobIsTriagedAgain(t *testing.T
 	assert.Equal(t, []string{"p-draft-s3-fix1"}, h.f.submitted(), "and goes to a fixer once the contract is settled")
 	assert.Equal(t, FindingFixed, h.st.findingByID("P1").State)
 }
+
+func TestSeamsRecheck_NoChangeAndNoNamesAsksNoRecon(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
+		require.NoError(t, e.fx.KeepPlan(fixRoundName(e.st.ID)))
+		return e.seamsRecheck(tr)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []bool{true}, h.f.tools.packets, "the changed-names packet, not the full one")
+	assert.Empty(t, h.f.submitted(), "no shared name changed: no recon")
+	assert.False(t, h.st.Summary.SeamsFull)
+	assert.Zero(t, h.st.Summary.SeamsNames)
+}
+
+func TestSeamsRecheck_ChangedNamesAreOneReconWhoseFindingsGoToTheWave(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.changedNames = 2
+	h.f.reports["p-draft-seams1"] = say("FINDING Important Story 2, Story 3: Story 3 calls Judge.Open that Story 2 renamed",
+		"FINDING Important Story 1 ENTRY: its Files line omits a.go", "COVERAGE packet read")
+	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
+		require.NoError(t, e.fx.KeepPlan(fixRoundName(e.st.ID)))
+		return e.seamsRecheck(tr)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-seams1"}, h.f.submitted())
+	brief := h.f.briefs["p-draft-seams1"]
+	assert.Contains(t, brief, "/w/drafts/packets/seams.md")
+	assert.Contains(t, brief, "still match")
+	assert.NotContains(t, brief, "Which files outside")
+	assert.Equal(t, 2, h.st.Summary.SeamsNames)
+	assert.Contains(t, h.f.files["findings/seams-changed.md"], "M1: FINDING Important Story 2, Story 3")
+	assert.Equal(t, FindingWave, h.st.findingByID("M1").State, "a re-check's finding about a draft is the wave's")
+	assert.Equal(t, FindingOpen, h.st.findingByID("M2").State, "one about an entry is no wave fixer's: it waits for the owner")
+}
+
+func TestSeamsRecheck_AChangedContractIsTheFullReconAgain(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.reports["p-draft-seams1"] = say("FINDING Critical Story 3: Story 3 uses a name the contract no longer has", "COVERAGE packet read")
+	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
+		require.NoError(t, e.fx.KeepPlan(fixRoundName(e.st.ID)))
+		h.f.edit(func(sk *Skeleton) { sk.Stories[2].Title = "The engine, renamed" })
+		return e.seamsRecheck(tr)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []bool{false}, h.f.tools.packets, "the full packet when the contract changed")
+	assert.Contains(t, h.f.briefs["p-draft-seams1"], "1. Do the contracts", "the full recon's questions")
+	assert.True(t, h.st.Summary.SeamsFull)
+	assert.Zero(t, h.st.Summary.SeamsNames)
+	assert.Contains(t, h.f.files["findings/seams-rerun.md"], "M1: FINDING Critical Story 3")
+	assert.Equal(t, FindingWave, h.st.findingByID("M1").State)
+}
+
+func TestFixWave_RunsOnceOneFixerAStoryWithFindingsLeftToIt(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.reports["p-draft-s3-fix1"] = say("UNAPPLIED: M2: it would change a name Story 2 uses")
+	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
+		seed(e, Finding{Source: SourceSeams, Severity: "Important", Stories: []string{"2"}, State: FindingWave, Text: "a"},
+			Finding{Source: SourceSeams, Severity: "Important", Stories: []string{"3"}, State: FindingWave, Text: "b"},
+			Finding{Source: SourceSeams, Severity: "Important", Stories: []string{"1"}, Entry: true, Text: "an entry's, not the wave's"},
+			Finding{Source: SourceReview, Severity: "Minor", Stories: []string{"2"}, Line: 3, Text: "open, not the wave's"})
+		return e.fixWave(tr)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-s2-fix1", "p-draft-s3-fix1"}, h.f.submitted())
+	assert.Equal(t, 2, h.st.Summary.WaveJobs)
+	assert.Contains(t, h.f.briefs["p-draft-s2-fix1"], "wave job")
+	assert.Contains(t, h.f.briefs["p-draft-s2-fix1"], "/w/drafts/findings/wave-S2.md")
+	assert.Contains(t, h.f.briefs["p-draft-s2-fix1"], "- M1 [Important]")
+	assert.NotContains(t, h.f.briefs["p-draft-s2-fix1"], "R2.1", "only what is left to the wave")
+	assert.Contains(t, h.f.files["findings/wave-S3.md"], "M2")
+	assert.Equal(t, FindingFixed, h.st.findingByID("M1").State)
+	assert.Equal(t, FindingUnapplied, h.st.findingByID("M2").State, "what a wave fixer leaves unapplied is the owner's: the wave runs once")
+	assert.Equal(t, FindingOpen, h.st.findingByID("M3").State)
+	assert.Equal(t, FindingOpen, h.st.findingByID("R2.1").State)
+}
+
+func TestFixWave_AFindingNoWaveJobTookIsUnappliedForTheOwner(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
+		seed(e, Finding{Source: SourceSeams, Severity: "Important", Stories: []string{"9"}, State: FindingWave, Text: "names a story the plan lacks"},
+			Finding{Source: SourceSeams, Severity: "Important", Stories: []string{"1"}, Entry: true, State: FindingWave, Text: "an entry's"})
+		return e.fixWave(tr)
+	})
+	require.NoError(t, err)
+	assert.Empty(t, h.f.submitted(), "no wave job for either")
+	assert.Zero(t, h.st.Summary.WaveJobs)
+	assert.Equal(t, FindingUnapplied, h.st.findingByID("M1").State, "left in the wave, nobody would fix it or ask about it")
+	assert.Equal(t, FindingUnapplied, h.st.findingByID("M2").State)
+}
+
+func TestFixWave_WithNothingLeftToItRunsNoFixer(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
+		seed(e, Finding{Source: SourceSeams, Severity: "Important", Stories: []string{"2"}, Text: "open, not the wave's"})
+		return e.fixWave(tr)
+	})
+	require.NoError(t, err)
+	assert.Empty(t, h.f.submitted())
+	assert.Zero(t, h.st.Summary.WaveJobs)
+}
+
+// reviewedStory3 seeds what the review left: Story 3 read, its Critical
+// finding fixed by a fixer that has run (so its draft differs from its copy).
+func reviewedStory3(h *harness, e *engine) {
+	h.f.started["p-draft-s3-fix1"] = true
+	e.st.Summary.Reviewed = []string{"3"}
+	e.st.Stories[2].Row.Review = "findings"
+	seed(e, Finding{Source: SourceReview, Severity: "Critical", Stories: []string{"3"}, Line: 4, State: FindingFixed, Text: "the lock is released before the write lands"},
+		Finding{Source: SourceReview, Severity: "Minor", Stories: []string{"3"}, Line: 9, State: FindingFixed, Text: "a name"},
+		Finding{Source: SourceReview, Severity: "Important", Stories: []string{"3"}, Line: 6, State: FindingClosed, Text: "closed already"})
+}
+
+func TestRiskRecheck_ReadsTheDiffAndFlipsTheFindingsTheReviewerAnswers(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
+		reviewedStory3(h, e)
+		return e.riskRecheck(tr)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-s3-recheck1"}, h.f.submitted(), "one fresh reviewer for the story whose draft differs")
+	assert.Equal(t, []string{"3"}, h.f.tools.copies["rechecking"], "the draft is copied to rechecking/ before the reviewer reads it")
+	brief := h.f.briefs["p-draft-s3-recheck1"]
+	assert.Contains(t, brief, "re-check: `diff -u /w/drafts/reviewing/S3.md /w/drafts/rechecking/S3.md`")
+	assert.Contains(t, brief, "- R3.1 [Critical]")
+	assert.NotContains(t, brief, "R3.2", "a Minor finding is not asked about")
+	assert.NotContains(t, brief, "R3.3", "nor a closed one")
+	assert.Equal(t, "clean", h.st.Stories[2].Row.Review)
+	assert.Equal(t, FindingFixed, h.st.findingByID("R3.1").State)
+	assert.Contains(t, h.f.files["findings/review-S3.md"], "FIXED R3.1", "the report is appended to the story's review file")
+}
+
+func TestRiskRecheck_AnOpenAnswerKeepsTheFindingOpenAndANewFindingIsRecorded(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.reports["p-draft-s3-recheck1"] = say("OPEN R3.1: the lock is still released before the write lands",
+		"FINDING Important plan:102: the new retry loop never stops; bound it", "COVERAGE Tasks 3.2 read")
+	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
+		reviewedStory3(h, e)
+		return e.riskRecheck(tr)
+	})
+	require.NoError(t, err)
+	r1 := h.st.findingByID("R3.1")
+	assert.Equal(t, FindingOpen, r1.State)
+	assert.Contains(t, r1.Text, "still open after the re-check: the lock is still released before the write lands")
+	r4 := h.st.findingByID("R3.4")
+	require.NotNil(t, r4)
+	assert.Equal(t, Finding{ID: "R3.4", Source: SourceReview, Severity: "Important", Stories: []string{"3"}, Line: 5, State: FindingOpen, Text: "the new retry loop never stops; bound it"}, *r4,
+		"a new finding takes the next id and a draft line of the plan as it stands")
+	assert.Equal(t, "findings", h.st.Stories[2].Row.Review)
+	assert.Contains(t, h.f.files["findings/review-S3.md"], "OPEN R3.1")
+	assert.Contains(t, h.f.files["findings/review-S3.md"], "R3.4: FINDING Important plan:102 (draft line 5)")
+}
+
+func TestRiskRecheck_AnAnswerAboutAFindingItWasNotAskedIsLoggedAndChangesNothing(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.reports["p-draft-s3-recheck1"] = say("FIXED R3.1", "FIXED R2.1", "OPEN R2.2: still there", "FINDING none", "COVERAGE Tasks 3.2 read")
+	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
+		reviewedStory3(h, e)
+		seed(e, Finding{Source: SourceReview, Severity: "Critical", Stories: []string{"2"}, Line: 3, Text: "Story 2's, not Story 3's"},
+			Finding{Source: SourceReview, Severity: "Important", Stories: []string{"2"}, Line: 8, State: FindingFixed, Text: "Story 2's, fixed"})
+		return e.riskRecheck(tr)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, FindingFixed, h.st.findingByID("R3.1").State, "the finding it was asked about is flipped")
+	assert.Equal(t, FindingOpen, h.st.findingByID("R2.1").State, "a stray FIXED for another story's finding does not fix it")
+	assert.Equal(t, FindingFixed, h.st.findingByID("R2.2").State, "nor does a stray OPEN reopen one")
+	log := h.f.files["findings/review-S3.md"]
+	assert.Contains(t, log, "FIXED R2.1 (not asked about: ignored)")
+	assert.Contains(t, log, "OPEN R2.2: still there (not asked about: ignored)")
+}
+
+func TestRiskRecheck_AReportThatLeavesAnAskedFindingUnansweredGoesToAFreshReviewer(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.reports["p-draft-s3-recheck1"] = say("FINDING none", "COVERAGE Tasks 3.2 read")
+	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
+		reviewedStory3(h, e)
+		return e.riskRecheck(tr)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-s3-recheck1", "p-draft-s3-recheck2"}, h.f.submitted(), "a report with no FIXED or OPEN for R3.1 is replaced once")
+	assert.Empty(t, h.f.managers)
+}
+
+func TestRiskRecheck_OnlyAReviewedStoryWhoseDraftDiffersIsReread(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
+		e.st.Summary.Reviewed = []string{"3"}
+		seed(e, Finding{Source: SourceReview, Severity: "Critical", Stories: []string{"3"}, Line: 4, State: FindingFixed, Text: "x"})
+		return e.riskRecheck(tr)
+	})
+	require.NoError(t, err)
+	assert.Empty(t, h.f.submitted(), "a draft no fixer touched is not re-checked")
+	assert.Empty(t, h.f.tools.copies["rechecking"])
+
+	h2 := newHarness(t, baseSkeleton())
+	h2.f.started["p-draft-s2-fix1"] = true
+	_, err = h2.fixing(t, func(e *engine, tr *flowcore.Track) error {
+		e.st.Summary.Reviewed = []string{"3"}
+		return e.riskRecheck(tr)
+	})
+	require.NoError(t, err)
+	assert.Empty(t, h2.f.submitted(), "a story the review skipped is not re-checked, however its draft changed")
+}
