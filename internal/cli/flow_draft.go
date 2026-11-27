@@ -37,7 +37,7 @@ func newFlowDraftCmd() *cobra.Command {
 		Use:   "draft",
 		Short: "Draft a plan with the draft engine: it runs the drafters, the checks, the reviews and the commit, asks a headless manager each judgement it can, and parks on what only the owner can answer",
 	}
-	cmd.AddCommand(newFlowDraftStartCmd(), newFlowDraftEngineCmd(), newFlowDraftAnswerCmd(), newFlowDraftResumeCmd(), newFlowDraftCancelCmd())
+	cmd.AddCommand(newFlowDraftStartCmd(), newFlowDraftEngineCmd(), newFlowDraftWaitCmd(), newFlowDraftAnswerCmd(), newFlowDraftShowCmd(), newFlowDraftListCmd(), newFlowDraftCancelCmd(), newFlowDraftResumeCmd())
 	return cmd
 }
 
@@ -599,6 +599,208 @@ func newFlowDraftCancelCmd() *cobra.Command {
 				return nil
 			}
 			fmt.Fprintf(c.OutOrStdout(), "cancelled %s\n", id)
+			return nil
+		},
+	}
+}
+
+// draftDrafted is how many of st's stories are drafted.
+func draftDrafted(st *flowdraft.State) int {
+	n := 0
+	for _, s := range st.Stories {
+		if s.Row.Drafted {
+			n++
+		}
+	}
+	return n
+}
+
+// printSummary prints the summary of a draft that has ended: the part of its
+// state document after the table.
+func printSummary(out io.Writer, st *flowdraft.State) {
+	if !flowcore.Ended(st.Status) {
+		return
+	}
+	if text := strings.TrimRight(flowdraft.SummaryText(st), "\n"); text != "" {
+		fmt.Fprintln(out, text)
+	}
+}
+
+// printDraftStop prints a parked or ended draft, and exits as it stands.
+func printDraftStop(out io.Writer, st *flowdraft.State) error {
+	if st.Status == flowcore.Parked && st.Question != nil {
+		printParked(out, engineDraft, st.ID, st.Question)
+		return nil
+	}
+	fmt.Fprintf(out, "ended %s: %s\nstories: %d of %d drafted\n", st.ID, st.Status, draftDrafted(st), len(st.Stories))
+	if st.Why != "" {
+		fmt.Fprintf(out, "note: %s\n", st.Why)
+	}
+	printSummary(out, st)
+	if st.Status == flowcore.Cancelled {
+		return &ExitError{Code: 1}
+	}
+	return nil
+}
+
+// draftEngineView is the load function waitEngine and engineLost read draft
+// id's state in dir with; its stop prints the state to out.
+func draftEngineView(out io.Writer, dir, id string) func() (engineView, error) {
+	return func() (engineView, error) {
+		st, err := loadDraft(dir, id)
+		if err != nil {
+			return engineView{}, err
+		}
+		return engineView{running: st.Status == flowcore.Running, engine: sched.JobID(st.Engine), stop: func() error { return printDraftStop(out, st) }}, nil
+	}
+}
+
+func newFlowDraftWaitCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "wait [DRAFT]",
+		Short: "Wait, with no time cap, until a draft parks on a question or ends, and say which",
+		Long: "Meant for a background Bash. Exits 0 when the draft has parked or ended done or stopped, 1 when it ended " +
+			"cancelled or its engine was lost (loom flow draft resume carries on), 125 when it can't follow the draft. A " +
+			"daemon lost mid-wait (a restart) is joined again, saying so on stderr, for up to 10 minutes.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			if err := beginJob(c); err != nil {
+				return err
+			}
+			dirs, err := openRunDirs()
+			if err != nil {
+				return err
+			}
+			defer dirs.cleanup()
+			id, err := latestState(engineDraft, dirs.drafts, optionalArg(args))
+			if err != nil {
+				return err
+			}
+			err = rejoin(c, time.Time{}, rejoinFor, reexecOnUpgrade, sayOnStderr(c), func(d *client) error {
+				return d.waitEngine(c.OutOrStdout(), engineDraft, id, draftEngineView(c.OutOrStdout(), dirs.drafts, id))
+			})
+			var away *outOfReachError
+			var up *daemonUpgradedError
+			switch {
+			case errors.As(err, &away):
+				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow draft: the draft goes on, but %v (loom flow draft wait %s follows it again)", away, id)}
+			case errors.As(err, &up):
+				return up.exit("loom flow draft", "loom flow draft resume "+id)
+			}
+			return err
+		},
+	}
+}
+
+// printDraftRow prints a story's row for `show`: whether it is drafted, its
+// tier and form, what was settled for it, its open findings, its plan review
+// and its fixer.
+func printDraftRow(w io.Writer, s flowdraft.Story) {
+	r := s.Row
+	status := "not drafted"
+	if r.Drafted {
+		status = "drafted"
+	}
+	form := s.Form
+	if form == "" {
+		form = "full"
+	}
+	review := r.Review
+	if review == "" {
+		review = "-"
+	}
+	fmt.Fprintf(w, "  Story %-4s %-11s %-5s %-10s settled %d, findings %d, plan review %s", s.ID, status, s.Tier, form, r.Settled, r.Findings, review)
+	if r.Fixer != "" {
+		fmt.Fprintf(w, ", fixer %s", r.Fixer)
+	}
+	fmt.Fprintln(w)
+}
+
+func newFlowDraftShowCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "show [DRAFT]",
+		Short: "Print a draft's phase, stories, open question and the steps in flight, and its summary once it has ended",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			loomErrors(c)
+			dirs, err := openRunDirs()
+			if err != nil {
+				return err
+			}
+			defer dirs.cleanup()
+			id, err := latestState(engineDraft, dirs.drafts, optionalArg(args))
+			if err != nil {
+				return err
+			}
+			st, err := loadDraft(dirs.drafts, id)
+			if err != nil {
+				return err
+			}
+			status, lost := st.Status, ""
+			if st.Status == flowcore.Running {
+				if lost, err = engineLost(c, engineDraft, id, draftEngineView(io.Discard, dirs.drafts, id)); err != nil {
+					return err
+				}
+				if lost != "" {
+					status = "lost"
+				}
+			}
+			w := c.OutOrStdout()
+			fmt.Fprintf(w, "%s: %s, %s\nplan: %s\n", st.ID, status, st.Phase, st.Plan)
+			for _, s := range st.Stories {
+				printDraftRow(w, s)
+			}
+			if q := st.Question; q != nil {
+				printQuestion(w, q)
+			}
+			if lost != "" {
+				fmt.Fprintln(w, lost)
+			} else {
+				fmt.Fprintf(w, "engine: job %d\n", st.Engine)
+			}
+			if name := lastRecordedAgent(dirs.agents, st.Agents); name != "" {
+				fmt.Fprintf(w, "last agent run: %s\n", agentRunLine(dirs.agents, name))
+			}
+			// Forked tracks run many agents at once, in any phase.
+			for _, name := range st.Agents {
+				if run, err := readAgentRun(agentPath(dirs.agents, name)); err == nil && !run.Ended() {
+					fmt.Fprintf(w, "in flight: %s\n", agentRunLine(dirs.agents, name))
+				}
+			}
+			printSummary(w, st)
+			return nil
+		},
+	}
+}
+
+func newFlowDraftListCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "list",
+		Short: "List this worktree's drafts",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			loomErrors(c)
+			dirs, err := openRunDirs()
+			if err != nil {
+				return err
+			}
+			defer dirs.cleanup()
+			paths, err := filepath.Glob(filepath.Join(dirs.drafts, "*.json"))
+			if err != nil {
+				return &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+			}
+			for _, p := range paths {
+				st, err := flowdraft.Load(p)
+				if err != nil {
+					fmt.Fprintf(c.OutOrStdout(), "%s: unreadable (%v)\n", filepath.Base(p), err)
+					continue
+				}
+				kind := ""
+				if st.Question != nil {
+					kind = "  asks: " + st.Question.Kind
+				}
+				fmt.Fprintf(c.OutOrStdout(), "%s  %s  %s  %d of %d stories drafted%s\n", st.ID, st.Status, st.Phase, draftDrafted(st), len(st.Stories), kind)
+			}
 			return nil
 		},
 	}

@@ -930,3 +930,148 @@ func editDraft(t *testing.T, env *draftEnv, edit func(st *flowdraft.State)) {
 	edit(st)
 	require.NoError(t, flowdraft.Save(env.draftState("plan-draft"), st))
 }
+
+// wait prints a parked draft's question as the run's wait does, and the
+// answer command that takes it.
+func TestFlowDraft_WaitPrintsAParkedQuestion(t *testing.T) {
+	env := draftStartFixture(t)
+	editDraft(t, env, func(st *flowdraft.State) {
+		st.Status = flowcore.Parked
+		st.Question = &flowcore.Question{Key: "settle:5", Kind: flowcore.KindSettle, Story: "1", Text: "Which colour?\n",
+			Ask: "Blue or green?", Reading: "§3 says blue", Recommend: "blue", Paths: []string{"docs/spec.md"}}
+	})
+	out, _, err := runDraft(t, "", "wait", "plan-draft")
+	require.NoError(t, err, out)
+	assert.Equal(t, "parked plan-draft: settle (story 1)\nWhich colour?\n"+
+		"ask: Blue or green?\nreading: §3 says blue\nrecommend: blue\nread: docs/spec.md\n"+
+		"answer with: "+flowcore.Takes(flowcore.KindSettle)+" (loom flow draft answer plan-draft --from spec|owner < answer)\n", out)
+}
+
+// The last round of a question (its Last flag) takes only stop or continue,
+// and `wait`, `show` and the parked line say so, as `answer` enforces it: the
+// kind's form (a decision, free text) is offered only to a question without
+// the flag.
+func TestFlowDraft_WaitAndShowOfALastRoundOfferOnlyStopOrContinue(t *testing.T) {
+	env := draftStartFixture(t)
+	park := func(last bool) {
+		editDraft(t, env, func(st *flowdraft.State) {
+			st.Status = flowcore.Parked
+			st.Question = &flowcore.Question{Key: "settle:5", Kind: flowcore.KindSettle, Story: "1", Text: "Which colour?\n", Last: last}
+		})
+	}
+
+	park(true)
+	out, _, err := runDraft(t, "", "wait", "plan-draft")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "answer with: stop or continue (loom flow draft answer plan-draft --from spec|owner < answer)\n")
+	assert.NotContains(t, out, "a decision", "no free text is offered on the last round")
+	out, _, err = runDraft(t, "", "show", "plan-draft")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "answer with: stop or continue\n")
+	assert.NotContains(t, out, "a decision")
+
+	park(false)
+	out, _, err = runDraft(t, "", "wait", "plan-draft")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "answer with: "+flowcore.Takes(flowcore.KindSettle)+" (loom flow draft answer plan-draft")
+	out, _, err = runDraft(t, "", "show", "plan-draft")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "answer with: "+flowcore.Takes(flowcore.KindSettle)+"\n", "a question without the flag keeps its kind's form")
+}
+
+// wait on an ended draft prints how it ended, how many stories were drafted
+// and the summary; a cancelled one exits 1.
+func TestFlowDraft_WaitPrintsHowTheDraftEnded(t *testing.T) {
+	env := draftStartFixture(t)
+	editDraft(t, env, func(st *flowdraft.State) {
+		st.Status, st.Why = flowcore.Done, "a note"
+		st.Stories[0].Row.Drafted = true
+		st.Summary = flowdraft.Summary{Drafted: 1, USD: 3.5, Sources: []flowdraft.SourceCount{{Source: flowdraft.SourceSkeleton, Found: 2, Closed: 1, Fixed: 1}}}
+	})
+	text := strings.TrimRight(flowdraft.SummaryText(mustLoadDraft(t, env)), "\n")
+	require.NotEmpty(t, text, "the summary of a draft that has ended says something")
+
+	out, _, err := runDraft(t, "", "wait", "plan-draft")
+	require.NoError(t, err, out)
+	assert.Equal(t, "ended plan-draft: done\nstories: 1 of 1 drafted\nnote: a note\n"+text+"\n", out)
+
+	editDraft(t, env, func(st *flowdraft.State) { st.Status = flowcore.Cancelled })
+	out, _, err = runDraft(t, "", "wait", "plan-draft")
+	assert.Equal(t, 1, exitCode(t, err), out)
+	assert.Contains(t, out, "ended plan-draft: cancelled\nstories: 1 of 1 drafted\n")
+}
+
+// A draft whose engine job ended without parking is lost: wait says so, with
+// the command that carries on, and exits 1.
+func TestFlowDraft_WaitSaysALostEngineIsLost(t *testing.T) {
+	draftStartFixture(t)
+	_, _, err := runDraft(t, "", "start", "docs/plan.md") // job 1 ends at once
+	require.NoError(t, err)
+	out, _, err := runDraft(t, "", "wait", "plan-draft")
+	assert.Equal(t, 1, exitCode(t, err), out)
+	assert.Equal(t, "lost plan-draft: the engine (job 1) ended done without parking; loom flow draft resume plan-draft carries on\n", out)
+}
+
+// show prints the phase, a row a story, the open question, the engine (or its
+// loss), the agent runs in flight and, once the draft has ended, the summary.
+func TestFlowDraft_ShowPrintsTheRowsTheQuestionAndTheStepInFlight(t *testing.T) {
+	env := draftStartFixture(t)
+	agents := filepath.Join(env.state, "agents")
+	require.NoError(t, os.MkdirAll(agents, 0o700)) // no command has made it yet
+	require.NoError(t, flowrun.SaveAgent(agents, &flowrun.AgentRecord{Schema: flowrun.AgentSchema, ID: "plan-draft-s1-draft1", Role: "drafter",
+		Jobs: []flowrun.AgentRecordJob{{ID: 7}}, Status: flowrun.AgentRunning}))
+	editDraft(t, env, func(st *flowdraft.State) {
+		st.Phase = "drafting 0 of 1"
+		st.Agents = []string{"plan-draft-s1-draft1", "plan-draft-mgr-aa-1"}
+		st.Stories[0].Row = flowdraft.Row{Drafted: true, Settled: 2, Findings: 1, Review: "findings", Fixer: "plan-draft-s1-fix1"}
+		st.Question = &flowcore.Question{Key: "settle:1", Kind: flowcore.KindSettle, Text: "Which colour?\nOr green?", Ask: "Blue or green?"}
+	})
+	env.d.waitFinished(t, 1) // the engine job ended: the draft is lost
+
+	out, _, err := runDraft(t, "", "show", "plan-draft")
+	require.NoError(t, err, out)
+	want := "plan-draft: lost, drafting 0 of 1\nplan: docs/plan.md\n" +
+		"  Story 1    drafted     deep  mechanical settled 2, findings 1, plan review findings, fixer plan-draft-s1-fix1\n" +
+		"question (settle): Which colour? Or green?\nask: Blue or green?\nanswer with: " + flowcore.Takes(flowcore.KindSettle) + "\n" +
+		"lost plan-draft: the engine (job 1) ended done without parking; loom flow draft resume plan-draft carries on\n" +
+		"last agent run: plan-draft-s1-draft1 (job 7)\nin flight: plan-draft-s1-draft1 (job 7)\n"
+	assert.Equal(t, want, out)
+
+	editDraft(t, env, func(st *flowdraft.State) {
+		st.Status, st.Question = flowcore.Done, nil
+		st.Stories[0].Row = flowdraft.Row{}
+		st.Summary = flowdraft.Summary{Drafted: 1, USD: 3.5}
+	})
+	require.NoError(t, flowrun.SaveAgent(agents, &flowrun.AgentRecord{Schema: flowrun.AgentSchema, ID: "plan-draft-s1-draft1", Role: "drafter",
+		Jobs: []flowrun.AgentRecordJob{{ID: 7}}, Status: "DONE"}))
+	text := strings.TrimRight(flowdraft.SummaryText(mustLoadDraft(t, env)), "\n")
+	require.NotEmpty(t, text)
+	out, _, err = runDraft(t, "", "show")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "plan-draft: done, drafting 0 of 1\n")
+	assert.Contains(t, out, "  Story 1    not drafted deep  mechanical settled 0, findings 0, plan review -\n")
+	assert.NotContains(t, out, "in flight", "a run that ended is not in flight")
+	assert.True(t, strings.HasSuffix(out, "\n"+text+"\n"), "the summary ends the output of a draft that has ended:\n%s", out)
+
+	editDraft(t, env, func(st *flowdraft.State) { st.Status = flowcore.Running })
+	out, _, err = runDraft(t, "", "show", "plan-draft")
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, text, "no summary before the draft has ended")
+}
+
+// list prints a line a draft, and says which state it can't read.
+func TestFlowDraft_ListPrintsADraftALineAndNamesWhatItCantRead(t *testing.T) {
+	env := draftStartFixture(t)
+	editDraft(t, env, func(st *flowdraft.State) {
+		st.Phase = "fixing"
+		st.Stories[0].Row.Drafted = true
+		st.Question = &flowcore.Question{Key: "open:K1", Kind: flowcore.KindOpenFinding, Text: "q"}
+	})
+	require.NoError(t, os.WriteFile(filepath.Join(env.state, "drafts", "bad.json"), []byte("{"), 0o600))
+	out, _, err := runDraft(t, "", "list")
+	require.NoError(t, err, out)
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	require.Len(t, lines, 2)
+	assert.Regexp(t, `^bad\.json: unreadable \(.*\)$`, lines[0])
+	assert.Equal(t, "plan-draft  running  fixing  1 of 1 stories drafted  asks: open-finding", lines[1])
+}

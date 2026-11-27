@@ -944,20 +944,49 @@ const (
 	lineLimit = 300
 )
 
+// printParked prints the question a run or draft id (cmd is engineRun or
+// engineDraft) is parked on, what the manager made of it, and the answer
+// command that takes it (answerTakes gives the words it takes).
+func printParked(out io.Writer, cmd, id string, q *flowcore.Question) {
+	where := ""
+	if q.Story != "" {
+		where = " (story " + q.Story + ")"
+	}
+	fmt.Fprintf(out, "parked %s: %s%s\n%s\n", id, q.Kind, where, strings.TrimSpace(q.Text))
+	printAsk(out, q)
+	if len(q.Paths) > 0 {
+		fmt.Fprintf(out, "read: %s\n", strings.Join(q.Paths, " "))
+	}
+	fmt.Fprintf(out, "answer with: %s (loom flow %s answer %s --from spec|owner < answer)\n", answerTakes(q), cmd, id)
+}
+
+// answerTakes is what an answer to q takes, for the words that say so: its
+// kind's form, except on the last round of a question the draft engine asked
+// in rounds (the flag decide sets), which takes only stop or continue and no
+// free text: what `draft answer` refuses is never offered.
+func answerTakes(q *flowcore.Question) string {
+	if q.Last {
+		return flowcore.WordStop + " or " + flowcore.WordContinue
+	}
+	return flowcore.Takes(q.Kind)
+}
+
+// printQuestion prints an open question for `show`: its kind and text on one
+// line, what the manager made of it, the paths to read and what an answer
+// takes (answerTakes).
+func printQuestion(w io.Writer, q *flowcore.Question) {
+	fmt.Fprintf(w, "question (%s): %s\n", q.Kind, oneLine(q.Text))
+	printAsk(w, q)
+	if len(q.Paths) > 0 {
+		fmt.Fprintf(w, "read: %s\n", strings.Join(q.Paths, " "))
+	}
+	fmt.Fprintf(w, "answer with: %s\n", answerTakes(q))
+}
+
 // printRunStop prints a parked or ended run, and exits as it stands.
 func printRunStop(out io.Writer, st *flowrun.State) error {
 	if st.Status == flowrun.Parked && st.Question != nil {
-		q := st.Question
-		where := ""
-		if q.Story != "" {
-			where = " (story " + q.Story + ")"
-		}
-		fmt.Fprintf(out, "parked %s: %s%s\n%s\n", st.ID, q.Kind, where, strings.TrimSpace(q.Text))
-		printAsk(out, q)
-		if len(q.Paths) > 0 {
-			fmt.Fprintf(out, "read: %s\n", strings.Join(q.Paths, " "))
-		}
-		fmt.Fprintf(out, "answer with: %s (loom flow run answer %s --from spec|owner < answer)\n", flowrun.Takes(q.Kind), st.ID)
+		printParked(out, engineRun, st.ID, st.Question)
 		return nil
 	}
 	done := 0
@@ -1374,12 +1403,7 @@ func newFlowRunShowCmd() *cobra.Command {
 				}
 			}
 			if q := st.Question; q != nil {
-				fmt.Fprintf(w, "question (%s): %s\n", q.Kind, oneLine(q.Text))
-				printAsk(w, q)
-				if len(q.Paths) > 0 {
-					fmt.Fprintf(w, "read: %s\n", strings.Join(q.Paths, " "))
-				}
-				fmt.Fprintf(w, "answer with: %s\n", flowrun.Takes(q.Kind))
+				printQuestion(w, q)
 			}
 			if lost != "" {
 				fmt.Fprintln(w, lost)
