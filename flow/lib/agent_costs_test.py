@@ -723,6 +723,28 @@ def run_fixture(root: Path, agents: dict[str, dict], transcripts: dict[str, list
     return repo, {**env, "CLAUDE_CONFIG_DIR": str(cfg)}
 
 
+def draft_fixture(root: Path, agents: dict[str, dict], stories: list[dict], transcripts: dict[str, list[str]]):
+    """run_fixture's twin: a repo with draft d naming agents (name: record) and stories (id, form), and
+    transcripts (session: records) in a config dir; returns (repo, env)."""
+    repo = root / "repo"
+    repo.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+    state = repo / ".git" / "flow"
+    (state / "drafts").mkdir(parents=True)
+    (state / "agents").mkdir()
+    (state / "drafts" / "d.json").write_text(json.dumps({
+        "id": "d", "managers": [], "agents": list(agents), "start": "2026-11-26T10:00:00Z",
+        "end": "2026-11-26T12:00:00Z", "stories": stories}))
+    for name, rec in agents.items():
+        (state / "agents" / f"{name}.json").write_text(json.dumps(rec))
+    cfg = root / "cfg"
+    (cfg / "projects" / "p").mkdir(parents=True)
+    for sid, lines in transcripts.items():
+        (cfg / "projects" / "p" / f"{sid}.jsonl").write_text("\n".join(lines))
+    return repo, {**env, "CLAUDE_CONFIG_DIR": str(cfg)}
+
+
 class RunJSONTest(unittest.TestCase):
     """`run --json`: the board's figures (flow visualisation spec §3)."""
 
@@ -768,6 +790,87 @@ class RunJSONTest(unittest.TestCase):
                                     capture_output=True, text=True, cwd=repo, env=env)
             self.assertEqual(result.returncode, 2)
             self.assertIn("NAME=ID", result.stderr)
+
+
+class DraftCostsTest(unittest.TestCase):
+    """`draft`: a draft's agent runs priced as a run's, plus the per-form split (flow pipeline spec §14)."""
+
+    def draft(self, agents, stories, *extra, json_out=True):
+        transcripts = {
+            rec["session"]: [record(f"m-{rec['session']}", "claude-sonnet-5-5", "2026-11-26T10:30:00Z",
+                                    input_tokens=1000 + 137 * i, output_tokens=100 + 11 * i)]
+            for i, rec in enumerate(r for r in agents.values() if "session" in r)
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, env = draft_fixture(Path(tmp), agents, stories, transcripts)
+            result = subprocess.run([sys.executable, str(SCRIPT), "draft", "d", *(["--json"] if json_out else []), *extra],
+                                    capture_output=True, text=True, cwd=repo, env=env)
+            if not json_out:
+                return result
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+    @staticmethod
+    def rec(role, n, status="DONE"):
+        return {"role": role, "session": f"sess{n}", "status": status}
+
+    def test_a_draft_is_priced_as_a_run_with_the_added_keys(self):
+        agents = {"d-s1-draft1": self.rec("drafter", 1), "d-s1-risk1": self.rec("risk-reviewer", 2),
+                  "d-s2-draft1": self.rec("drafter", 3), "d-skeleton1": self.rec("skeleton-reviewer", 4),
+                  "d-mgr-ab12cd34-1": self.rec("manager", 5), "d-seams1": self.rec("recon", 6),
+                  "d-premise1": self.rec("premise-check", 7)}
+        out = self.draft(agents, [{"id": "1", "form": "full"}, {"id": "2", "form": "brief"}])
+        self.assertEqual(out["run"], "d")
+        self.assertEqual([(a["name"], a["role"]) for a in out["agents"]], [(n, r["role"]) for n, r in agents.items()])
+        usd = {a["name"]: a["usd"] for a in out["agents"]}
+        self.assertAlmostEqual(out["total"]["usd"], sum(usd.values()))
+        self.assertEqual(out["usd_est"], out["total"]["usd_incl_est"])
+        self.assertEqual(out["skeleton_review"], usd["d-skeleton1"])
+        self.assertEqual(out["risk_review"], usd["d-s1-risk1"])
+        self.assertEqual(out["manager"], usd["d-mgr-ab12cd34-1"])
+        self.assertEqual([(f["form"], f["stories"]) for f in out["forms"]], [("full", 1), ("brief", 1)])
+        self.assertAlmostEqual(out["forms"][0]["usd"], usd["d-s1-draft1"] + usd["d-s1-risk1"])
+        self.assertAlmostEqual(out["forms"][1]["usd"], usd["d-s2-draft1"])
+        rest = usd["d-skeleton1"] + usd["d-mgr-ab12cd34-1"] + usd["d-seams1"] + usd["d-premise1"]
+        self.assertAlmostEqual(sum(f["usd"] for f in out["forms"]) + rest, out["total"]["usd"])
+
+    def test_a_story_id_with_a_dash_does_not_take_a_shorter_ones_rows(self):
+        agents = {"d-s1-draft1": self.rec("drafter", 1), "d-s1-2-draft1": self.rec("drafter", 2)}
+        out = self.draft(agents, [{"id": "1", "form": "full"}, {"id": "1-2", "form": "brief"}])
+        usd = {a["name"]: a["usd"] for a in out["agents"]}
+        forms = {f["form"]: f["usd"] for f in out["forms"]}
+        self.assertAlmostEqual(forms["full"], usd["d-s1-draft1"])
+        self.assertAlmostEqual(forms["brief"], usd["d-s1-2-draft1"])
+
+    def test_a_form_with_no_stories_is_left_out_and_an_unpriced_row_adds_nothing(self):
+        agents = {"d-s1-draft1": self.rec("drafter", 1), "d-s1-draft2": {"role": "drafter", "status": "running"}}
+        out = self.draft(agents, [{"id": "1", "form": "full"}])
+        self.assertEqual([f["form"] for f in out["forms"]], ["full"])
+        priced = out["agents"][0]["usd"]
+        self.assertIsNone(out["agents"][1]["usd"])
+        self.assertTrue(out["agents"][1]["running"])
+        self.assertAlmostEqual(out["forms"][0]["usd"], priced)
+        self.assertEqual(out["manager"], 0)
+
+    def test_the_text_report_titles_the_draft(self):
+        result = self.draft({"d-s1-draft1": self.rec("drafter", 1)}, [{"id": "1", "form": "full"}], json_out=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith("Draft `d`"), result.stdout[:80])
+        self.assertIn("| d-s1-draft1 | drafter |", result.stdout)
+
+    def test_an_unknown_draft_fails_and_a_run_command_keeps_reading_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, env = draft_fixture(Path(tmp), {}, [], {})
+            result = subprocess.run([sys.executable, str(SCRIPT), "draft", "nope"], capture_output=True, text=True,
+                                    cwd=repo, env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("the draft nope", result.stderr)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, env = run_fixture(Path(tmp), {}, {})
+            result = subprocess.run([sys.executable, str(SCRIPT), "run", "r", "--json"], capture_output=True, text=True,
+                                    cwd=repo, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["run"], "r")
 
 
 class DesignTest(unittest.TestCase):
