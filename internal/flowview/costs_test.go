@@ -145,6 +145,20 @@ func TestComparison(t *testing.T) {
 	assert.Nil(t, CostsOf(boardOf(2, 0, false), p, "", nil, nil, "-k").Compare.This, "no story finished")
 }
 
+func TestDesignStageUSD_ReadsADraftRunLine(t *testing.T) {
+	const line = "draft run plan-draft, 2026-11-26T09:00:00Z to 2026-11-26T10:00:00Z UTC: $12.05 logged, $12.16 with estimated thinking; 5,225 plan lines, $2.31 per 1,000 lines; skeleton review $1.00; risk review $2.00; manager $1.20; budget $44; forms: full 2 stories $9.00; loom flow roster aaaaaaaaaaaa."
+	v, ok := designStageUSD(line)
+	assert.True(t, ok)
+	assert.InDelta(t, 12.05, v, 1e-9, "the logged figure, not the manager's or the budget")
+
+	d := boardOf(1, 0, false)
+	d.Design = line
+	c := CostsOf(d, pricedRun(1.00), "", nil, nil, "-k")
+	require.NotNil(t, c.Draft)
+	assert.InDelta(t, 12.05, *c.Draft, 1e-9)
+	assert.Equal(t, 2, c.FlowParts, "the draft and the run count")
+}
+
 func TestDesignStageUSD(t *testing.T) {
 	v, ok := designStageUSD("/flow:draft session s1: $1,012.05 logged, $1,012.16 with estimated thinking")
 	assert.True(t, ok)

@@ -39,7 +39,7 @@ var flowTools = []flowTool{
 	{name: "estimate", script: "plan_estimate.py", short: "Price a plan skeleton's stories by form, stage by stage, for its Budget line"},
 	{name: "plan-review", script: "plan_review.py", short: "Print which stories /flow:draft's plan review reads (--select)"},
 	{name: "conformance", script: "plan_conformance.py", short: "Show which of a story's plan code landed as written"},
-	{name: "costs", script: "agent_costs.py", short: "Token usage and API-price cost of a session's agents, or of run records"},
+	{name: "costs", script: "agent_costs.py", short: "Token usage and API-price cost of a session's agents, a run's or a draft's, or of run records"},
 	{name: "doctor", script: "flowconf.py", args: []string{"doctor"}, short: "Check that a supervised run can start here"},
 	{name: "check-agents", script: "check-agents.sh", short: "Lint the flow plugin's agents and skills"},
 }

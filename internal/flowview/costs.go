@@ -221,7 +221,8 @@ func median(xs []float64) float64 {
 
 var loggedUSD = regexp.MustCompile(`\$([0-9][0-9,]*(?:\.[0-9]+)?) logged`)
 
-// designStageUSD reads the **Design stage:** line's "$N logged".
+// designStageUSD reads the first "$N logged" of the **Design stage:** line, in either shape of it
+// (`/flow:draft session <ids>, …` and `draft run <id>, …`).
 func designStageUSD(line string) (float64, bool) {
 	m := loggedUSD.FindStringSubmatch(line)
 	if m == nil {

@@ -917,8 +917,9 @@ import flowconf  # noqa: E402
 DESIGN1, DRAFT1, MANAGER1, DESIGN2 = (f"{n}{n}{n}{n}{n}{n}{n}{n}-{n}{n}{n}{n}-{n}{n}{n}{n}-{n}{n}{n}{n}-{n * 12}" for n in "1234")
 
 
-def epic_fixture(root: Path):
-    """A repo whose spec delivers 2 parts: part 1's plan (committed 12:00, its Design stage naming DRAFT1) and part 2's
+def epic_fixture(root: Path, stage: str | None = None):
+    """A repo whose spec delivers 2 parts: part 1's plan (committed 12:00, its Design stage naming DRAFT1, or the
+    line `stage` gives) and part 2's
     (committed 18:00); part 1's run record names MANAGER1; DESIGN1, DRAFT1, MANAGER1 and DESIGN2 each wrote the spec, at
     11:00, 13:00, 14:00 and 16:00. Returns (repo, env)."""
     repo = root / "repo"
@@ -928,7 +929,7 @@ def epic_fixture(root: Path):
     subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
     spec = repo / "docs" / "x-design.md"
     spec.write_text("# X\n\n## Delivery\n\n1. **Part 1: a.** A.\n2. **Part 2: b.** B.\n")
-    stage = f"**Design stage:** /flow:draft session {DRAFT1}, 2026-11-09T12:10:00Z to 2026-11-09T12:50:00Z UTC: $10.00 logged, $10.00 with estimated thinking; 5000 plan lines, $2.00 per 1,000 lines."
+    stage = stage or f"**Design stage:** /flow:draft session {DRAFT1}, 2026-11-09T12:10:00Z to 2026-11-09T12:50:00Z UTC: $10.00 logged, $10.00 with estimated thinking; 5000 plan lines, $2.00 per 1,000 lines."
     for name, part, when, extra in (("plan1.md", 1, "2026-11-09T12:00:00Z", stage + "\n"), ("plan2.md", 2, "2026-11-09T18:00:00Z", "")):
         (repo / "docs" / name).write_text(f"# Plan\n\n**Spec:** `docs/x-design.md`\n**Part:** {part} of 2\n{extra}\n## Stories\n")
         dated = {**env, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
@@ -952,10 +953,16 @@ def epic_fixture(root: Path):
     return repo, {**env, "CLAUDE_CONFIG_DIR": str(cfg), "FLOW_DATA": str(data)}
 
 
+# The draft engine's Design stage line: it names no session.
+DRAFT_RUN_STAGE = ("**Design stage:** draft run plan1-draft, 2026-11-09T12:10:00Z to 2026-11-09T12:50:00Z UTC: $10.00 logged, "
+                   "$10.00 with estimated thinking; 5000 plan lines, $2.00 per 1,000 lines; skeleton review $1.00; "
+                   "risk review $2.00; manager $0.50; budget $12; forms: full 1 story $5.00; loom flow roster aaaaaaaaaaaa.")
+
+
 class EpicTest(unittest.TestCase):
-    def costs(self, *args):
+    def costs(self, *args, stage=None):
         with tempfile.TemporaryDirectory() as tmp:
-            repo, env = epic_fixture(Path(tmp))
+            repo, env = epic_fixture(Path(tmp), stage)
             return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, cwd=repo, env=env)
 
     def test_a_later_parts_design_leaves_out_earlier_parts_sessions(self):
@@ -965,6 +972,20 @@ class EpicTest(unittest.TestCase):
         self.assertEqual([s["session"] for s in out["sessions"]], [DESIGN2])
         self.assertEqual(out["since"], "2026-11-09T12:00:00+00:00")
         self.assertEqual(out["excluded"], sorted([DRAFT1, MANAGER1]))
+
+    def test_a_draft_run_line_excludes_no_session_from_a_later_parts_design(self):
+        result = self.costs("design", "docs/x-design.md", "--plan", "docs/plan2.md", "--json", stage=DRAFT_RUN_STAGE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(out["excluded"], [MANAGER1])
+        self.assertEqual([s["session"] for s in out["sessions"]], [DRAFT1, DESIGN2])
+        self.assertEqual(out["since"], "2026-11-09T12:00:00+00:00")
+
+    def test_epic_reads_a_draft_run_lines_figures(self):
+        result = self.costs("epic", "docs/x-design.md", stage=DRAFT_RUN_STAGE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        part1 = next(l for l in result.stdout.splitlines() if l.startswith("| 1 |"))
+        self.assertIn("| $10.00 | $20.00 | 5,000 |", part1)
 
     def test_the_first_part_keeps_todays_rule(self):
         out = json.loads(self.costs("design", "docs/x-design.md", "--plan", "docs/plan1.md", "--json").stdout)
