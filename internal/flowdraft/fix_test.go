@@ -574,6 +574,7 @@ func TestAskOpen_ATypedDecisionGoesToOneFreshFixerForEachStoryItNames(t *testing
 	assert.Equal(t, []string{"R3.1"}, h.st.Summary.Open)
 	require.NotEmpty(t, h.f.amends)
 	assert.Contains(t, h.f.amends[0], "Use two locks", "the decision is recorded in the spec's answers")
+	assert.Contains(t, h.f.amends[0], "a seam", "with the question the owner answered, whose text holds the finding")
 	assert.Equal(t, 1, h.f.tools.checks, "the fixes are joined and checked once")
 }
 

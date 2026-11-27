@@ -699,8 +699,9 @@ func checkFailure(f *Finding) bool { return f.Source == SourcePremises && f.Seve
 // the owner and is the owner's answer: a decision, or accept. stop is
 // flowcore.ErrStopped. A check failure takes no accept: the card parks again,
 // under the next round's key (open:<id>:<n>), with a text that says why, until
-// the owner decides or stops.
-func (e *engine) ownerCard(t *flowcore.Track, id string) (string, error) {
+// the owner decides or stops. It returns the answer with the question the
+// owner answered, which Judge.AmendSpec records with it.
+func (e *engine) ownerCard(t *flowcore.Track, id string) (string, flowcore.Question, error) {
 	for round := 1; ; round++ {
 		f := e.st.findingByID(id)
 		check := checkFailure(f)
@@ -723,15 +724,15 @@ func (e *engine) ownerCard(t *flowcore.Track, id string) (string, error) {
 		}
 		a, err := t.Ask(q)
 		if err != nil {
-			return "", err
+			return "", q, err
 		}
 		switch {
 		case a == flowcore.WordStop:
-			return "", flowcore.ErrStopped
+			return "", q, flowcore.ErrStopped
 		case a == flowcore.WordAccept && check:
 			continue
 		}
-		return a, nil
+		return a, q, nil
 	}
 }
 
@@ -749,7 +750,7 @@ func (e *engine) ownerCards(t *flowcore.Track, ids []string) ([]fixWork, error) 
 	st := e.st
 	byStory := map[string][]string{}
 	for _, id := range ids {
-		a, err := e.ownerCard(t, id)
+		a, q, err := e.ownerCard(t, id)
 		if err != nil {
 			return nil, err
 		}
@@ -760,10 +761,6 @@ func (e *engine) ownerCards(t *flowcore.Track, ids []string) ([]fixWork, error) 
 		}
 		f.Text += "\nOwner's decision: " + a
 		f.State = FindingOpen // an unapplied finding the owner decided goes to a fixer, and is fixed or unapplied again afterwards
-		q := flowcore.Question{Key: "open:" + id, Kind: flowcore.KindOpenFinding}
-		if len(f.Stories) > 0 {
-			q.Story = f.Stories[0]
-		}
 		if err := e.judge.AmendSpec(t, q, "owner", a); err != nil {
 			return nil, err
 		}
