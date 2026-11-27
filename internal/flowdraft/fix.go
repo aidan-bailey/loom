@@ -263,8 +263,11 @@ func (e *engine) fixStage(t *flowcore.Track) error {
 // the entries the findings name, and closes each finding it judges wrong
 // (CLOSE:); each FIX: line of its answer is a finding of its own, recorded by
 // decide. A finding that names an entry is the manager's amendment, and is
-// fixed when the triage changed the plan above its marker line (memoized as
-// fix:triaged, the diff from the copy the round saved); when it did not (the
+// fixed when the triage changed the plan above its marker line, any line of
+// it, the names contract's too (memoized as fix:triaged, the diff from the
+// copy the round saved): the coarseness is chosen, since the join and check
+// and the seams re-check run again after the fixers and bring back as a new
+// finding an entry finding that was not really fixed. When it did not (the
 // manager left the entries alone, or the owner continued), the finding stays
 // open for the owner's question. A round with nothing open asks nothing.
 func (e *engine) triage(t *flowcore.Track) error {
