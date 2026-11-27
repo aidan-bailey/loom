@@ -99,7 +99,11 @@ func managerBrief(st *State, q flowcore.Question, answers string, earlier string
 			fmt.Fprintf(&b, "- %s\n", p)
 		}
 	}
-	fmt.Fprintf(&b, "Its answer takes: %s.\n\n%s\n", flowcore.Takes(q.Kind), q.Text)
+	takes := flowcore.DraftTakes(q.Kind) // the draft's words, never run-only accept
+	if q.Kind == flowcore.KindNeedsContext {
+		takes = "an answer" // a drafter's gap: the manager answers it in words, and continue and stop are the owner's
+	}
+	fmt.Fprintf(&b, "Its answer takes: %s.\n\n%s\n", takes, q.Text)
 	if n := roundOf(q.Key); n > 1 {
 		fmt.Fprintf(&b, "\nThis is round %d of the question: the owner's answer to the round before is in the answers above. Apply it to the skeleton and answer with `ANSWER:`.\n", n)
 	}

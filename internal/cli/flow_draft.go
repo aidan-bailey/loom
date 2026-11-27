@@ -431,7 +431,7 @@ func newFlowDraftAnswerCmd() *cobra.Command {
 					return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow draft answer: the last round of %s's %s question takes only stop, "+
 						"or continue once you have edited the skeleton by hand; nothing was answered", id, q.Kind)}
 				}
-			} else if word, err = flowcore.CheckAnswer(q.Kind, text); err != nil {
+			} else if word, err = flowcore.CheckDraftAnswer(q.Kind, text); err != nil {
 				return &ExitError{Code: exitUsage, Msg: "loom flow draft: " + err.Error()}
 			}
 			if word == flowcore.WordContinue && q.Kind == flowcore.KindTreeMoved {
@@ -758,7 +758,7 @@ func newFlowDraftShowCmd() *cobra.Command {
 				printDraftRow(w, s)
 			}
 			if q := st.Question; q != nil {
-				printQuestion(w, q)
+				printQuestion(w, q, true)
 			}
 			if lost != "" {
 				fmt.Fprintln(w, lost)

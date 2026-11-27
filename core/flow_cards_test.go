@@ -91,6 +91,40 @@ func TestFlowCards_ADraftsQuestionIsTheOwnersCard(t *testing.T) {
 	assert.True(t, v.NeedsYou(), "the card counts as needing the owner")
 }
 
+// A draft's design-finding and needs-context cards offer continue and stop and
+// no accept, as `loom flow draft answer` takes; a run's design-finding card
+// keeps accept.
+func TestFlowCards_ADraftsCardOffersTheDraftsWordsAndARunsItsOwn(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		kind  string
+		draft bool
+		words []string
+	}{
+		{"a draft's design-finding", flowcore.KindDesignFinding, true, []string{"continue", "stop"}},
+		{"a draft's needs-context", flowcore.KindNeedsContext, true, []string{"continue", "stop"}},
+		{"a draft's premise-design", flowcore.KindPremiseDesign, true, []string{"continue", "stop"}},
+		{"a run's design-finding", flowcore.KindDesignFinding, false, []string{"accept", "stop"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFlowFixture(t)
+			q := flowrun.Question{Key: tc.kind + ":1", Kind: tc.kind, Text: "Question."}
+			sum := flowview.Summary{Plan: "docs/p.md", Status: flowrun.Parked, Run: "r", Asks: q.Kind, OpenQuestion: &q}
+			if tc.draft {
+				sum.Kind = flowview.KindDraft
+			}
+			f.sums = []flowview.Summary{sum}
+			f.m.wantFlowLook(f.inst)
+			f.pump(t)
+			v := f.m.viewOf(f.inst)
+			require.Len(t, v.Flows, 1)
+			require.NotNil(t, v.Flows[0].Card)
+			assert.Equal(t, tc.words, v.Flows[0].Card.Words)
+			assert.True(t, v.Flows[0].Card.FreeText)
+		})
+	}
+}
+
 // A draft question's last round (`Question.Last`, which the draft engine sets
 // on its fifth round) takes only stop or continue, whatever its kind: the card
 // offers exactly those two words and no free text, because `loom flow draft
@@ -119,8 +153,8 @@ func TestFlowCards_ALastRoundQuestionOffersOnlyStopAndContinue(t *testing.T) {
 					assert.False(t, card.FreeText, "a last round takes no free text")
 					return
 				}
-				words, text := flowrun.AnswerForm(kind)
-				assert.Equal(t, words, card.Words, "without the flag the kind's own words")
+				words, text := flowcore.DraftAnswerForm(kind)
+				assert.Equal(t, words, card.Words, "without the flag the draft's own words")
 				assert.Equal(t, text, card.FreeText, "without the flag the kind's own free text")
 			})
 		}

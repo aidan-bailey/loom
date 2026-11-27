@@ -94,6 +94,7 @@ func (e *engine) newJudge() *flowcore.Judge {
 		Open:    true,
 		Tags:    []string{"SETTLED:", "CLOSE:", "SPLIT:", "FIX:", "WAVE:"},
 		Managed: managed,
+		Answers: flowcore.CheckDraftAnswer,
 		Brief: func(q flowcore.Question, answers string, earlier string) string {
 			return managerBrief(st, q, answers, earlier)
 		},

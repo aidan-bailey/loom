@@ -205,3 +205,46 @@ func TestManaged_StaysTheRuns(t *testing.T) {
 	}
 	assert.True(t, Managed(KindNeedsContext), "the run's kinds stay managed")
 }
+
+// A draft's round questions take a decision, continue or stop (form also
+// full), and accept is refused with the word that means it; the run's kinds
+// keep their words.
+func TestCheckDraftAnswer(t *testing.T) {
+	for _, kind := range []string{KindSettle, KindTriage, KindPlanCheck, KindForm, KindNeedsContext, KindPremiseDesign, KindDesignFinding} {
+		for _, w := range []string{WordContinue, WordStop} {
+			word, err := CheckDraftAnswer(kind, w)
+			assert.NoError(t, err, "%s takes %s", kind, w)
+			assert.Equal(t, w, word)
+		}
+		word, err := CheckDraftAnswer(kind, "Blue.")
+		assert.NoError(t, err, "%s takes a decision", kind)
+		assert.Empty(t, word)
+		_, err = CheckDraftAnswer(kind, WordAccept)
+		assert.ErrorContains(t, err, "continue goes on as it stands", kind)
+		assert.ErrorContains(t, err, "it takes a decision, ")
+		words, text := DraftAnswerForm(kind)
+		assert.NotContains(t, words, WordAccept, kind)
+		assert.Contains(t, words, WordContinue, kind)
+		assert.True(t, text, kind)
+	}
+	word, err := CheckDraftAnswer(KindForm, WordFull)
+	assert.NoError(t, err)
+	assert.Equal(t, WordFull, word)
+	assert.Equal(t, "a decision, continue or stop", DraftTakes(KindDesignFinding))
+	assert.Equal(t, "a decision, continue or stop", DraftTakes(KindNeedsContext))
+
+	// The run's own words, and the draft's other kinds, are as they were.
+	for _, kind := range []string{KindDesignFinding, KindUnresolved, KindDocsStrayed} {
+		_, err := CheckAnswer(kind, WordAccept)
+		assert.NoError(t, err, "a run's %s still takes accept", kind)
+	}
+	_, err = CheckAnswer(KindNeedsContext, WordContinue)
+	assert.Error(t, err, "a run's needs-context takes no word")
+	assert.Equal(t, "an answer", Takes(KindNeedsContext))
+	_, err = CheckDraftAnswer(KindOpenFinding, WordAccept)
+	assert.NoError(t, err, "open-finding keeps accept in a draft")
+	_, err = CheckDraftAnswer(KindAgentFailed, WordRetry)
+	assert.NoError(t, err)
+	_, err = CheckDraftAnswer("nope", "x")
+	assert.Error(t, err)
+}

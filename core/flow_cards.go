@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/flow"
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/log"
@@ -26,12 +27,17 @@ import (
 // summaries of its last look, so every client sees it without a read.
 
 // flowCardOf is the card for the open question q of run: the question's own
-// words and paths, and the answer's form as flowrun.AnswerForm gives it,
-// except for a question whose Last flag is set (a draft's last round), whose
+// words and paths, and the answer's form as flowrun.AnswerForm gives it (a
+// draft's question: flowcore.DraftAnswerForm, so the card agrees with
+// `loom flow draft answer`), except for a question whose Last flag is set (a
+// draft's last round), whose
 // form is stop and continue and no free text, whatever its kind: those are the
 // only answers `loom flow draft answer` takes on it.
-func flowCardOf(run string, q flowrun.Question) *FlowCard {
+func flowCardOf(run string, q flowrun.Question, draft bool) *FlowCard {
 	words, text := flowrun.AnswerForm(q.Kind)
+	if draft {
+		words, text = flowcore.DraftAnswerForm(q.Kind)
+	}
 	if q.Last {
 		words, text = []string{flowrun.WordStop, flowrun.WordContinue}, false
 	}
@@ -48,7 +54,7 @@ func flowCardOf(run string, q flowrun.Question) *FlowCard {
 func (fs *flowState) cardOf(s flowview.Summary) *FlowCard {
 	switch {
 	case s.OpenQuestion != nil:
-		return flowCardOf(s.Run, *s.OpenQuestion)
+		return flowCardOf(s.Run, *s.OpenQuestion, s.Kind == flowview.KindDraft)
 	case s.Status == flowrun.Running && s.Engine != 0:
 		if c, ok := fs.lost[s.Engine]; ok {
 			return engineLostCard(s.Run, s.Engine, c)

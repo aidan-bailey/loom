@@ -71,6 +71,10 @@ type Judge struct {
 	// on a restart that finds the step's first report (mgrfirst:) but not its
 	// verdict (mgr:), so it must be idempotent.
 	Before func(t *Track, name string) error
+	// Answers checks the manager's ANSWER: against the question's kind: the
+	// word it is, or "" for text, and the error that refuses it. Nil is
+	// CheckAnswer.
+	Answers func(kind, answer string) (string, error)
 	// Check is what the host makes of the plan after a step whose only change
 	// is the plan: problem is "" when it holds, else the failure the next
 	// attempt is told of; kept are lines for the notes. Nil holds always.
@@ -342,7 +346,11 @@ func (j *Judge) attempt(t *Track, q Question, n int, earlier string, carried boo
 	}
 	refused := "" // an answer the question's kind refuses is a failed attempt like a failed check
 	if a.v.Answer != "" {
-		if _, err := CheckAnswer(q.Kind, a.v.Answer); err != nil {
+		check := j.Answers
+		if check == nil {
+			check = CheckAnswer
+		}
+		if _, err := check(q.Kind, a.v.Answer); err != nil {
 			refused = "your ANSWER: is refused: " + err.Error()
 		}
 	}

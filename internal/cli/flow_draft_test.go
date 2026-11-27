@@ -1084,3 +1084,59 @@ func TestFlowDraft_ListPrintsADraftALineAndNamesWhatItCantRead(t *testing.T) {
 	assert.Regexp(t, `^bad\.json: unreadable \(.*\)$`, lines[0])
 	assert.Equal(t, "plan-draft  running  fixing  1 of 1 stories drafted  asks: open-finding", lines[1])
 }
+
+// Every question the draft engine asks through its rounds takes a decision,
+// continue or stop (form also full); accept is refused there with the word
+// that means it, and the run's kinds keep their words.
+func TestFlowDraft_AnswerWordsOfTheDraftsRoundQuestions(t *testing.T) {
+	env := draftStartFixture(t)
+	gap := flowcore.Question{Key: "ctx:p-draft-s1-draft1:1", Kind: flowcore.KindNeedsContext, Story: "1", Text: "Which colour?"}
+	finding := flowcore.Question{Key: "spec:K1:1", Kind: flowcore.KindDesignFinding, Text: "The spec disagrees with itself."}
+	premise := flowcore.Question{Key: "premise:1", Kind: flowcore.KindPremiseDesign, Text: "A premise the design must settle."}
+	for _, c := range []struct {
+		name   string
+		q      flowcore.Question
+		text   string
+		answer string // "" refuses
+	}{
+		{"continue on a drafter's gap before the last round", gap, "continue", "continue"},
+		{"stop on a drafter's gap before the last round", gap, "stop", "stop"},
+		{"text on a drafter's gap", gap, "Blue.", "Blue."},
+		{"accept on a gap", gap, "accept", ""},
+		{"continue on a design-finding", finding, "continue", "continue"},
+		{"stop on a design-finding", finding, "stop", "stop"},
+		{"accept on a design-finding", finding, "accept", ""},
+		{"continue on a premise-design", premise, "continue", "continue"},
+		{"accept on a premise-design", premise, "accept", ""},
+		{"full on a settle", settleQuestion("settle:1"), "full", ""},
+		{"accept on a settle", settleQuestion("settle:1"), "accept", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			parkedDraft(t, env, c.q)
+			out, _, err := runDraft(t, c.text, "answer", "plan-draft", "--from", "owner")
+			st := mustLoadDraft(t, env)
+			if c.answer == "" {
+				assert.Equal(t, exitUsage, exitCode(t, err), out)
+				assert.Equal(t, flowcore.Parked, st.Status, "nothing was answered")
+				if c.text == "accept" {
+					assert.ErrorContains(t, err, "continue goes on as it stands")
+				}
+				return
+			}
+			require.NoError(t, err, out)
+			assert.Equal(t, flowcore.Running, st.Status)
+			require.NotEmpty(t, st.Answers)
+			assert.Equal(t, c.answer, st.Answers[len(st.Answers)-1].Answer)
+		})
+	}
+}
+
+// The parked question's print offers the draft's words, never accept.
+func TestFlowDraft_ShowOffersTheDraftsWords(t *testing.T) {
+	env := draftStartFixture(t)
+	parkedDraft(t, env, flowcore.Question{Key: "spec:K1:1", Kind: flowcore.KindDesignFinding, Text: "t"})
+	out, _, err := runDraft(t, "", "show", "plan-draft")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "answer with: a decision, continue or stop")
+	assert.NotContains(t, out, "accept")
+}

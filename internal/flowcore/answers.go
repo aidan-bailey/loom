@@ -87,10 +87,50 @@ var takes = map[string]struct {
 	KindOpenFinding:   {[]string{WordAccept, WordStop}, true},
 }
 
+// answerKinds is a kind's words and text in the draft engine: a draft asks
+// these seven through its rounds (decide), where `continue` means "go on as
+// it stands" and `accept` is no word (flow pipeline part 2, answers of
+// 2026-11-27); every other kind keeps its words. The table has the draft's
+// own entries only.
+var answerKinds = map[string]struct {
+	words []string
+	text  bool
+}{
+	KindSettle:        {[]string{WordContinue, WordStop}, true},
+	KindTriage:        {[]string{WordContinue, WordStop}, true},
+	KindPlanCheck:     {[]string{WordContinue, WordStop}, true},
+	KindForm:          {[]string{WordFull, WordContinue, WordStop}, true},
+	KindNeedsContext:  {[]string{WordContinue, WordStop}, true},
+	KindPremiseDesign: {[]string{WordContinue, WordStop}, true},
+	KindDesignFinding: {[]string{WordContinue, WordStop}, true},
+}
+
+// lookup is what kind takes: the draft's own entry when draft is set and it
+// has one, else the run's.
+func lookup(kind string, draft bool) (struct {
+	words []string
+	text  bool
+}, bool) {
+	if draft {
+		if t, ok := answerKinds[kind]; ok {
+			return t, true
+		}
+	}
+	t, ok := takes[kind]
+	return t, ok
+}
+
 // CheckAnswer checks answer against kind: the word it is, or "" for a text
 // answer. An answer that is exactly a word is that word.
-func CheckAnswer(kind, answer string) (string, error) {
-	t, ok := takes[kind]
+func CheckAnswer(kind, answer string) (string, error) { return checkAnswer(kind, answer, false) }
+
+// CheckDraftAnswer is CheckAnswer for a question the draft engine asked: the
+// seven kinds of its rounds take a decision, continue or stop (form also
+// full), and accept is refused with the word that means it.
+func CheckDraftAnswer(kind, answer string) (string, error) { return checkAnswer(kind, answer, true) }
+
+func checkAnswer(kind, answer string, draft bool) (string, error) {
+	t, ok := lookup(kind, draft)
 	if !ok {
 		return "", fmt.Errorf("unknown question kind %q", kind)
 	}
@@ -101,18 +141,27 @@ func CheckAnswer(kind, answer string) (string, error) {
 	case slices.Contains(t.words, a):
 		return a, nil
 	case slices.Contains(allWords, a):
-		return "", fmt.Errorf("a %s question doesn't take %q; it takes %s", kind, a, Takes(kind))
+		hint := ""
+		if draft && a == WordAccept {
+			hint = " (continue goes on as it stands)"
+		}
+		return "", fmt.Errorf("a %s question doesn't take %q; it takes %s%s", kind, a, wordsOf(kind, draft), hint)
 	case !t.text:
-		return "", fmt.Errorf("a %s question takes only %s", kind, Takes(kind))
+		return "", fmt.Errorf("a %s question takes only %s", kind, wordsOf(kind, draft))
 	}
 	return "", nil
 }
 
 // Takes is what kind takes, for the manager: "a decision, accept or stop".
-func Takes(kind string) string {
-	t := takes[kind]
+func Takes(kind string) string { return wordsOf(kind, false) }
+
+// DraftTakes is Takes for a question the draft engine asked.
+func DraftTakes(kind string) string { return wordsOf(kind, true) }
+
+func wordsOf(kind string, draft bool) string {
+	t, _ := lookup(kind, draft)
 	var parts []string
-	if kind == KindNeedsContext {
+	if kind == KindNeedsContext && !draft {
 		parts = append(parts, "an answer")
 	} else if t.text {
 		parts = append(parts, "a decision")
@@ -130,8 +179,13 @@ func Takes(kind string) string {
 // AnswerForm is what an answer to kind may be: the words, in the order takes
 // lists them, and whether it takes free text, for a client that draws the
 // form (a button a word, a field for text). An unknown kind takes text.
-func AnswerForm(kind string) (words []string, text bool) {
-	t, ok := takes[kind]
+func AnswerForm(kind string) (words []string, text bool) { return answerForm(kind, false) }
+
+// DraftAnswerForm is AnswerForm for a question the draft engine asked.
+func DraftAnswerForm(kind string) (words []string, text bool) { return answerForm(kind, true) }
+
+func answerForm(kind string, draft bool) (words []string, text bool) {
+	t, ok := lookup(kind, draft)
 	if !ok {
 		return nil, true
 	}
