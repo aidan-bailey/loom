@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -404,4 +405,129 @@ func TestFind_ARunsSummaryCarriesWhenItsStateWasWritten(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.True(t, written.Equal(got[0].RunWritten), "the state file's mtime: %s", got[0].RunWritten)
 	assert.True(t, got[0].Updated.After(got[0].RunWritten), "the plan was written later, and Updated is the newest of the flow's files")
+}
+
+// A plan whose newest engine is a draft is a flow of kind draft: the summary's
+// run, engine job, status, phase and written time are the draft's, and "n of m
+// drafted" counts the rows that say a drafter ended, not S<id>.md files (this
+// repo has no drafts directory at all).
+func TestFind_ADraftStateIsTheFlowsEngineWhileItDrafts(t *testing.T) {
+	repo, base, records := branchRepo(t)
+	commitFile(t, repo, specP, "# P design\n")
+	commitFile(t, repo, planP, skeleton(specP, "1", "2"))
+	st := draftState("p-draft", flowrun.Running, true, false)
+	st.Engine, st.Phase = 51, "drafting 2 of 2"
+	state := flowStateDir(t, repo)
+	writeDraft(t, state, st)
+	written := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	require.NoError(t, os.Chtimes(filepath.Join(state, "drafts", "p-draft.json"), written, written))
+
+	got, err := Find(repo, base, records)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	s := got[0]
+	assert.Equal(t, KindDraft, s.Kind)
+	assert.Equal(t, "p-draft", s.Run)
+	assert.Equal(t, int64(51), s.Engine)
+	assert.Equal(t, "drafting 2 of 2", s.Phase)
+	assert.Equal(t, 1, s.Drafted)
+	assert.Equal(t, 2, s.Total)
+	assert.Zero(t, s.Done)
+	assert.Empty(t, s.Asks)
+	assert.True(t, written.Equal(s.RunWritten), "the draft state file's mtime: %s", s.RunWritten)
+}
+
+// Of a run state and a draft state of one plan the one that started later is
+// the flow's engine, whichever kind it is: one engine runs per worktree, so
+// the other has ended.
+func TestFind_OfARunAndADraftTheOneThatStartedLaterIsShown(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		runStart string
+		kind     string
+		run      string
+		engine   int64
+	}{
+		{"the run started later", "2026-11-09T12:00:00Z", KindRun, "r", 7},
+		{"the draft started later", "2026-11-09T08:00:00Z", KindDraft, "p-draft", 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, base, records := branchRepo(t)
+			commitFile(t, repo, specP, "# P design\n")
+			commitFile(t, repo, planP, joined(specP, "", "1"))
+			run := runState("r", flowrun.Running, flowrun.Story{ID: "1"})
+			run.Start, run.Engine = tc.runStart, 7
+			draft := draftState("p-draft", flowrun.Running, false)
+			draft.Engine = 5
+			writeRun(t, flowStateDir(t, repo), run)
+			writeDraft(t, flowStateDir(t, repo), draft)
+
+			got, err := Find(repo, base, records)
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			assert.Equal(t, tc.kind, got[0].Kind)
+			assert.Equal(t, tc.run, got[0].Run)
+			assert.Equal(t, tc.engine, got[0].Engine)
+		})
+	}
+}
+
+// A parked draft's question rides its summary as a parked run's does, and only
+// while the draft is parked.
+func TestFind_AParkedDraftsQuestionRidesItsSummary(t *testing.T) {
+	repo, base, records := branchRepo(t)
+	commitFile(t, repo, specP, "# P design\n")
+	commitFile(t, repo, planP, skeleton(specP, "1"))
+	question := &flowrun.Question{
+		Key: "settle:1", Kind: flowcore.KindSettle, Text: "The contract names no port.",
+		Ask: "Which port does the daemon bind?", Paths: []string{"findings/skeleton.md"}, At: "abc123",
+	}
+	st := draftState("p-draft", flowrun.Parked, false)
+	st.Question = question
+	writeDraft(t, flowStateDir(t, repo), st)
+
+	got, err := Find(repo, base, records)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, flowcore.KindSettle, got[0].Asks)
+	require.NotNil(t, got[0].OpenQuestion)
+	assert.Equal(t, question.Key, got[0].OpenQuestion.Key)
+	assert.Equal(t, question.Ask, got[0].OpenQuestion.Ask)
+	assert.Equal(t, question.Paths, got[0].OpenQuestion.Paths)
+
+	st.Status = flowrun.Running // a state that still holds a question, as a draft that took its answer may for a moment
+	writeDraft(t, flowStateDir(t, repo), st)
+	got, err = Find(repo, base, records)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Nil(t, got[0].OpenQuestion, "only a parked draft's question is the owner's")
+	assert.Empty(t, got[0].Asks)
+}
+
+// A draft state that can't be decoded says why, shows no engine, and a draft
+// state that names no plan is listed alone: neither is dropped.
+func TestFind_AnUnreadableDraftStateSaysWhy(t *testing.T) {
+	repo, base, records := branchRepo(t)
+	commitFile(t, repo, specP, "# P design\n")
+	commitFile(t, repo, planP, joined(specP, "", "1"))
+	state := flowStateDir(t, repo)
+	writeFile(t, state, "drafts/bad.json", `{"plan": "`+planP+`", "stories": 5}`)
+	writeFile(t, state, "drafts/torn.json", `{`)
+	writeFile(t, state, "drafts/noplan.json", `{"id": "x"}`)
+	got, err := Find(repo, base, records)
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	byPlan := map[string]Summary{}
+	for _, s := range got {
+		byPlan[s.Plan] = s
+	}
+	bad := byPlan[planP]
+	assert.NotEmpty(t, bad.Unreadable)
+	assert.Contains(t, bad.Unreadable, "bad.json")
+	assert.Empty(t, bad.Kind, "an engine whose state can't be read is no engine to act for")
+	assert.Empty(t, bad.Run)
+	for _, name := range []string{"torn.json", "noplan.json"} {
+		torn := byPlan[filepath.Join(".git", "flow", "drafts", name)]
+		assert.NotEmpty(t, torn.Unreadable, name+" is listed, never dropped")
+	}
 }

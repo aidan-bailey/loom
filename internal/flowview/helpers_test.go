@@ -2,12 +2,16 @@ package flowview
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
+	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowdraft"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/stretchr/testify/require"
 )
@@ -65,6 +69,27 @@ func writeRun(t *testing.T, state string, st *flowrun.State) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Join(state, "runs"), 0o700))
 	require.NoError(t, flowrun.Save(filepath.Join(state, "runs", st.ID+".json"), st))
+}
+
+// writeDraft saves st in state's drafts dir.
+func writeDraft(t *testing.T, state string, st *flowdraft.State) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Join(state, "drafts"), 0o700))
+	require.NoError(t, flowdraft.Save(filepath.Join(state, "drafts", st.ID+".json"), st))
+}
+
+// draftState is a draft state of planP started at the same time as runState's
+// runs, with a story for each drafted flag, numbered from 1, whose row says
+// its drafter ended when the flag is true.
+func draftState(id string, status string, drafted ...bool) *flowdraft.State {
+	st := &flowdraft.State{Common: flowcore.Common{
+		Schema: flowdraft.Schema, ID: id, Status: status, Plan: planP, Spec: specP, Base: "b0",
+		Start: "2026-11-09T10:00:00Z", Memo: map[string]json.RawMessage{},
+	}}
+	for i, d := range drafted {
+		st.Stories = append(st.Stories, flowdraft.Story{ID: strconv.Itoa(i + 1), Row: flowdraft.Row{Drafted: d}})
+	}
+	return st
 }
 
 // skeleton is a design session's skeleton naming spec, with stories ids.
