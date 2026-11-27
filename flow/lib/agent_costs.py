@@ -497,6 +497,11 @@ def run_figures(run: str, hints: dict[str, str], kind: str = "runs") -> dict:
     """run_report's figures (flow visualisation spec §3): a row per agent run, in dispatch
     order, priced to now while the run has no end and marked running while its record says so, with usd null
     for one no transcript was found for; a row per manager session, its subagents summed into it; the total."""
+    return figures_and_state(run, hints, kind)[0]
+
+
+def figures_and_state(run: str, hints: dict[str, str], kind: str = "runs") -> tuple[dict, dict]:
+    """run_figures, and the state it read the figures from."""
     st, managers, agents = run_inputs(run, hints, kind)
     since, until = parse_time(st.get("start")), parse_time(st.get("end"))
     total = Usage()
@@ -518,7 +523,7 @@ def run_figures(run: str, hints: dict[str, str], kind: str = "runs") -> dict:
             row.update(model=", ".join(sorted(models)), **usd_cells(usage))
         rows.append(row)
     return {"run": run, "since": st.get("start"), "until": st.get("end"), "agents": rows,
-            "managers": mans, "total": usd_cells(total)}
+            "managers": mans, "total": usd_cells(total)}, st
 
 
 def run_json(run: str, hints: dict[str, str], kind: str = "runs") -> str:
@@ -769,12 +774,7 @@ def draft_json(draft: str) -> str:
     review's and the manager's logged USD (agent rows only), the total with estimated thinking, and the per-form
     split: each form a story has, with its story count and the USD of the rows named for those stories
     (`<draft>-s<story>-<role word><k>`; the manager, skeleton, recon and premise rows belong to no form)."""
-    out = run_figures(draft, {}, "drafts")
-    import flowconf  # noqa: PLC0415
-
-    top = flowconf.toplevel(Path.cwd())
-    # run_figures has read the state (and said what it could not read), so this read succeeds.
-    st = json.loads((flowconf.state_dir(top, flowconf.optional_profile(top)) / "drafts" / f"{draft}.json").read_text())
+    out, st = figures_and_state(draft, {}, "drafts")
     rows = out["agents"]
 
     def role_usd(role: str) -> float:
