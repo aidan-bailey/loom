@@ -188,13 +188,23 @@ func TestFixBrief_GivesDraftLinesAndAsksForUnappliedLines(t *testing.T) {
 		{ID: "M2", Severity: "Important", Text: "Story 4b calls Judge.Open that Story 2 defines as Judge.Opened"},
 		{ID: "F1", Text: "the key moved to key.go"},
 	}
-	b := fixBrief(briefState(), s, "/w/.flow/drafts/p/profile.md", fs)
+	b := fixBrief(briefState(), s, "/w/.flow/drafts/p/profile.md", fs, false)
 	for _, want := range []string{"/w/.flow/drafts/p/S4b.md", "/w/.flow/drafts/p/profile.md", "fix job", "edit it and nothing else",
 		"- P1 [COSMETIC] (draft line 3): plan:20 | STALE", "- M2 [Important]: Story 4b calls", "- F1: the key moved to key.go",
 		"UNAPPLIED: <finding id>: <why>", "grep it for each name", "quoted by another story"} {
 		assert.Contains(t, b, want)
 	}
 	assert.NotContains(t, b, "Question round", "a fix job has no question round")
+}
+
+func TestFixBrief_NamesNoFindingTextWhenAFileHoldsThem(t *testing.T) {
+	s := &Story{ID: "4b", Title: "The engine runs"}
+	fs := []Finding{{ID: "M2", Severity: "Important", Line: 3, Text: "Story 4b calls Judge.Open that Story 2 defines as Judge.Opened"}}
+	b := fixBrief(briefState(), s, "/w/.flow/drafts/p/profile.md", fs, true)
+	assert.Contains(t, b, "findings are in the file named below")
+	assert.Contains(t, b, "UNAPPLIED: <finding id>: <why>", "the rest of the brief is the same")
+	assert.NotContains(t, b, "Judge.Opened", "a finding's text is in its file, not pasted into every resume of the agent")
+	assert.NotContains(t, b, "M2")
 }
 
 func TestFixNotes_NameTheFileAndWhatTheJobIs(t *testing.T) {
@@ -222,10 +232,21 @@ func TestRecheckBrief_GivesTheDiffAndTheEarlierFindingsByID(t *testing.T) {
 	s := &Story{ID: "4b", Title: "The engine runs"}
 	jr := Joined{ID: "4b", Start: 98, Lines: 30, Entry: [2]int{92, 96}}
 	fs := []Finding{{ID: "R4b.1", Severity: "Critical", Text: "the lock is released early"}, {ID: "R4b.2", Severity: "Important", Text: "the test never fails"}}
-	b := recheckBrief(briefState(), "/w/.flow/drafts/p/profile.md", s, jr, "/w/.flow/drafts/p/risk/S4b.md", fs)
+	b := recheckBrief(briefState(), "/w/.flow/drafts/p/profile.md", s, jr, "/w/.flow/drafts/p/risk/S4b.md", fs, "")
 	for _, want := range []string{"Story 4b", "plan lines 90 to 127", "abc1234", "/w/.flow/drafts/p/risk/S4b.md",
 		"re-check: `diff -u /w/.flow/drafts/p/reviewing/S4b.md /w/.flow/drafts/p/rechecking/S4b.md`",
 		"- R4b.1 [Critical]: the lock is released early", "- R4b.2 [Important]: the test never fails", "FIXED <id>", "OPEN <id>: <why>", "COVERAGE"} {
 		assert.Contains(t, b, want)
 	}
+}
+
+func TestRecheckBrief_NamesTheReviewFileAndNoFindingTextWhenOneHoldsThem(t *testing.T) {
+	s := &Story{ID: "4b", Title: "The engine runs"}
+	jr := Joined{ID: "4b", Start: 98, Lines: 30, Entry: [2]int{92, 96}}
+	fs := []Finding{{ID: "R4b.1", Severity: "Critical", Text: "the lock is released early"}}
+	b := recheckBrief(briefState(), "/w/.flow/drafts/p/profile.md", s, jr, "/w/.flow/drafts/p/risk/S4b.md", fs, "/w/.flow/drafts/p/findings/review-S4b.md")
+	for _, want := range []string{"/w/.flow/drafts/p/findings/review-S4b.md", "- R4b.1 [Critical]", "FIXED <id>", "OPEN <id>: <why>"} {
+		assert.Contains(t, b, want)
+	}
+	assert.NotContains(t, b, "the lock is released early", "the text is in the review file")
 }

@@ -39,7 +39,7 @@ func (e *engine) fixJobs(t *flowcore.Track, work []fixWork) error {
 				fs = append(fs, *f)
 			}
 		}
-		name, r, err := e.fixJob(ft, s, fixBrief(e.st, s, e.profile, fs)+w.note)
+		name, r, err := e.fixJob(ft, s, fixBrief(e.st, s, e.profile, fs, w.note != "")+w.note)
 		if err != nil {
 			return err
 		}
@@ -530,19 +530,23 @@ func (e *engine) riskRecheck(t *flowcore.Track) error {
 	}
 	spans := map[string]Joined{}
 	asked := map[string][]Finding{}
+	reviewFiles := map[string]string{} // the review file that holds a story's earlier findings, when the review wrote one
 	for _, s := range again {
 		j, ok := spanOf(e.jm, s.ID)
 		if !ok {
 			return fmt.Errorf("the plan's join has no Story %s, whose review is to be checked again", s.ID)
 		}
 		spans[s.ID], asked[s.ID] = j, e.recheckAsks(s.ID)
+		if e.reviews[s.ID] != "" {
+			reviewFiles[s.ID] = filepath.Join(st.Drafts, reviewFileOf(s.ID))
+		}
 		s.Row.Review = "re-check"
 	}
 	reports := make([]flowcore.Report, len(again))
 	err := t.Each(len(again), func(i int, ft *flowcore.Track) error {
 		s := again[i]
 		ft.Cur = s.ID
-		brief := recheckBrief(st, e.profile, s, spans[s.ID], filepath.Join(st.Drafts, riskFile(s.ID)), asked[s.ID])
+		brief := recheckBrief(st, e.profile, s, spans[s.ID], filepath.Join(st.Drafts, riskFile(s.ID)), asked[s.ID], reviewFiles[s.ID])
 		_, r, err := e.shaped(ft, RecheckPrefix(s.ID), "risk-reviewer", "", brief, flowcore.Scope{}, e.recheckShape(asked[s.ID]))
 		reports[i] = r
 		return err

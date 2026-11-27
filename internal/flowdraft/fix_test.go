@@ -37,6 +37,7 @@ func TestFixJob_AFixerThatFailsParksForTheOwnerAndItsFindingIsNotFixed(t *testin
 	require.NoError(t, err)
 	assert.Equal(t, []string{"p-draft-s3-fix1", "p-draft-s3-fix2"}, h.f.submitted(), "a retry starts the next fix step")
 	assert.Equal(t, h.f.briefs["p-draft-s3-fix1"], h.f.briefs["p-draft-s3-fix2"], "with the same findings")
+	assert.Contains(t, h.f.briefs["p-draft-s3-fix1"], "a lint", "a join failure's fix job has no findings file, so its brief lists the findings")
 	assert.Equal(t, FindingFixed, h.st.findingByID("P1").State)
 	assert.Equal(t, "p-draft-s3-fix2", h.st.Stories[2].Row.Fixer, "the row names the step that fixed it")
 }
@@ -121,11 +122,13 @@ func TestFixStage_TriagesOnceThenGivesEachStoryItsFindings(t *testing.T) {
 	assert.Contains(t, h.st.findingByID("R3.1").Text, "(closed: the caller already holds the lock)")
 
 	s2 := h.f.briefs["p-draft-s2-fix1"]
-	assert.Contains(t, s2, "- M1 [Important]")
-	assert.Contains(t, s2, "- F1: the key moved to key.go")
-	assert.Contains(t, s2, "/w/drafts/findings/S2.md", "the brief names the file the same findings are in")
+	assert.Contains(t, s2, "/w/drafts/findings/S2.md", "the brief names the file the findings are in")
+	assert.NotContains(t, s2, "M1", "and holds no finding of its own: the file does")
+	assert.NotContains(t, s2, "the key moved to key.go")
+	assert.Contains(t, h.f.files["findings/S2.md"], "- M1 [seams, Important]")
+	assert.Contains(t, h.f.files["findings/S2.md"], "the key moved to key.go")
 	s3 := h.f.briefs["p-draft-s3-fix1"]
-	assert.Contains(t, s3, "- M1 [Important]")
+	assert.Contains(t, h.f.files["findings/S3.md"], "- M1 [seams, Important]")
 	assert.NotContains(t, s3, "R3.1", "a closed finding is not given to a fixer")
 	assert.NotContains(t, h.f.briefs["p-draft-s1-fix1"], "its Files line omits a.go", "an entry's finding is no fixer's")
 	assert.Contains(t, h.f.files["findings/S3.md"], "M1")
@@ -336,8 +339,9 @@ func TestFixWave_RunsOnceOneFixerAStoryWithFindingsLeftToIt(t *testing.T) {
 	assert.Equal(t, 2, h.st.Summary.WaveJobs)
 	assert.Contains(t, h.f.briefs["p-draft-s2-fix1"], "wave job")
 	assert.Contains(t, h.f.briefs["p-draft-s2-fix1"], "/w/drafts/findings/wave-S2.md")
-	assert.Contains(t, h.f.briefs["p-draft-s2-fix1"], "- M1 [Important]")
-	assert.NotContains(t, h.f.briefs["p-draft-s2-fix1"], "R2.1", "only what is left to the wave")
+	assert.NotContains(t, h.f.briefs["p-draft-s2-fix1"], "M1", "the findings are in the file")
+	assert.Contains(t, h.f.files["findings/wave-S2.md"], "- M1 [seams, Important]")
+	assert.NotContains(t, h.f.files["findings/wave-S2.md"], "R2.1", "only what is left to the wave")
 	assert.Contains(t, h.f.files["findings/wave-S3.md"], "M2")
 	assert.Equal(t, FindingFixed, h.st.findingByID("M1").State)
 	assert.Equal(t, FindingUnapplied, h.st.findingByID("M2").State, "what a wave fixer leaves unapplied is the owner's: the wave runs once")
@@ -392,7 +396,8 @@ func TestRiskRecheck_ReadsTheDiffAndFlipsTheFindingsTheReviewerAnswers(t *testin
 	assert.Equal(t, []string{"3"}, h.f.tools.copies["rechecking"], "the draft is copied to rechecking/ before the reviewer reads it")
 	brief := h.f.briefs["p-draft-s3-recheck1"]
 	assert.Contains(t, brief, "re-check: `diff -u /w/drafts/reviewing/S3.md /w/drafts/rechecking/S3.md`")
-	assert.Contains(t, brief, "- R3.1 [Critical]")
+	assert.Contains(t, brief, "- R3.1 [Critical]: the lock is released before the write lands", "with no review file, the brief keeps the findings' text")
+	assert.NotContains(t, brief, "findings/review-S3.md")
 	assert.NotContains(t, brief, "R3.2", "a Minor finding is not asked about")
 	assert.NotContains(t, brief, "R3.3", "nor a closed one")
 	assert.Equal(t, "clean", h.st.Stories[2].Row.Review)
@@ -437,6 +442,20 @@ func TestRiskRecheck_AnAnswerAboutAFindingItWasNotAskedIsLoggedAndChangesNothing
 	log := h.f.files["findings/review-S3.md"]
 	assert.Contains(t, log, "FIXED R2.1 (not asked about: ignored)")
 	assert.Contains(t, log, "OPEN R2.2: still there (not asked about: ignored)")
+}
+
+func TestRiskRecheck_TheBriefNamesTheReviewFileThatHoldsTheEarlierFindings(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
+		reviewedStory3(h, e)
+		e.reviews = map[string]string{"3": "# The plan review of Story 3\n"} // the review wrote findings/review-S3.md
+		return e.riskRecheck(tr)
+	})
+	require.NoError(t, err)
+	brief := h.f.briefs["p-draft-s3-recheck1"]
+	assert.Contains(t, brief, "/w/drafts/findings/review-S3.md")
+	assert.Contains(t, brief, "- R3.1 [Critical]\n")
+	assert.NotContains(t, brief, "the lock is released before the write lands", "the text is in the file")
 }
 
 func TestRiskRecheck_AReportThatLeavesAnAskedFindingUnansweredGoesToAFreshReviewer(t *testing.T) {
@@ -544,7 +563,8 @@ func TestAskOpen_ATypedDecisionGoesToOneFreshFixerForEachStoryItNames(t *testing
 	assert.Equal(t, []string{"p-draft-s2-fix1", "p-draft-s3-fix1"}, h.f.submitted(), "one fixer a story the decided finding names, none for the accepted one")
 	for _, story := range []string{"2", "3"} {
 		brief := h.f.briefs["p-draft-s"+story+"-fix1"]
-		assert.Contains(t, brief, "Owner's decision: Use two locks, one a store.", story)
+		assert.NotContains(t, brief, "Use two locks", "the decision is in the file, not in the brief")
+		assert.Contains(t, h.f.files["findings/owner-S"+story+".md"], "Owner's decision: Use two locks, one a store.", story)
 		assert.Contains(t, brief, "/w/drafts/findings/owner-S"+story+".md", story)
 		assert.Contains(t, h.f.files["findings/owner-S"+story+".md"], "Use two locks, one a store.", story)
 	}

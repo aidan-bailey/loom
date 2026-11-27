@@ -180,31 +180,39 @@ func riskBrief(st *State, profile string, s *Story, jr Joined, why, risk string)
 }
 
 // fixBrief is the brief of a fix job on story s: its draft, the profile block
-// and the findings, each with its id, its severity and the draft line it is
-// on when it has one (the engine has turned a plan line into a draft line, so
-// the fixer reads no join.json).
-func fixBrief(st *State, s *Story, profile string, fs []Finding) string {
+// and the findings. When a file holds the findings (inFile: the note after the
+// brief names it, each finding there with its id, severity and draft line) the
+// brief names no finding text, which every resume and retry would read again;
+// otherwise it lists them, each with its id, its severity and the draft line it
+// is on when it has one (the engine has turned a plan line into a draft line,
+// so the fixer reads no join.json).
+func fixBrief(st *State, s *Story, profile string, fs []Finding, inFile bool) string {
 	var b strings.Builder
 	b.WriteString(briefHead(st, profile))
-	fmt.Fprintf(&b, "\nYour story: Story %s (%s), whose draft is %s. This is a fix job: fix the draft in place, edit it and nothing else, and read only what a finding sends you to. Its findings:\n", s.ID, s.Title, filepath.Join(st.Drafts, draftFile(s.ID)))
-	for _, f := range fs {
-		fmt.Fprintf(&b, "- %s", f.ID)
-		if f.Severity != "" {
-			fmt.Fprintf(&b, " [%s]", f.Severity)
+	fmt.Fprintf(&b, "\nYour story: Story %s (%s), whose draft is %s. This is a fix job: fix the draft in place, edit it and nothing else, and read only what a finding sends you to.", s.ID, s.Title, filepath.Join(st.Drafts, draftFile(s.ID)))
+	if inFile {
+		b.WriteString(" Its findings are in the file named below, each with its id, its severity and its draft line.\n")
+	} else {
+		b.WriteString(" Its findings:\n")
+		for _, f := range fs {
+			fmt.Fprintf(&b, "- %s", f.ID)
+			if f.Severity != "" {
+				fmt.Fprintf(&b, " [%s]", f.Severity)
+			}
+			if f.Line > 0 {
+				fmt.Fprintf(&b, " (draft line %d)", f.Line)
+			}
+			fmt.Fprintf(&b, ": %s\n", f.Text)
 		}
-		if f.Line > 0 {
-			fmt.Fprintf(&b, " (draft line %d)", f.Line)
-		}
-		fmt.Fprintf(&b, ": %s\n", f.Text)
 	}
 	b.WriteString("\nA finding states the defect and the result it needs, and a `plan:<n>` in its text is a line of the joined plan: its draft line is given beside it. Fix what your fixes make false in your own draft: grep it for each name whose code or behaviour you changed. Leave unchanged every text the names contract names as quoted by another story. Report each finding you leave unapplied as `UNAPPLIED: <finding id>: <why>`, one line each, then end with `STATUS: DONE`.\n")
 	return b.String()
 }
 
-// findingsNote is what a fix job's brief says beside its findings: the file
-// the same findings are in.
+// findingsNote is what a fix job's brief says of its findings: the file they
+// are in.
 func findingsNote(path string) string {
-	return fmt.Sprintf("\nThe same findings are in the file %s.\n", path)
+	return fmt.Sprintf("\nThe findings are in the file %s.\n", path)
 }
 
 // waveNote is a wave job's note: the findings are the seams re-check's and the
@@ -238,14 +246,25 @@ func reconChangedBrief(st *State, profile, packet string) string {
 // its fixes: the review's brief without its select line (the reviewer reads
 // the tasks the diff touches), the diff to run, and the story's earlier
 // Critical and Important findings by id, each to be answered FIXED or OPEN.
-func recheckBrief(st *State, profile string, s *Story, jr Joined, risk string, fs []Finding) string {
+// When reviewFile (a path) is not empty it holds those findings' texts and the
+// brief names it, listing only each id and severity; otherwise the brief lists
+// the texts.
+func recheckBrief(st *State, profile string, s *Story, jr Joined, risk string, fs []Finding, reviewFile string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Re-check the fixes to Story %s (%s) of the plan %s. The story's plan lines are the plan lines %d to %d of the plan as it stands. The spec is %s. REV is %s, the commit the draft starts from. The drafter's profile block is the file %s. Its drafter's risk file is %s.\n\n",
 		s.ID, s.Title, st.Plan, jr.Entry[0]-2, jr.Start+jr.Lines-1, st.Spec, st.Base, profile, risk)
-	fmt.Fprintf(&b, "This is a re-check: re-check: `diff -u %s %s`. Its earlier findings that are Critical or Important:\n",
+	fmt.Fprintf(&b, "This is a re-check: re-check: `diff -u %s %s`. Its earlier findings that are Critical or Important",
 		filepath.Join(st.Drafts, reviewingDir, draftFile(s.ID)), filepath.Join(st.Drafts, recheckingDir, draftFile(s.ID)))
-	for _, f := range fs {
-		fmt.Fprintf(&b, "- %s [%s]: %s\n", f.ID, f.Severity, f.Text)
+	if reviewFile != "" {
+		fmt.Fprintf(&b, " are in the file %s, each by its id:\n", reviewFile)
+		for _, f := range fs {
+			fmt.Fprintf(&b, "- %s [%s]\n", f.ID, f.Severity)
+		}
+	} else {
+		b.WriteString(":\n")
+		for _, f := range fs {
+			fmt.Fprintf(&b, "- %s [%s]: %s\n", f.ID, f.Severity, f.Text)
+		}
 	}
 	b.WriteString("\nAnswer each by its id, one line each: `FIXED <id>` or `OPEN <id>: <why>`. Then check the changed spans as your definition says, and report anything new as a `FINDING` line, its plan line one of the plan as it stands; end with the COVERAGE line.\n")
 	return b.String()
