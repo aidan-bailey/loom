@@ -100,7 +100,8 @@ function Strip({ flow, id, plan }: { flow: Flow; id: string; plan: string }): Re
         };
         const known = STAGE_TONE[stage.state];
         let word: string = name;
-        if (name === "run" && flow.summary.run !== "") {
+        // A draft has no count of its own; a board from an older daemon has no kind.
+        if (name === "run" && flow.summary.run !== "" && flow.summary.kind !== "draft") {
           word = `run ${flow.summary.done}/${flow.summary.total}`;
         }
         if (stage.state === "done") word += " ✓";
@@ -382,16 +383,21 @@ function Lines({ flow, now }: { flow: Flow; now: number }): ReactElement {
   const { summary } = flow;
   const end = Date.parse(flow.end);
   const since = elapsed(Date.parse(flow.start), Number.isNaN(end) ? now : end);
+  const draft = summary.kind === "draft";
+  const phase =
+    draft && summary.status === "running" ? summary.phase : `${summary.status} · ${summary.phase}`;
   return (
     <>
       {summary.status === "lost" && (
         <p className="text-xs text-error">
-          The run's engine has ended without it: loom flow run resume {summary.run}
+          {draft
+            ? `The draft's engine has ended without it: loom flow draft resume ${summary.run}`
+            : `The run's engine has ended without it: loom flow run resume ${summary.run}`}
         </p>
       )}
       {summary.phase !== "" && flow.question === null && (
         <p className="text-xs text-muted-foreground">
-          {`${summary.status} · ${summary.phase}${since !== "" ? ` · ${since}` : ""}`}
+          {`${phase}${since !== "" ? ` · ${since}` : ""}`}
         </p>
       )}
     </>

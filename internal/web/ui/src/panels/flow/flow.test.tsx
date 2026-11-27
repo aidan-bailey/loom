@@ -322,6 +322,55 @@ describe("FlowBody boxes", () => {
     if (found === undefined) throw new Error(`no row ${id}`);
     return found;
   };
+  it("a draft's phase line is its phase, with the status only when it is not running", () => {
+    const draft = (status: string, phase: string): Flow =>
+      board((f) => {
+        f.question = null;
+        f.summary.kind = "draft";
+        f.summary.run = "p-draft";
+        f.summary.phase = phase;
+        f.summary.status = status as Flow["summary"]["status"];
+        f.start = new Date(NOW - 100_000).toISOString();
+        f.end = "";
+      });
+    const view = show({ flow: draft("running", "drafting 4 of 9") });
+    expect(screen.getByText("drafting 4 of 9 · 1m 40s")).toBeInTheDocument();
+    expect(screen.queryByText(/running · drafting 4 of 9/)).toBeNull();
+    view.unmount();
+
+    show({ flow: draft("stopped", "checking") });
+    expect(screen.getByText("stopped · checking · 1m 40s")).toBeInTheDocument();
+  });
+
+  it("a draft's stage strip draws run with no count, and a run's keeps its count", () => {
+    const view = show({
+      flow: board((f) => {
+        f.summary.kind = "draft";
+        f.summary.run = "p-draft";
+        f.summary.total = 9;
+        f.summary.done = 0;
+      }),
+    });
+    expect(stageLinks()[3]?.textContent).toBe("run");
+    view.unmount();
+
+    show({ flow: board() });
+    expect(stageLinks()[3]?.textContent).toBe("run 2/5");
+  });
+
+  it("a lost draft's line names loom flow draft resume", () => {
+    show({
+      flow: board((f) => {
+        f.summary.kind = "draft";
+        f.summary.status = "lost";
+        f.summary.run = "p-draft";
+      }),
+    });
+    expect(
+      screen.getByText("The draft's engine has ended without it: loom flow draft resume p-draft"),
+    ).toBeInTheDocument();
+  });
+
   const meta = (id: string): string => row(id).querySelector(".ml-auto")?.textContent ?? "";
   const cells = (id: string): HTMLElement[] =>
     Array.from(row(id).querySelectorAll<HTMLElement>("[aria-label]"));
@@ -533,6 +582,34 @@ describe("FlowBody boxes", () => {
     vi.mocked(useFlow).mockReturnValue({ flow: free("k2"), error: "", loading: false });
     view.rerender(<FlowBody sessionId={6} params={{ id: "6" }} search={{}} />);
     expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("");
+  });
+
+  it("a draft's question card answers through flow.answer with the draft's id", async () => {
+    const flowAnswer = vi.spyOn(api, "flowAnswer").mockResolvedValue(noticesOk());
+    const flowResume = vi.spyOn(api, "flowResume").mockResolvedValue(noticesOk());
+    const flow = board((f) => {
+      f.summary.kind = "draft";
+      f.summary.run = "p-draft";
+      if (f.question === null) return;
+      f.question.kind = "settle";
+      f.question.story = "";
+      f.question.run = "p-draft";
+      f.question.words = ["continue", "stop"];
+      f.question.free = true;
+    });
+    show({ flow });
+    expect(screen.getByText("parked · settle")).toBeInTheDocument();
+    const words = within(screen.getByRole("group", { name: "answers" })).getAllByRole("button");
+    expect(words.map((b) => b.textContent)).toEqual(["continue", "stop"]);
+    expect(screen.getByRole("textbox")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "continue" }));
+    expect(flowAnswer).toHaveBeenCalledOnce();
+    expect(flowAnswer).toHaveBeenCalledWith(6, {
+      run: "p-draft",
+      key: flow.question?.key,
+      answer: "continue",
+    });
+    expect(flowResume).not.toHaveBeenCalled();
   });
 
   it("an engine-lost card offers one resume button that resumes the run", async () => {
