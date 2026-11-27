@@ -741,7 +741,9 @@ and answers only phones you have paired.
   chip (`flow 2/5 · asks · $4.71`), and **flows** in the fleet's header
   opens every session's flows and the host's past runs. A session with a
   flow card is listed under needs-you as `Flow asks`, and the phone is
-  pushed once for it and once when a run ends. The board's card is the one
+  pushed once for it and once when a run or a draft ends (`<plan title>:
+  drafted` when a draft ends done, `<plan title>: <status>` otherwise). The
+  board's card is the one
   flow screen that answers: a button sends a word, the text field sends a
   typed answer, and an engine-lost card has a resume button; the other
   flow screens only show. A strip under the tabs shows the session's state
