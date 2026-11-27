@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/stretchr/testify/assert"
@@ -285,6 +286,63 @@ func TestDetail_BeforeARunTheStoriesAreThePlans(t *testing.T) {
 	assert.Equal(t, "2", d.Stories[1].ID)
 	assert.Equal(t, CellTodo, d.Stories[1].Cells["dev"])
 	assert.Empty(t, d.Run)
+}
+
+// A draft's board has the draft's base, start, managers, notes and question,
+// the plan's stories as rows still to come (no row is added for a draft), and
+// lists every run state and every older draft state as another.
+func TestDetail_ADraftsBoardHasItsQuestionAndNoRows(t *testing.T) {
+	repo, base, records, state := boardRepo(t)
+	oldRun := runState("r0", flowrun.Done, flowrun.Story{ID: "1"})
+	oldRun.Start = "2026-11-01T10:00:00Z"
+	writeRun(t, state, oldRun)
+	olderDraft := draftState("p-draft", flowrun.Done, true, true, true)
+	olderDraft.Start = "2026-11-02T10:00:00Z"
+	writeDraft(t, state, olderDraft)
+	st := draftState("p-draft-2", flowrun.Parked, true, false, false)
+	st.Question = &flowrun.Question{Key: "settle:1", Kind: flowcore.KindSettle, Text: "Which contract?"}
+	st.Notes = []string{"the seams recon found nothing"}
+	st.Managers = []string{"m1"}
+	writeDraft(t, state, st)
+
+	d, err := Detail(repo, base, records, planP)
+	require.NoError(t, err)
+	assert.Equal(t, KindDraft, d.Kind)
+	assert.Equal(t, "p-draft-2", d.Run)
+	require.NotNil(t, d.Question)
+	assert.Equal(t, "settle:1", d.Question.Key)
+	assert.Equal(t, flowcore.KindSettle, d.Question.Kind)
+	assert.Equal(t, "b0", d.Base)
+	assert.Equal(t, "2026-11-09T10:00:00Z", d.Start)
+	assert.Equal(t, []string{"m1"}, d.Managers)
+	assert.Equal(t, []string{"the seams recon found nothing"}, d.Notes)
+	assert.Nil(t, d.Premise)
+	assert.Nil(t, d.Final)
+	require.Len(t, d.Stories, 3)
+	assert.Equal(t, CellTodo, d.Stories[0].Cells["dev"])
+	assert.Empty(t, d.Stories[0].Steps)
+	assert.Equal(t, []OtherRun{
+		{ID: "r0", Status: flowrun.Done, Start: "2026-11-01T10:00:00Z"},
+		{ID: "p-draft", Status: flowrun.Done, Start: "2026-11-02T10:00:00Z"},
+	}, d.Others)
+}
+
+// A run that started after a draft is the board, and the draft's parked
+// question is not carried onto it.
+func TestDetail_ARunLaterThanADraftIsTheBoard(t *testing.T) {
+	repo, base, records, state := boardRepo(t)
+	draft := draftState("p-draft", flowrun.Parked, true)
+	draft.Start = "2026-11-09T08:00:00Z"
+	draft.Question = &flowrun.Question{Key: "settle:1", Kind: flowcore.KindSettle, Text: "Which contract?"}
+	writeDraft(t, state, draft)
+	writeRun(t, state, runState("r", flowrun.Running, flowrun.Story{ID: "1"}))
+
+	d, err := Detail(repo, base, records, planP)
+	require.NoError(t, err)
+	assert.Equal(t, KindRun, d.Kind)
+	assert.Equal(t, "r", d.Run)
+	assert.Nil(t, d.Question)
+	assert.Empty(t, d.Others)
 }
 
 func TestDetail_NoSuchFlow(t *testing.T) {

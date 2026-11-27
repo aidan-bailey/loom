@@ -98,6 +98,8 @@ func (f *flow) draftStage() Stage {
 		s.State, s.Detail, s.Doc = StateDone, "by /flow:draft", DocPlan
 	case f.draftErr != nil:
 		s.State, s.Detail = StateUnreadable, "unreadable: "+f.draftErr.Error()
+	case f.kind() == KindDraft:
+		return f.draftEngineStage()
 	case f.draftsExist:
 		s.State = StateNow
 		s.Detail = fmt.Sprintf("%d of %d drafted", f.drafted, len(f.header.Entries))
@@ -113,9 +115,33 @@ func (f *flow) draftStage() Stage {
 	return s
 }
 
+// draftEngineStage is the draft stage while the shown engine is a draft's: the
+// rows that say a drafter ended, the engine's phase, and its status once it
+// ended other than done, with the document that renders its state (DocDraftsState,
+// which ReadDoc builds from the state, so it is there before any file is).
+func (f *flow) draftEngineStage() Stage {
+	s := Stage{Name: StageDraft, State: StateNow, Doc: DocDraftsState}
+	d := f.draft()
+	if d.err != nil {
+		s.State, s.Doc, s.Detail = StateUnreadable, "", "unreadable: "+d.err.Error()
+		return s
+	}
+	s.Detail = fmt.Sprintf("%d of %d drafted", draftedRows(d.st), len(d.st.Stories))
+	if d.st.Phase != "" {
+		s.Detail += " · " + d.st.Phase
+	}
+	switch {
+	case d.st.Status == flowrun.Done:
+		s.State = StateDone
+	case flowrun.Ended(d.st.Status):
+		s.Detail += " · " + d.st.Status
+	}
+	return s
+}
+
 func (f *flow) runStage() Stage {
 	s := Stage{Name: StageRun, State: StateTodo}
-	if r := f.run(); r != nil {
+	if r := f.run(); r != nil && f.kind() == KindRun {
 		switch {
 		case r.err != nil:
 			s.State, s.Detail = StateUnreadable, "unreadable: "+r.err.Error()
@@ -158,12 +184,18 @@ func furthest(stages []Stage) string {
 	return name
 }
 
-// statusOf is a flow's status: its shown run's, else what its furthest
+// statusOf is a flow's status: its shown engine's, else what its furthest
 // stage says.
 func statusOf(f *flow, stages []Stage) string {
-	if r := f.run(); r != nil {
-		if r.st != nil {
+	switch f.kind() {
+	case KindRun:
+		if r := f.run(); r.st != nil {
 			return r.st.Status
+		}
+		return ""
+	case KindDraft:
+		if d := f.draft(); d.st != nil {
+			return d.st.Status
 		}
 		return ""
 	}

@@ -127,6 +127,14 @@ func TestProjection(t *testing.T) {
 		assert.Nil(t, c.Projection)
 		assert.Equal(t, "the run has ended", c.Why)
 	})
+	t.Run("a draft", func(t *testing.T) {
+		d := boardOf(5, 0, false)
+		d.Kind = KindDraft
+		c := CostsOf(d, pricedRun(0.50), "", nil, history, "-k")
+		assert.Nil(t, c.Projection, "the repo's past runs would price a run, not the rest of a draft")
+		assert.Equal(t, "a draft has no projection of its remaining cost", c.Why)
+		assert.InDelta(t, 0.50, c.Spent, 1e-9, "its spend still shows")
+	})
 }
 
 func TestComparison(t *testing.T) {

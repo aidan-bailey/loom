@@ -429,11 +429,13 @@ func TestFind_ADraftStateIsTheFlowsEngineWhileItDrafts(t *testing.T) {
 	assert.Equal(t, KindDraft, s.Kind)
 	assert.Equal(t, "p-draft", s.Run)
 	assert.Equal(t, int64(51), s.Engine)
+	assert.Equal(t, flowrun.Running, s.Status)
 	assert.Equal(t, "drafting 2 of 2", s.Phase)
 	assert.Equal(t, 1, s.Drafted)
 	assert.Equal(t, 2, s.Total)
 	assert.Zero(t, s.Done)
 	assert.Empty(t, s.Asks)
+	assert.Equal(t, StageDraft, s.Stage)
 	assert.True(t, written.Equal(s.RunWritten), "the draft state file's mtime: %s", s.RunWritten)
 }
 
@@ -530,4 +532,54 @@ func TestFind_AnUnreadableDraftStateSaysWhy(t *testing.T) {
 		torn := byPlan[filepath.Join(".git", "flow", "drafts", name)]
 		assert.NotEmpty(t, torn.Unreadable, name+" is listed, never dropped")
 	}
+}
+
+// The draft stage of a draft engine counts the rows and names the phase, opens
+// the draft's state, and says how an ended draft ended unless it ended done.
+func TestFind_TheDraftStageOfADraftEngine(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  string
+		phase   string
+		drafted []bool
+		want    Stage
+	}{
+		{"drafting", flowrun.Running, "drafting 2 of 2", []bool{true, false},
+			Stage{Name: StageDraft, State: StateNow, Detail: "1 of 2 drafted · drafting 2 of 2", Doc: DocDraftsState}},
+		{"stopped", flowrun.Stopped, "checking", []bool{true, true},
+			Stage{Name: StageDraft, State: StateNow, Detail: "2 of 2 drafted · checking · stopped", Doc: DocDraftsState}},
+		{"done", flowrun.Done, "committed", []bool{true, true},
+			Stage{Name: StageDraft, State: StateDone, Detail: "2 of 2 drafted · committed", Doc: DocDraftsState}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, base, records := branchRepo(t)
+			commitFile(t, repo, specP, "# P design\n")
+			commitFile(t, repo, planP, skeleton(specP, "1", "2"))
+			st := draftState("p-draft", tc.status, tc.drafted...)
+			st.Phase = tc.phase
+			writeDraft(t, flowStateDir(t, repo), st)
+			stages := stageStates(t, repo, base, records, planP)
+			assert.Equal(t, tc.want, stages[StageDraft])
+			assert.Equal(t, StateTodo, stages[StageRun].State, "a draft is no run")
+		})
+	}
+}
+
+// A draft that started after an ended run is the flow's engine: the run stage
+// is to come again, and the status is the draft's, not the old run's.
+func TestFind_ADraftAfterARunLeavesTheRunStageToCome(t *testing.T) {
+	repo, base, records := branchRepo(t)
+	commitFile(t, repo, specP, "# P design\n")
+	commitFile(t, repo, planP, skeleton(specP, "1"))
+	run := runState("r", flowrun.Done, flowrun.Story{ID: "1"})
+	run.Start = "2026-11-09T08:00:00Z"
+	writeRun(t, flowStateDir(t, repo), run)
+	writeDraft(t, flowStateDir(t, repo), draftState("p-draft", flowrun.Running, false))
+
+	got, err := Find(repo, base, records)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, flowrun.Running, got[0].Status)
+	assert.Equal(t, StageDraft, got[0].Stage)
+	assert.Equal(t, StateTodo, stageStates(t, repo, base, records, planP)[StageRun].State)
 }

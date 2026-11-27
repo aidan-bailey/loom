@@ -150,6 +150,9 @@ func CostsOf(d FlowDetail, p *Priced, perr string, design *float64, history []Pa
 
 // project is spec §3's projection, or why there is none.
 func project(d FlowDetail, c Costs, past []PastRun, finished int, finishedUSD float64) (*float64, string) {
+	if d.Kind == KindDraft {
+		return nil, "a draft has no projection of its remaining cost"
+	}
 	if d.Run != "" && flowrun.Ended(d.Status) {
 		return nil, "the run has ended"
 	}

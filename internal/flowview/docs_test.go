@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aidan-bailey/loom/internal/flowdraft"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -45,6 +46,34 @@ func TestReadDoc_OnlyTheFlowsOwnDocuments(t *testing.T) {
 		_, err := ReadDoc(repo, base, records, planP, doc)
 		assert.Error(t, err, doc)
 	}
+}
+
+// The drafts-state document is the newest draft state of the plan rendered by
+// flowdraft.StateDoc, whatever an old STATE.md says; with no draft state it is
+// that file, and with neither it is refused.
+func TestReadDoc_TheDraftsStateIsTheNewestDraftStatesRendering(t *testing.T) {
+	repo, base, records, state := boardRepo(t)
+	_, err := ReadDoc(repo, base, records, planP, DocDraftsState)
+	assert.Error(t, err, "no draft state and no STATE.md")
+
+	stem := strings.TrimSuffix(filepath.Base(planP), ".md")
+	writeFile(t, repo, ".flow/drafts/"+stem+"/STATE.md", "**Phase:** from the old file\n")
+	older := draftState("p-draft", flowrun.Done, true)
+	older.Start, older.Phase = "2026-11-02T10:00:00Z", "committed"
+	writeDraft(t, state, older)
+	newer := draftState("p-draft-2", flowrun.Running, true, false)
+	newer.Phase = "drafting 2 of 2"
+	writeDraft(t, state, newer)
+
+	got, err := ReadDoc(repo, base, records, planP, DocDraftsState)
+	require.NoError(t, err)
+	loaded, err := flowdraft.Load(filepath.Join(state, "drafts", "p-draft-2.json"))
+	require.NoError(t, err)
+	assert.Equal(t, flowdraft.StateDoc(loaded), got.Text)
+	assert.Contains(t, got.Text, "drafting 2 of 2")
+	assert.NotContains(t, got.Text, "from the old file")
+	assert.Equal(t, filepath.Join(".git", "flow", "drafts", "p-draft-2.json"), got.Path)
+	assert.False(t, got.Cut)
 }
 
 func TestReadDoc_CutsAtTheLimit(t *testing.T) {
