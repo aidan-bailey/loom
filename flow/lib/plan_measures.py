@@ -5,10 +5,14 @@ A record the run engine wrote (`- Engine: loom flow run`) gives, per run, from i
 the draft session's flow copy and the run's (the `loom flow roster <hex>` of its Design stage line,
 and the last of its Definitions line); the plan's lines, the drafting's logged USD and the plan
 review's and the skeleton review's USD (`<n> plan lines`, `$<n> logged`, the plan review's
-`risk review $<n>` or `plan review $<n>`, and `skeleton review $<n>` in the Design stage line); its
+`risk review $<n>` or `plan review $<n>`, `skeleton review $<n>` and `manager $<n>` in the Design stage line); its
 plan-code questions (`- Asked (unresolved-findings, Story N): Reviews of Story N found problems in
 the plan's own code`); what the fix rounds and re-reviews of those stories cost (every Cost by agent
 row named `…-s<N>-fix<k>`, or `…-s<N>-review<k>` with k >= 2, its USD column); and its stories.
+
+The Design stage line has two shapes: `/flow:draft session <ids>, <start> to <end> UTC: …` (a draft a session
+wrote) and `draft run <id>, <start> to <end> UTC: …` (the draft engine's), which also carries `manager $<n>`
+after the risk review's figure, part of the logged total; every other figure reads the same from either.
 
 The plan review's token says who reviewed: `risk review $<n>` is flow:risk-reviewer alone, the plan
 review since the owner removed flow:plan-reviewer on 2026-11-20 (`risk_only`), and `plan review $<n>`,
@@ -37,6 +41,8 @@ PLAN_LINES_RE = re.compile(r"([0-9][0-9,]*) plan lines")
 RISK_REVIEW_RE = re.compile(r"risk review \$([0-9][0-9,]*(?:\.[0-9]+)?)")
 PLAN_REVIEW_RE = re.compile(r"plan review \$([0-9][0-9,]*(?:\.[0-9]+)?)")
 SKELETON_RE = re.compile(r"skeleton review \$([0-9][0-9,]*(?:\.[0-9]+)?)")
+# The draft engine's manager figure, in the second shape of the line only (`risk review $<X>; manager $<X>`).
+MANAGER_RE = re.compile(r"\bmanager \$([0-9][0-9,]*(?:\.[0-9]+)?)")
 ASKED_RE = re.compile(
     r"^- Asked \(unresolved-findings, Story ([^)]+)\): Reviews of Story \S+ found problems in the plan's own code", re.M
 )
@@ -66,6 +72,8 @@ class RunMeasures:
     # Whether review_usd is flow:risk-reviewer's alone (`risk review $`), not both reviewers' (`plan review $`).
     risk_only: bool = False
     skeleton_usd: float | None = None
+    # The draft engine's manager USD (`manager $<n>`), which the logged total holds; None in a session-shape line.
+    manager_usd: float | None = None
     # The plan's approved Budget line, as the run's record copied it (plan treatment spec §6).
     budget_draft: float | None = None
     budget_run: float | None = None
@@ -132,6 +140,7 @@ def measure(name: str, text: str, run_usd: float) -> RunMeasures | None:
     risk = found(RISK_REVIEW_RE, stage)
     review = risk if risk is not None else found(PLAN_REVIEW_RE, stage)
     skeleton = found(SKELETON_RE, stage)
+    manager = found(MANAGER_RE, stage)
     return RunMeasures(
         name=name,
         draft_copy=found(ROSTER_RE, stage),
@@ -145,6 +154,7 @@ def measure(name: str, text: str, run_usd: float) -> RunMeasures | None:
         review_usd=number(review) if review else None,
         risk_only=risk is not None,
         skeleton_usd=number(skeleton) if skeleton else None,
+        manager_usd=number(manager) if manager else None,
         budget_draft=number(budget.group(1)) if budget else None,
         budget_run=number(budget.group(2)) if budget else None,
         forms_draft=draft_forms(stage),
@@ -183,12 +193,13 @@ def run_forms(text: str, stories: list[dict[str, str]], run_usd: float) -> dict[
 
 def draft_by_form(run: RunMeasures) -> dict[str, tuple[int, float]]:
     """A run's drafting by form: its Design stage line's forms, else all its stories full at its drafting less its
-    skeleton and plan reviews (the plan treatment spec's Part 2 settlements); empty when it has no drafting figure."""
+    skeleton and plan reviews and its manager (the plan treatment spec's Part 2 settlements); empty when it has no
+    drafting figure."""
     if run.forms_draft:
         return run.forms_draft
     if run.draft_usd is None or not run.stories:
         return {}
-    return {"full": (run.stories, run.draft_usd - (run.skeleton_usd or 0.0) - (run.review_usd or 0.0))}
+    return {"full": (run.stories, run.draft_usd - (run.skeleton_usd or 0.0) - (run.review_usd or 0.0) - (run.manager_usd or 0.0))}
 
 
 def signed(actual: float | None, budget: float | None) -> str:
