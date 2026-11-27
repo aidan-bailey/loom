@@ -280,6 +280,10 @@ name the marker or task in the reason.
 
 ### Drafting the stories
 
+The draft engine ([the draft engine](#the-draft-engine-flowdraft)) carries out
+this section and the four after it; `/flow:draft` only starts it. What they say
+is the procedure its briefs and steps follow.
+
 `/flow:draft` dispatches one `flow:drafter` per one or two stories, all in one
 parallel batch and without a name. Drafters are fresh agents, never forks: a
 fork re-reads its parent's whole context on every request, while a fresh agent
@@ -1017,6 +1021,39 @@ question for the owner (the manager is not asked): `retry` after fixing it by
 hand, `redo` to build the story again in the run's worktree, or `stop`. A
 lane is removed only once its commits are on the
 branch.
+
+## The draft engine (`/flow:draft`)
+
+`/flow:draft <plan>` starts a draft of a skeleton the design session committed,
+and ends. `loom flow draft start` queues an engine, a Go process running as a
+`run` job, that does what the skill's manager session did by hand: it forks one
+`flow:drafter` per story and a `flow:skeleton-reviewer` for the question round,
+asks `flow:manager` to settle the contract, resumes each drafter in waves by
+`Drafts after:`, joins and checks the plan, runs the premise checks, the seams
+recon and the risk reviews, writes each story's findings and runs the fix round,
+the wave and the re-checks, then prices the draft, writes the Design stage line
+and commits the plan. Every judgement is a question, as the run engine's are:
+the manager answers it from the spec when it can (the plan file it may edit is
+the skeleton), and what only the owner can answer parks the draft as a card the
+owner answers from the PWA's flow board, the TUI's overlay or
+`loom flow draft answer DRAFT --from owner [--key KEY] < answer`. A manager's
+question gets two attempts a round and five rounds; the fifth round's card takes
+only `stop`, or `continue` once the owner has edited the skeleton by hand. The
+plan file is modified until the commit, so the tree is checked clean only at
+`start`, and `continue` on a tree that moved looks at every path but the plan.
+
+The draft's state is `<state>/drafts/<draft>.json`, its engine holds
+`<state>/drafts/drafts.lock` for its life, and its jobs carry `LOOM_FLOW_RUN`
+like a run's, so a pause of the session spares them. One engine works in a
+worktree: `start` of a run or a draft refuses while any run or draft hasn't
+ended. A drafts directory that holds files is moved aside to
+`<dir>.<draft>` when an ended draft of the plan names it, and refused
+otherwise: an older `/flow:draft`'s drafts are finished by hand or removed,
+never adopted. The daemon resumes a lost engine once per loss
+(`loom flow draft resume DRAFT --auto`); `loom flow draft cancel` stops the
+engine and every agent run in flight and leaves the drafts and the plan file
+as they are. `loom flow draft show` prints the rows and, once the draft has
+ended, its summary.
 
 ## The developers' git guard and turn caps
 
