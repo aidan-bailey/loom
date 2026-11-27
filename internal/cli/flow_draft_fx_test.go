@@ -21,6 +21,7 @@ const testJoinMarker = "<!-- plan_join: the stories below are generated from the
 type fakeDraftTools struct {
 	fakeRunTools
 	skeleton, skeletonFails string // check-plan --skeleton --json's JSON, or its FAIL lines
+	doctorFails             string // conf doctor's FAIL lines
 	drafter, roster         string
 	joinFails, joinMap      string // plan_join.py's FAIL lines, or what it wrote to join.json
 	checkJSON, checkFails   string // check-plan --json's JSON, or its FAIL lines
@@ -34,6 +35,13 @@ type fakeDraftTools struct {
 
 func (f *fakeDraftTools) call(format string, args ...any) {
 	f.calls = append(f.calls, fmt.Sprintf(format, args...))
+}
+
+func (f *fakeDraftTools) Doctor() (string, bool, error) {
+	if f.doctorFails != "" {
+		return "OK: roster\n" + f.doctorFails, false, nil
+	}
+	return f.fakeRunTools.Doctor()
 }
 
 func (f *fakeDraftTools) Skeleton(plan string) ([]byte, string, error) {

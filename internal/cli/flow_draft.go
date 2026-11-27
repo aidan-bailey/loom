@@ -80,11 +80,18 @@ func (d *client) saveQueued(path string, st *flowdraft.State) error {
 	if err == nil {
 		return nil
 	}
-	msg := "loom flow draft: the state: " + err.Error()
-	if cerr := d.cancelJobs([]sched.JobID{sched.JobID(st.Engine)}); cerr != nil {
-		msg += fmt.Sprintf("; and the engine just queued, job %d, was not cancelled (%v): it may still run, and loom job cancel %d cancels it", st.Engine, cerr, st.Engine)
+	return d.cancelUnsaved(engineDraft, st.ID, st.Engine, err)
+}
+
+// cancelUnsaved is the error of a command of cmd (run or draft) whose state
+// for id could not be saved after it queued engine job: it cancels the job,
+// and the message says so, or names the job to cancel when that fails too.
+func (d *client) cancelUnsaved(cmd, id string, engine int64, saveErr error) error {
+	msg := "loom flow " + cmd + ": the state: " + saveErr.Error()
+	if cerr := d.cancelJobs([]sched.JobID{sched.JobID(engine)}); cerr != nil {
+		msg += fmt.Sprintf("; and the engine just queued, job %d, was not cancelled (%v): it may still run, and loom job cancel %d cancels it", engine, cerr, engine)
 	} else {
-		msg += fmt.Sprintf("; the engine just queued, job %d, was cancelled; loom flow draft resume %s queues it again", st.Engine, st.ID)
+		msg += fmt.Sprintf("; the engine just queued, job %d, was cancelled; loom flow %s resume %s queues it again", engine, cmd, id)
 	}
 	return &ExitError{Code: exitNotRun, Msg: msg}
 }

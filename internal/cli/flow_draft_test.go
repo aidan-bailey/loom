@@ -172,8 +172,17 @@ func TestFlowDraft_Refusals(t *testing.T) {
 	}
 	setPermissionMode(t, "auto")
 
-	env.tools.skeletonFails = "FAIL [skeleton] docs/plan.md: Story 2 has no Developer line\n"
+	env.tools.doctorFails = "FAIL [roster] no drafter\n"
 	_, _, err := runDraft(t, "", "start", "docs/plan.md")
+	assert.Equal(t, exitUsage, exitCode(t, err), "a failing doctor")
+	assert.ErrorContains(t, err, "loom flow draft: loom flow conf doctor failed:\nFAIL [roster] no drafter")
+	assert.NotContains(t, err.Error(), "OK: roster")
+	assert.NoFileExists(t, env.draftState("plan-draft"))
+	assert.Len(t, env.d.jobs(), jobs)
+	env.tools.doctorFails = ""
+
+	env.tools.skeletonFails = "FAIL [skeleton] docs/plan.md: Story 2 has no Developer line\n"
+	_, _, err = runDraft(t, "", "start", "docs/plan.md")
 	assert.Equal(t, exitUsage, exitCode(t, err))
 	assert.ErrorContains(t, err, "loom flow draft: loom flow check-plan --skeleton failed:\nFAIL [skeleton] docs/plan.md: Story 2 has no Developer line")
 	env.tools.skeletonFails = ""

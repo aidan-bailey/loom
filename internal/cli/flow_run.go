@@ -1252,12 +1252,8 @@ func resumeEngine(c *cobra.Command, cmd, id string, st *flowcore.Common, auto bo
 			st.AutoResumed = true // in the save that follows the queueing: a loss before the engine makes progress is the owner's
 		}
 		if err := save(); err != nil {
-			msg := "loom flow " + cmd + ": the state: " + err.Error()
 			// The state names the old, ended engine: a live one it doesn't name would be resumed onto.
-			if cerr := d.cancelJobs([]sched.JobID{sched.JobID(st.Engine)}); cerr != nil {
-				msg += fmt.Sprintf("; and the engine just queued, job %d, was not cancelled (%v): it may still run, and loom job cancel %d cancels it", st.Engine, cerr, st.Engine)
-			}
-			return &ExitError{Code: exitNotRun, Msg: msg}
+			return d.cancelUnsaved(cmd, id, st.Engine, err)
 		}
 		fmt.Fprintf(c.OutOrStdout(), "resumed %s: engine job %d\n", id, st.Engine)
 		return nil
