@@ -138,17 +138,20 @@ type Selected struct {
 
 // Priced is the draft's cost as `loom flow costs draft --json` prints it:
 // USD the logged total, WithThinking with the estimated thinking, and the
-// skeleton review's, the risk review's and the manager's shares.
+// skeleton review's, the risk review's, the manager's, the seams recon's and
+// the premise checks' shares. None of the five is in a form.
 type Priced struct {
 	USD          float64
 	WithThinking float64
 	Skeleton     float64
 	Risk         float64
 	Manager      float64
+	Recon        float64
+	Premise      float64
 	Forms        []FormCost
 }
 
-// FormCost is what the stories of one form cost.
+// FormCost is what the drafters and fixers of one form's stories cost.
 type FormCost struct {
 	Form    string
 	Stories int

@@ -838,27 +838,30 @@ class DraftCostsTest(unittest.TestCase):
         agents = {"d-s1-draft1": self.rec("drafter", 1), "d-s1-risk1": self.rec("risk-reviewer", 2),
                   "d-s2-draft1": self.rec("drafter", 3), "d-skeleton1": self.rec("skeleton-reviewer", 4),
                   "d-mgr-ab12cd34-1": self.rec("manager", 5), "d-seams1": self.rec("recon", 6),
-                  "d-premise1": self.rec("premise-check", 7)}
+                  "d-premise1": self.rec("premise-check", 7), "d-s1-fix1": self.rec("drafter", 8),
+                  "d-s1-recheck1": self.rec("risk-reviewer", 9)}
         out = self.draft(agents, [{"id": "1", "form": "full"}, {"id": "2", "form": "brief"}],
                          thinking=("sess1", "sess6"), manager_sessions=("msess1",))
         self.assertEqual(out["run"], "d")
         self.assertEqual([(a["name"], a["role"]) for a in out["agents"]], [(n, r["role"]) for n, r in agents.items()])
         usd = {a["name"]: a["usd"] for a in out["agents"]}
-        sessions = sum(m["usd"] for m in out["managers"])
-        self.assertEqual([m["session"] for m in out["managers"]], ["msess1"])
-        self.assertGreater(sessions, 0)
-        self.assertAlmostEqual(out["total"]["usd"], sum(usd.values()) + sessions)
+        self.assertEqual(out["managers"], [], "the session that started the draft is not priced: the draft is its agent records")
+        self.assertAlmostEqual(out["total"]["usd"], sum(usd.values()))
         self.assertEqual(out["usd_est"], out["total"]["usd_incl_est"])
         self.assertGreater(out["usd_est"], out["total"]["usd"], "estimated thinking is priced in usd_est, not in usd")
         self.assertNotEqual(out["usd_est"], out["total"]["usd"])
         self.assertEqual(out["skeleton_review"], usd["d-skeleton1"])
-        self.assertEqual(out["risk_review"], usd["d-s1-risk1"])
+        self.assertAlmostEqual(out["risk_review"], usd["d-s1-risk1"] + usd["d-s1-recheck1"], msg="the re-check is the risk review's")
+        self.assertEqual(out["recon"], usd["d-seams1"])
+        self.assertEqual(out["premise"], usd["d-premise1"])
         self.assertEqual(out["manager"], usd["d-mgr-ab12cd34-1"], "the manager agent's row only, not the manager sessions'")
         self.assertEqual([(f["form"], f["stories"]) for f in out["forms"]], [("full", 1), ("brief", 1)])
-        self.assertAlmostEqual(out["forms"][0]["usd"], usd["d-s1-draft1"] + usd["d-s1-risk1"])
+        self.assertAlmostEqual(out["forms"][0]["usd"], usd["d-s1-draft1"] + usd["d-s1-fix1"],
+                               msg="a form holds its stories' drafter and fixer rows, never a risk review's")
         self.assertAlmostEqual(out["forms"][1]["usd"], usd["d-s2-draft1"])
-        rest = usd["d-skeleton1"] + usd["d-mgr-ab12cd34-1"] + usd["d-seams1"] + usd["d-premise1"]
-        self.assertAlmostEqual(sum(f["usd"] for f in out["forms"]) + rest + sessions, out["total"]["usd"])
+        rest = (usd["d-skeleton1"] + usd["d-mgr-ab12cd34-1"] + usd["d-seams1"] + usd["d-premise1"]
+                + usd["d-s1-risk1"] + usd["d-s1-recheck1"])
+        self.assertAlmostEqual(sum(f["usd"] for f in out["forms"]) + rest, out["total"]["usd"])
 
     def test_a_story_id_with_a_dash_does_not_take_a_shorter_ones_rows(self):
         agents = {"d-s1-draft1": self.rec("drafter", 1), "d-s1-2-draft1": self.rec("drafter", 2)}
@@ -883,6 +886,13 @@ class DraftCostsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(result.stdout.startswith("Draft `d`"), result.stdout[:80])
         self.assertIn("| d-s1-draft1 | drafter |", result.stdout)
+
+    def test_the_starting_session_is_not_priced_in_the_text_report_either(self):
+        result = self.draft({"d-s1-draft1": self.rec("drafter", 1)}, [{"id": "1", "form": "full"}], json_out=False,
+                            manager_sessions=("msess1",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("manager msess1", result.stdout)
+        self.assertNotIn("no transcript for manager session", result.stderr)
 
     def test_an_unknown_draft_fails_and_a_run_command_keeps_reading_runs(self):
         with tempfile.TemporaryDirectory() as tmp:

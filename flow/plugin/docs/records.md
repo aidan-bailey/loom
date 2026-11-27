@@ -47,8 +47,12 @@ A record has four parts.
      (the draft engine's, which has no session, so `costs design` excludes
      none for it). Both carry `$<X> logged`, `$<X> with estimated thinking`,
      `<n> plan lines`, `skeleton review $<X>`, `risk review $<X>`,
-     `budget $<X>` and `forms: …`; the second also `manager $<X>` after the
-     risk review's figure, which the logged total holds. A plan written
+     `budget $<X>` and `forms: …`; the second also `manager $<X>`,
+     `recon $<X>` and `premise $<X>` after the risk review's figure, which the
+     logged total holds. In the second a form holds its stories' drafter and
+     fixer rows alone: the risk review, the skeleton review, the manager, the
+     seams recon and the premise checks are in no form, each with its own
+     figure (the first spreads its unowned rows over the forms). A plan written
      without `/flow:draft` has none, and its record leaves the line out;
    - `- Part:` `N of M of <spec path>`, when the plan has a `**Part:**`
      line: the run is one part of an epic, and `loom flow costs epic <spec>`
@@ -95,9 +99,12 @@ A record has four parts.
    phone prices a run as it goes with `loom flow costs run <run> --json` (the same
    figures, as one object) and the design session with
    `loom flow costs design <spec> --plan <plan>`; neither writes a record.
-   `loom flow costs draft <draft> --json` prices a draft's agent runs from its
-   state and records, and gives the same object plus `skeleton_review`,
-   `risk_review`, `manager`, `usd_est` and `forms`.
+   `loom flow costs draft <draft> --json` prices a draft's agent records alone
+   (the session that started the draft stays in the state's managers for the
+   cards and is never priced), and gives the same object plus `skeleton_review`,
+   `risk_review`, `manager`, `recon`, `premise`, `usd_est` and `forms`.
+   `loom flow estimate` adds a draft run's risk review once and its manager,
+   recon and premise figures as one overhead term a story.
 3. **Stories**: one row per story, from the run's state:
 
    | Story | Developer | Tier | Form | Commits | Status | Deviations | BLOCKED, up a tier | Escalated to manager | Review findings | Turn cap hit | Docs | Lessons |

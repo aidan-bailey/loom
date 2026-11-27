@@ -16,14 +16,14 @@ func stageState() *State {
 }
 
 func stagePrice() Priced {
-	return Priced{USD: 12.5, WithThinking: 15, Skeleton: 1.25, Risk: 2, Manager: 3.5,
+	return Priced{USD: 12.5, WithThinking: 15, Skeleton: 1.25, Risk: 2, Manager: 3.5, Recon: 0.75, Premise: 0.5,
 		Forms: []FormCost{{Form: "full", Stories: 2, USD: 9}, {Form: "mechanical", Stories: 1, USD: 3.5}}}
 }
 
 func TestDesignStage_IsOneLineInTheContractsShape(t *testing.T) {
 	line := DesignStage(stageState(), stagePrice(), 480, "a71e5c0a4f9b", "2026-11-26T12:30:00Z")
 	assert.Equal(t, "**Design stage:** draft run p-draft, 2026-11-26T11:00:00Z to 2026-11-26T12:30:00Z UTC: $12.50 logged, $15.00 with estimated thinking; "+
-		"480 plan lines, $26.04 per 1,000 lines; skeleton review $1.25; risk review $2.00; manager $3.50; budget $43; "+
+		"480 plan lines, $26.04 per 1,000 lines; skeleton review $1.25; risk review $2.00; manager $3.50; recon $0.75; premise $0.50; budget $43; "+
 		"forms: full 2 stories $9.00, mechanical 1 story $3.50; loom flow roster a71e5c0a4f9b.", line)
 	assert.NotContains(t, line, "\n")
 }
@@ -40,7 +40,7 @@ func TestDesignStage_LeavesOutWhatItDoesNotHave(t *testing.T) {
 	p.Forms = nil
 	line = DesignStage(st, p, 480, "r", "2026-11-26T12:30:00Z")
 	assert.NotContains(t, line, "forms:")
-	assert.Contains(t, line, "manager $3.50; loom flow roster r.")
+	assert.Contains(t, line, "manager $3.50; recon $0.75; premise $0.50; loom flow roster r.")
 	st.Budget = 43.5
 	assert.Contains(t, DesignStage(st, p, 480, "r", "e"), "budget $43.5;", "the budget's figure is as the Budget line gives it, not to two decimals")
 }
@@ -87,7 +87,7 @@ func TestCommit_StampsPricesAndCommitsThePlanAndFillsTheSummary(t *testing.T) {
 	_, err := h.on(t, commitStep)
 	require.NoError(t, err)
 	want := "**Design stage:** draft run p-draft, 2026-11-26T11:00:00Z to 2026-11-26T12:30:00Z UTC: $12.50 logged, $15.00 with estimated thinking; " +
-		"480 plan lines, $26.04 per 1,000 lines; skeleton review $1.25; risk review $2.00; manager $3.50; budget $43; " +
+		"480 plan lines, $26.04 per 1,000 lines; skeleton review $1.25; risk review $2.00; manager $3.50; recon $0.75; premise $0.50; budget $43; " +
 		"forms: full 2 stories $9.00, mechanical 1 story $3.50; loom flow roster a71e5c0a4f9b."
 	assert.Equal(t, []string{provisionalStage, want}, h.f.tools.stamps, "a provisional line to learn the plan's line count, then the real one")
 	assert.Equal(t, want, h.st.DesignStage)
@@ -175,6 +175,24 @@ func TestCommit_ACheckThatFailsBeforeTheCommitIsAPlanCheckQuestionOnce(t *testin
 	assert.Equal(t, "2026-11-26T12:30:00Z", endPriced, "the end is set before the price, which counts nothing after it")
 	assert.Len(t, h.f.tools.stamps, 2, "and the stamp's line holds that price")
 	assert.Len(t, h.f.tools.commits, 1, "the plan is committed once the check holds")
+}
+
+// The price reads the state file, not the engine's memory: the first pass
+// must have saved the end it just chose by the time it asks for the price.
+func TestCommit_TheStateTheFirstPassPricesAlreadyCarriesTheEnd(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.priced = stagePrice()
+	h.f.tools.planLines = 480
+	var savedEnd string
+	h.f.tools.onPrice = func() {
+		saved, err := Load(h.f.path)
+		require.NoError(t, err)
+		savedEnd = saved.End
+	}
+	_, err := h.on(t, commitStep)
+	require.NoError(t, err)
+	assert.NotEmpty(t, h.st.End)
+	assert.Equal(t, h.st.End, savedEnd, "the saved state the price reads has the end the price counts to")
 }
 
 func TestCommit_ACheckQuestionThatParksLeavesTheDraftWithNoEnd(t *testing.T) {

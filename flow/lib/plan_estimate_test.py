@@ -56,6 +56,24 @@ def record(draft, run, forms, skeleton_usd=None, review_usd=None, forms_draft=No
             f"|---|---|---|---|---|---|\n{rows}\n## Notes\n")
 
 
+def engine_record(forms_draft, manager=0.0, recon=0.0, premise=0.0, risk=0.0, skeleton=0.0, run=15.0, stories=3):
+    """An engine run record of a draft run: its Design stage line is the draft engine's, whose forms hold the
+    stories' drafters and fixers alone, and the manager, recon and premise figures beside the reviews'."""
+    drafted = sum(usd for _, usd in forms_draft.values())
+    logged = drafted + manager + recon + premise + risk + skeleton
+    stage = (f"draft run p-draft, a to b UTC: ${logged:.2f} logged, ${logged:.2f} with estimated thinking; 1,000 plan lines, "
+             f"$1.00 per 1,000 lines; skeleton review ${skeleton:.2f}; risk review ${risk:.2f}; manager ${manager:.2f}; "
+             f"recon ${recon:.2f}; premise ${premise:.2f}; forms: "
+             + ", ".join(f"{form} {n} {'story' if n == 1 else 'stories'} ${usd:.2f}" for form, (n, usd) in forms_draft.items())
+             + "; loom flow roster aaaaaaaaaaaa.")
+    rows = "".join(f"| {n} | intermediate-dev | deep | full | full | 1 |\n" for n in range(1, stories + 1))
+    comment = json.dumps({"by_type": {}, "total": {"usd": run}})
+    return (f"# Run: r\n\n- Plan: p.md ({stories} stories)\n- Design stage: {stage}\n- Ended: done\n"
+            f"- Engine: loom flow run (flow in loom part 3b)\n\n## Cost\n\n### Cost by agent\n\n{HEADER}\n"
+            f"<!-- agent-costs {comment} -->\n\n## Stories\n\n| Story | Developer | Tier | Review | Form | Commits |\n"
+            f"|---|---|---|---|---|---|\n{rows}\n## Notes\n")
+
+
 class Repo:
     def __init__(self, root, plan_text, profile="schema = 1\n"):
         self.root = Path(root)
@@ -135,6 +153,22 @@ class EstimateTest(unittest.TestCase):
         out = r.run().stdout
         self.assertIn("Draft: $13.50 (stories $10.00, skeleton review $3.00, plan review $0.50 for 1 full story)", out)
         self.assertIn("skeleton review from 6 runs; risk review from 3 runs", out)
+
+    def test_a_draft_runs_estimate_counts_the_risk_review_once_and_carries_the_overhead(self):
+        r = self.repo(skeleton(None))
+        # Three draft runs of 3 full stories: drafters and fixers $30, the risk review $3, the skeleton review $3 and
+        # the manager $3, recon $1.50 and premise $1.50 (overhead $6, $2 a story), each in no form.
+        r.records(r.key, *(engine_record({"full": (3, 30.0)}, manager=3.0, recon=1.5, premise=1.5, risk=3.0, skeleton=3.0)
+                           for _ in range(3)))
+        out = r.run().stdout
+        self.assertIn("| 1 | full | $12.00 | $5.00 |", out, "the forms' $10 a story and the $2 overhead, no risk review in it")
+        self.assertIn("Draft: $16.00 (stories $12.00, skeleton review $3.00, plan review $1.00 for 1 full story)", out,
+                      "the risk review is added once, $1 a full story")
+
+    def test_a_draft_run_with_no_overhead_figures_adds_none(self):
+        r = self.repo(skeleton(None))
+        r.records(r.key, *(engine_record({"full": (3, 30.0)}, risk=3.0, skeleton=3.0) for _ in range(3)))
+        self.assertIn("| 1 | full | $10.00 | $5.00 |", r.run().stdout)
 
     def test_a_form_uses_its_prior_until_three_stories_ran(self):
         r = self.repo(skeleton("mechanical"))

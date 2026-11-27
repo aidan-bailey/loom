@@ -21,7 +21,7 @@ const provisionalStage = "**Design stage:** pending"
 // line, `**Design stage:** draft run <id>, <start> to <end> UTC: $<USD>
 // logged, $<WithThinking> with estimated thinking; <n> plan lines, $<per
 // 1,000> per 1,000 lines; skeleton review $<X>; risk review $<X>; manager
-// $<X>; budget $<X>; forms: full <n> stories $<X>, ...; loom flow roster
+// $<X>; recon $<X>; premise $<X>; budget $<X>; forms: full <n> stories $<X>, ...; loom flow roster
 // <roster>.` Each figure has two decimals but the budget's, which is as the
 // skeleton's Budget line gives it; `budget` is left out when the state has
 // none, a form with no stories is left out, and `forms:` with them all.
@@ -31,8 +31,8 @@ func DesignStage(st *State, p Priced, planLines int, roster string, end string) 
 		per = p.USD / float64(planLines) * 1000
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "**Design stage:** draft run %s, %s to %s UTC: $%.2f logged, $%.2f with estimated thinking; %d plan lines, $%.2f per 1,000 lines; skeleton review $%.2f; risk review $%.2f; manager $%.2f",
-		st.ID, st.Start, end, p.USD, p.WithThinking, planLines, per, p.Skeleton, p.Risk, p.Manager)
+	fmt.Fprintf(&b, "**Design stage:** draft run %s, %s to %s UTC: $%.2f logged, $%.2f with estimated thinking; %d plan lines, $%.2f per 1,000 lines; skeleton review $%.2f; risk review $%.2f; manager $%.2f; recon $%.2f; premise $%.2f",
+		st.ID, st.Start, end, p.USD, p.WithThinking, planLines, per, p.Skeleton, p.Risk, p.Manager, p.Recon, p.Premise)
 	if st.Budget > 0 {
 		fmt.Fprintf(&b, "; budget $%s", strconv.FormatFloat(st.Budget, 'f', -1, 64))
 	}
@@ -57,7 +57,7 @@ func DesignStage(st *State, p Priced, planLines int, roster string, end string) 
 // commit is the draft's last step: it joins and checks the plan (finalCheck:
 // its file then holds the stories, and a question it raises is a manager call
 // the price counts, so a draft parked there has no End), memoizes the end time
-// (`end`) and sets the state's End from it, directly before the price, since
+// (`end`) and sets the state's End from it before that memo's save, since
 // `costs draft` prices nothing after the state's end, prices the draft from
 // its agent records (Effects.Price, memoized), stamps the provisional Design
 // stage line to learn the plan's line count, stamps the real line
@@ -73,6 +73,7 @@ func (e *engine) commit(t *flowcore.Track) error {
 	var end string
 	if !t.Recall("end", &end) {
 		end = time.Now().UTC().Format(time.RFC3339)
+		st.End = end // before the save, so the state `costs draft` reads for the price already carries it
 		if err := t.Remember("end", end); err != nil {
 			return err
 		}

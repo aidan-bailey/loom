@@ -491,11 +491,14 @@ func (fx *draftFX) Price() (flowdraft.Priced, error) {
 		Skeleton float64              `json:"skeleton_review"`
 		Risk     float64              `json:"risk_review"`
 		Manager  float64              `json:"manager"`
+		Recon    float64              `json:"recon"`
+		Premise  float64              `json:"premise"`
 		Forms    []flowdraft.FormCost `json:"forms"`
 	}
 	if err := json.Unmarshal(raw, &got); err != nil {
 		return flowdraft.Priced{}, fmt.Errorf("agent_costs.py draft --json: %w", err)
 	}
 	return flowdraft.Priced{USD: got.Total.USD, WithThinking: got.Total.InclEst,
-		Skeleton: got.Skeleton, Risk: got.Risk, Manager: got.Manager, Forms: got.Forms}, nil
+		Skeleton: got.Skeleton, Risk: got.Risk, Manager: got.Manager,
+		Recon: got.Recon, Premise: got.Premise, Forms: got.Forms}, nil
 }

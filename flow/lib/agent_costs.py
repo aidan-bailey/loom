@@ -450,7 +450,9 @@ def run_inputs(run: str, hints: dict[str, str] | None = None, kind: str = "runs"
     except (OSError, ValueError) as err:
         sys.exit(f"agent_costs: the {'draft' if kind == 'drafts' else 'run'} {run}: {err}")
     managers: list[tuple[str, str, list[tuple[str, str, Path, bool]]]] = []
-    for sid in st.get("managers") or []:
+    # A draft run has no session to price: the session that started it stays in the state's managers for the cards,
+    # and work done in it during the draft is not the draft's (spec §14).
+    for sid in (st.get("managers") or []) if kind != "drafts" else []:
         path = locate_session(sid)
         if path is None:
             print(f"agent_costs: no transcript for manager session {sid}", file=sys.stderr)
@@ -763,17 +765,21 @@ STORY_TOKEN_RE = re.compile(r"\bS([0-9]\w*)\b|\bStor(?:y|ies) ([0-9]\w*)")
 # sessions from before still hold its rows to price.
 NO_FORM_TYPES = frozenset({"skeleton-reviewer", "plan-reviewer", "risk-reviewer"})
 FORM_ORDER = ("full", "mechanical", "brief")
-# A draft's agent rows that belong to no story's form, even when their step name holds a story's.
-DRAFT_NO_FORM_ROLES = frozenset({"manager", "skeleton-reviewer", "recon", "premise-check"})
+# The draft engine's rows a form's figure holds: a story's drafter and fixer rows (both run as flow:drafter, named
+# `<draft>-s<story>-draft<k>` and `-fix<k>`). The risk reviews (`-risk<k>`, `-recheck<k>`), the skeleton review, the
+# manager, the seams recon and the premise checks belong to no form, each with its own figure.
+DRAFT_FORM_ROLES = frozenset({"drafter"})
 # What flowcore.StoryPrefix turns a story id's other characters into.
 NOT_NAME_RE = re.compile(r"[^A-Za-z0-9._-]")
 
 
 def draft_json(draft: str) -> str:
-    """A draft's figures: run_figures of its state and agent records, plus the skeleton review's, the risk
-    review's and the manager's logged USD (agent rows only), the total with estimated thinking, and the per-form
-    split: each form a story has, with its story count and the USD of the rows named for those stories
-    (`<draft>-s<story>-<role word><k>`; the manager, skeleton, recon and premise rows belong to no form)."""
+    """A draft's figures: run_figures of its state and agent records (the session that started the draft is not
+    priced: the draft is its agent records), plus the skeleton review's, the risk review's, the manager's, the seams
+    recon's and the premise checks' logged USD, the total with estimated thinking, and the per-form split: each form
+    a story has, with its story count and the USD of its stories' drafter and fixer rows
+    (`<draft>-s<story>-<draft|fix><k>`); the risk review, skeleton review, manager, recon and premise rows are in no
+    form, so a form's figures plus those five and the rest sum to the total."""
     out, st = figures_and_state(draft, {}, "drafts")
     rows = out["agents"]
 
@@ -788,10 +794,10 @@ def draft_json(draft: str) -> str:
         counts[form] += 1
         pattern = re.compile(re.escape(f"{draft}-s{NOT_NAME_RE.sub('-', sid)}") + r"-[a-z]+[0-9]+")
         for row in rows:
-            if row["role"] not in DRAFT_NO_FORM_ROLES and row["usd"] is not None and pattern.fullmatch(row["name"]):
+            if row["role"] in DRAFT_FORM_ROLES and row["usd"] is not None and pattern.fullmatch(row["name"]):
                 usd[form] += row["usd"]
     out.update(skeleton_review=role_usd("skeleton-reviewer"), risk_review=role_usd("risk-reviewer"),
-               manager=role_usd("manager"), usd_est=out["total"]["usd_incl_est"],
+               manager=role_usd("manager"), recon=role_usd("recon"), premise=role_usd("premise-check"), usd_est=out["total"]["usd_incl_est"],
                forms=[{"form": f, "stories": counts[f], "usd": usd[f]} for f in FORM_ORDER if counts[f]])
     return json.dumps(out, sort_keys=True)
 

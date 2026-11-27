@@ -563,11 +563,11 @@ func TestDraftFX_Select(t *testing.T) {
 // reviews' and the manager's shares from their keys, and the per-form split.
 func TestDraftFX_Price(t *testing.T) {
 	fx, tools, _ := draftFixture(t)
-	tools.costs = `{"run": "p-draft", "total": {"usd": 12.5, "usd_incl_est": 14.25}, "skeleton_review": 1.5, "risk_review": 2.25, "manager": 0.75, "usd_est": 14.25,
+	tools.costs = `{"run": "p-draft", "total": {"usd": 12.5, "usd_incl_est": 14.25}, "skeleton_review": 1.5, "risk_review": 2.25, "manager": 0.75, "recon": 0.5, "premise": 0.25, "usd_est": 14.25,
  "forms": [{"form": "full", "stories": 2, "usd": 8}, {"form": "mechanical", "stories": 1, "usd": 1.5}]}`
 	p, err := fx.Price()
 	require.NoError(t, err)
-	assert.Equal(t, flowdraft.Priced{USD: 12.5, WithThinking: 14.25, Skeleton: 1.5, Risk: 2.25, Manager: 0.75,
+	assert.Equal(t, flowdraft.Priced{USD: 12.5, WithThinking: 14.25, Skeleton: 1.5, Risk: 2.25, Manager: 0.75, Recon: 0.5, Premise: 0.25,
 		Forms: []flowdraft.FormCost{{Form: "full", Stories: 2, USD: 8}, {Form: "mechanical", Stories: 1, USD: 1.5}}}, p)
 	assert.Equal(t, []string{"costs p-draft"}, tools.calls, "the draft's own id")
 
