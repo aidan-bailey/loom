@@ -789,48 +789,85 @@ func newFlowRunWaitCmd() *cobra.Command {
 
 // waitFlowRun follows run id until it parks or ends, and prints where it stands.
 func (d *client) waitFlowRun(out io.Writer, dir, id string) error {
-	for {
+	return d.waitEngine(out, engineRun, id, runView(out, dir, id))
+}
+
+// engineView is what a wait reads of a run's or a draft's state: whether its
+// status is still running, its engine's job, and the function that prints
+// where the state stands once it is not running (parked or ended) and
+// returns the command's exit as it stands.
+type engineView struct {
+	running bool
+	engine  sched.JobID
+	stop    func() error
+}
+
+// runView is the load function waitEngine and engineLost read run id's state
+// in dir with; its stop prints the state to out.
+func runView(out io.Writer, dir, id string) func() (engineView, error) {
+	return func() (engineView, error) {
 		st, err := loadRun(dir, id)
+		if err != nil {
+			return engineView{}, err
+		}
+		return engineView{running: st.Status == flowrun.Running, engine: sched.JobID(st.Engine), stop: func() error { return printRunStop(out, st) }}, nil
+	}
+}
+
+// waitEngine follows the engine of run or draft id (cmd is engineRun or
+// engineDraft) until its state parks or ends, and prints where it stands: load
+// reads the state afresh each time it is asked.
+func (d *client) waitEngine(out io.Writer, cmd, id string, load func() (engineView, error)) error {
+	for {
+		now, err := load()
 		if err != nil {
 			return err
 		}
-		if st.Status != flowrun.Running {
-			return printRunStop(out, st)
+		if !now.running {
+			return now.stop()
 		}
-		engine := sched.JobID(st.Engine)
+		engine := now.engine
 		v, known := jobOf(d.Queue(), engine)
 		if !known {
 			if v, err = d.awaitJob(engine); err == nil {
 				known = true
 			} else if !errors.Is(err, errNotReported) {
-				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow run: %v (loom flow run wait %s follows it again)", err, id)}
+				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow %s: %v (loom flow %s wait %s follows it again)", cmd, err, cmd, id)}
 			}
 		}
 		if known && !v.State.Finished() {
 			if _, _, err = d.jobWithin(engine, 5*time.Second); err != nil {
-				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow run: the run goes on, but %v (loom flow run wait %s follows it again)", err, id)}
+				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow %s: the %s goes on, but %v (loom flow %s wait %s follows it again)", cmd, cmd, err, cmd, id)}
 			}
 			continue
 		}
 		// The engine's job has ended: what it left is in the state.
-		if st, err = loadRun(dir, id); err != nil {
+		if now, err = load(); err != nil {
 			return err
 		}
-		if st.Status != flowrun.Running {
-			return printRunStop(out, st)
+		if !now.running {
+			return now.stop()
 		}
-		fmt.Fprintln(out, lostEngine(id, engine, v, known))
+		fmt.Fprintln(out, lostEngine(cmd, id, engine, v, known))
 		return &ExitError{Code: 1}
 	}
 }
 
-// lostEngine is the line for run id whose engine, job engine with view v
+// liveEngine is the view of the engine job the queue holds, when it hasn't
+// ended.
+func (d *client) liveEngine(engine int64) (core.JobView, bool) {
+	v, ok := jobOf(d.Queue(), sched.JobID(engine))
+	return v, ok && !v.State.Finished()
+}
+
+// lostEngine is the line for run or draft id (cmd is engineRun or engineDraft)
+// whose engine, job engine with view v
 // (known: the queue holds it), ended without parking: how it ended and why,
 // with the last line its log holds, so a manager doesn't resume into the
 // same wall.
-func lostEngine(id string, engine sched.JobID, v core.JobView, known bool) string {
+func lostEngine(cmd, id string, engine sched.JobID, v core.JobView, known bool) string {
 	if !known {
-		return fmt.Sprintf("lost %s: the engine (job %d) is no longer in the queue; loom flow run resume %s carries on", id, engine, id)
+		return fmt.Sprintf("lost %s: the engine (job %d) is no longer in the queue; loom flow %s resume %s carries on", id, engine, cmd, id)
 	}
 	ended := "ended " + stateText(v)
 	for _, why := range []string{v.CancelReason, v.Failure} {
@@ -843,7 +880,7 @@ func lostEngine(id string, engine sched.JobID, v core.JobView, known bool) strin
 	} else {
 		ended += " without parking"
 	}
-	return fmt.Sprintf("lost %s: the engine (job %d) %s; loom flow run resume %s carries on", id, engine, ended, id)
+	return fmt.Sprintf("lost %s: the engine (job %d) %s; loom flow %s resume %s carries on", id, engine, ended, cmd, id)
 }
 
 // lastLogLine is the last non-empty line of the log at path, read from its
@@ -1135,7 +1172,7 @@ func newFlowRunResumeCmd() *cobra.Command {
 				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run: %s is %s; resume queues the engine of a running run (a parked one takes loom flow run answer)", id, st.Status)}
 			}
 			return flowDaemon(c, func(d *client) error {
-				if v, ok := jobOf(d.Queue(), sched.JobID(st.Engine)); ok && !v.State.Finished() {
+				if v, ok := d.liveEngine(st.Engine); ok {
 					if auto {
 						fmt.Fprint(c.OutOrStdout(), notLost)
 						return nil
@@ -1205,7 +1242,7 @@ func newFlowRunCancelCmd() *cobra.Command {
 			err = flowDaemon(c, func(d *client) error {
 				d.events()
 				engine := sched.JobID(st.Engine)
-				if v, ok := jobOf(d.Queue(), engine); ok && !v.State.Finished() {
+				if _, ok := d.liveEngine(int64(engine)); ok {
 					if err := d.cancelJobs([]sched.JobID{engine}); err != nil {
 						return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow run: the engine (job %d) was not cancelled: %v", engine, err)}
 					}
@@ -1277,7 +1314,7 @@ func newFlowRunShowCmd() *cobra.Command {
 			}
 			status, lost := st.Status, ""
 			if st.Status == flowrun.Running {
-				if lost, err = engineLost(c, dirs.runs, id); err != nil {
+				if lost, err = engineLost(c, engineRun, id, runView(io.Discard, dirs.runs, id)); err != nil {
 					return err
 				}
 				if lost != "" {
@@ -1375,22 +1412,22 @@ func agentRunLine(dir, name string) string {
 	return fmt.Sprintf("%s (job %d, report %s)", name, run.Current().ID, filepath.Join(dir, name, "report.md"))
 }
 
-// engineLost is lostEngine's line for run id when its state says running
-// but its engine's job has ended or left the queue, asked of the daemon
-// best-effort: "" when the engine runs, or when the daemon can't be
-// reached, so show still prints the state without one.
-func engineLost(c *cobra.Command, dir, id string) (string, error) {
+// engineLost is lostEngine's line for run or draft id (cmd is engineRun or
+// engineDraft) when its state says running but its engine's job has ended or
+// left the queue, asked of the daemon best-effort: "" when the engine runs,
+// or when the daemon can't be reached, so show still prints the state without
+// one. load reads the state.
+func engineLost(c *cobra.Command, cmd, id string, load func() (engineView, error)) (string, error) {
 	var line string
 	var err error
 	_ = withDaemon(c, func(d *client) error {
 		d.events()
-		var st *flowrun.State
-		if st, err = loadRun(dir, id); err != nil || st.Status != flowrun.Running || st.Engine == 0 {
+		var now engineView
+		if now, err = load(); err != nil || !now.running || now.engine == 0 {
 			return nil // read again under the daemon's view: an engine that has just parked isn't lost
 		}
-		engine := sched.JobID(st.Engine)
-		if v, known := jobOf(d.Queue(), engine); !known || v.State.Finished() {
-			line = lostEngine(id, engine, v, known)
+		if v, known := jobOf(d.Queue(), now.engine); !known || v.State.Finished() {
+			line = lostEngine(cmd, id, now.engine, v, known)
 		}
 		return nil
 	})

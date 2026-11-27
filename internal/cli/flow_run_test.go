@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowdraft"
 	"github.com/aidan-bailey/loom/internal/flowrun"
@@ -899,4 +900,104 @@ func TestStateHeld(t *testing.T) {
 	require.NoError(t, os.WriteFile(file, nil, 0o600))
 	_, err := stateHeld(&runDirs{runs: dirs.runs, drafts: file}, "neither")
 	assert.Error(t, err, "a drafts dir that is a file can't be looked in")
+}
+
+// errPrintedStop is what a test's stop function returns in place of printing
+// a parked or ended state.
+var errPrintedStop = errors.New("the state was printed as it stands")
+
+// draftView writes a draft state with the status and engine job to
+// <state>/drafts/p-draft.json and is a load function over it, as waitEngine
+// and engineLost read a state.
+func draftView(t *testing.T, state, status string, engine int64) func() (engineView, error) {
+	t.Helper()
+	dir := filepath.Join(state, "drafts")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	path := filepath.Join(dir, "p-draft.json")
+	st := &flowdraft.State{}
+	st.Schema, st.ID, st.Status, st.Engine = flowdraft.Schema, "p-draft", status, engine
+	require.NoError(t, flowdraft.Save(path, st))
+	return func() (engineView, error) {
+		got, err := flowdraft.Load(path)
+		if err != nil {
+			return engineView{}, err
+		}
+		return engineView{running: got.Status == flowcore.Running, engine: sched.JobID(got.Engine), stop: func() error { return errPrintedStop }}, nil
+	}
+}
+
+// The line for a lost engine names the command that carries it on.
+func TestLostEngine_NamesItsCommand(t *testing.T) {
+	assert.Equal(t, "lost p-draft: the engine (job 3) is no longer in the queue; loom flow draft resume p-draft carries on",
+		lostEngine(engineDraft, "p-draft", 3, core.JobView{}, false))
+	assert.Equal(t, "lost plan: the engine (job 3) is no longer in the queue; loom flow run resume plan carries on",
+		lostEngine(engineRun, "plan", 3, core.JobView{}, false))
+}
+
+// A wait on a state whose engine's job has ended says the engine is lost,
+// unless the state stopped running meanwhile: then it prints the state.
+func TestWaitEngine_AnEndedEngineIsLostUnlessItParked(t *testing.T) {
+	d, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	_, _, err := runRun(t, "", "start", "docs/plan.md") // queues job 1, which ends at once
+	require.NoError(t, err)
+	d.waitFinished(t, 1)
+	wait := func(load func() (engineView, error)) (string, error) {
+		var out strings.Builder
+		err := flowDaemon(&cobra.Command{}, func(c *client) error { return c.waitEngine(&out, engineDraft, "p-draft", load) })
+		return out.String(), err
+	}
+
+	out, err := wait(draftView(t, state, flowcore.Running, 1))
+	assert.Equal(t, 1, exitCode(t, err))
+	assert.Equal(t, "lost p-draft: the engine (job 1) ended done without parking; loom flow draft resume p-draft carries on\n", out)
+
+	out, err = wait(draftView(t, state, flowcore.Parked, 1))
+	assert.ErrorIs(t, err, errPrintedStop, "a parked draft is printed as it stands")
+	assert.Empty(t, out)
+}
+
+// show asks whether a running state's engine is lost: a running state whose
+// job has ended is, a parked one and one with no engine job yet are not.
+func TestEngineLost_OnlyARunningStateWhoseJobEndedIsLost(t *testing.T) {
+	d, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	d.waitFinished(t, 1)
+
+	line, err := engineLost(&cobra.Command{}, engineDraft, "p-draft", draftView(t, state, flowcore.Running, 1))
+	require.NoError(t, err)
+	assert.Equal(t, "lost p-draft: the engine (job 1) ended done without parking; loom flow draft resume p-draft carries on", line)
+	line, err = engineLost(&cobra.Command{}, engineDraft, "p-draft", draftView(t, state, flowcore.Parked, 1))
+	require.NoError(t, err)
+	assert.Empty(t, line, "a parked state's engine has ended by design")
+	line, err = engineLost(&cobra.Command{}, engineDraft, "p-draft", draftView(t, state, flowcore.Running, 0))
+	require.NoError(t, err)
+	assert.Empty(t, line, "a start that has queued no engine yet")
+}
+
+// liveEngine finds a job the queue holds that has not ended, and nothing for
+// one that has ended or that the queue does not know.
+func TestLiveEngine_AJobThatHasNotEnded(t *testing.T) {
+	d, _, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	_, _, err := runRun(t, "", "start", "docs/plan.md") // job 1 is `true`
+	require.NoError(t, err)
+	d.waitFinished(t, 1)
+	engineArgv = func(string) ([]string, error) { return []string{"sh", "-c", "echo up; sleep 30"}, nil } // runFixture restores it
+	out, _, err := runRun(t, "", "resume", "plan")
+	require.NoError(t, err, out)
+	assert.Equal(t, "resumed plan: engine job 2\n", out)
+	d.waitLog(t, 2, "up")
+
+	live := func(job int64) bool {
+		var ok bool
+		_ = flowDaemon(&cobra.Command{}, func(c *client) error {
+			c.events()
+			_, ok = c.liveEngine(job)
+			return nil
+		})
+		return ok
+	}
+	assert.False(t, live(1), "a job that has ended")
+	assert.True(t, live(2), "a job that runs")
+	assert.False(t, live(99), "a job the queue does not know")
 }
