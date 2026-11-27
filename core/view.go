@@ -108,7 +108,8 @@ type InstanceView struct {
 // only the model knows: Lost when its run says it runs while its engine
 // job has ended or left the queue, Spent, the run's last priced total
 // (valid when Priced), and Card, the owner's card while the run waits for
-// an answer (core/flow_cards.go), nil for none.
+// an answer (core/flow_cards.go), nil for none. Summary.Kind says whether the
+// engine behind Run (and Lost, Spent and Card) is a run's or a draft's.
 type FlowSummary struct {
 	flowview.Summary
 	Lost   bool
@@ -126,6 +127,7 @@ type FlowSummary struct {
 // FreeText are the answer's form (flowrun.AnswerForm), and Paths and Words
 // may be nil.
 type FlowCard struct {
+	// Run is the id of the run or draft that asks.
 	Run       string
 	Key       string
 	Kind      string

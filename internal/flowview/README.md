@@ -6,13 +6,13 @@ The flow visualisation's reader (spec `docs/superpowers/specs/2026-11-09-flow-vi
 
 A plan file, or a spec on its way to one. In a worktree the flows are the plans in the branch's own files (`branchFiles`: `git log --first-parent --no-merges --name-only <base>..HEAD` and `git status`) that hold the `plan_join` marker or a `**Spec:**` line, the plans the state dir's run states name, and each `specs/*-design.md` in the branch's files that no plan names or mentions (a flow in design).
 
-Each stage (design, spec, draft, run, record) is read from what it leaves behind (`stagesOf`): the committed spec and plan, the drafts dir (`<paths.drafts, else .flow/drafts>/<stem>/`, its story drafts and its STATE.md), the plan's `**Design stage:**` line, the run states (`<paths.state, else <git-dir>/flow>/runs/*.json`), the supervisor's state file (`agent-reports/supervisor-<stem>.md`), and the record (`<records>/<key>/<YYYY-MM-DD>-<stem without its date>.md`, `<key>` as `RepoKey` gives it).
+Each stage (design, spec, draft, run, record) is read from what it leaves behind (`stagesOf`): the committed spec and plan, the drafts dir (`<paths.drafts, else .flow/drafts>/<stem>/`, its story drafts and its STATE.md), the plan's `**Design stage:**` line, the run states (`<paths.state, else <git-dir>/flow>/runs/*.json`), the draft states (`…/drafts/*.json`, which also say which engine a flow shows: the run state or the draft state that started later, `Summary.Kind`), the supervisor's state file (`agent-reports/supervisor-<stem>.md`), and the record (`<records>/<key>/<YYYY-MM-DD>-<stem without its date>.md`, `<key>` as `RepoKey` gives it).
 
 ## Files
 
 | File | Holds |
 |---|---|
-| `find.go` | `Summary` (a parked run's question rides it as `OpenQuestion`, its state file's mtime as `RunWritten`), `Find`, `gather` (one look at a worktree), the run states (`readRuns`), the spec, supervisor, drafts and record lookups |
+| `find.go` | `Summary` (a parked run's question rides it as `OpenQuestion`, its state file's mtime as `RunWritten`, `Kind` saying whether those are a run's or a draft's), `Find`, `gather` (one look at a worktree), the run and draft states (`readRuns`, `readDraftStates`), the spec, supervisor, drafts and record lookups |
 | `stages.go` | the stage, state, status and document names; `Stage`, `stagesOf`, `furthest`, `statusOf` |
 | `detail.go` | `FlowDetail`, `StoryView`, `StepView`, `GateLine`, `OtherRun`, the cells (`CellTodo` … `CellSkipped`), `Detail` and the board (`board`, `agentStep`, `gateStep`, `cells`) |
 | `history.go` | `PastRun`, `History`: the records' headers, their `agent-costs` totals and their final rows' USD |
