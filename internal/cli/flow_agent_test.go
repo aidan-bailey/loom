@@ -303,6 +303,8 @@ func TestRolePreamble_TheManagerListsTheSettlementLines(t *testing.T) {
 	for _, line := range []string{"SETTLED:", "CLOSE:", "SPLIT: <story id>: <half id>, <half id>", "FIX:", "WAVE:", "ANSWER:", "OWNER:", "STATUS: DONE"} {
 		assert.Contains(t, p, line)
 	}
+	assert.Contains(t, p, "on a settle question every finding of the skeleton review gets a SETTLED or a CLOSE line")
+	assert.Contains(t, p, "on a triage question each finding a fixer left unapplied gets a CLOSE or a WAVE line")
 	for _, role := range []string{"intermediate-dev", "story-reviewer", "doc-writer", "drafter", "recon"} {
 		assert.NotContains(t, rolePreamble(role), "SETTLED:", role)
 	}
@@ -339,6 +341,8 @@ func TestShippedDefinitions_NameTheDraftEnginesLines(t *testing.T) {
 		assert.Contains(t, manager, s)
 	}
 	assert.NotContains(t, manager, "continue")
+	assert.Contains(t, manager, "On a `settle` question every finding of the skeleton review gets a `SETTLED:` or\na `CLOSE:` line. On `triage`, each finding a fixer left unapplied gets a\n`CLOSE:` or a `WAVE:` line")
+	assert.NotContains(t, manager, "Every finding the brief numbers")
 }
 
 func TestFlowAgent_AJobWithoutAUsableReportFails(t *testing.T) {

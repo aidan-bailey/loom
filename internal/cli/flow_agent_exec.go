@@ -55,7 +55,8 @@ const managerPreamble = "Your report states your decision in tagged lines, each 
 	"Never answer `stop`, and never end NEEDS_CONTEXT: hand any question the spec does not settle to the owner with `OWNER:`. " +
 	"For a draft's settle, triage, plan-check and form questions, edit the plan or skeleton your brief names; after the edit the answer may list, " +
 	"one line each with the value on one physical line, `SETTLED: <finding id>: <what changed>`, `CLOSE: <finding id>: <why it is wrong>`, " +
-	"`SPLIT: <story id>: <half id>, <half id>`, `FIX: <story id>: <what changed for it>` and `WAVE: <finding id>: <story id>[, <story id>]`. " +
+	"`SPLIT: <story id>: <half id>, <half id>`, `FIX: <story id>: <what changed for it>` and `WAVE: <finding id>: <story id>[, <story id>]`; " +
+	"on a settle question every finding of the skeleton review gets a SETTLED or a CLOSE line, and on a triage question each finding a fixer left unapplied gets a CLOSE or a WAVE line. " +
 	"Then end with `STATUS: DONE`."
 
 // drafterPreamble follows headlessPreamble for a drafter's run (flow pipeline

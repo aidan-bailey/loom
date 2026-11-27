@@ -68,7 +68,9 @@ line, before `ANSWER:`:
     FIX: <story id>: <what changed for it>
     WAVE: <finding id>: <story id>[, <story id>]
 
-Every finding the brief numbers gets a `SETTLED:` or a `CLOSE:` line. A `form`
+On a `settle` question every finding of the skeleton review gets a `SETTLED:` or
+a `CLOSE:` line. On `triage`, each finding a fixer left unapplied gets a
+`CLOSE:` or a `WAVE:` line (a `SETTLED:` line there is ignored). A `form`
 question's first round is always handed to the owner with `OWNER:`. A
 settlement that leaves more stories than the profile's story budget is handed
 to the owner with `OWNER:`, and the edit stays as it is.
