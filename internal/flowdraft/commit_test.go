@@ -171,7 +171,7 @@ func TestCommit_ACheckQuestionThatParksLeavesTheDraftWithNoEnd(t *testing.T) {
 func TestCommit_ACheckThatStillFailsAfterTheAnswerIsAnErrorAndNothingIsCommitted(t *testing.T) {
 	h := commitHarness(t)
 	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
-		return draftFail(jm, "3", 4, "task heading outside any story: ### Task 9.9"), nil
+		return "FAIL [plan] " + planPath + ": line 3: a second **Spec:** line", nil
 	}
 	h.f.mgr[mgrName("check:1:head:1", 1)] = say("ANSWER: nothing to amend")
 	_, err := h.on(t, commitStep)
@@ -179,6 +179,49 @@ func TestCommit_ACheckThatStillFailsAfterTheAnswerIsAnErrorAndNothingIsCommitted
 	assert.NotErrorIs(t, err, flowcore.ErrParked)
 	assert.ErrorContains(t, err, "fails its check")
 	assert.Empty(t, h.f.tools.commits, "a plan that fails its check is not committed")
+}
+
+// A check failure inside a story's draft at the commit is that story's
+// open-finding card, not the manager's plan-check question: the manager edits
+// no draft. The card takes no accept (it parks again, saying why), and a typed
+// decision goes to one fresh fixer of the story, which the next check confirms.
+func TestCommit_ADraftFailureAtTheCommitIsTheOwnersCardAndATypedDecisionsFixerClearsIt(t *testing.T) {
+	h := commitHarness(t)
+	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
+		if f.started["p-draft-s3-fix1"] {
+			return "", nil
+		}
+		return draftFail(jm, "3", 4, "task heading outside any story: ### Task 9.9"), nil
+	}
+	_, err := h.on(t, commitStep)
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	q := h.st.Question
+	require.NotNil(t, q)
+	assert.Equal(t, flowcore.KindOpenFinding, q.Kind, "a draft's failure is the owner's card, not a manager's plan-check question")
+	assert.Equal(t, "open:P2", q.Key)
+	assert.Equal(t, "3", q.Story)
+	assert.Contains(t, q.Text, "task heading outside any story")
+	assert.Contains(t, q.Text, "can't be committed or run")
+	assert.Empty(t, h.f.managers, "the manager is not asked")
+	assert.Empty(t, h.st.End, "a draft parked in the final check has no end")
+
+	require.NoError(t, h.st.Answer("accept", "", flowcore.FromOwner, ""))
+	_, err = h.on(t, commitStep)
+	require.ErrorIs(t, err, flowcore.ErrParked, "accept is not taken for a check failure")
+	assert.Equal(t, "open:P2:2", h.st.Question.Key, "the card parks again")
+	assert.Contains(t, h.st.Question.Text, "`accept` is not taken")
+	assert.Empty(t, h.f.submitted(), "an accept starts no fixer")
+	assert.Empty(t, h.f.tools.commits)
+
+	require.NoError(t, h.st.Answer("Move the heading into a fence.", "", flowcore.FromOwner, ""))
+	_, err = h.on(t, commitStep)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-s3-fix1"}, h.f.submitted(), "one fresh fixer of the story the failure is in")
+	assert.Contains(t, h.f.briefs["p-draft-s3-fix1"], "Move the heading into a fence.")
+	assert.Equal(t, FindingFixed, h.st.findingByID("P2").State)
+	require.Len(t, h.f.tools.commits, 2, "the decision's spec commit, then the plan")
+	assert.Equal(t, planPath+"|docs(flow): draft p", h.f.tools.commits[1], "the plan is committed once the next check holds")
+	assert.NotContains(t, h.st.Summary.Open, "P2")
 }
 
 func TestSourceCounts_OmitsASourceWithNoFindings(t *testing.T) {

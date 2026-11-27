@@ -151,9 +151,15 @@ func planStem(plan string) string {
 // finalCheck joins the plan and runs `check-plan` on it before the price, the
 // stamp and the commit, memoized as chk:check:final<n>. A join that fails on a
 // draft gets that story's fix job (as Story 5's joined does whatever its fix
-// flag); a check failure is a plan-check question on the plan's head, once; a
-// plan that still fails after its answer is an error, and the plan is not
-// committed.
+// flag). Each check failure is recorded as a finding and placed by the join
+// map of the join it ran after (placeItem), as the join and check does: a line
+// inside a story's draft is that story's open-finding card (ownerCards: no
+// accept, since a plan that fails check-plan can't be committed), whose
+// decision goes to one fresh fixer a story and is checked by the next run; a
+// line in an entry, or above the first story, is a plan-check question to the
+// manager (a landmine marker in a mechanical or brief story a form question to
+// the owner), once. A plan that still fails after its answer is an error, and
+// the plan is not committed.
 func (e *engine) finalCheck(t *flowcore.Track) error {
 	for attempt := 1; ; attempt++ {
 		jm, err := e.joined(t, fmt.Sprintf("final%d", attempt))
@@ -179,10 +185,54 @@ func (e *engine) finalCheck(t *flowcore.Track) error {
 		if attempt >= 2 {
 			return fmt.Errorf("the plan fails its check after the answer, and is not committed:\n%s", strings.TrimSpace(res.Fails))
 		}
-		if err := e.planCheck(t, e.nextPass(), "head", checkItems(res.Fails, nil)); err != nil {
+		if err := e.finalFailed(t, res.Fails); err != nil {
 			return err
 		}
 	}
+}
+
+// finalFailed handles the failures of the final check: each is recorded and
+// placed in the plan joined as e.jm, a draft's is the owner's card with a
+// fixer after it, and the entries' and the head's are the manager's questions
+// (askForms, askPlanChecks), whose findings are then fixed.
+func (e *engine) finalFailed(t *flowcore.Track, fails string) error {
+	known := func(id string) bool { return e.story(id) != nil }
+	var recs []recorded
+	for _, it := range checkItems(fails, nil) {
+		w := placeItem(e.jm, it, known)
+		recs = append(recs, recorded{it: it, w: w, id: e.record(it, w)})
+	}
+	formed, _, err := e.askForms(t, recs)
+	if err != nil {
+		return err
+	}
+	if _, err := e.askPlanChecks(t, e.nextPass(), recs, formed); err != nil {
+		return err
+	}
+	var ids []string
+	for _, r := range recs {
+		f := e.st.findingByID(r.id)
+		switch {
+		case r.w.Kind != placeDraft && f.State == FindingOpen:
+			f.State = FindingFixed
+		case r.w.Kind == placeDraft && f.State == FindingOpen:
+			ids = append(ids, r.id)
+		}
+	}
+	work, err := e.ownerCards(t, ids)
+	if err != nil {
+		return err
+	}
+	if len(work) > 0 {
+		if err := e.bundleFiles(work, "The owner's decisions", ownerFileOf, ownerNote); err != nil {
+			return err
+		}
+		if err := e.fixJobs(t, work); err != nil {
+			return err
+		}
+	}
+	e.derive()
+	return nil
 }
 
 // sourceCounts is the findings counted by source for the summary, in the

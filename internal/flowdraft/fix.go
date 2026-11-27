@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
@@ -682,50 +683,82 @@ func (e *engine) accept(f *Finding) {
 	}
 }
 
-// askOpen asks one open-finding question (keyed open:<id>) for each finding
-// still open or unapplied after the wave, straight to the owner, one at a
-// time and in order. accept leaves the finding (the run reviews every story in
-// full), stop stops the draft, and a typed decision is recorded in the spec's
-// answers by Judge.AmendSpec (an open-finding question is not managed, so the
-// question's replay records nothing), makes the finding open again (an
-// unapplied one is the fixer's again) and is sent, in findings/owner-S<id>.md,
-// to one fresh fixer for each story it names: a story with several decisions
-// has one fixer for them all. A decision on a finding that names no story of
-// the plan, or an entry, leaves it accepted with the decision in its text. The
-// fixes are joined and checked once (a join that fails on a draft gets that
-// story's fix job, as Story 5's joined does); a check that fails then is a
-// plan-check question on its story, and every finding the fixes or the check
-// leave open or unapplied is accepted, which names it in the summary.
-func (e *engine) askOpen(t *flowcore.Track) error {
-	st := e.st
-	byStory := map[string][]string{}
-	var ids []string
-	for _, f := range e.pending() {
-		ids = append(ids, f.ID)
-	}
-	for _, id := range ids {
-		f := st.findingByID(id)
-		text := fmt.Sprintf("This finding is still open after the fix round and the wave:\n%s\n\n`accept` leaves it (the run reviews every story in full), `stop` stops the draft, or answer with a decision: it is recorded in the spec's answers and goes to a fresh fixer of each story it names, whose fix is joined and checked once and is not reviewed again.", findingLine(*f))
-		q := flowcore.Question{Key: "open:" + id, Kind: flowcore.KindOpenFinding, Text: text}
+// checkFailure says f is a failure of the join or of `check-plan` (a FAIL
+// line the check step or the commit's final check recorded): a plan that fails
+// it can't be committed or run, so the owner can't accept it.
+func checkFailure(f *Finding) bool { return f.Source == SourcePremises && f.Severity == "FAIL" }
+
+// ownerCard asks finding id's open-finding card (keyed open:<id>) straight to
+// the owner and is the owner's answer: a decision, or accept. stop is
+// flowcore.ErrStopped. A check failure takes no accept: the card parks again,
+// under the next round's key (open:<id>:<n>), with a text that says why, until
+// the owner decides or stops.
+func (e *engine) ownerCard(t *flowcore.Track, id string) (string, error) {
+	for round := 1; ; round++ {
+		f := e.st.findingByID(id)
+		check := checkFailure(f)
+		var text string
+		switch {
+		case !check:
+			text = fmt.Sprintf("This finding is still open after the fix round and the wave:\n%s\n\n`accept` leaves it (the run reviews every story in full), `stop` stops the draft, or answer with a decision: it is recorded in the spec's answers and goes to a fresh fixer of each story it names, whose fix is joined and checked once and is not reviewed again.", findingLine(*f))
+		case round == 1:
+			text = fmt.Sprintf("This check failure is still open:\n%s\n\n`stop` stops the draft, or answer with a decision: it is recorded in the spec's answers and goes to a fresh fixer of each story it names. A plan that fails check-plan can't be committed or run, so `accept` is not taken.", findingLine(*f))
+		default:
+			text = fmt.Sprintf("`accept` is not taken here: a plan that fails check-plan can't be committed or run. This check failure is still open:\n%s\n\n`stop` stops the draft, or answer with a decision that goes to a fresh fixer of each story it names.", findingLine(*f))
+		}
+		key := "open:" + id
+		if round > 1 {
+			key += ":" + strconv.Itoa(round)
+		}
+		q := flowcore.Question{Key: key, Kind: flowcore.KindOpenFinding, Text: text}
 		if len(f.Stories) > 0 {
 			q.Story = f.Stories[0]
 		}
 		a, err := t.Ask(q)
 		if err != nil {
-			return err
+			return "", err
 		}
-		f = st.findingByID(id)
-		switch a {
-		case flowcore.WordStop:
-			return flowcore.ErrStopped
-		case flowcore.WordAccept:
+		switch {
+		case a == flowcore.WordStop:
+			return "", flowcore.ErrStopped
+		case a == flowcore.WordAccept && check:
+			continue
+		}
+		return a, nil
+	}
+}
+
+// ownerCards asks an open-finding card for each of ids, one at a time and in
+// order (ownerCard). accept leaves the finding (the run reviews every story in
+// full), and a typed decision is recorded in the spec's answers by
+// Judge.AmendSpec (an open-finding question is not managed, so the question's
+// replay records nothing) and makes the finding open again (an unapplied one is
+// the fixer's again). It is the fix work: one job for each story a decision
+// names, with every decision of that story's findings. A decision on a finding
+// that names no story of the plan, or an entry, leaves it accepted with the
+// decision in its text, but for a check failure, which takes no accept: it
+// stays open, for the commit's final check.
+func (e *engine) ownerCards(t *flowcore.Track, ids []string) ([]fixWork, error) {
+	st := e.st
+	byStory := map[string][]string{}
+	for _, id := range ids {
+		a, err := e.ownerCard(t, id)
+		if err != nil {
+			return nil, err
+		}
+		f := st.findingByID(id)
+		if a == flowcore.WordAccept {
 			e.accept(f)
 			continue
 		}
 		f.Text += "\nOwner's decision: " + a
 		f.State = FindingOpen // an unapplied finding the owner decided goes to a fixer, and is fixed or unapplied again afterwards
+		q := flowcore.Question{Key: "open:" + id, Kind: flowcore.KindOpenFinding}
+		if len(f.Stories) > 0 {
+			q.Story = f.Stories[0]
+		}
 		if err := e.judge.AmendSpec(t, q, "owner", a); err != nil {
-			return err
+			return nil, err
 		}
 		var named []string
 		for _, sid := range f.Stories {
@@ -734,7 +767,9 @@ func (e *engine) askOpen(t *flowcore.Track) error {
 			}
 		}
 		if len(named) == 0 {
-			e.accept(f)
+			if !checkFailure(f) {
+				e.accept(f)
+			}
 			continue
 		}
 		for _, sid := range named {
@@ -748,6 +783,26 @@ func (e *engine) askOpen(t *flowcore.Track) error {
 		}
 	}
 	e.derive()
+	return work, nil
+}
+
+// askOpen asks one open-finding question (keyed open:<id>) for each finding
+// still open or unapplied after the wave, straight to the owner (ownerCards):
+// accept leaves the finding, stop stops the draft, and a typed decision goes,
+// in findings/owner-S<id>.md, to one fresh fixer for each story it names. A
+// finding that is a check failure takes no accept. The fixes are joined and
+// checked once (a join that fails on a draft gets that story's fix job, as
+// Story 5's joined does), and afterOwner settles what the check left.
+func (e *engine) askOpen(t *flowcore.Track) error {
+	st := e.st
+	var ids []string
+	for _, f := range e.pending() {
+		ids = append(ids, f.ID)
+	}
+	work, err := e.ownerCards(t, ids)
+	if err != nil {
+		return err
+	}
 	if len(work) == 0 {
 		return nil
 	}
@@ -764,49 +819,47 @@ func (e *engine) askOpen(t *flowcore.Track) error {
 	return e.afterOwner(t, n, work)
 }
 
-// afterOwner asks a plan-check question (keyed check:<pass>:<story>) for each
-// story whose draft a finding the check made after the owner's fixes (those
-// from index n on, open, in a draft) names. It then accepts every finding that
-// is still open or unapplied from index n on (those the check made, whichever
-// they name, and those a question's FIX: lines made) and every finding of work
-// its fixer left unapplied: the owner has decided, and the summary names them.
+// ownerCheckFileOf is story id's findings/owner-check-S<id>.md: the owner's
+// decisions on the failures the check made after the owner's first fixes.
+func ownerCheckFileOf(id string) string { return "findings/owner-check-S" + id + ".md" }
+
+// afterOwner settles what the check after the owner's fixes made (the
+// findings from index n on). A check failure in a draft is an open-finding card
+// of its own (ownerCards: no accept), and a decision on it goes to one fresh
+// fixer of each story it names, once; that fix is not joined and checked
+// again here, the commit's final check does. It then accepts every other
+// finding that is still open or unapplied from index n on (those the check
+// made, whichever they name, and those a question's FIX: lines made) and every
+// other finding of work its fixer left unapplied: the owner has decided, and
+// the summary names them. A check failure is never accepted.
 func (e *engine) afterOwner(t *flowcore.Track, n int, work []fixWork) error {
 	st := e.st
-	byStory := map[string][]string{}
-	var order []string
+	var ids []string
 	for i := n; i < len(st.Findings); i++ {
-		f := st.Findings[i]
-		if f.State != FindingOpen || f.Entry || len(f.Stories) == 0 {
-			continue
+		if f := &st.Findings[i]; f.State == FindingOpen && checkFailure(f) && !f.Entry && len(f.Stories) > 0 {
+			ids = append(ids, f.ID)
 		}
-		if _, ok := byStory[f.Stories[0]]; !ok {
-			order = append(order, f.Stories[0])
-		}
-		byStory[f.Stories[0]] = append(byStory[f.Stories[0]], f.ID)
 	}
-	for _, sid := range order {
-		var b strings.Builder
-		fmt.Fprintf(&b, "After the owner's decisions were applied, a check on Story %s's draft fails:\n", sid)
-		for _, id := range byStory[sid] {
-			fmt.Fprintf(&b, "- %s\n", st.findingByID(id).Text)
-		}
-		b.WriteString("\nThe draft is not fixed again. Amend the entry or the names contract if that is where it is wrong, or answer that the draft stands.")
-		key := fmt.Sprintf("check:%d:%s", e.nextPass(), sid)
-		if _, err := e.decide(t, flowcore.Question{Key: key, Kind: flowcore.KindPlanCheck, Story: sid, Text: b.String()}); err != nil {
+	more, err := e.ownerCards(t, ids)
+	if err != nil {
+		return err
+	}
+	if len(more) > 0 {
+		if err := e.bundleFiles(more, "The owner's decisions on the check", ownerCheckFileOf, ownerNote); err != nil {
 			return err
 		}
-		if err := e.refresh(t, key); err != nil {
+		if err := e.fixJobs(t, more); err != nil {
 			return err
 		}
 	}
 	for i := n; i < len(st.Findings); i++ {
-		if f := &st.Findings[i]; f.State == FindingOpen || f.State == FindingUnapplied {
+		if f := &st.Findings[i]; (f.State == FindingOpen || f.State == FindingUnapplied) && !checkFailure(f) {
 			e.accept(f)
 		}
 	}
 	for _, w := range work {
 		for _, id := range w.ids {
-			if f := st.findingByID(id); f != nil && f.State == FindingUnapplied {
+			if f := st.findingByID(id); f != nil && f.State == FindingUnapplied && !checkFailure(f) {
 				e.accept(f)
 			}
 		}

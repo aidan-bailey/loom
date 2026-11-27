@@ -613,13 +613,18 @@ func TestAskOpen_AFindingTheOwnersFixerCannotApplyIsAcceptedAndNamed(t *testing.
 	assert.Empty(t, h.f.managers, "no question is asked about it again")
 }
 
-func TestAskOpen_ACheckThatFailsAfterTheOwnersFixIsAPlanCheckQuestion(t *testing.T) {
+// A check that fails in a draft after the owner's fixes is an open-finding
+// card of its own, and takes no accept: the card parks again, and a typed
+// decision goes to one fresh fixer of the story, which the commit's final
+// check confirms.
+func TestAskOpen_ACheckFailureAfterTheOwnersFixIsTheOwnersCardAndTakesNoAccept(t *testing.T) {
 	h := newHarness(t, baseSkeleton())
 	h.f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
+		if f.started["p-draft-s3-fix2"] {
+			return "", nil
+		}
 		return draftFail(jm, "3", 4, "task heading outside any story: ### Task 9.9"), nil
 	}
-	key := mgrName("check:2:3:1", 1)
-	h.f.mgr[key] = say("ANSWER: left as the draft has it")
 	run := func(e *engine, tr *flowcore.Track) error {
 		seed(e, Finding{Source: SourceSeams, Severity: "Important", Stories: []string{"3"}, Text: "a seam"})
 		return e.askOpen(tr)
@@ -628,12 +633,69 @@ func TestAskOpen_ACheckThatFailsAfterTheOwnersFixIsAPlanCheckQuestion(t *testing
 	require.ErrorIs(t, err, flowcore.ErrParked)
 	require.NoError(t, h.st.Answer("Use two locks.", "", flowcore.FromOwner, ""))
 	_, err = h.fixing(t, run)
-	require.NoError(t, err)
-	assert.Equal(t, []string{key}, h.f.summary().Managers, "the failing check is a plan-check question on the story, not a second fix round")
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	q := h.st.Question
+	assert.Equal(t, "open:P1", q.Key, "the check's failure in the draft is the owner's card")
+	assert.Equal(t, flowcore.KindOpenFinding, q.Kind)
+	assert.Contains(t, q.Text, "can't be committed or run")
+	assert.Empty(t, h.f.managers, "no plan-check question: the manager edits no draft")
+
+	require.NoError(t, h.st.Answer("accept", "", flowcore.FromOwner, ""))
+	_, err = h.fixing(t, run)
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	assert.Equal(t, "open:P1:2", h.st.Question.Key, "accept on a check failure parks the same card again")
+	assert.Contains(t, h.st.Question.Text, "`accept` is not taken")
 	assert.Equal(t, []string{"p-draft-s3-fix1"}, h.f.submitted())
-	p1 := h.st.findingByID("P1")
-	require.NotNil(t, p1)
-	assert.Equal(t, FindingAccepted, p1.State)
-	assert.Equal(t, []string{"P1"}, h.st.Summary.Open)
+	assert.NotEqual(t, FindingAccepted, h.st.findingByID("P1").State)
+
+	require.NoError(t, h.st.Answer("Drop the heading.", "", flowcore.FromOwner, ""))
+	_, err = h.fixing(t, run)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p-draft-s3-fix1", "p-draft-s3-fix2"}, h.f.submitted(), "one fresh fixer on the decision")
+	assert.Equal(t, FindingFixed, h.st.findingByID("P1").State)
 	assert.Equal(t, FindingFixed, h.st.findingByID("M1").State)
+	assert.Empty(t, h.st.Summary.Open)
+}
+
+func TestAskOpen_AnAcceptOnACheckFailureParksTheCardAgain(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	run := func(e *engine, tr *flowcore.Track) error {
+		seed(e, Finding{Source: SourcePremises, Severity: "FAIL", Stories: []string{"3"}, Line: 4, Text: "task heading outside any story"})
+		return e.askOpen(tr)
+	}
+	_, err := h.fixing(t, run)
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	assert.Contains(t, h.st.Question.Text, "can't be committed or run")
+	assert.NotContains(t, h.st.Question.Text, "`accept` leaves it")
+	require.NoError(t, h.st.Answer("accept", "", flowcore.FromOwner, ""))
+	_, err = h.fixing(t, run)
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	assert.Equal(t, "open:P1:2", h.st.Question.Key)
+	assert.Equal(t, FindingOpen, h.st.findingByID("P1").State)
+	assert.Empty(t, h.st.Summary.Open)
+}
+
+// accept still leaves a finding of any other source (a review's here), and a
+// WARN of the check, which blocks nothing.
+func TestAskOpen_AnAcceptOnAReviewFindingStillLeavesIt(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	run := func(e *engine, tr *flowcore.Track) error {
+		seed(e, Finding{Source: SourceReview, Severity: "Critical", Stories: []string{"3"}, Line: 4, Text: "a lock"},
+			Finding{Source: SourcePremises, Severity: "WARN", Stories: []string{"3"}, Line: 5, Text: "a lint"})
+		return e.askOpen(tr)
+	}
+	_, err := h.fixing(t, run)
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	assert.Contains(t, h.st.Question.Text, "`accept` leaves it")
+	require.NoError(t, h.st.Answer("accept", "", flowcore.FromOwner, ""))
+	_, err = h.fixing(t, run)
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	assert.Equal(t, "open:P1", h.st.Question.Key, "the WARN is asked next")
+	require.NoError(t, h.st.Answer("accept", "", flowcore.FromOwner, ""))
+	_, err = h.fixing(t, run)
+	require.NoError(t, err)
+	assert.Equal(t, FindingAccepted, h.st.findingByID("R3.1").State)
+	assert.Equal(t, FindingAccepted, h.st.findingByID("P1").State)
+	assert.Equal(t, []string{"R3.1", "P1"}, h.st.Summary.Open)
+	assert.Empty(t, h.f.submitted())
 }
