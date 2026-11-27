@@ -37,7 +37,7 @@ func newFlowDraftCmd() *cobra.Command {
 		Use:   "draft",
 		Short: "Draft a plan with the draft engine: it runs the drafters, the checks, the reviews and the commit, asks a headless manager each judgement it can, and parks on what only the owner can answer",
 	}
-	cmd.AddCommand(newFlowDraftStartCmd())
+	cmd.AddCommand(newFlowDraftStartCmd(), newFlowDraftEngineCmd())
 	return cmd
 }
 
@@ -291,6 +291,59 @@ func newFlowDraftStartCmd() *cobra.Command {
 				return saveErr
 			}
 			fmt.Fprintf(c.OutOrStdout(), "started %s, job %d\n", st.ID, st.Engine)
+			return nil
+		},
+	}
+}
+
+func newFlowDraftEngineCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    "engine DRAFT",
+		Short:  "The draft's engine, as its run job runs it",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			if err := beginJob(c); err != nil {
+				return err
+			}
+			if job := os.Getenv(sched.EnvJob); job != "" {
+				_ = os.Setenv(envFlowRun, job)
+			}
+			root, err := flowRootOfSession()
+			if err != nil {
+				return err
+			}
+			cwd, _, err := atRepoTop()
+			if err != nil {
+				return &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+			}
+			dirs, err := openRunDirs()
+			if err != nil {
+				return err
+			}
+			defer dirs.cleanup()
+			unlock, err := lockDraftState(dirs.drafts)
+			if err != nil {
+				return &ExitError{Code: exitNotRun, Msg: "loom flow draft: another engine has this draft, or a command holds its lock: " + err.Error()}
+			}
+			defer unlock()
+			id := args[0]
+			st, err := loadDraft(dirs.drafts, id)
+			if err != nil || flowcore.Ended(st.Status) {
+				return err
+			}
+			rfx := &runFX{c: c, root: root, conf: dirs.conf, agents: dirs.agents, gates: dirs.gates,
+				statePath: draftStatePath(dirs.drafts, id), cwd: cwd, out: c.OutOrStdout()}
+			fx := newDraftFX(rfx, newDraftTools(root), st)
+			fx.logf("engine for %s", id)
+			if err := draftRun(st, fx); err != nil {
+				fx.logf("the engine stopped: %v", err)
+				if up := (*daemonUpgradedError)(nil); errors.As(err, &up) {
+					return up.exit("loom flow draft: the engine stopped", "loom flow draft resume "+id)
+				}
+				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow draft: the engine stopped: %v (loom flow draft resume %s carries on)", err, id)}
+			}
+			fx.logf("%s: %s", id, st.Status)
 			return nil
 		},
 	}

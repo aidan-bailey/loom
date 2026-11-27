@@ -366,3 +366,133 @@ func TestFlowDraft_StartCancelsTheEngineItQueuedWhenTheStateIsNotSaved(t *testin
 	assert.ErrorContains(t, err, "the engine just queued, job 1, was cancelled; loom flow draft resume plan-draft queues it again")
 	assert.Equal(t, sched.Cancelled, env.d.waitFinished(t, 1).State, "the queued engine does not run on")
 }
+
+// engineDispatchesADrafter replaces draftRun with a stand-in for the engine
+// that dispatches one drafter agent run through the engine's effects, as the
+// engine's first step does, and records the report's status.
+func engineDispatchesADrafter(t *testing.T) *string {
+	t.Helper()
+	status := new(string)
+	draftRun = func(st *flowdraft.State, fx flowdraft.Effects) error {
+		r, err := fx.Agent("", st.ID+"-s1-draft1", "drafter", "high", "Draft Story 1.", flowcore.Scope{})
+		if err != nil {
+			return err
+		}
+		*status = r.Status
+		return nil
+	}
+	return status
+}
+
+// The engine runs flowdraft.Run over the draft's own state and effects, under
+// drafts.lock for its life, with the mark its jobs carry set to its own job.
+func TestFlowDraft_EngineRunsTheDraftsEngineUnderItsLock(t *testing.T) {
+	env := draftStartFixture(t)
+	_, _, err := runDraft(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	old := runLockWait
+	runLockWait = 100 * time.Millisecond
+	t.Cleanup(func() { runLockWait = old })
+	t.Setenv(sched.EnvJob, "7") // as the shim sets it for the engine's job
+	drafts := filepath.Join(env.state, "drafts")
+
+	var seen struct {
+		calls   int
+		fx      *draftFX
+		id      string
+		marked  string
+		lockErr error
+	}
+	draftRun = func(st *flowdraft.State, fx flowdraft.Effects) error {
+		seen.calls++
+		seen.fx, _ = fx.(*draftFX)
+		seen.id, seen.marked = st.ID, os.Getenv(envFlowRun)
+		unlock, err := lockDraftState(drafts)
+		if err == nil {
+			unlock()
+		}
+		seen.lockErr = err
+		st.Status = flowcore.Done
+		return nil
+	}
+	out, _, err := runDraft(t, "", "engine", "plan-draft")
+	require.NoError(t, err, out)
+	assert.Equal(t, 1, seen.calls)
+	assert.Equal(t, "plan-draft", seen.id)
+	assert.Equal(t, "7", seen.marked, "the engine marks its jobs with its own")
+	assert.Error(t, seen.lockErr, "drafts.lock is held while the engine runs")
+	require.NotNil(t, seen.fx)
+	assert.Equal(t, "docs/plan.md", seen.fx.plan)
+	assert.Equal(t, "docs/spec.md", seen.fx.spec)
+	assert.Equal(t, gitIn(t, ".", "rev-parse", "HEAD"), seen.fx.base)
+	assert.Equal(t, filepath.Join(env.tools.root, "plan"), seen.fx.drafts)
+	assert.Equal(t, env.draftState("plan-draft"), seen.fx.statePath)
+	assert.Contains(t, out, "plan-draft: done")
+	unlock, err := lockDraftState(drafts)
+	require.NoError(t, err, "released when the engine ends")
+	unlock()
+}
+
+// The engine's agent runs carry the mark of its job, which a pause of the
+// session spares.
+func TestFlowDraft_MarksItsJobs(t *testing.T) {
+	env := draftStartFixture(t)
+	_, _, err := runDraft(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	t.Setenv(sched.EnvJob, "1")
+	status := engineDispatchesADrafter(t)
+	out, _, err := runDraft(t, "", "engine", "plan-draft")
+	require.NoError(t, err, out)
+	assert.Equal(t, "DONE", *status, "the drafter ran and reported")
+	assert.Equal(t, "1", jobEnv(t, env.logDir, "0.env")[envFlowRun], "an agent of the draft carries the draft's job")
+}
+
+// An ended draft is left alone, an unknown one is exit 125, and a lock
+// another engine or command holds is refused without running anything.
+func TestFlowDraft_EngineRefusals(t *testing.T) {
+	env := draftStartFixture(t)
+	calls := 0
+	draftRun = func(*flowdraft.State, flowdraft.Effects) error { calls++; return nil }
+	old := runLockWait
+	runLockWait = 100 * time.Millisecond
+	t.Cleanup(func() { runLockWait = old })
+
+	_, _, err := runDraft(t, "", "engine", "plan-draft")
+	assert.Equal(t, exitNotRun, exitCode(t, err), "no such draft")
+
+	saveDraftState(t, env.state, "plan-draft", flowcore.Done)
+	out, _, err := runDraft(t, "", "engine", "plan-draft")
+	require.NoError(t, err, out)
+	assert.Zero(t, calls, "an ended draft is not run again")
+
+	saveDraftState(t, env.state, "plan-draft", flowcore.Running)
+	unlock, err := lockDraftState(filepath.Join(env.state, "drafts"))
+	require.NoError(t, err)
+	_, _, err = runDraft(t, "", "engine", "plan-draft")
+	assert.Equal(t, exitNotRun, exitCode(t, err))
+	assert.ErrorContains(t, err, "another engine has this draft, or a command holds its lock")
+	assert.Zero(t, calls, "nothing ran under another's lock")
+	unlock()
+	_, _, err = runDraft(t, "", "engine", "plan-draft")
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls, "a running draft is run once the lock is free")
+}
+
+// An engine that stops says how to carry on, and leaves the state as it is.
+func TestFlowDraft_EngineStopsWithTheResumeHint(t *testing.T) {
+	env := draftStartFixture(t)
+	_, _, err := runDraft(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	draftRun = func(*flowdraft.State, flowdraft.Effects) error { return errors.New("boom") }
+	_, _, err = runDraft(t, "", "engine", "plan-draft")
+	assert.Equal(t, exitNotRun, exitCode(t, err))
+	assert.ErrorContains(t, err, "loom flow draft: the engine stopped: boom (loom flow draft resume plan-draft carries on)")
+	st, err := flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	assert.Equal(t, flowcore.Running, st.Status)
+
+	draftRun = func(st *flowdraft.State, _ flowdraft.Effects) error { st.Status = flowcore.Parked; return nil }
+	out, _, err := runDraft(t, "", "engine", "plan-draft")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "plan-draft: parked", "a parked draft is not an error")
+}

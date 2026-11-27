@@ -177,6 +177,17 @@ func TestFlowCommands_WhichReexecIntoANewerDaemon(t *testing.T) {
 				out, errOut, err := runRun(t, "", "wait", "plan")
 				return outcome{out, errOut, err}
 			}},
+		{name: "flow draft engine", reexec: true,
+			setup: func(t *testing.T) {
+				draftStartFixture(t)
+				_, _, err := runDraft(t, "", "start", "docs/plan.md")
+				require.NoError(t, err)
+				engineDispatchesADrafter(t)
+			},
+			run: func(t *testing.T) outcome {
+				out, errOut, err := runDraft(t, "", "engine", "plan-draft")
+				return outcome{out, errOut, err}
+			}},
 		{name: "flow agent wait", reexec: true, deadline: true,
 			setup: func(t *testing.T) {
 				agentFixture(t, "intermediate-dev")
