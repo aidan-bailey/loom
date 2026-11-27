@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowdraft"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/spf13/cobra"
@@ -791,4 +793,110 @@ func TestQueueEngineJob_QueuesARunJobNamedForItsCommand(t *testing.T) {
 	})
 	assert.Equal(t, exitNotRun, exitCode(t, err))
 	assert.ErrorContains(t, err, "loom flow run: the engine was not queued: the queue is full")
+}
+
+// saveDraftState writes a draft state with the status to <state>/drafts/id.json.
+func saveDraftState(t *testing.T, state, id, status string) {
+	t.Helper()
+	dir := filepath.Join(state, "drafts")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	st := &flowdraft.State{}
+	st.Schema, st.ID, st.Status = flowdraft.Schema, id, status
+	require.NoError(t, flowdraft.Save(filepath.Join(dir, id+".json"), st))
+}
+
+// One engine runs in a worktree: a run starts only when no draft is live, as
+// a draft starts only when no run is. A state that can't be read is an
+// error, never passed over.
+func TestFlowRun_StartRefusesWhileADraftHasNotEnded(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	runState := filepath.Join(state, "runs", "plan.json")
+	for _, status := range []string{flowcore.Running, flowcore.Parked} {
+		saveDraftState(t, state, "plan-draft", status)
+		_, _, err := runRun(t, "", "start", "docs/plan.md")
+		assert.Equal(t, exitUsage, exitCode(t, err), status)
+		assert.ErrorContains(t, err, "loom flow run: draft plan-draft hasn't ended here (loom flow draft show plan-draft)")
+		assert.NoFileExists(t, runState, "nothing written or queued")
+	}
+	for _, status := range []string{flowcore.Done, flowcore.Stopped, flowcore.Cancelled} {
+		saveDraftState(t, state, "plan-draft", status)
+		out, _, err := runRun(t, "", "start", "docs/plan.md")
+		require.NoError(t, err, status)
+		assert.Regexp(t, `^started plan, job \d+\n$`, out, status)
+		require.NoError(t, os.Remove(runState))
+	}
+
+	require.NoError(t, os.Remove(filepath.Join(state, "drafts", "plan-draft.json")))
+	require.NoError(t, os.WriteFile(filepath.Join(state, "drafts", "bad.json"), []byte("{"), 0o600))
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	assert.Equal(t, exitNotRun, exitCode(t, err), "a draft state it can't read")
+	assert.NoFileExists(t, runState)
+	require.NoError(t, os.Remove(filepath.Join(state, "drafts", "bad.json")))
+
+	_, _, err = runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "start", "docs/plan.md")
+	assert.Equal(t, exitUsage, exitCode(t, err), "a run not ended still refuses, in its own words")
+	assert.ErrorContains(t, err, "loom flow run: run plan hasn't ended here (loom flow run show plan)")
+}
+
+// A start checks under both locks: a draft engine holds drafts.lock for its
+// life, so a start can't go past it to write a state beside the draft's.
+func TestFlowRun_StartTakesTheDraftsLock(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	drafts := filepath.Join(state, "drafts")
+	require.NoError(t, os.MkdirAll(drafts, 0o700))
+	old := runLockWait
+	runLockWait = 100 * time.Millisecond
+	t.Cleanup(func() { runLockWait = old })
+
+	unlock, err := lockDraftState(drafts)
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "start", "docs/plan.md")
+	assert.Equal(t, exitNotRun, exitCode(t, err), "a draft engine holds the lock")
+	assert.ErrorContains(t, err, "loom flow run: another command or an engine holds "+filepath.Join(drafts, "drafts.lock"))
+	assert.NoFileExists(t, filepath.Join(state, "runs", "plan.json"))
+	unlock()
+
+	_, _, err = runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err, "released")
+}
+
+// A run's id is free only when no draft state holds it either: a run of
+// plan-draft.md would take the id of plan.md's draft, and the two would share
+// step names in the agents dir.
+func TestFlowRun_StartSkipsAnIdADraftHolds(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	require.NoError(t, os.WriteFile(filepath.Join("docs", "plan-draft.md"), []byte("# A plan\n\n**Design stage:** 1 session, 20 minutes\n"), 0o600))
+	gitIn(t, ".", "add", "docs/plan-draft.md") // a start refuses a tree that isn't clean
+	gitIn(t, ".", "commit", "-q", "-m", "the plan")
+	saveDraftState(t, state, "plan-draft", flowcore.Done)
+
+	out, _, err := runRun(t, "", "start", "docs/plan-draft.md")
+	require.NoError(t, err)
+	assert.Regexp(t, `^started plan-draft-2, job \d+\n$`, out)
+	assert.FileExists(t, filepath.Join(state, "runs", "plan-draft-2.json"))
+	assert.NoFileExists(t, filepath.Join(state, "runs", "plan-draft.json"))
+}
+
+// stateHeld sees a run state, a draft state, and neither; a path it can't
+// look at is an error, never "free".
+func TestStateHeld(t *testing.T) {
+	root := t.TempDir()
+	dirs := &runDirs{runs: filepath.Join(root, "runs"), drafts: filepath.Join(root, "drafts")}
+	require.NoError(t, os.MkdirAll(dirs.runs, 0o700))
+	require.NoError(t, os.MkdirAll(dirs.drafts, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dirs.runs, "a-run.json"), []byte("{}"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dirs.drafts, "a-draft.json"), []byte("{}"), 0o600))
+
+	for id, want := range map[string]bool{"a-run": true, "a-draft": true, "neither": false} {
+		held, err := stateHeld(dirs, id)
+		require.NoError(t, err, id)
+		assert.Equal(t, want, held, id)
+	}
+
+	file := filepath.Join(root, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	_, err := stateHeld(&runDirs{runs: dirs.runs, drafts: file}, "neither")
+	assert.Error(t, err, "a drafts dir that is a file can't be looked in")
 }

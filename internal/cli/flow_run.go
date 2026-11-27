@@ -16,6 +16,8 @@ import (
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/flow"
+	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowdraft"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/gofrs/flock"
@@ -45,12 +47,12 @@ func newFlowRunCmd() *cobra.Command {
 	return cmd
 }
 
-// runDirs is the worktree's runs, agents and gates dirs, and the conf's
+// runDirs is the worktree's runs, drafts, agents and gates dirs, and the conf's
 // cleanup.
 type runDirs struct {
-	conf                flowConf
-	runs, agents, gates string
-	cleanup             func()
+	conf                        flowConf
+	runs, drafts, agents, gates string
+	cleanup                     func()
 }
 
 func openRunDirs() (*runDirs, error) {
@@ -62,7 +64,7 @@ func openRunDirs() (*runDirs, error) {
 	for _, p := range []struct {
 		dir *string
 		sub string
-	}{{&d.runs, "runs"}, {&d.agents, "agents"}, {&d.gates, "gates"}} {
+	}{{&d.runs, "runs"}, {&d.drafts, "drafts"}, {&d.agents, "agents"}, {&d.gates, "gates"}} {
 		if *p.dir, err = flowStateDir(conf, p.sub); err != nil {
 			cleanup()
 			return nil, err
@@ -199,7 +201,7 @@ func newFlowRunStartCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "start PLAN",
 		Short: "Check the repo and the plan, write the run's state, and queue its engine",
-		Long: "Refuses (exit 2) on a dirty tree, a doctor or check-plan FAIL, and while another run here hasn't " +
+		Long: "Refuses (exit 2) on a dirty tree, a doctor or check-plan FAIL, and while another run or a draft here hasn't " +
 			"ended; exit 125 outside a session or when nothing was queued. Prints `started <run>, job <N>`.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -306,19 +308,18 @@ func newFlowRunStartCmd() *cobra.Command {
 			if s := os.Getenv("CLAUDE_CODE_SESSION_ID"); s != "" {
 				st.Managers = []string{s}
 			}
-			unlock, err := lockRunState(dirs.runs)
+			unlock, err := lockStarts(dirs, engineRun)
 			if err != nil {
 				return err
 			}
 			defer unlock()
-			if active, err := activeRunState(dirs.runs); err != nil {
-				return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
-			} else if active != "" {
-				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run: run %s hasn't ended here (loom flow run show %s)", active, active)}
-			}
 			st.ID = planStem(plan)
 			for n := 2; ; n++ {
-				if _, err := os.Stat(runStatePath(dirs.runs, st.ID)); errors.Is(err, fs.ErrNotExist) {
+				held, err := stateHeld(dirs, st.ID)
+				if err != nil {
+					return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
+				}
+				if !held {
 					break
 				}
 				st.ID = fmt.Sprintf("%s-%d", planStem(plan), n)
@@ -475,6 +476,82 @@ func activeRunState(dir string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// activeDraftState is the ID of a draft in dir that hasn't ended, or "". A
+// state it can't read is an error, never passed over.
+func activeDraftState(dir string) (string, error) {
+	paths, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil {
+		return "", err
+	}
+	for _, p := range paths {
+		st, err := flowdraft.Load(p)
+		if err != nil {
+			return "", err
+		}
+		if !flowcore.Ended(st.Status) {
+			return st.ID, nil
+		}
+	}
+	return "", nil
+}
+
+// stateHeld reports whether a run or a draft state in dirs has the id: an id
+// is free only when neither does, so a run and a draft never share an id or a
+// step name in the agents dir. A path it can't look at is an error.
+func stateHeld(dirs *runDirs, id string) (bool, error) {
+	for _, path := range []string{runStatePath(dirs.runs, id), filepath.Join(dirs.drafts, id+".json")} {
+		_, err := os.Stat(path)
+		switch {
+		case err == nil:
+			return true, nil
+		case !errors.Is(err, fs.ErrNotExist):
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// lockStarts is what a start (cmd is engineRun or engineDraft) takes before
+// it picks its id and writes its state: the runs dir's lock, then the drafts
+// dir's, and a refusal (exit 2) while any run or any draft in them hasn't
+// ended, since one engine works in a worktree at a time. The function it
+// returns releases both. An engine holds its own lock for its life, so a
+// start finds a live engine's lock held before it can read its state; a
+// state it can't read is exit 125.
+func lockStarts(dirs *runDirs, cmd string) (func(), error) {
+	unlockRuns, err := lockStateDir(dirs.runs, "runs.lock", cmd)
+	if err != nil {
+		return nil, err
+	}
+	unlockDrafts, err := lockStateDir(dirs.drafts, "drafts.lock", cmd)
+	if err != nil {
+		unlockRuns()
+		return nil, err
+	}
+	unlock := func() {
+		unlockDrafts()
+		unlockRuns()
+	}
+	for _, live := range []struct {
+		kind   string
+		active func() (string, error)
+	}{
+		{engineRun, func() (string, error) { return activeRunState(dirs.runs) }},
+		{engineDraft, func() (string, error) { return activeDraftState(dirs.drafts) }},
+	} {
+		id, err := live.active()
+		if err != nil {
+			unlock()
+			return nil, &ExitError{Code: exitNotRun, Msg: "loom flow " + cmd + ": " + err.Error()}
+		}
+		if id != "" {
+			unlock()
+			return nil, &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow %s: %s %s hasn't ended here (loom flow %s show %s)", cmd, live.kind, id, live.kind, id)}
+		}
+	}
+	return unlock, nil
 }
 
 func newFlowRunEngineCmd() *cobra.Command {
