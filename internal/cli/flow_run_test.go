@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/sched"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -697,4 +699,96 @@ func TestFlowRun_CancelCancelsALastStepThatHasARecord(t *testing.T) {
 	rec, err := flowrun.LoadAgent(agents, "plan-s2-review1")
 	require.NoError(t, err)
 	assert.Equal(t, flowrun.AgentCancelled, rec.Status, "the last step had a record, so cancel marked its run cancelled")
+}
+
+// A state dir's lock names the command whose refusal it is and its own file,
+// is taken by one holder at a time, and is free again once released.
+func TestLockStateDir_NamesItsCommandAndItsFile(t *testing.T) {
+	dir := t.TempDir()
+	old := runLockWait
+	runLockWait = 50 * time.Millisecond
+	t.Cleanup(func() { runLockWait = old })
+
+	unlock, err := lockStateDir(dir, "drafts.lock", engineDraft)
+	require.NoError(t, err)
+	_, err = lockStateDir(dir, "drafts.lock", engineDraft)
+	assert.Equal(t, exitNotRun, exitCode(t, err))
+	assert.ErrorContains(t, err, "loom flow draft: another command or an engine holds "+filepath.Join(dir, "drafts.lock"))
+	other, err := lockStateDir(dir, "runs.lock", engineRun)
+	require.NoError(t, err, "another file in the dir is another lock")
+	other()
+
+	unlock()
+	again, err := lockStateDir(dir, "drafts.lock", engineDraft)
+	require.NoError(t, err, "released")
+	again()
+
+	held, err := lockRunState(dir)
+	require.NoError(t, err)
+	_, err = lockRunState(dir)
+	assert.ErrorContains(t, err, "loom flow run: another command or an engine holds "+filepath.Join(dir, "runs.lock"), "the run's own words are as they were")
+	held()
+}
+
+// The mode check refuses every mode but auto and bypassPermissions, in the
+// words of the command that asked.
+func TestCheckAgentMode_NamesItsCommand(t *testing.T) {
+	before := agentPermissionMode()
+	t.Cleanup(func() { setPermissionMode(t, before) })
+	for _, mode := range []string{"auto", "bypassPermissions"} {
+		setPermissionMode(t, mode)
+		assert.NoError(t, checkAgentMode(engineRun), mode)
+		assert.NoError(t, checkAgentMode(engineDraft), mode)
+	}
+	setPermissionMode(t, "acceptEdits")
+	err := checkAgentMode(engineDraft)
+	assert.Equal(t, exitUsage, exitCode(t, err))
+	assert.ErrorContains(t, err, `loom flow draft: the draft's agents would run headless in claude_permission_mode "acceptEdits"`)
+	err = checkAgentMode(engineRun)
+	assert.Equal(t, exitUsage, exitCode(t, err))
+	assert.ErrorContains(t, err, `loom flow run: the run's agents would run headless in claude_permission_mode "acceptEdits"`)
+}
+
+// An engine job is a run job named for its command and its id, in the
+// submitter's environment less the Claude session's variables and the mark
+// the engine sets for itself; a refused submit is exit 125 saying so.
+func TestQueueEngineJob_QueuesARunJobNamedForItsCommand(t *testing.T) {
+	flowJobsDaemon(t)
+	t.Setenv(envFlowRun, "7")
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("LOOM_FLOWJOB_KEPT", "yes")
+	var queued []sched.Submit
+	old := submitFlowJob
+	submitFlowJob = func(c *client, sub sched.Submit) (sched.JobID, error) {
+		queued = append(queued, sub)
+		return old(c, sub)
+	}
+	t.Cleanup(func() { submitFlowJob = old })
+	dir := t.TempDir()
+
+	var job sched.JobID
+	err := flowDaemon(&cobra.Command{}, func(c *client) error {
+		var err error
+		job, err = c.queueEngineJob(engineDraft, "p-draft", []string{"true"}, dir)
+		return err
+	})
+	require.NoError(t, err)
+	require.Len(t, queued, 1)
+	sub := queued[0]
+	assert.Equal(t, sched.JobID(1), job)
+	assert.Equal(t, sched.KindRun, sub.Kind)
+	assert.Equal(t, "flow draft p-draft", sub.Description)
+	assert.Equal(t, []string{"true"}, sub.Argv)
+	assert.Equal(t, dir, sub.Cwd)
+	assert.Contains(t, sub.Env, "LOOM_FLOWJOB_KEPT=yes", "the rest of the environment passes")
+	assert.NotContains(t, sub.Env, envFlowRun+"=7", "the engine marks its own jobs")
+	assert.NotContains(t, sub.Env, "CLAUDECODE=1", "the session's variables stay out")
+
+	submitFlowJob = func(*client, sched.Submit) (sched.JobID, error) { return 0, errors.New("the queue is full") }
+	err = flowDaemon(&cobra.Command{}, func(c *client) error {
+		_, err := c.queueEngineJob(engineRun, "plan", []string{"true"}, dir)
+		return err
+	})
+	assert.Equal(t, exitNotRun, exitCode(t, err))
+	assert.ErrorContains(t, err, "loom flow run: the engine was not queued: the queue is full")
 }

@@ -82,16 +82,34 @@ func loadRun(dir, id string) (*flowrun.State, error) {
 	return st, nil
 }
 
+// The two engines' words, in the lines their commands print and the commands
+// those lines name: `loom flow run …` and `loom flow draft …`.
+const (
+	engineRun   = "run"
+	engineDraft = "draft"
+)
+
 // lockRunState takes the runs dir's lock: a command holds it to change a
 // state, and an engine for its life.
-func lockRunState(dir string) (func(), error) {
-	l := flock.New(filepath.Join(dir, "runs.lock"))
+func lockRunState(dir string) (func(), error) { return lockStateDir(dir, "runs.lock", engineRun) }
+
+// lockDraftState takes the drafts dir's lock, as lockRunState takes the
+// runs dir's.
+func lockDraftState(dir string) (func(), error) {
+	return lockStateDir(dir, "drafts.lock", engineDraft)
+}
+
+// lockStateDir takes the lock file name in dir for the command cmd
+// (engineRun or engineDraft), which a refusal names: a command holds it to
+// change a state, and an engine for its life.
+func lockStateDir(dir, name, cmd string) (func(), error) {
+	l := flock.New(filepath.Join(dir, name))
 	ctx, cancel := context.WithTimeout(context.Background(), runLockWait)
 	defer cancel()
 	ok, err := l.TryLockContext(ctx, 50*time.Millisecond)
 	if err != nil || !ok {
 		_ = l.Close()
-		return nil, &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow run: another command or an engine holds %s (%v)", l.Path(), err)}
+		return nil, &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow %s: another command or an engine holds %s (%v)", cmd, l.Path(), err)}
 	}
 	return func() {
 		_ = l.Unlock()
@@ -141,7 +159,22 @@ func (d *client) queueEngine(st *flowrun.State, cwd string) error {
 	if err != nil {
 		return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
 	}
-	sub := flowJob(argv, "flow run "+st.ID, cwd, 0)
+	id, err := d.queueEngineJob(engineRun, st.ID, argv, cwd)
+	if err != nil {
+		return err
+	}
+	st.Engine = int64(id)
+	return nil
+}
+
+// queueEngineJob queues argv, the engine of the run or draft id (cmd is
+// engineRun or engineDraft), in cwd as a run job named `flow <cmd> <id>`. Its
+// environment is this shell's (flowJob takes os.Environ()) less the Claude
+// session's variables and LOOM_FLOW_RUN, which the engine sets to its own job
+// before it submits anything. A refused submit is exit 125 saying the engine
+// was not queued.
+func (d *client) queueEngineJob(cmd, id string, argv []string, cwd string) (sched.JobID, error) {
+	sub := flowJob(argv, "flow "+cmd+" "+id, cwd, 0)
 	sub.Kind = sched.KindRun
 	var env []string
 	for _, kv := range sub.Env {
@@ -150,12 +183,11 @@ func (d *client) queueEngine(st *flowrun.State, cwd string) error {
 		}
 	}
 	sub.Env = env
-	id, err := submitFlowJob(d, sub)
+	job, err := submitFlowJob(d, sub)
 	if err != nil {
-		return &ExitError{Code: exitNotRun, Msg: "loom flow run: the engine was not queued: " + err.Error()}
+		return 0, &ExitError{Code: exitNotRun, Msg: "loom flow " + cmd + ": the engine was not queued: " + err.Error()}
 	}
-	st.Engine = int64(id)
-	return nil
+	return job, nil
 }
 
 var leadingDate = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}-`)
@@ -194,7 +226,7 @@ func newFlowRunStartCmd() *cobra.Command {
 			} else if status != "" {
 				return &ExitError{Code: exitUsage, Msg: "loom flow run: the tree isn't clean:\n" + status}
 			}
-			if err := checkAgentMode(); err != nil {
+			if err := checkAgentMode(engineRun); err != nil {
 				return err
 			}
 			out, ok, err := tools.Doctor()
@@ -309,12 +341,13 @@ func newFlowRunStartCmd() *cobra.Command {
 	}
 }
 
-// checkAgentMode refuses (exit 2) a run whose headless agents couldn't
+// checkAgentMode refuses (exit 2) a run or draft (cmd is engineRun or
+// engineDraft) whose headless agents couldn't
 // write: `claude -p` has nobody to approve a prompt, so every mode but auto
 // and bypassPermissions denies the developers' edits, or acceptEdits their
 // Bash, and a whole dispatch is spent before the run parks (feedback thread
 // 7).
-func checkAgentMode() error {
+func checkAgentMode(cmd string) error {
 	mode := agentPermissionMode()
 	if mode == "auto" || mode == "bypassPermissions" {
 		return nil
@@ -323,8 +356,8 @@ func checkAgentMode() error {
 	if dir, err := config.GetGlobalConfigDir(); err == nil {
 		where = filepath.Join(dir, "config.json")
 	}
-	return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run: the run's agents would run headless in claude_permission_mode %q (%s), "+
-		"which denies their writes; set it to auto or bypassPermissions there", mode, where)}
+	return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow %s: the %s's agents would run headless in claude_permission_mode %q (%s), "+
+		"which denies their writes; set it to auto or bypassPermissions there", cmd, cmd, mode, where)}
 }
 
 // failLines is out's FAIL lines.
