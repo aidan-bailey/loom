@@ -1,6 +1,7 @@
 package flowdraft
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
@@ -71,7 +72,7 @@ func TestRedraft_ADrafterStillAskingAfterItsPassesIsAgentFailedAndReplaced(t *te
 	h.f.reports["p-draft-s1-draft1"] = asksContext("Which file holds the key?")
 	h.f.resumes["p-draft-s1-draft1"] = []flowcore.Report{asksContext("and again?"), asksContext("and again?"), asksContext("and again?")}
 	for n := 1; n <= maxGapPasses; n++ {
-		h.f.mgr[mgrName("ctx:p-draft-s1-draft1:"+string(rune('0'+n))+":1", 1)] = say("ANSWER: an answer")
+		h.f.mgr[mgrName(fmt.Sprintf("ctx:p-draft-s1-draft1:%d:1", n), 1)] = say("ANSWER: an answer")
 	}
 	failed := mgrName("failed:p-draft-s1-draft1", 1)
 	h.f.mgr[failed] = say("ANSWER: retry")

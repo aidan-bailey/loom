@@ -183,7 +183,7 @@ func TestReviewStep_ASelectionFailureThatKeepsNamingAStoryEndsAfterMaxSelects(t 
 	assert.Empty(t, h.f.submitted(), "no agent starts before the selection holds")
 }
 
-func TestReviewStep_ASelectionFailsOnAMechanicalStoryIsTheOwnersFormQuestion(t *testing.T) {
+func TestReviewStep_ASelectionThatFailsOnAMechanicalStoryIsTheOwnersFormQuestion(t *testing.T) {
 	sk := baseSkeleton()
 	sk.Stories[0].Form = "brief"
 	h := newHarness(t, sk)
