@@ -3,6 +3,7 @@ package flowdraft
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/stretchr/testify/assert"
@@ -114,6 +115,27 @@ func TestCommit_ARestartAfterTheStampStampsAndCommitsNothingTwice(t *testing.T) 
 	require.NoError(t, err)
 	assert.Len(t, h.f.tools.stamps, 2, "the provisional stamp and the real one are each made once, and a replay makes neither")
 	assert.Len(t, h.f.tools.commits, 1, "the commit is made once")
+}
+
+// The end time is read from the clock once and memoized (`end`): a restart
+// after the stamp, with no memo preset and the clock a second on, keeps the
+// first run's end and so its Design stage line.
+func TestCommit_ARestartTakesTheMemoizedEndNotTheClock(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.priced = stagePrice()
+	h.f.tools.planLines = 480
+	_, err := h.on(t, commitStep)
+	require.NoError(t, err)
+	end, line := h.st.End, h.st.DesignStage
+	require.NotEmpty(t, end)
+	require.Contains(t, line, end, "the Design stage line holds the end time")
+	time.Sleep(1100 * time.Millisecond) // the RFC 3339 time has second resolution: a clock read again would differ
+	h.st.End, h.st.DesignStage = "", ""
+	_, err = h.on(t, commitStep)
+	require.NoError(t, err)
+	assert.Equal(t, end, h.st.End, "the end time is the memoized one, not the clock's")
+	assert.Equal(t, line, h.st.DesignStage)
+	assert.Len(t, h.f.tools.stamps, 2, "and nothing is stamped again")
 }
 
 func TestCommit_AHookThatRefusesTheCommitIsACommitFailedQuestion(t *testing.T) {
