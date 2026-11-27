@@ -237,16 +237,15 @@ func (m *Model) resumeLostEngines(inst *session.Instance, fs *flowState) {
 // restart would start paid agents for that run again.
 const flowAutoResumeWithin = 24 * time.Hour
 
-// autoResume runs `loom flow <kind> resume <run> --auto` (kind: s.Kind, a run's
-// or a draft's) for s's lost engine on
-// a background job, once per engine job id: the command judges under the
-// run's lock whether the engine is lost, and queues it again unless it
-// already did for this loss (Story 3's `--auto`, `State.AutoResumed`, which
-// the engine clears when a step ends). A run whose state was written longer
-// ago than flowAutoResumeWithin, and a session the daemon can never act for,
-// run nothing, and their job's result says why. A session it can't act for yet
-// (errLaunchNotAdopted) and a worktree no look can read any more are left to
-// the next look, and not marked tried.
+// autoResume runs `loom flow <kind> resume <run> --auto` (kind: s.Kind, a
+// run's or a draft's) for s's lost engine on a background job, once per engine
+// job id: the command judges under the run's lock whether the engine is lost,
+// and queues it again unless it already did for this loss (Story 3's `--auto`,
+// `State.AutoResumed`, which the engine clears when a step ends). A run whose
+// state was written longer ago than flowAutoResumeWithin, and a session the
+// daemon can never act for, run nothing, and their job's result says why. A
+// session it can't act for yet (errLaunchNotAdopted) and a worktree no look
+// can read any more are left to the next look, and not marked tried.
 func (m *Model) autoResume(inst *session.Instance, fs *flowState, s flowview.Summary) {
 	if s.Kind == "" {
 		// No subcommand to resume through (`flowCommand` refuses the same
@@ -397,11 +396,12 @@ func (m *Model) flowRunOf(id InstanceID, run string) (flowview.Summary, bool) {
 }
 
 // flowCommand admits op for session id and checks what its command needs, on
-// the model's goroutine: the session is one a look can read, run is a run or a draft of
-// its flows (a lost one when lost: the run goes into the command's argv, so
-// a name the session does not hold is never passed on), and its launch, flow
-// files and account are there to take the command's environment from. A
-// refusal answers req, naming op, the session and why, and runs nothing.
+// the model's goroutine: the session is one a look can read, run is a run or a
+// draft of its flows (a lost one when lost: the run goes into the command's
+// argv, so a name the session does not hold is never passed on), and its
+// launch, flow files and account are there to take the command's environment
+// from. A refusal answers req, naming op, the session and why, and runs
+// nothing.
 func (m *Model) flowCommand(op requestOp, id InstanceID, run string, lost bool, req ReqID) (flowCmd, bool) {
 	inst, _, ok := m.admit(op, id, req)
 	if !ok {
@@ -452,12 +452,12 @@ const flowAnswerMax = 48 << 10
 
 // AnswerFlow answers the open question key of run, a flow run or draft of
 // session id's worktree, as its owner: it runs `loom flow <kind> answer <run>
-// --from owner --key=<key>` there (kind: the summary's, run or draft) with
-// the answer on stdin, so the command (which
-// holds the run's lock) takes the head and queues the engine, and refuses an
-// answer to any question but the one its sender saw. The Reply comes when the
-// command ends: Err is nil, or the command's first stderr line; a session
-// that cannot act for the run is refused (ErrRefused) before any command.
+// --from owner --key=<key>` there (kind: the summary's, run or draft) with the
+// answer on stdin, so the command (which holds the run's lock) takes the head
+// and queues the engine, and refuses an answer to any question but the one its
+// sender saw. The Reply comes when the command ends: Err is nil, or the
+// command's first stderr line; a session that cannot act for the run is
+// refused (ErrRefused) before any command.
 func (m *Model) AnswerFlow(id InstanceID, run string, key string, answer string, req ReqID) {
 	c, ok := m.flowCommand(opAnswerFlow, id, run, false, req)
 	if !ok {
@@ -473,9 +473,8 @@ func (m *Model) AnswerFlow(id InstanceID, run string, key string, answer string,
 
 // ResumeFlow queues the engine of run, a flow run or draft of session id's
 // worktree whose engine is lost, again: it runs `loom flow <kind> resume
-// <run>` there,
-// the owner's way after the daemon's own resume did not (`--auto`). The Reply
-// comes when the command ends, as AnswerFlow's does.
+// <run>` there, the owner's way after the daemon's own resume did not
+// (`--auto`). The Reply comes when the command ends, as AnswerFlow's does.
 func (m *Model) ResumeFlow(id InstanceID, run string, req ReqID) {
 	c, ok := m.flowCommand(opResumeFlow, id, run, true, req)
 	if !ok {

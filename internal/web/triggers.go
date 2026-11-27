@@ -304,9 +304,10 @@ func (w *pushWatch) observe(ws core.WorkspaceID, views []core.InstanceView) []pu
 //   - asks: a flow with a card whose run and key the session's previous
 //     projection did not list pushes once, as the baseline of a session new
 //     after it lists nothing;
-//   - flow_ended: a flow whose run (or draft) the previous projection showed running or
-//     parked and whose status is now ended (flowrun.Ended) pushes once. A run
-//     first seen ended, or whose engine is only lost, pushes nothing.
+//   - flow_ended: a flow whose run (or draft) the previous projection showed
+//     running or parked and whose status is now ended (flowrun.Ended) pushes
+//     once. A run or draft first seen ended, or whose engine is only lost,
+//     pushes nothing.
 //
 // What it remembers is rebuilt from the projection, so it never outgrows the
 // views, and workspace terminals are skipped.
