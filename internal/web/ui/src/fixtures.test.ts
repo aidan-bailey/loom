@@ -6,6 +6,7 @@ import type {
   FileOmitted,
   FileStatus,
   FlowCell,
+  FlowKind,
   FlowQuestionKind,
   FlowStageName,
   FlowStageState,
@@ -183,6 +184,11 @@ const flowStepKind: Record<FlowStepKind, true> = {
   docs: true,
   mgr: true,
 };
+const flowKind: Record<FlowKind, true> = {
+  run: true,
+  draft: true,
+  "": true,
+};
 const flowQuestionKind: Record<FlowQuestionKind, true> = {
   "needs-context": true,
   "blocked-decision": true,
@@ -196,6 +202,11 @@ const flowQuestionKind: Record<FlowQuestionKind, true> = {
   "usage-limit": true,
   lane: true,
   "commit-failed": true,
+  settle: true,
+  triage: true,
+  "plan-check": true,
+  form: true,
+  "open-finding": true,
   "engine-lost": true,
   "": true,
 };
@@ -231,6 +242,7 @@ const unionFields: { fixture: keyof typeof typed; path: string; union: Record<st
   { fixture: "snapshot.json", path: "sessions/*/*/flows/*/stage", union: flowStageName },
   { fixture: "snapshot.json", path: "sessions/*/*/flows/*/status", union: flowStatus },
   { fixture: "snapshot.json", path: "sessions/*/*/flows/*/asks", union: flowQuestionKind },
+  { fixture: "snapshot.json", path: "sessions/*/*/flows/*/kind", union: flowKind },
   { fixture: "turns.json", path: "turns/*/from", union: turnFrom },
   { fixture: "turns.json", path: "turns/*/items/*/kind", union: itemKind },
   { fixture: "turns.json", path: "turns/*/items/*/steps/*/state", union: stepState },
@@ -243,6 +255,7 @@ const unionFields: { fixture: keyof typeof typed; path: string; union: Record<st
   { fixture: "flow.json", path: "summary/stage", union: flowStageName },
   { fixture: "flow.json", path: "summary/status", union: flowStatus },
   { fixture: "flow.json", path: "summary/asks", union: flowQuestionKind },
+  { fixture: "flow.json", path: "summary/kind", union: flowKind },
   { fixture: "flow.json", path: "stages/*/name", union: flowStageName },
   { fixture: "flow.json", path: "stages/*/state", union: flowStageState },
   { fixture: "flow.json", path: "question/kind", union: flowQuestionKind },
@@ -255,6 +268,7 @@ const unionFields: { fixture: keyof typeof typed; path: string; union: Record<st
   { fixture: "flows.json", path: "live/*/flow/stage", union: flowStageName },
   { fixture: "flows.json", path: "live/*/flow/status", union: flowStatus },
   { fixture: "flows.json", path: "live/*/flow/asks", union: flowQuestionKind },
+  { fixture: "flows.json", path: "live/*/flow/kind", union: flowKind },
 ];
 
 describe("the typed fixtures", () => {

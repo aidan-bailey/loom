@@ -11,7 +11,9 @@ export type FileStatus = "A" | "M" | "D" | "R" | "C";
 
 export type FlowCell = "todo" | "running" | "passed" | "failed" | "asks" | "skipped";
 
-export type FlowQuestionKind = "needs-context" | "blocked-decision" | "design-finding" | "premise-design" | "unresolved-findings" | "gate-failure" | "agent-failed" | "tree-moved" | "docs-strayed" | "usage-limit" | "lane" | "commit-failed" | "engine-lost" | "";
+export type FlowKind = "run" | "draft" | "";
+
+export type FlowQuestionKind = "needs-context" | "blocked-decision" | "design-finding" | "premise-design" | "unresolved-findings" | "gate-failure" | "agent-failed" | "tree-moved" | "docs-strayed" | "usage-limit" | "lane" | "commit-failed" | "settle" | "triage" | "plan-check" | "form" | "open-finding" | "engine-lost" | "";
 
 export type FlowStageName = "design" | "spec" | "draft" | "run" | "record";
 
@@ -278,6 +280,7 @@ export interface FlowSummary {
   part: string;
   stage: FlowStageName;
   status: FlowStatus;
+  kind: FlowKind;
   run: string;
   done: number;
   total: number;

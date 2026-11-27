@@ -33,6 +33,7 @@ type flowSummaryJSON struct {
 	Part       string           `json:"part"`
 	Stage      flowStageName    `json:"stage"`
 	Status     flowStatus       `json:"status"`
+	Kind       flowKind         `json:"kind"`
 	Run        string           `json:"run"`
 	Done       int              `json:"done"`
 	Total      int              `json:"total"`
@@ -46,7 +47,7 @@ type flowSummaryJSON struct {
 
 func flowSummaryOf(f core.FlowSummary) flowSummaryJSON {
 	s := flowSummaryJSON{
-		Plan: f.Plan, Spec: f.Spec, Title: f.Title, Part: f.Part, Stage: flowStageName(f.Stage), Status: flowStatus(f.Status), Run: f.Run,
+		Plan: f.Plan, Spec: f.Spec, Title: f.Title, Part: f.Part, Stage: flowStageName(f.Stage), Status: flowStatus(f.Status), Kind: flowKind(f.Kind), Run: f.Run,
 		Done: f.Done, Total: f.Total, Drafted: f.Drafted, Asks: flowQuestionKind(f.Asks), Phase: f.Phase,
 		Updated: stamp(f.Updated), Unreadable: f.Unreadable,
 	}

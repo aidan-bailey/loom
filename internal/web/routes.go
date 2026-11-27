@@ -323,11 +323,11 @@ func (l *Layer) routes() []route {
 		}, l.readFlows),
 		typed(l, spec{
 			method: http.MethodPost, path: "/api/v1/sessions/{id}/flow/answer", log: "flow-answer", client: "flowAnswer", ok: http.StatusOK,
-			doc: "`{run, key, answer}`: the owner's answer to the open question `key` of the flow run `run`, as `loom flow run answer` takes it. A missing or empty field is 400, and the model's refusal (a run that is not the session's, a question that is no longer open, a command that failed) is the model's 409 with its words.",
+			doc: "`{run, key, answer}`: the owner's answer to the open question `key` of the flow run `run`, as `loom flow run answer` takes it for a run and `loom flow draft answer` for a draft, by the engine the flow shows. A missing or empty field is 400, and the model's refusal (a run that is not the session's, a question that is no longer open, a command that failed) is the model's 409 with its words.",
 		}, l.answerFlow),
 		typed(l, spec{
 			method: http.MethodPost, path: "/api/v1/sessions/{id}/flow/resume", log: "flow-resume", client: "flowResume", ok: http.StatusOK,
-			doc: "`{run}`: queues the engine of a flow run whose engine is lost again, as `loom flow run resume` does. An empty `run` is 400 and the model's refusal 409.",
+			doc: "`{run}`: queues the engine of a flow run whose engine is lost again, as `loom flow run resume` does for a run and `loom flow draft resume` for a draft. An empty `run` is 400 and the model's refusal 409.",
 		}, l.resumeFlow),
 		typed(l, spec{
 			method: http.MethodPost, path: "/api/v1/sessions/{id}/jobs/{job}/{action}", log: "job_control", client: "jobControl", ok: http.StatusOK,

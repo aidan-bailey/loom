@@ -12,6 +12,7 @@ import (
 
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/sched"
@@ -183,9 +184,43 @@ func TestFlowStateOf_TakesTheLostFlagAndCardOfThePlanItsBoardIsOf(t *testing.T) 
 
 func TestFlowQuestionKind_HoldsTheKindsTheCardsCarry(t *testing.T) {
 	values := unions()[reflect.TypeFor[flowQuestionKind]()].values
-	for _, want := range []string{"commit-failed", "engine-lost", "lane", ""} {
+	for _, want := range []string{"commit-failed", "settle", "triage", "plan-check", "form", "open-finding", "engine-lost", "lane", ""} {
 		assert.Contains(t, values, want)
 	}
+}
+
+func TestFlowSummaryOf_CarriesTheKind(t *testing.T) {
+	for _, kind := range []string{flowview.KindRun, flowview.KindDraft, ""} {
+		got := flowSummaryOf(core.FlowSummary{Summary: flowview.Summary{Kind: kind, Run: "r"}})
+		assert.Equal(t, flowKind(kind), got.Kind, kind)
+	}
+	raw, err := json.Marshal(flowSummaryOf(core.FlowSummary{Summary: flowview.Summary{Kind: flowview.KindDraft}}))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"kind":"draft"`)
+	raw, err = json.Marshal(flowSummaryOf(core.FlowSummary{}))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"kind":""`, "a flow with no engine sends an empty kind")
+}
+
+func TestFlowOf_ADraftsCardIsAQuestionOfItsKind(t *testing.T) {
+	card := &core.FlowCard{Run: "p-draft", Key: "settle:1", Kind: flowcore.KindSettle, Words: []string{"continue", "stop"}, FreeText: true}
+	view := core.FlowView{Detail: flowview.FlowDetail{Summary: flowview.Summary{Kind: flowview.KindDraft, Status: flowrun.Parked, Run: "p-draft", Asks: flowcore.KindSettle}}}
+	raw, err := json.Marshal(flowOf(view, false, card))
+	require.NoError(t, err)
+	var got struct {
+		Summary struct {
+			Kind flowKind
+			Asks flowQuestionKind
+		} `json:"summary"`
+		Question flowQuestionJSON `json:"question"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.Equal(t, flowKind("draft"), got.Summary.Kind)
+	assert.Equal(t, flowQuestionKind("settle"), got.Summary.Asks)
+	assert.Equal(t, "p-draft", got.Question.Run)
+	assert.Equal(t, flowQuestionKind("settle"), got.Question.Kind)
+	assert.Equal(t, []string{"continue", "stop"}, got.Question.Words)
+	assert.True(t, got.Question.Free)
 }
 
 func TestFlowStepKind_HoldsTheManagersStep(t *testing.T) {

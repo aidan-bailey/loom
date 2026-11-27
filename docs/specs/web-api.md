@@ -129,7 +129,7 @@ Every session's flows and the host's past runs: `{live, past}`, a live one `{ses
 
 ### `POST /api/v1/sessions/{id}/flow/answer`
 
-`{run, key, answer}`: the owner's answer to the open question `key` of the flow run `run`, as `loom flow run answer` takes it. A missing or empty field is 400, and the model's refusal (a run that is not the session's, a question that is no longer open, a command that failed) is the model's 409 with its words.
+`{run, key, answer}`: the owner's answer to the open question `key` of the flow run `run`, as `loom flow run answer` takes it for a run and `loom flow draft answer` for a draft, by the engine the flow shows. A missing or empty field is 400, and the model's refusal (a run that is not the session's, a question that is no longer open, a command that failed) is the model's 409 with its words.
 
 - Auth: the device cookie
 - Success: 200
@@ -139,7 +139,7 @@ Every session's flows and the host's past runs: `{live, past}`, a live one `{ses
 
 ### `POST /api/v1/sessions/{id}/flow/resume`
 
-`{run}`: queues the engine of a flow run whose engine is lost again, as `loom flow run resume` does. An empty `run` is 400 and the model's refusal 409.
+`{run}`: queues the engine of a flow run whose engine is lost again, as `loom flow run resume` does for a run and `loom flow draft resume` for a draft. An empty `run` is 400 and the model's refusal 409.
 
 - Auth: the device cookie
 - Success: 200
@@ -512,6 +512,7 @@ The page the session's brainstorm companion serves now, as HTML under `mockupCSP
 - `part`: `string`
 - `stage`: `FlowStageName`
 - `status`: `FlowStatus`
+- `kind`: `FlowKind`
 - `run`: `string`
 - `done`: `number`
 - `total`: `number`
@@ -857,9 +858,13 @@ The page the session's brainstorm companion serves now, as HTML under `mockupCSP
 
 `"todo"`, `"running"`, `"passed"`, `"failed"`, `"asks"`, `"skipped"`
 
+### `FlowKind`
+
+`"run"`, `"draft"`, `""`
+
 ### `FlowQuestionKind`
 
-`"needs-context"`, `"blocked-decision"`, `"design-finding"`, `"premise-design"`, `"unresolved-findings"`, `"gate-failure"`, `"agent-failed"`, `"tree-moved"`, `"docs-strayed"`, `"usage-limit"`, `"lane"`, `"commit-failed"`, `"engine-lost"`, `""`
+`"needs-context"`, `"blocked-decision"`, `"design-finding"`, `"premise-design"`, `"unresolved-findings"`, `"gate-failure"`, `"agent-failed"`, `"tree-moved"`, `"docs-strayed"`, `"usage-limit"`, `"lane"`, `"commit-failed"`, `"settle"`, `"triage"`, `"plan-check"`, `"form"`, `"open-finding"`, `"engine-lost"`, `""`
 
 ### `FlowStageName`
 

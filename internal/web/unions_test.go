@@ -7,6 +7,7 @@ import (
 
 	"github.com/aidan-bailey/loom/attention"
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/sched"
@@ -45,15 +46,16 @@ func unionRows() []unionRow {
 		{reflect.TypeFor[flowStatus](), "FlowStatus", []string{"designing", "designed", "drafting", "drafted", "supervised", "running", "parked", "done", "stopped", "cancelled", "lost", ""}},
 		{reflect.TypeFor[flowCell](), "FlowCell", []string{"todo", "running", "passed", "failed", "asks", "skipped"}},
 		{reflect.TypeFor[flowStepKind](), "FlowStepKind", []string{"premise", "dev", "gates", "review", "fix", "docs", "mgr"}},
-		{reflect.TypeFor[flowQuestionKind](), "FlowQuestionKind", []string{"needs-context", "blocked-decision", "design-finding", "premise-design", "unresolved-findings", "gate-failure", "agent-failed", "tree-moved", "docs-strayed", "usage-limit", "lane", "commit-failed", "engine-lost", ""}},
+		{reflect.TypeFor[flowQuestionKind](), "FlowQuestionKind", []string{"needs-context", "blocked-decision", "design-finding", "premise-design", "unresolved-findings", "gate-failure", "agent-failed", "tree-moved", "docs-strayed", "usage-limit", "lane", "commit-failed", "settle", "triage", "plan-check", "form", "open-finding", "engine-lost", ""}},
+		{reflect.TypeFor[flowKind](), "FlowKind", []string{"run", "draft", ""}},
 	}
 }
 
 func TestUnions_EachTypeIsListedUnderItsName(t *testing.T) {
 	rows := unionRows()
-	require.Len(t, rows, 20)
+	require.Len(t, rows, 21)
 	got := unions()
-	assert.Len(t, got, 20)
+	assert.Len(t, got, 21)
 	for _, r := range rows {
 		u, ok := got[r.typ]
 		if assert.True(t, ok, r.typ.String()) {
@@ -104,7 +106,10 @@ func TestUnions_ValuesAreWhatTheCodeSends(t *testing.T) {
 		reflect.TypeFor[flowQuestionKind](): {
 			flowrun.KindNeedsContext, flowrun.KindBlocked, flowrun.KindDesignFinding, flowrun.KindPremiseDesign,
 			flowrun.KindUnresolved, flowrun.KindGateFailure, flowrun.KindAgentFailed, flowrun.KindTreeMoved,
-			flowrun.KindDocsStrayed, flowrun.KindUsageLimit, flowrun.KindLane, flowrun.KindCommitFailed, core.FlowCardEngineLost, ""},
+			flowrun.KindDocsStrayed, flowrun.KindUsageLimit, flowrun.KindLane, flowrun.KindCommitFailed,
+			flowcore.KindSettle, flowcore.KindTriage, flowcore.KindPlanCheck, flowcore.KindForm, flowcore.KindOpenFinding,
+			core.FlowCardEngineLost, ""},
+		reflect.TypeFor[flowKind](): {flowview.KindRun, flowview.KindDraft, ""},
 	}
 	got := unions()
 	require.Len(t, want, len(got))
@@ -139,6 +144,7 @@ func TestUnions_EveryFixedValueFieldIsTyped(t *testing.T) {
 		{flowSummaryJSON{}, "Stage", reflect.TypeFor[flowStageName]()},
 		{flowSummaryJSON{}, "Status", reflect.TypeFor[flowStatus]()},
 		{flowSummaryJSON{}, "Asks", reflect.TypeFor[flowQuestionKind]()},
+		{flowSummaryJSON{}, "Kind", reflect.TypeFor[flowKind]()},
 		{flowStageJSON{}, "Name", reflect.TypeFor[flowStageName]()},
 		{flowStageJSON{}, "State", reflect.TypeFor[flowStageState]()},
 		{flowStepJSON{}, "Kind", reflect.TypeFor[flowStepKind]()},
