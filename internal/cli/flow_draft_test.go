@@ -1,0 +1,368 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aidan-bailey/loom/flow"
+	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowdraft"
+	"github.com/aidan-bailey/loom/internal/flowrun"
+	"github.com/aidan-bailey/loom/sched"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// runDraft runs `loom flow draft args…` with stdin.
+func runDraft(t *testing.T, stdin string, args ...string) (string, string, error) {
+	t.Helper()
+	return runDraftCtx(t, context.Background(), stdin, args...)
+}
+
+func runDraftCtx(t *testing.T, ctx context.Context, stdin string, args ...string) (string, string, error) {
+	t.Helper()
+	cmd := newFlowCmd()
+	var out, errOut strings.Builder
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetIn(strings.NewReader(stdin))
+	cmd.SetArgs(append([]string{"draft"}, args...))
+	err := cmd.ExecuteContext(ctx)
+	return out.String(), errOut.String(), err
+}
+
+// startTools is the fake draft tools whose Drafts makes a real directory
+// under root, as flowconf.py does.
+type startTools struct {
+	*fakeDraftTools
+	root string
+}
+
+func (s startTools) Drafts(stem string) (string, error) {
+	dir := filepath.Join(s.root, stem)
+	return dir, os.MkdirAll(dir, 0o700)
+}
+
+// draftEnv is what a draft test runs over: the test daemon, the state dir,
+// the fake claude's log dir and the draft tools.
+type draftEnv struct {
+	d      *testDaemon
+	state  string
+	logDir string
+	tools  *startTools
+}
+
+// draftState is the path of draft id's state.
+func (e *draftEnv) draftState(id string) string {
+	return filepath.Join(e.state, "drafts", id+".json")
+}
+
+// draftStartFixture is runFixture with the draft's fakes: draft tools whose
+// skeleton check passes with the one story of skeletonJSON, a drafts
+// directory per plan under the test's own temp dir, an engine job that exits
+// at once, and a drafter in the roster. A test replaces draftRun when it
+// runs the engine.
+func draftStartFixture(t *testing.T) *draftEnv {
+	t.Helper()
+	d, state, logDir := runFixture(t, runStory("1", "intermediate-dev"))
+	addAgentDef(t, "drafter")
+	tools := &startTools{fakeDraftTools: &fakeDraftTools{skeleton: skeletonJSON, drafter: "[drafter]\nPrefix: none\n"}, root: t.TempDir()}
+	oldTools, oldArgv, oldRun := newDraftTools, draftEngineArgv, draftRun
+	newDraftTools = func(string) draftTools { return tools }
+	draftEngineArgv = func(string) ([]string, error) { return []string{"true"}, nil }
+	t.Cleanup(func() { newDraftTools, draftEngineArgv, draftRun = oldTools, oldArgv, oldRun })
+	return &draftEnv{d: d, state: state, logDir: logDir, tools: tools}
+}
+
+// addAgentDef adds a plugin agent definition for role to the session's flow
+// root, as the roster has one.
+func addAgentDef(t *testing.T, role string) {
+	t.Helper()
+	p := filepath.Join(os.Getenv(flow.EnvRoot), "plugin", "agents", role+".md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
+	require.NoError(t, os.WriteFile(p, []byte("---\nname: "+role+"\nmodel: sonnet\nskills:\n  - flow:habits\n---\n\nYou draft.\n"), 0o600))
+}
+
+// endedDraft saves an ended draft state of plan, whose drafts directory is
+// dir, started at start.
+func endedDraft(t *testing.T, state, id, plan, dir, start string) {
+	t.Helper()
+	drafts := filepath.Join(state, "drafts")
+	require.NoError(t, os.MkdirAll(drafts, 0o700))
+	st := &flowdraft.State{Drafts: dir}
+	st.Schema, st.ID, st.Status, st.Plan, st.Start = flowdraft.Schema, id, flowcore.Done, plan, start
+	require.NoError(t, flowdraft.Save(filepath.Join(drafts, id+".json"), st))
+}
+
+// endedRun saves an ended run state with the id.
+func endedRun(t *testing.T, state, id string) {
+	t.Helper()
+	runs := filepath.Join(state, "runs")
+	require.NoError(t, os.MkdirAll(runs, 0o700))
+	st := &flowrun.State{}
+	st.Schema, st.ID, st.Status = flowrun.Schema, id, flowrun.Done
+	require.NoError(t, flowrun.Save(filepath.Join(runs, id+".json"), st))
+}
+
+func TestFlowDraft_IsASubcommandOfFlow(t *testing.T) {
+	sub, _, err := newFlowCmd().Find([]string{"draft", "start"})
+	require.NoError(t, err)
+	assert.Equal(t, "start", sub.Name())
+}
+
+// start writes the whole state from the skeleton and queues the engine as a
+// run job named for the draft.
+func TestFlowDraft_StartQueuesTheEngineAndWritesTheWholeState(t *testing.T) {
+	env := draftStartFixture(t)
+	out, _, err := runDraft(t, "", "start", "docs/plan.md")
+	require.NoError(t, err, out)
+	assert.Equal(t, "started plan-draft, job 1\n", out)
+	j := env.d.job(1)
+	assert.Equal(t, sched.KindRun, j.Kind, "the engine is a run job")
+	assert.Equal(t, "flow draft plan-draft", j.Description)
+	assert.Contains(t, env.tools.calls, "skeleton docs/plan.md", "the engine's own skeleton read")
+
+	st, err := flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	assert.Equal(t, flowdraft.Schema, st.Schema)
+	assert.Equal(t, "plan-draft", st.ID)
+	assert.Equal(t, flowcore.Running, st.Status)
+	assert.Equal(t, "docs/plan.md", st.Plan)
+	assert.Equal(t, "docs/spec.md", st.Spec)
+	assert.Equal(t, gitIn(t, ".", "rev-parse", "HEAD"), st.Base)
+	assert.Equal(t, "loom flow roster 0123456789ab", st.Roster, "the flow root's roster line")
+	assert.Equal(t, "/repo/.claude/flow.toml sha256:abcdefabcdef", st.Profile, "the profile line of the supervisor block")
+	assert.Equal(t, []string{"m1"}, st.Managers)
+	assert.Equal(t, int64(1), st.Engine)
+	_, err = time.Parse(time.RFC3339, st.Start)
+	assert.NoError(t, err)
+	assert.Equal(t, filepath.Join(env.tools.root, "plan"), st.Drafts)
+	assert.Equal(t, "2 of 3", st.Part)
+	assert.Equal(t, 43.0, st.Budget)
+	assert.Equal(t, []flowdraft.Story{{ID: "1", Title: "The core", Tier: "deep", Form: "mechanical", Effort: "xhigh", Markers: []string{"os.Environ()"}, Files: []string{"a.go"}}}, st.Stories,
+		"each entry as a story: xhigh for the one that names a landmine marker")
+}
+
+// Every refusal is exit 2 (or 125 for a tool or a daemon that can't answer)
+// and leaves no state and no job.
+func TestFlowDraft_Refusals(t *testing.T) {
+	env := draftStartFixture(t)
+	jobs := len(env.d.jobs())
+	refused := func(why string) {
+		t.Helper()
+		_, _, err := runDraft(t, "", "start", "docs/plan.md")
+		assert.Equal(t, exitUsage, exitCode(t, err), why)
+		assert.NoFileExists(t, env.draftState("plan-draft"), why)
+		assert.Len(t, env.d.jobs(), jobs, why)
+	}
+
+	require.NoError(t, os.WriteFile("dirt.txt", []byte("x"), 0o600))
+	refused("a dirty tree")
+	require.NoError(t, os.Remove("dirt.txt"))
+
+	// Headless agents can write only in auto or bypassPermissions.
+	for _, mode := range []string{"default", "acceptEdits", "plan", "dontAsk", "manual"} {
+		setPermissionMode(t, mode)
+		refused("permission mode " + mode)
+	}
+	setPermissionMode(t, "auto")
+
+	env.tools.skeletonFails = "FAIL [skeleton] docs/plan.md: Story 2 has no Developer line\n"
+	_, _, err := runDraft(t, "", "start", "docs/plan.md")
+	assert.Equal(t, exitUsage, exitCode(t, err))
+	assert.ErrorContains(t, err, "loom flow draft: loom flow check-plan --skeleton failed:\nFAIL [skeleton] docs/plan.md: Story 2 has no Developer line")
+	env.tools.skeletonFails = ""
+
+	env.tools.skeleton = strings.Replace(skeletonJSON, `"spec": "docs/spec.md"`, `"spec": ""`, 1)
+	_, _, err = runDraft(t, "", "start", "docs/plan.md")
+	assert.Equal(t, exitUsage, exitCode(t, err))
+	assert.ErrorContains(t, err, "the plan names no spec")
+	env.tools.skeleton = strings.Replace(skeletonJSON, `"spec": "docs/spec.md"`, `"spec": "/etc/hostname"`, 1)
+	_, _, err = runDraft(t, "", "start", "docs/plan.md")
+	assert.Equal(t, exitUsage, exitCode(t, err))
+	assert.ErrorContains(t, err, "the spec")
+	env.tools.skeleton = skeletonJSON
+
+	_, _, err = runDraft(t, "", "start", "/etc/hostname")
+	assert.Equal(t, exitUsage, exitCode(t, err), "a plan outside the repository")
+	assert.ErrorContains(t, err, "the plan")
+	assert.NoFileExists(t, env.draftState("plan-draft"))
+	assert.Len(t, env.d.jobs(), jobs)
+
+	// One engine runs in a worktree: a run that hasn't ended refuses a draft, and a draft that hasn't refuses another.
+	_, _, err = runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	jobs = len(env.d.jobs())
+	_, _, err = runDraft(t, "", "start", "docs/plan.md")
+	assert.Equal(t, exitUsage, exitCode(t, err))
+	assert.ErrorContains(t, err, "loom flow draft: run plan hasn't ended here (loom flow run show plan)")
+	require.NoError(t, os.Remove(filepath.Join(env.state, "runs", "plan.json")))
+	out, _, err := runDraft(t, "", "start", "docs/plan.md")
+	require.NoError(t, err, out)
+	jobs = len(env.d.jobs())
+	_, _, err = runDraft(t, "", "start", "docs/plan.md")
+	assert.Equal(t, exitUsage, exitCode(t, err))
+	assert.ErrorContains(t, err, "loom flow draft: draft plan-draft hasn't ended here (loom flow draft show plan-draft)")
+	assert.Len(t, env.d.jobs(), jobs, "nothing queued")
+
+	t.Setenv("LOOM_FLOW_ROOT", "")
+	_, _, err = runDraft(t, "", "start", "docs/plan.md")
+	assert.Equal(t, exitNotRun, exitCode(t, err), "outside a session")
+}
+
+// A draft's id is the first no run state and no draft state holds.
+func TestFlowDraft_StartTakesTheFirstIdNoStateHolds(t *testing.T) {
+	env := draftStartFixture(t)
+	dir := filepath.Join(env.tools.root, "plan")
+	out, _, err := runDraft(t, "", "start", "docs/plan.md")
+	require.NoError(t, err, out)
+	assert.Regexp(t, `^started plan-draft, job \d+\n$`, out)
+
+	endedDraft(t, env.state, "plan-draft", "docs/plan.md", dir, "2026-11-26T10:00:00Z")
+	out, _, err = runDraft(t, "", "start", "docs/plan.md")
+	require.NoError(t, err, out)
+	assert.Regexp(t, `^started plan-draft-2, job \d+\n$`, out)
+
+	endedDraft(t, env.state, "plan-draft-2", "docs/plan.md", dir, "2026-11-26T11:00:00Z")
+	endedRun(t, env.state, "plan-draft-3")
+	out, _, err = runDraft(t, "", "start", "docs/plan.md")
+	require.NoError(t, err, out)
+	assert.Regexp(t, `^started plan-draft-4, job \d+\n$`, out, "a run's state holds plan-draft-3 too")
+}
+
+// A drafts directory an ended draft of the plan names is moved aside, kept,
+// and said so; the newest of several that name it gives the suffix, and an
+// ended draft of another plan names none of the plan's.
+func TestFlowDraft_StartMovesAsideTheDraftsOfAnEndedDraft(t *testing.T) {
+	env := draftStartFixture(t)
+	dir := filepath.Join(env.tools.root, "plan")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "S1.md"), []byte("## Story 1\n"), 0o600))
+	endedDraft(t, env.state, "plan-draft", "docs/plan.md", dir, "2026-11-01T00:00:00Z")
+	endedDraft(t, env.state, "plan-draft-2", "docs/plan.md", dir, "2026-11-02T00:00:00Z")
+	endedDraft(t, env.state, "other-draft", "docs/other.md", dir, "2026-11-03T00:00:00Z")
+
+	out, _, err := runDraft(t, "", "start", "docs/plan.md")
+	require.NoError(t, err, out)
+	assert.Equal(t, "moved aside the drafts of plan-draft-2: "+dir+" is now "+dir+".plan-draft-2\nstarted plan-draft-3, job 1\n", out)
+	kept, err := os.ReadFile(filepath.Join(dir+".plan-draft-2", "S1.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "## Story 1\n", string(kept), "the earlier draft's files are kept")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "the new draft starts in a fresh directory")
+	st, err := flowdraft.Load(env.draftState("plan-draft-3"))
+	require.NoError(t, err)
+	assert.Equal(t, dir, st.Drafts)
+}
+
+// Any other non-empty drafts directory is refused with its files where they
+// are: nothing is adopted, deleted or moved.
+func TestFlowDraft_StartRefusesADraftsDirectoryNoEndedDraftOfThePlanNames(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T, env *draftEnv, dir string)
+		want  string
+	}{
+		{"no state names it", func(*testing.T, *draftEnv, string) {}, "holds files that no ended draft of this plan put there"},
+		{"an ended draft of another plan names it", func(t *testing.T, env *draftEnv, dir string) {
+			endedDraft(t, env.state, "other-draft", "docs/other.md", dir, "2026-11-01T00:00:00Z")
+		}, "holds files that no ended draft of this plan put there"},
+		{"an ended draft of the plan names another directory", func(t *testing.T, env *draftEnv, dir string) {
+			endedDraft(t, env.state, "plan-draft", "docs/plan.md", dir+"-elsewhere", "2026-11-01T00:00:00Z")
+		}, "holds files that no ended draft of this plan put there"},
+		{"the directory it would move to exists", func(t *testing.T, env *draftEnv, dir string) {
+			endedDraft(t, env.state, "plan-draft", "docs/plan.md", dir, "2026-11-01T00:00:00Z")
+			require.NoError(t, os.MkdirAll(dir+".plan-draft", 0o700))
+		}, "exists already"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			env := draftStartFixture(t)
+			dir := filepath.Join(env.tools.root, "plan")
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "profile.md"), []byte("[drafter]\n"), 0o600))
+			c.setup(t, env, dir)
+			jobs := len(env.d.jobs())
+			states := func() []string {
+				entries, err := os.ReadDir(filepath.Join(env.state, "drafts"))
+				if errors.Is(err, os.ErrNotExist) { // no state yet: start makes the directory
+					return nil
+				}
+				require.NoError(t, err)
+				var names []string
+				for _, e := range entries {
+					if strings.HasSuffix(e.Name(), ".json") { // the states: start takes drafts.lock before it refuses
+						names = append(names, e.Name())
+					}
+				}
+				return names
+			}
+			before := states()
+
+			_, _, err := runDraft(t, "", "start", "docs/plan.md")
+			assert.Equal(t, exitUsage, exitCode(t, err))
+			assert.ErrorContains(t, err, c.want)
+			assert.FileExists(t, filepath.Join(dir, "profile.md"), "the files stay")
+			assert.Len(t, env.d.jobs(), jobs, "nothing queued")
+			assert.Equal(t, before, states(), "no state written")
+		})
+	}
+}
+
+// A start whose engine can't be queued leaves no state, so the next start
+// takes the same id.
+func TestFlowDraft_StartWritesNothingWhenTheEngineIsNotQueued(t *testing.T) {
+	env := draftStartFixture(t)
+	old := submitFlowJob
+	submitFlowJob = func(*client, sched.Submit) (sched.JobID, error) { return 0, errors.New("the queue is full") }
+	t.Cleanup(func() { submitFlowJob = old })
+	_, _, err := runDraft(t, "", "start", "docs/plan.md")
+	assert.Equal(t, exitNotRun, exitCode(t, err))
+	assert.ErrorContains(t, err, "loom flow draft: the engine was not queued: the queue is full")
+	assert.NoFileExists(t, env.draftState("plan-draft"))
+
+	submitFlowJob = old
+	out, _, err := runDraft(t, "", "start", "docs/plan.md")
+	require.NoError(t, err, out)
+	assert.Regexp(t, `^started plan-draft, job \d+\n$`, out)
+}
+
+// sleepingEngine makes the draft's engine a job that runs until it is
+// cancelled.
+func sleepingEngine() {
+	draftEngineArgv = func(string) ([]string, error) { return []string{"sh", "-c", "echo up; sleep 30"}, nil }
+}
+
+// denySavesAfterSubmit makes the state's directory read-only the moment an
+// engine job is queued, so the save that follows the queueing fails.
+func denySavesAfterSubmit(t *testing.T, dir string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through a read-only directory")
+	}
+	old := submitFlowJob
+	submitFlowJob = func(d *client, sub sched.Submit) (sched.JobID, error) {
+		id, err := d.submitJob(sub)
+		_ = os.Chmod(dir, 0o500)
+		return id, err
+	}
+	t.Cleanup(func() { submitFlowJob = old; _ = os.Chmod(dir, 0o700) })
+}
+
+// A state that can't be saved once the engine is queued must not leave that
+// engine running unnamed: it is cancelled, and the error says so.
+func TestFlowDraft_StartCancelsTheEngineItQueuedWhenTheStateIsNotSaved(t *testing.T) {
+	env := draftStartFixture(t)
+	sleepingEngine()
+	denySavesAfterSubmit(t, filepath.Join(env.state, "drafts"))
+	_, _, err := runDraft(t, "", "start", "docs/plan.md")
+	assert.Equal(t, exitNotRun, exitCode(t, err))
+	assert.ErrorContains(t, err, "loom flow draft: the state:")
+	assert.ErrorContains(t, err, "the engine just queued, job 1, was cancelled; loom flow draft resume plan-draft queues it again")
+	assert.Equal(t, sched.Cancelled, env.d.waitFinished(t, 1).State, "the queued engine does not run on")
+}

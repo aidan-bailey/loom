@@ -1,0 +1,297 @@
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/flow"
+	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowdraft"
+	"github.com/aidan-bailey/loom/sched"
+	"github.com/spf13/cobra"
+)
+
+// draftEngineArgv is the argv of a draft's engine job: this binary's `flow
+// draft engine`. Tests replace it.
+var draftEngineArgv = func(id string) ([]string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	return []string{exe, "flow", "draft", "engine", id}, nil
+}
+
+// draftRun is flowdraft.Run, which the engine runs; tests replace it.
+var draftRun = flowdraft.Run
+
+func newFlowDraftCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "draft",
+		Short: "Draft a plan with the draft engine: it runs the drafters, the checks, the reviews and the commit, asks a headless manager each judgement it can, and parks on what only the owner can answer",
+	}
+	cmd.AddCommand(newFlowDraftStartCmd())
+	return cmd
+}
+
+// draftStatePath is draft id's state in the drafts dir.
+func draftStatePath(dir, id string) string { return filepath.Join(dir, id+".json") }
+
+// loadDraft reads draft id's state, an exit 125 when it can't.
+func loadDraft(dir, id string) (*flowdraft.State, error) {
+	st, err := flowdraft.Load(draftStatePath(dir, id))
+	if err != nil {
+		return nil, &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow draft: %v; the state is left as it is", err)}
+	}
+	return st, nil
+}
+
+// queueDraftEngine queues st's engine job in cwd, as queueEngine queues a
+// run's: a run job in this shell's environment (os.Environ(), less the
+// Claude session's variables), whose job id it sets in st.
+func (d *client) queueDraftEngine(st *flowdraft.State, cwd string) error {
+	argv, err := draftEngineArgv(st.ID)
+	if err != nil {
+		return &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+	}
+	id, err := d.queueEngineJob(engineDraft, st.ID, argv, cwd)
+	if err != nil {
+		return err
+	}
+	st.Engine = int64(id)
+	return nil
+}
+
+// saveQueued saves st, whose engine queueDraftEngine just queued. When it
+// can't, the saved state names no engine, or an ended one, while the new one
+// runs, and a command would wait on it or queue a second: so the job is
+// cancelled, and the error says so, or names the job to cancel when that
+// fails too. The state as it was last saved stays, and resume queues its
+// engine.
+func (d *client) saveQueued(path string, st *flowdraft.State) error {
+	err := flowdraft.Save(path, st)
+	if err == nil {
+		return nil
+	}
+	msg := "loom flow draft: the state: " + err.Error()
+	if cerr := d.cancelJobs([]sched.JobID{sched.JobID(st.Engine)}); cerr != nil {
+		msg += fmt.Sprintf("; and the engine just queued, job %d, was not cancelled (%v): it may still run, and loom job cancel %d cancels it", st.Engine, cerr, st.Engine)
+	} else {
+		msg += fmt.Sprintf("; the engine just queued, job %d, was cancelled; loom flow draft resume %s queues it again", st.Engine, st.ID)
+	}
+	return &ExitError{Code: exitNotRun, Msg: msg}
+}
+
+// endedDraftOf is the ID of the ended draft of plan whose drafts directory is
+// dir: the one that started last when several name it, "" when none does. A
+// draft state it can't read is an error, never passed over.
+func endedDraftOf(drafts, plan, dir string) (string, error) {
+	want := config.CanonicalPath(dir)
+	paths, err := filepath.Glob(filepath.Join(drafts, "*.json"))
+	if err != nil || want == "" {
+		return "", err
+	}
+	var id, start string
+	for _, p := range paths {
+		st, err := flowdraft.Load(p)
+		if err != nil {
+			return "", err
+		}
+		if st.Plan != plan || !flowcore.Ended(st.Status) || config.CanonicalPath(st.Drafts) != want {
+			continue
+		}
+		if id == "" || st.Start >= start {
+			id, start = st.ID, st.Start
+		}
+	}
+	return id, nil
+}
+
+// takeDraftsDir is the drafts directory of the plan with the file stem stem,
+// made by the tools (flowconf.py drafts), and empty. A directory that holds
+// files is the drafts of an earlier draft or of an older /flow:draft:
+// when an ended draft of the plan names it, it is moved aside to
+// <dir>.<that draft's id>, kept, and said on out; any other is refused (exit
+// 2), and nothing is adopted or deleted.
+func takeDraftsDir(tools draftTools, dirs *runDirs, plan, stem string, out io.Writer) (string, error) {
+	dir, err := tools.Drafts(stem)
+	if err != nil {
+		return "", &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+	}
+	if len(entries) == 0 {
+		return dir, nil
+	}
+	owner, err := endedDraftOf(dirs.drafts, plan, dir)
+	if err != nil {
+		return "", &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+	}
+	if owner == "" {
+		return "", &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow draft: the drafts directory %s holds files that no ended draft of this plan put there "+
+			"(an older /flow:draft's, or a draft that hasn't ended); finish them by hand or move the directory away, and nothing was started", dir)}
+	}
+	aside := dir + "." + owner
+	if _, err := os.Lstat(aside); err == nil {
+		return "", &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow draft: %s exists already, so %s can't be moved aside to it; nothing was started", aside, dir)}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+	}
+	if err := os.Rename(dir, aside); err != nil {
+		return "", &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+	}
+	fmt.Fprintf(out, "moved aside the drafts of %s: %s is now %s\n", owner, dir, aside)
+	if dir, err = tools.Drafts(stem); err != nil {
+		return "", &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+	}
+	return dir, nil
+}
+
+func newFlowDraftStartCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "start PLAN",
+		Short: "Check the repo and the plan's skeleton, write the draft's state, and queue its engine",
+		Long: "Refuses (exit 2) on a dirty tree, a doctor or skeleton-check FAIL, a plan that names no spec, a drafts " +
+			"directory holding files that no ended draft of this plan put there (one an ended draft names is moved aside " +
+			"to <dir>.<draft>), and while any run or draft here hasn't ended; exit 125 outside a session or when nothing " +
+			"was queued. Prints `started <draft>, job <N>`.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			if err := beginJob(c); err != nil {
+				return err
+			}
+			root, err := flowRootOfSession()
+			if err != nil {
+				return err
+			}
+			cwd, here, err := atRepoTop()
+			if err != nil {
+				return &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+			}
+			dirs, err := openRunDirs()
+			if err != nil {
+				return err
+			}
+			defer dirs.cleanup()
+			tools := newDraftTools(root)
+			git := &runFX{cwd: cwd}
+			if status, err := git.git("status", "--porcelain"); err != nil {
+				return &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+			} else if status != "" {
+				return &ExitError{Code: exitUsage, Msg: "loom flow draft: the tree isn't clean:\n" + status}
+			}
+			if err := checkAgentMode(engineDraft); err != nil {
+				return err
+			}
+			out, ok, err := tools.Doctor()
+			switch {
+			case err != nil:
+				return &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+			case !ok:
+				return &ExitError{Code: exitUsage, Msg: "loom flow draft: loom flow conf doctor failed:\n" + failLines(out)}
+			}
+			plan, err := repoRelative(cwd, here, args[0])
+			if err != nil {
+				return &ExitError{Code: exitUsage, Msg: "loom flow draft: the plan " + err.Error()}
+			}
+			// The skeleton as the engine reads it: through its own effect, over a
+			// state that holds only the plan.
+			probe := newDraftFX(&runFX{cwd: cwd}, tools, &flowdraft.State{Common: flowcore.Common{Plan: plan}})
+			sk, fails, err := probe.Skeleton()
+			switch {
+			case err != nil:
+				return &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+			case fails != "":
+				return &ExitError{Code: exitUsage, Msg: "loom flow draft: loom flow check-plan --skeleton failed:\n" + fails}
+			case sk.Spec == "":
+				return &ExitError{Code: exitUsage, Msg: "loom flow draft: the plan names no spec: its head needs a **Spec:** line"}
+			}
+			spec, err := repoRelative(cwd, cwd, sk.Spec)
+			if err != nil {
+				return &ExitError{Code: exitUsage, Msg: "loom flow draft: the spec " + err.Error()}
+			}
+			show, err := tools.Show()
+			if err != nil {
+				return &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+			}
+			roster, err := os.ReadFile(filepath.Join(root, flow.RosterFile))
+			if err != nil {
+				return &ExitError{Code: exitNotRun, Msg: "loom flow draft: the roster: " + err.Error()}
+			}
+			if w := copyWarning(strings.TrimSpace(string(roster))); w != "" {
+				fmt.Fprintln(c.ErrOrStderr(), w)
+			}
+			base, err := git.Head("")
+			if err != nil {
+				return &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+			}
+			blocks := splitBlocks(show)
+			st := &flowdraft.State{
+				Common: flowcore.Common{
+					Schema: flowdraft.Schema, Status: flowcore.Running, Plan: plan, Spec: spec, Base: base,
+					Start:   time.Now().UTC().Format(time.RFC3339),
+					Roster:  strings.TrimSpace(string(roster)), // the file holds the whole line (flow.RosterID)
+					Profile: blockLine(blocks["supervisor"], "Profile: "),
+					Memo:    map[string]json.RawMessage{},
+				},
+				Part: sk.Part, Budget: sk.BudgetDraft,
+			}
+			for _, e := range sk.Stories {
+				st.Stories = append(st.Stories, e.Story())
+			}
+			if s := os.Getenv("CLAUDE_CODE_SESSION_ID"); s != "" {
+				st.Managers = []string{s}
+			}
+			unlock, err := lockStarts(dirs, engineDraft)
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			stem := planStem(plan)
+			st.ID = stem + "-draft"
+			for n := 2; ; n++ {
+				held, err := stateHeld(dirs, st.ID)
+				if err != nil {
+					return &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+				}
+				if !held {
+					break
+				}
+				st.ID = fmt.Sprintf("%s-draft-%d", stem, n)
+			}
+			if st.Drafts, err = takeDraftsDir(tools, dirs, plan, stem, c.OutOrStdout()); err != nil {
+				return err
+			}
+			path := draftStatePath(dirs.drafts, st.ID)
+			if err := flowdraft.Save(path, st); err != nil {
+				return &ExitError{Code: exitNotRun, Msg: "loom flow draft: the state: " + err.Error()}
+			}
+			var saveErr error
+			err = flowDaemon(c, func(d *client) error {
+				if err := d.queueDraftEngine(st, cwd); err != nil {
+					return err
+				}
+				saveErr = d.saveQueued(path, st)
+				return nil
+			})
+			if err != nil {
+				_ = os.Remove(path)
+				return err
+			}
+			if saveErr != nil {
+				return saveErr
+			}
+			fmt.Fprintf(c.OutOrStdout(), "started %s, job %d\n", st.ID, st.Engine)
+			return nil
+		},
+	}
+}
