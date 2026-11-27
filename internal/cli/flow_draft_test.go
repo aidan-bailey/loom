@@ -701,3 +701,232 @@ func TestFlowDraft_AnswerCancelsTheEngineItQueuedWhenTheStateIsNotSaved(t *testi
 	assert.ErrorContains(t, err, "the engine just queued, job 2, was cancelled; loom flow draft resume plan-draft queues it again")
 	assert.Equal(t, sched.Cancelled, env.d.waitFinished(t, 2).State, "the queued engine does not run on")
 }
+
+// A draft whose engine ended without parking is lost: resume queues it again
+// and says so; a plain resume refuses a draft that is parked or whose engine
+// is still running.
+func TestFlowDraft_ResumeQueuesALostEngine(t *testing.T) {
+	env := draftStartFixture(t)
+	_, _, err := runDraft(t, "", "start", "docs/plan.md") // job 1 is `true`, which ends at once
+	require.NoError(t, err)
+	env.d.waitFinished(t, 1)
+
+	out, _, err := runDraft(t, "", "resume", "plan-draft")
+	require.NoError(t, err, out)
+	assert.Equal(t, "resumed plan-draft: engine job 2\n", out)
+	st, err := flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), st.Engine)
+	assert.False(t, st.AutoResumed, "a plain resume is not the daemon's")
+
+	draftEngineArgv = func(string) ([]string, error) { return []string{"sh", "-c", "echo up; sleep 30"}, nil }
+	env.d.waitFinished(t, 2)
+	out, _, err = runDraft(t, "", "resume", "plan-draft")
+	require.NoError(t, err, out)
+	env.d.waitLog(t, 3, "up")
+	_, _, err = runDraft(t, "", "resume", "plan-draft")
+	assert.Equal(t, exitUsage, exitCode(t, err))
+	assert.ErrorContains(t, err, "loom flow draft: the engine of plan-draft is job 3, which hasn't ended")
+
+	st, err = flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	st.Status = flowcore.Parked
+	require.NoError(t, flowdraft.Save(env.draftState("plan-draft"), st))
+	_, _, err = runDraft(t, "", "resume", "plan-draft")
+	assert.Equal(t, exitUsage, exitCode(t, err))
+	assert.ErrorContains(t, err, "loom flow draft: plan-draft is parked; resume queues the engine of a running draft (a parked one takes loom flow draft answer)")
+
+	_, _, err = runDraft(t, "", "cancel", "plan-draft") // ends the sleeping engine job
+	require.NoError(t, err)
+}
+
+// --auto is the daemon's resume, once per loss: it does nothing, exit 0, for
+// an engine that isn't lost, and refuses (exit 2) a draft it resumed whose
+// engine has made no progress since.
+func TestFlowDraft_ResumeAutoIsOncePerLoss(t *testing.T) {
+	notLost := "loom flow draft resume: plan-draft's engine is not lost; nothing was resumed\n"
+	env := draftStartFixture(t)
+	draftEngineArgv = func(string) ([]string, error) { return []string{"sh", "-c", "echo up; sleep 30"}, nil }
+	_, _, err := runDraft(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	env.d.waitLog(t, 1, "up")
+	out, _, err := runDraft(t, "", "resume", "plan-draft", "--auto")
+	require.NoError(t, err, out)
+	assert.Equal(t, notLost, out, "an engine that runs is not lost")
+	st, err := flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), st.Engine, "no second engine")
+	assert.False(t, st.AutoResumed)
+
+	_, _, err = runDraft(t, "", "cancel", "plan-draft") // ends the sleeping engine job
+	require.NoError(t, err)
+	env.d.waitFinished(t, 1)
+	st, err = flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	st.Status, st.End = flowcore.Running, "" // lost: running, with an engine that ended
+	require.NoError(t, flowdraft.Save(env.draftState("plan-draft"), st))
+	draftEngineArgv = func(string) ([]string, error) { return []string{"true"}, nil }
+
+	out, _, err = runDraft(t, "", "resume", "plan-draft", "--auto")
+	require.NoError(t, err, out)
+	assert.Equal(t, "resumed plan-draft: engine job 2\n", out)
+	st, err = flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	assert.True(t, st.AutoResumed, "recorded with the save that follows the queueing")
+	env.d.waitFinished(t, 2) // the resumed engine ended without progress: lost again
+
+	_, _, err = runDraft(t, "", "resume", "plan-draft", "--auto")
+	assert.Equal(t, exitUsage, exitCode(t, err))
+	assert.EqualError(t, err, "loom flow draft resume: the daemon already resumed plan-draft once")
+	out, _, err = runDraft(t, "", "resume", "plan-draft")
+	require.NoError(t, err, out)
+	assert.Equal(t, "resumed plan-draft: engine job 3\n", out, "the owner's resume still works")
+
+	st, err = flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	st.Status = flowcore.Parked
+	require.NoError(t, flowdraft.Save(env.draftState("plan-draft"), st))
+	out, _, err = runDraft(t, "", "resume", "plan-draft", "--auto")
+	require.NoError(t, err, out)
+	assert.Equal(t, notLost, out, "a parked draft is not lost")
+}
+
+// Cancel stops the engine and every agent run in flight, marks the draft
+// cancelled with an end time, and leaves the drafts and the plan file as they
+// are; a step with no record is skipped and a run that ended is left alone.
+func TestFlowDraft_CancelStopsTheEngineAndEveryAgentRun(t *testing.T) {
+	env := draftStartFixture(t)
+	draftEngineArgv = func(string) ([]string, error) { return []string{"sh", "-c", "echo up; sleep 30"}, nil }
+	_, _, err := runDraft(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	env.d.waitLog(t, 1, "up")
+	st, err := flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	agents := filepath.Join(env.state, "agents")
+	save := func(name, status string) {
+		require.NoError(t, flowrun.SaveAgent(agents, &flowrun.AgentRecord{Schema: flowrun.AgentSchema, ID: name, Role: "drafter",
+			Jobs: []flowrun.AgentRecordJob{{ID: 7}}, Status: status}))
+	}
+	save("plan-draft-s1-draft1", flowrun.AgentRunning)
+	save("plan-draft-s2-draft1", flowrun.AgentRunning)
+	save("plan-draft-s3-draft1", "DONE")
+	st.Agents = []string{"plan-draft-s1-draft1", "plan-draft-s2-draft1", "plan-draft-s3-draft1", "plan-draft-mgr-aa-1"}
+	st.Question = &flowcore.Question{Key: "settle:1", Kind: flowcore.KindSettle, Text: "q"}
+	require.NoError(t, flowdraft.Save(env.draftState("plan-draft"), st))
+	require.NoError(t, os.WriteFile(filepath.Join(st.Drafts, "S1.md"), []byte("## Story 1\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join("docs", "plan.md"), []byte("# A plan, edited by the manager\n"), 0o600))
+
+	out, _, err := runDraft(t, "", "cancel", "plan-draft")
+	require.NoError(t, err, out)
+	assert.Equal(t, "cancelled plan-draft\n", out)
+	assert.Equal(t, sched.Cancelled, env.d.waitFinished(t, 1).State, "the engine job was cancelled")
+	got, err := flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	assert.Equal(t, flowcore.Cancelled, got.Status)
+	assert.Nil(t, got.Question)
+	assert.NotEmpty(t, got.End)
+	for _, name := range []string{"plan-draft-s1-draft1", "plan-draft-s2-draft1"} {
+		rec, err := flowrun.LoadAgent(agents, name)
+		require.NoError(t, err)
+		assert.Equal(t, flowrun.AgentCancelled, rec.Status, name)
+	}
+	rec, err := flowrun.LoadAgent(agents, "plan-draft-s3-draft1")
+	require.NoError(t, err)
+	assert.Equal(t, "DONE", rec.Status, "a run that ended is left as it is")
+	kept, err := os.ReadFile(filepath.Join(st.Drafts, "S1.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "## Story 1\n", string(kept), "the drafts stay")
+	plan, err := os.ReadFile(filepath.Join("docs", "plan.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "# A plan, edited by the manager\n", string(plan), "and the plan file")
+
+	out, _, err = runDraft(t, "", "cancel", "plan-draft")
+	require.NoError(t, err)
+	assert.Equal(t, "nothing to cancel: plan-draft is cancelled\n", out)
+	_, _, err = runDraft(t, "", "cancel", "other-draft")
+	assert.Equal(t, exitNotRun, exitCode(t, err), "no such draft")
+}
+
+// slowDyingEngine makes the draft's engine a job that, on the SIGTERM of a
+// cancel, says "term" and then waits for the file the test makes before it
+// exits: the window in which a live engine still changes the state.
+func slowDyingEngine(t *testing.T) (release string) {
+	t.Helper()
+	release = filepath.Join(t.TempDir(), "release")
+	script := `trap 'echo term; while [ ! -e "$1" ]; do sleep 0.1; done; exit 0' TERM; echo up; while :; do sleep 0.1; done`
+	draftEngineArgv = func(string) ([]string, error) { return []string{"sh", "-c", script, "sh", release}, nil }
+	return release
+}
+
+// An agent the engine starts while its job is being cancelled is in the state
+// the engine saved, not in the one cancel first read: it is cancelled too.
+func TestFlowDraft_CancelStopsAnAgentTheEngineStartedWhileItWasDying(t *testing.T) {
+	env := draftStartFixture(t)
+	release := slowDyingEngine(t)
+	_, _, err := runDraft(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	env.d.waitLog(t, 1, "up")
+	agents := filepath.Join(env.state, "agents")
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := runDraft(t, "", "cancel", "plan-draft")
+		done <- err
+	}()
+	env.d.waitLog(t, 1, "term")
+	// The engine is still alive: it records a new step's run and saves the state, as a forked track does.
+	require.NoError(t, flowrun.SaveAgent(agents, &flowrun.AgentRecord{Schema: flowrun.AgentSchema, ID: "plan-draft-s9-draft1", Role: "drafter",
+		Jobs: []flowrun.AgentRecordJob{{ID: 7}}, Status: flowrun.AgentRunning}))
+	editDraft(t, env, func(st *flowdraft.State) { st.Agents = append(st.Agents, "plan-draft-s9-draft1") })
+	require.NoError(t, os.WriteFile(release, nil, 0o600))
+	require.NoError(t, <-done)
+
+	rec, err := flowrun.LoadAgent(agents, "plan-draft-s9-draft1")
+	require.NoError(t, err)
+	assert.Equal(t, flowrun.AgentCancelled, rec.Status, "the run started after cancel's first read is cancelled too")
+	assert.Equal(t, flowcore.Cancelled, mustLoadDraft(t, env).Status)
+}
+
+// A draft that ends on its own while cancel waits for its engine is left as it
+// ended: cancel says there was nothing to cancel.
+func TestFlowDraft_CancelLeavesADraftThatEndedWhileItWaited(t *testing.T) {
+	env := draftStartFixture(t)
+	release := slowDyingEngine(t)
+	_, _, err := runDraft(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	env.d.waitLog(t, 1, "up")
+
+	type result struct {
+		out string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, _, err := runDraft(t, "", "cancel", "plan-draft")
+		done <- result{out, err}
+	}()
+	env.d.waitLog(t, 1, "term")
+	editDraft(t, env, func(st *flowdraft.State) { st.Status, st.End = flowcore.Done, "2026-11-26T12:00:00Z" })
+	require.NoError(t, os.WriteFile(release, nil, 0o600))
+	r := <-done
+	require.NoError(t, r.err, r.out)
+
+	assert.Equal(t, "nothing to cancel: plan-draft is done\n", r.out)
+	got := mustLoadDraft(t, env)
+	assert.Equal(t, flowcore.Done, got.Status, "not overwritten as cancelled")
+	assert.Equal(t, "2026-11-26T12:00:00Z", got.End, "and its end time kept")
+}
+
+// editDraft starts a draft when none is saved yet and applies edit to its
+// state.
+func editDraft(t *testing.T, env *draftEnv, edit func(st *flowdraft.State)) {
+	t.Helper()
+	if _, err := os.Stat(env.draftState("plan-draft")); err != nil {
+		_, _, err := runDraft(t, "", "start", "docs/plan.md")
+		require.NoError(t, err)
+	}
+	st, err := flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	edit(st)
+	require.NoError(t, flowdraft.Save(env.draftState("plan-draft"), st))
+}

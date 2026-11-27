@@ -37,7 +37,7 @@ func newFlowDraftCmd() *cobra.Command {
 		Use:   "draft",
 		Short: "Draft a plan with the draft engine: it runs the drafters, the checks, the reviews and the commit, asks a headless manager each judgement it can, and parks on what only the owner can answer",
 	}
-	cmd.AddCommand(newFlowDraftStartCmd(), newFlowDraftEngineCmd(), newFlowDraftAnswerCmd())
+	cmd.AddCommand(newFlowDraftStartCmd(), newFlowDraftEngineCmd(), newFlowDraftAnswerCmd(), newFlowDraftResumeCmd(), newFlowDraftCancelCmd())
 	return cmd
 }
 
@@ -467,4 +467,139 @@ func newFlowDraftAnswerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&from, "from", "", "Where the answer came from: spec (settled without the owner) or owner (you asked the owner)")
 	cmd.Flags().StringVar(&key, "key", "", "The key of the question this answers: refuse when the draft's open question has another")
 	return cmd
+}
+
+func newFlowDraftResumeCmd() *cobra.Command {
+	var auto bool
+	cmd := &cobra.Command{
+		Use:   "resume [DRAFT] [--auto]",
+		Short: "Queue a running draft's engine again after it was lost",
+		Long: "--auto is the daemon's automatic resume of a lost engine, once per loss: under the draft's lock it does nothing, " +
+			"and exits 0, when the draft isn't running or its engine job hasn't ended; it refuses (exit 2) when the daemon " +
+			"already resumed the draft once and the resumed engine has made no progress since (the engine clears the record of " +
+			"the resume on its first save after a step ends); otherwise it queues the engine and records the resume in the draft's state.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			if err := beginJob(c); err != nil {
+				return err
+			}
+			cwd, _, err := atRepoTop()
+			if err != nil {
+				return &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+			}
+			dirs, err := openRunDirs()
+			if err != nil {
+				return err
+			}
+			defer dirs.cleanup()
+			id, err := latestState(engineDraft, dirs.drafts, optionalArg(args))
+			if err != nil {
+				return err
+			}
+			unlock, err := lockDraftState(dirs.drafts)
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			st, err := loadDraft(dirs.drafts, id)
+			if err != nil {
+				return err
+			}
+			return resumeEngine(c, engineDraft, id, &st.Common, auto,
+				func(d *client) error { return d.queueDraftEngine(st, cwd) },
+				func() error { return flowdraft.Save(draftStatePath(dirs.drafts, id), st) })
+		},
+	}
+	cmd.Flags().BoolVar(&auto, "auto", false, "The daemon's automatic resume, once per loss: do nothing for an engine that isn't lost, refuse a draft the daemon resumed whose engine has made no progress since")
+	return cmd
+}
+
+func newFlowDraftCancelCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "cancel [DRAFT]",
+		Short: "Cancel a draft: its engine and every agent run in flight; its drafts and the plan file stay as they are",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			if err := beginJob(c); err != nil {
+				return err
+			}
+			dirs, err := openRunDirs()
+			if err != nil {
+				return err
+			}
+			defer dirs.cleanup()
+			id, err := latestState(engineDraft, dirs.drafts, optionalArg(args))
+			if err != nil {
+				return err
+			}
+			st, err := loadDraft(dirs.drafts, id)
+			if err != nil {
+				return err
+			}
+			if flowcore.Ended(st.Status) {
+				fmt.Fprintf(c.OutOrStdout(), "nothing to cancel: %s is %s\n", id, st.Status)
+				return nil
+			}
+			cancelled := false
+			err = flowDaemon(c, func(d *client) error {
+				d.events()
+				if _, ok := d.liveEngine(st.Engine); ok {
+					engine := sched.JobID(st.Engine)
+					if err := d.cancelJobs([]sched.JobID{engine}); err != nil {
+						return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow draft: the engine (job %d) was not cancelled: %v", engine, err)}
+					}
+					if _, _, err := d.jobWithin(engine, 30*time.Second); err != nil {
+						return err
+					}
+				}
+				// The engine has ended, so it starts no agent from here on, and the
+				// state it left is the whole record: forked tracks run many agents
+				// at once, and one started while the engine was being cancelled is in
+				// that state and not in the one read above. The lock is taken only
+				// now: the engine held it for its life. It is taken before the state
+				// is read, so a draft that ended on its own meanwhile is left alone.
+				unlock, err := lockDraftState(dirs.drafts)
+				if err != nil {
+					return err
+				}
+				defer unlock()
+				if st, err = loadDraft(dirs.drafts, id); err != nil {
+					return err
+				}
+				if flowcore.Ended(st.Status) {
+					return nil
+				}
+				// Every run in flight is cancelled, not the last: a step the engine
+				// named before it started one has no record and nothing to cancel.
+				var first error
+				for _, name := range st.Agents {
+					if !agentRecorded(dirs.agents, name) {
+						continue
+					}
+					if _, _, err := d.cancelAgentRun(dirs.agents, name); err != nil && first == nil {
+						first = err
+					}
+				}
+				if first != nil {
+					return first
+				}
+				st.Status, st.Question = flowcore.Cancelled, nil
+				st.End = time.Now().UTC().Format(time.RFC3339)
+				if err := flowdraft.Save(draftStatePath(dirs.drafts, id), st); err != nil {
+					return &ExitError{Code: exitNotRun, Msg: "loom flow draft: the state: " + err.Error()}
+				}
+				cancelled = true
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			if !cancelled {
+				fmt.Fprintf(c.OutOrStdout(), "nothing to cancel: %s is %s\n", id, st.Status)
+				return nil
+			}
+			fmt.Fprintf(c.OutOrStdout(), "cancelled %s\n", id)
+			return nil
+		},
+	}
 }

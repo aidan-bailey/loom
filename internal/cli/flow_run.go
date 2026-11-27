@@ -1179,46 +1179,60 @@ func newFlowRunResumeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			notLost := fmt.Sprintf("loom flow run resume: %s's engine is not lost; nothing was resumed\n", id)
-			if st.Status != flowrun.Running {
-				if auto {
-					fmt.Fprint(c.OutOrStdout(), notLost)
-					return nil
-				}
-				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run: %s is %s; resume queues the engine of a running run (a parked one takes loom flow run answer)", id, st.Status)}
-			}
-			return flowDaemon(c, func(d *client) error {
-				if v, ok := d.liveEngine(st.Engine); ok {
-					if auto {
-						fmt.Fprint(c.OutOrStdout(), notLost)
-						return nil
-					}
-					return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run: the engine of %s is job %d, which hasn't ended", id, v.ID)}
-				}
-				if auto && st.AutoResumed {
-					return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run resume: the daemon already resumed %s once", id)}
-				}
-				if err := d.queueEngine(st, cwd); err != nil {
-					return err
-				}
-				if auto {
-					st.AutoResumed = true // in the save that follows the queueing: a loss before the engine makes progress is the owner's
-				}
-				if err := flowrun.Save(runStatePath(dirs.runs, id), st); err != nil {
-					msg := "loom flow run: the state: " + err.Error()
-					// The state names the old, ended engine: a live one it doesn't name would be resumed onto.
-					if cerr := d.cancelJobs([]sched.JobID{sched.JobID(st.Engine)}); cerr != nil {
-						msg += fmt.Sprintf("; and the engine just queued, job %d, was not cancelled (%v): it may still run, and loom job cancel %d cancels it", st.Engine, cerr, st.Engine)
-					}
-					return &ExitError{Code: exitNotRun, Msg: msg}
-				}
-				fmt.Fprintf(c.OutOrStdout(), "resumed %s: engine job %d\n", id, st.Engine)
-				return nil
-			})
+			return resumeEngine(c, engineRun, id, &st.Common, auto,
+				func(d *client) error { return d.queueEngine(st, cwd) },
+				func() error { return flowrun.Save(runStatePath(dirs.runs, id), st) })
 		},
 	}
 	cmd.Flags().BoolVar(&auto, "auto", false, "The daemon's automatic resume, once per loss: do nothing for an engine that isn't lost, refuse a run the daemon resumed whose engine has made no progress since")
 	return cmd
+}
+
+// resumeEngine is `resume` for run or draft id (cmd is engineRun or
+// engineDraft) whose state's common part is st: it queues the engine again
+// (queue sets st.Engine) and saves the state (save). Under the state's lock,
+// --auto does nothing, and exits 0, when the state isn't running or its
+// engine's job hasn't ended; it refuses (exit 2) when the daemon already
+// resumed the state once and the resumed engine has made no progress since
+// (the engine clears the record of the resume on its first save after a step
+// ends); otherwise it queues the engine and records the resume in the save.
+func resumeEngine(c *cobra.Command, cmd, id string, st *flowcore.Common, auto bool, queue func(d *client) error, save func() error) error {
+	notLost := fmt.Sprintf("loom flow %s resume: %s's engine is not lost; nothing was resumed\n", cmd, id)
+	if st.Status != flowcore.Running {
+		if auto {
+			fmt.Fprint(c.OutOrStdout(), notLost)
+			return nil
+		}
+		return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow %s: %s is %s; resume queues the engine of a running %s (a parked one takes loom flow %s answer)", cmd, id, st.Status, cmd, cmd)}
+	}
+	return flowDaemon(c, func(d *client) error {
+		if v, ok := d.liveEngine(st.Engine); ok {
+			if auto {
+				fmt.Fprint(c.OutOrStdout(), notLost)
+				return nil
+			}
+			return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow %s: the engine of %s is job %d, which hasn't ended", cmd, id, v.ID)}
+		}
+		if auto && st.AutoResumed {
+			return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow %s resume: the daemon already resumed %s once", cmd, id)}
+		}
+		if err := queue(d); err != nil {
+			return err
+		}
+		if auto {
+			st.AutoResumed = true // in the save that follows the queueing: a loss before the engine makes progress is the owner's
+		}
+		if err := save(); err != nil {
+			msg := "loom flow " + cmd + ": the state: " + err.Error()
+			// The state names the old, ended engine: a live one it doesn't name would be resumed onto.
+			if cerr := d.cancelJobs([]sched.JobID{sched.JobID(st.Engine)}); cerr != nil {
+				msg += fmt.Sprintf("; and the engine just queued, job %d, was not cancelled (%v): it may still run, and loom job cancel %d cancels it", st.Engine, cerr, st.Engine)
+			}
+			return &ExitError{Code: exitNotRun, Msg: msg}
+		}
+		fmt.Fprintf(c.OutOrStdout(), "resumed %s: engine job %d\n", id, st.Engine)
+		return nil
+	})
 }
 
 func newFlowRunCancelCmd() *cobra.Command {
