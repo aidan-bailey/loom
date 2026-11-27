@@ -3,13 +3,16 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/aidan-bailey/loom/config"
@@ -341,4 +344,158 @@ func (fx *draftFX) Stamp(line string) (int, error) {
 		return 0, err
 	}
 	return strings.Count(text, "\n"), nil
+}
+
+// Every method of flowdraft.Effects is draftFX's, its own or runFX's.
+var _ flowdraft.Effects = (*draftFX)(nil)
+
+func (fx *draftFX) Skeleton() (flowdraft.Skeleton, string, error) {
+	raw, fails, err := fx.dtools.Skeleton(fx.plan)
+	switch {
+	case err != nil:
+		return flowdraft.Skeleton{}, "", err
+	case fails != "":
+		return flowdraft.Skeleton{}, strings.TrimSpace(fails), nil
+	}
+	var sk flowdraft.Skeleton
+	if err := json.Unmarshal(raw, &sk); err != nil {
+		return flowdraft.Skeleton{}, "", fmt.Errorf("check_plan.py --skeleton --json: %w", err)
+	}
+	return sk, "", nil
+}
+
+func (fx *draftFX) Profile() (string, error) {
+	path := filepath.Join(fx.drafts, "profile.md")
+	if _, err := os.Stat(path); err == nil {
+		return path, nil // written once: every brief names this file
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	block, err := fx.dtools.Drafter()
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(block) == "" {
+		return "", errors.New("flowconf.py show --for drafter printed no block")
+	}
+	if err := writeWhole(path, []byte(block), 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func (fx *draftFX) Join() (flowdraft.JoinMap, string, error) {
+	fails, err := fx.dtools.Join(fx.plan, fx.drafts)
+	switch {
+	case err != nil:
+		return flowdraft.JoinMap{}, "", err
+	case fails != "":
+		return flowdraft.JoinMap{}, strings.TrimSpace(fails), nil
+	}
+	b, err := os.ReadFile(filepath.Join(fx.drafts, "join.json"))
+	if err != nil {
+		return flowdraft.JoinMap{}, "", fmt.Errorf("the join's map: %w", err)
+	}
+	var jm flowdraft.JoinMap
+	if err := json.Unmarshal(b, &jm); err != nil {
+		return flowdraft.JoinMap{}, "", fmt.Errorf("join.json: %w", err)
+	}
+	return jm, "", nil
+}
+
+func (fx *draftFX) CheckPlan() ([]flowdraft.Checked, string, []string, error) {
+	raw, fails, err := fx.dtools.CheckPlan(fx.plan)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	warns, err := fx.dtools.Lint(fx.plan)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if fails != "" {
+		return nil, strings.TrimSpace(fails), warns, nil
+	}
+	var checked struct {
+		Stories []flowdraft.Checked `json:"stories"`
+	}
+	if err := json.Unmarshal(raw, &checked); err != nil {
+		return nil, "", nil, fmt.Errorf("check_plan.py --json: %w", err)
+	}
+	return checked.Stories, "", warns, nil
+}
+
+func (fx *draftFX) Premises() (string, error) { return fx.dtools.Premises(fx.plan, fx.base) }
+
+func (fx *draftFX) RosterID() (string, error) { return fx.dtools.Roster() }
+
+// packetLine is the line plan_packet.py prints when it has written a packet:
+// the file, its length, and for a --changed packet how many shared names it
+// lists.
+var packetLine = regexp.MustCompile(`(?m)^wrote (.+): \d+ lines(?:, (\d+) shared names changed)?$`)
+
+func (fx *draftFX) Packet(changed bool) (string, int, error) {
+	out, err := fx.dtools.Packet(fx.plan, fx.drafts, fx.base, changed)
+	if err != nil {
+		return "", 0, err
+	}
+	m := packetLine.FindStringSubmatch(out)
+	if m == nil {
+		return "", 0, fmt.Errorf("plan_packet.py printed no `wrote` line: %q", strings.TrimSpace(out))
+	}
+	names := 0
+	if changed {
+		if m[2] == "" {
+			return "", 0, fmt.Errorf("plan_packet.py --changed printed no count of shared names changed: %q", strings.TrimSpace(out))
+		}
+		names, _ = strconv.Atoi(m[2])
+	}
+	return m[1], names, nil
+}
+
+func (fx *draftFX) Select() ([]flowdraft.Selected, string, error) {
+	out, fails, err := fx.dtools.Select(fx.plan)
+	switch {
+	case err != nil:
+		return nil, "", err
+	case fails != "":
+		return nil, fails, nil
+	}
+	var sel []flowdraft.Selected
+	for _, l := range strings.Split(out, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimRight(l, "\r"), "Story ")
+		if !ok {
+			continue // the count line, `N of M stories to review: …`
+		}
+		id, why, ok := strings.Cut(rest, ": ")
+		if !ok || id == "" {
+			continue
+		}
+		sel = append(sel, flowdraft.Selected{ID: id, Review: why == "review" || strings.HasPrefix(why, "review "), Why: why})
+	}
+	if len(sel) == 0 {
+		return nil, "", fmt.Errorf("plan_review.py --select printed no story: %q", strings.TrimSpace(out))
+	}
+	return sel, "", nil
+}
+
+func (fx *draftFX) Price() (flowdraft.Priced, error) {
+	raw, err := fx.dtools.CostsDraft(fx.id)
+	if err != nil {
+		return flowdraft.Priced{}, err
+	}
+	var got struct {
+		Total struct {
+			USD     float64 `json:"usd"`
+			InclEst float64 `json:"usd_incl_est"`
+		} `json:"total"`
+		Skeleton float64              `json:"skeleton_review"`
+		Risk     float64              `json:"risk_review"`
+		Manager  float64              `json:"manager"`
+		Forms    []flowdraft.FormCost `json:"forms"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		return flowdraft.Priced{}, fmt.Errorf("agent_costs.py draft --json: %w", err)
+	}
+	return flowdraft.Priced{USD: got.Total.USD, WithThinking: got.Total.InclEst,
+		Skeleton: got.Skeleton, Risk: got.Risk, Manager: got.Manager, Forms: got.Forms}, nil
 }

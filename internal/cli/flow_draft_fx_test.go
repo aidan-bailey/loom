@@ -370,3 +370,254 @@ func TestDraftFX_StampRefusals(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, headless, string(got), "untouched")
 }
+
+// The compile-time check that draftFX is everything the engine asks of its
+// host.
+var _ flowdraft.Effects = (*draftFX)(nil)
+
+const skeletonJSON = `{"spec": "docs/spec.md", "part": "2 of 3", "budget_draft": 43, "contract_lines": 130, "parallel": ["3+4"],
+ "stories": [{"id": "1", "title": "The core", "tier": "deep", "form": "mechanical", "files": ["a.go"], "after": [], "markers": ["os.Environ()"]}]}`
+
+// The skeleton is check-plan's JSON decoded, its FAIL lines (an empty
+// skeleton with them) when the check fails, and an error for what is neither.
+func TestDraftFX_Skeleton(t *testing.T) {
+	fx, tools, _ := draftFixture(t)
+	tools.skeleton = skeletonJSON
+	sk, fails, err := fx.Skeleton()
+	require.NoError(t, err)
+	assert.Empty(t, fails)
+	assert.Equal(t, "docs/spec.md", sk.Spec)
+	assert.Equal(t, 43.0, sk.BudgetDraft)
+	assert.Equal(t, 130, sk.ContractLines)
+	assert.Equal(t, []string{"3+4"}, sk.Parallel)
+	if assert.Len(t, sk.Stories, 1) {
+		assert.Equal(t, flowdraft.Entry{ID: "1", Title: "The core", Tier: "deep", Form: "mechanical", Files: []string{"a.go"}, After: []string{}, Markers: []string{"os.Environ()"}}, sk.Stories[0])
+	}
+	assert.Equal(t, []string{"skeleton docs/plan.md"}, tools.calls)
+
+	tools.skeletonFails = "FAIL [skeleton] docs/plan.md: story budget\n"
+	sk, fails, err = fx.Skeleton()
+	require.NoError(t, err)
+	assert.Equal(t, "FAIL [skeleton] docs/plan.md: story budget", fails)
+	assert.Equal(t, flowdraft.Skeleton{}, sk)
+
+	tools.skeletonFails, tools.skeleton = "", "not json"
+	_, _, err = fx.Skeleton()
+	assert.ErrorContains(t, err, "check_plan.py --skeleton --json")
+}
+
+// The profile block is written to profile.md once: a second call, whatever
+// the tool would answer now, is the file as it is.
+func TestDraftFX_ProfileIsWrittenOnce(t *testing.T) {
+	fx, tools, _ := draftFixture(t)
+	tools.drafter = "[drafter]\nPrefix: none\n"
+	path, err := fx.Profile()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(fx.drafts, "profile.md"), path)
+	assert.True(t, filepath.IsAbs(path))
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "[drafter]\nPrefix: none\n", string(b))
+
+	tools.drafter = "[drafter]\nPrefix: changed\n"
+	again, err := fx.Profile()
+	require.NoError(t, err)
+	assert.Equal(t, path, again)
+	b, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "[drafter]\nPrefix: none\n", string(b), "kept, not written again")
+	assert.Equal(t, []string{"drafter"}, tools.calls, "the tool asked once")
+
+	fresh, tools2, _ := draftFixture(t)
+	tools2.drafter = "  \n"
+	_, err = fresh.Profile()
+	assert.ErrorContains(t, err, "printed no block", "an empty block is no profile")
+	assert.NoFileExists(t, filepath.Join(fresh.drafts, "profile.md"))
+}
+
+// The join gives the map it wrote to join.json, or its FAIL lines and no map.
+func TestDraftFX_Join(t *testing.T) {
+	fx, tools, _ := draftFixture(t)
+	tools.joinMap = `{"stories": [{"id": "1", "start": 300, "lines": 40, "entry": [170, 178]}]}`
+	jm, fails, err := fx.Join()
+	require.NoError(t, err)
+	assert.Empty(t, fails)
+	assert.Equal(t, []flowdraft.Joined{{ID: "1", Start: 300, Lines: 40, Entry: [2]int{170, 178}}}, jm.Stories)
+	assert.Equal(t, []string{"join docs/plan.md " + fx.drafts}, tools.calls, "the join is told the draft's directory")
+
+	tools.joinFails = "FAIL [join] docs/plan.md: S2.md is missing\n"
+	jm, fails, err = fx.Join()
+	require.NoError(t, err)
+	assert.Equal(t, "FAIL [join] docs/plan.md: S2.md is missing", fails)
+	assert.Empty(t, jm.Stories)
+
+	tools.joinFails, tools.joinMap = "", "not json"
+	_, _, err = fx.Join()
+	assert.ErrorContains(t, err, "join.json")
+}
+
+// CheckPlan is each story's plan range, check-plan's FAIL lines when it
+// fails, and the lint warnings of a plain run either way.
+func TestDraftFX_CheckPlan(t *testing.T) {
+	fx, tools, _ := draftFixture(t)
+	tools.checkJSON = `{"spec": "docs/spec.md", "stories": [{"id": "1", "line": 300, "end": 340, "developer": "intermediate-dev"}, {"id": "2", "line": 341, "end": 380}]}`
+	tools.lint = []string{"WARN [lint] docs/plan.md: Story 1 is long"}
+	stories, fails, warns, err := fx.CheckPlan()
+	require.NoError(t, err)
+	assert.Empty(t, fails)
+	assert.Equal(t, []flowdraft.Checked{{ID: "1", Line: 300, End: 340}, {ID: "2", Line: 341, End: 380}}, stories)
+	assert.Equal(t, []string{"WARN [lint] docs/plan.md: Story 1 is long"}, warns)
+
+	tools.checkFails = "FAIL [plan] docs/plan.md: story 2 has no Files line\n"
+	stories, fails, warns, err = fx.CheckPlan()
+	require.NoError(t, err)
+	assert.Equal(t, "FAIL [plan] docs/plan.md: story 2 has no Files line", fails)
+	assert.Empty(t, stories)
+	assert.Equal(t, []string{"WARN [lint] docs/plan.md: Story 1 is long"}, warns, "a failing plan's warnings are read too")
+
+	tools.checkFails, tools.checkJSON = "", "not json"
+	_, _, _, err = fx.CheckPlan()
+	assert.ErrorContains(t, err, "check_plan.py --json")
+}
+
+// Premises are checked at the draft's base commit, and the roster is the
+// tool's.
+func TestDraftFX_PremisesAndRoster(t *testing.T) {
+	fx, tools, _ := draftFixture(t)
+	tools.premises = "premise flags"
+	flags, err := fx.Premises()
+	require.NoError(t, err)
+	assert.Equal(t, "premise flags", flags)
+	assert.Equal(t, []string{"premises docs/plan.md " + fx.base}, tools.calls)
+	assert.NotEmpty(t, fx.base)
+
+	tools.roster = "loom flow roster 0123456789ab"
+	roster, err := fx.RosterID()
+	require.NoError(t, err)
+	assert.Equal(t, "loom flow roster 0123456789ab", roster)
+}
+
+// The packet is the file plan_packet.py says it wrote, with the count of
+// names a --changed packet lists, read at the draft's base commit.
+func TestDraftFX_Packet(t *testing.T) {
+	fx, tools, _ := draftFixture(t)
+	tools.packet = "wrote /d/packets/seams.md: 40 lines\n"
+	path, names, err := fx.Packet(false)
+	require.NoError(t, err)
+	assert.Equal(t, "/d/packets/seams.md", path)
+	assert.Zero(t, names)
+
+	tools.packet = "wrote /d/packets/seams-changed.md: 12 lines, 3 shared names changed\n"
+	path, names, err = fx.Packet(true)
+	require.NoError(t, err)
+	assert.Equal(t, "/d/packets/seams-changed.md", path)
+	assert.Equal(t, 3, names)
+	assert.Equal(t, []string{
+		"packet docs/plan.md " + fx.drafts + " " + fx.base + " false",
+		"packet docs/plan.md " + fx.drafts + " " + fx.base + " true",
+	}, tools.calls)
+
+	tools.packet = "wrote /d/packets/seams-changed.md: 12 lines\n"
+	_, _, err = fx.Packet(true)
+	assert.ErrorContains(t, err, "no count of shared names changed")
+	tools.packet = "something else\n"
+	_, _, err = fx.Packet(false)
+	assert.ErrorContains(t, err, "no `wrote` line")
+}
+
+// The selection is a line a story, whose Why is the text after the story's
+// colon; the count line is no story; a failure is the script's stderr.
+func TestDraftFX_Select(t *testing.T) {
+	fx, tools, _ := draftFixture(t)
+	tools.sel = "Story 1: review (landmines: user_id = $; risk: Task 1.2)\nStory 2: skip\nStory 6b: skip (mechanical)\n1 of 3 stories to review: 1\n"
+	sel, fails, err := fx.Select()
+	require.NoError(t, err)
+	assert.Empty(t, fails)
+	assert.Equal(t, []flowdraft.Selected{
+		{ID: "1", Review: true, Why: "review (landmines: user_id = $; risk: Task 1.2)"},
+		{ID: "2", Review: false, Why: "skip"},
+		{ID: "6b", Review: false, Why: "skip (mechanical)"},
+	}, sel)
+	assert.Equal(t, []string{"select docs/plan.md"}, tools.calls)
+
+	tools.sel, tools.selFails = "", "plan_review.py: docs/plan.md: Story 2 is mechanical but its drafter lists Task 2.1"
+	sel, fails, err = fx.Select()
+	require.NoError(t, err)
+	assert.Equal(t, tools.selFails, fails)
+	assert.Empty(t, sel)
+
+	tools.selFails, tools.sel = "", "1 of 0 stories to review: none\n"
+	_, _, err = fx.Select()
+	assert.ErrorContains(t, err, "printed no story")
+}
+
+// The price maps costs draft's JSON onto Priced: the totals from total, the
+// reviews' and the manager's shares from their keys, and the per-form split.
+func TestDraftFX_Price(t *testing.T) {
+	fx, tools, _ := draftFixture(t)
+	tools.costs = `{"run": "p-draft", "total": {"usd": 12.5, "usd_incl_est": 14.25}, "skeleton_review": 1.5, "risk_review": 2.25, "manager": 0.75, "usd_est": 14.25,
+ "forms": [{"form": "full", "stories": 2, "usd": 8}, {"form": "mechanical", "stories": 1, "usd": 1.5}]}`
+	p, err := fx.Price()
+	require.NoError(t, err)
+	assert.Equal(t, flowdraft.Priced{USD: 12.5, WithThinking: 14.25, Skeleton: 1.5, Risk: 2.25, Manager: 0.75,
+		Forms: []flowdraft.FormCost{{Form: "full", Stories: 2, USD: 8}, {Form: "mechanical", Stories: 1, USD: 1.5}}}, p)
+	assert.Equal(t, []string{"costs p-draft"}, tools.calls, "the draft's own id")
+
+	tools.costs = "not json"
+	_, err = fx.Price()
+	assert.ErrorContains(t, err, "agent_costs.py draft --json")
+}
+
+// The manager's run in a draft has the spec as it stood at the draft's base
+// for its system prompt, and the plan's absolute path in its environment, as
+// a run's manager has them: the draft's state gives draftFX the plan, the
+// spec and the base.
+func TestDraftFX_TheManagerRunsWithTheSpecAtTheBaseAndThePlan(t *testing.T) {
+	_, _, logDir := agentFixture(t, "manager")
+	repo, base := managerRepo(t)
+	rfx := managerFX(t, repo, base)
+	rfx.plan, rfx.spec, rfx.base = "", "", ""
+	st := &flowdraft.State{Drafts: t.TempDir()}
+	st.ID, st.Plan, st.Spec, st.Base = "d", "docs/plan.md", "docs/spec.md", base
+	fx := newDraftFX(rfx, &fakeDraftTools{}, st)
+
+	name := "d-mgr-0f0f0f0f-1"
+	r, err := fx.Manager(name, "ASK which colour")
+	require.NoError(t, err)
+	assert.Equal(t, "NEEDS_CONTEXT", r.Status)
+	prefix := filepath.Join(rfx.agents, name, "prefix.md")
+	got, err := os.ReadFile(prefix)
+	require.NoError(t, err)
+	assert.Equal(t, "# Spec\n\nv1\n", string(got), "the spec at the draft's base, not the worktree's")
+	plan := filepath.Join(repo, "docs", "plan.md")
+	assert.Equal(t, plan, jobEnv(t, logDir, "0.env")[envFlowPlan])
+	rec, err := readAgentRun(agentPath(rfx.agents, name))
+	require.NoError(t, err)
+	assert.Equal(t, prefix, rec.Prefix)
+	assert.Equal(t, plan, rec.Plan)
+}
+
+// Head, Dirty, Commit and the spec's answers are the run's own, through the
+// embedded runFX, in the draft's worktree.
+func TestDraftFX_TheRunsGitAndSpecEffectsAreItsOwn(t *testing.T) {
+	fx, _, repo := draftFixture(t)
+	head, err := fx.Head("")
+	require.NoError(t, err)
+	assert.Equal(t, fx.base, head)
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", "plan.md"), []byte("# Plan\n\nedited\n"), 0o600))
+	dirty, err := fx.Dirty()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"docs/plan.md"}, dirty, "the plan is dirty through the whole draft")
+
+	require.NoError(t, fx.AmendSpec("- 2026-11-26: the owner chose blue."))
+	answers, err := fx.Answers()
+	require.NoError(t, err)
+	assert.Equal(t, "- 2026-11-26: the owner chose blue.", answers)
+	c, err := fx.Commit("docs/spec.md", "docs(spec): record the answer")
+	require.NoError(t, err)
+	assert.NotEqual(t, fx.base, c.Head)
+	assert.Empty(t, c.Refused)
+	dirty, err = fx.Dirty()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"docs/plan.md"}, dirty, "the commit took the spec by pathspec and left the plan")
+}
