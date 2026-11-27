@@ -103,44 +103,23 @@ skeleton, and the owner clears twice: once before `/flow:draft`, once before
    types `/clear`, then `/flow:draft <plan>`. The design session doesn't
    draft, check or review.
 
-`/flow:draft` runs the rest of the design stage from a fresh session. It
-checks the skeleton, settles the names contract with the `flow:drafter`s in a
+`/flow:draft` starts the rest of the design stage from a fresh session, and
+loom's draft engine runs it ([the draft engine](#the-draft-engine-flowdraft)):
+it checks the skeleton, settles the names contract with the `flow:drafter`s in a
 question round and has them draft ([drafting the stories](#drafting-the-stories)),
 joins and checks the drafts, has one `flow:recon` check the seams between the
 stories ([the seams check](#the-seams-check)), has fresh drafters fix what the
 checks found ([fixing the plan](#fixing-the-plan)), writes the
-`**Design stage:**` line, commits the plan by pathspec, and ends with "run
-`/clear`, then `/flow:run <plan>`". It asks the owner only what the spec
-and the names contract don't settle, writes each answer into the spec and
-commits it at once, and reads the agents' reports, never the drafts.
+`**Design stage:**` line and commits the plan by pathspec; the skill ends with
+"run `/clear`, then `/flow:run <plan>`" for the owner. The engine asks the owner
+only what the spec and the names contract don't settle, writes each answer into
+the spec and commits it at once, and reads the agents' reports, never the drafts.
 
-`STATE.md`, in the plan's drafts directory, is its memory: a **Phase** line
-(questions, drafting, checking, seams, fixing or committed) saying what is done and what
-comes next; a line with the start time, `REV` and the session ids; the **Design
-stage** slot, filled when the line is written; one row per story (tier, effort,
-drafter, deviations settled, findings, fixer); the findings files; the open
-questions; and the agents in flight, with their ids and jobs. A fresh
-`/flow:draft` on the same plan resumes from it. After a `/clear` the previous
-session's agents keep running, and their reports go to the cleared
-conversation. So before it dispatches again an agent that `STATE.md` lists in
-flight, a resume checks `ps` and the files the agent writes, and looks for its
-report in its transcript. An agent that finished after the `/clear` handed its
-report back through a `SubagentHandback` call, and the call's input stays in
-`~/.claude/projects/<project>/<old session id>/subagents/agent-<id>.jsonl`
-(`ls -d ~/.claude/projects/*/<old session id>` finds the project), so the
-resume reads it there instead of paying for the job again; only an agent with
-no hand-back is dispatched again. A drafter of the question round has reported
-when its questions file exists, and only one without a file is dispatched
-again; drafting that starts after a `/clear` dispatches its drafters fresh. A drafter on a drafting job is dispatched
-again, fresh, to finish its draft; one on a fix job
-gets its fix-job brief again, with the findings and "some of these may already
-be fixed; fix what remains". A `flow:recon` or
-`flow:premise-check` restarts unless its findings file shows it reported. This
-prints the last hand-back in a transcript, or says there is none:
-
-```bash
-python3 -c 'import json,sys; m=[b["input"]["message"] for l in open(sys.argv[1]) for b in (json.loads(l).get("message") or {}).get("content") or [] if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "SubagentHandback"]; print(m[-1] if m else "no hand-back: the agent had not finished")' <transcript>
-```
+The draft's memory is its state, `<state>/drafts/<draft>.json`, which the engine
+replays from its memoized steps: a restarted or resumed engine (`loom flow draft
+resume`) follows the agent jobs it had queued and queues no second one, so no
+session's context holds anything a `/clear` can lose. `STATE.md` in the plan's
+drafts directory is a reserved name the join skips, not a file the engine reads.
 
 `/flow:run` also runs a plan written by hand, as every plan was before
 `/flow:draft`, once `loom flow check-plan` passes it. `loom flow run start`
