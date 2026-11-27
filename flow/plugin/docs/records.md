@@ -41,8 +41,15 @@ A record has four parts.
    - `- Design stage:` the text after the label of the plan's
      `**Design stage:**` line, when the plan has one: `/flow:draft` writes it
      as it commits the plan, with its sessions, their window, their logged
-     cost and the plan's length. A plan written without `/flow:draft` has
-     none, and its record leaves the line out;
+     cost and the plan's length. The line has two shapes:
+     `/flow:draft session <ids>, <start> to <end> UTC: …` (a draft a session
+     wrote, before 2026-11-26) and `draft run <id>, <start> to <end> UTC: …`
+     (the draft engine's, which has no session, so `costs design` excludes
+     none for it). Both carry `$<X> logged`, `$<X> with estimated thinking`,
+     `<n> plan lines`, `skeleton review $<X>`, `risk review $<X>`,
+     `budget $<X>` and `forms: …`; the second also `manager $<X>` after the
+     risk review's figure, which the logged total holds. A plan written
+     without `/flow:draft` has none, and its record leaves the line out;
    - `- Part:` `N of M of <spec path>`, when the plan has a `**Part:**`
      line: the run is one part of an epic, and `loom flow costs epic <spec>`
      totals its parts.
@@ -88,6 +95,9 @@ A record has four parts.
    phone prices a run as it goes with `loom flow costs run <run> --json` (the same
    figures, as one object) and the design session with
    `loom flow costs design <spec> --plan <plan>`; neither writes a record.
+   `loom flow costs draft <draft> --json` prices a draft's agent runs from its
+   state and records, and gives the same object plus `skeleton_review`,
+   `risk_review`, `manager`, `usd_est` and `forms`.
 3. **Stories**: one row per story, from the run's state:
 
    | Story | Developer | Tier | Form | Commits | Status | Deviations | BLOCKED, up a tier | Escalated to manager | Review findings | Turn cap hit | Docs | Lessons |

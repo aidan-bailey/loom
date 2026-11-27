@@ -85,7 +85,11 @@ was deleted), show the raw key.
   (`git -C <the repo> show <base>:<plan path> | wc -l`, `<base>` being the
   start of its Commits range; when that fails, say the figure is unknown),
   and say so. Neither figure holds the design
-  session's own cost.
+  session's own cost. The line's logged dollars and plan lines read the same
+  from either shape of it (`/flow:draft session <ids>, …` or the draft
+  engine's `draft run <id>, …`); a draft run's line adds the manager's figure,
+  part of the logged total, which you show beside the skeleton and risk
+  reviews' when you list the design stage's parts.
 - **The same per story**: show design, run and their sum per story beside
   each per-1,000-lines figure, and read a bar written per 1,000 lines
   against both. A brief story carries its behaviour and tests but no code,
