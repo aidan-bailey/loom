@@ -920,7 +920,7 @@ func newFlowRunCancelCmd() *cobra.Command {
 			err = flowDaemon(c, func(d *client) error {
 				d.events()
 				engine := sched.JobID(st.Engine)
-				if _, ok := d.liveEngine(int64(engine)); ok {
+				if _, ok := d.liveEngine(engine); ok {
 					if err := d.cancelJobs([]sched.JobID{engine}); err != nil {
 						return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow run: the engine (job %d) was not cancelled: %v", engine, err)}
 					}

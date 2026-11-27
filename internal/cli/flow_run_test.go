@@ -988,7 +988,7 @@ func TestLiveEngine_AJobThatHasNotEnded(t *testing.T) {
 	assert.Equal(t, "resumed plan: engine job 2\n", out)
 	d.waitLog(t, 2, "up")
 
-	live := func(job int64) bool {
+	live := func(job sched.JobID) bool {
 		var ok bool
 		_ = flowDaemon(&cobra.Command{}, func(c *client) error {
 			c.events()

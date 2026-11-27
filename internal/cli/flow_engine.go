@@ -269,8 +269,8 @@ func (d *client) waitEngine(out io.Writer, cmd, id string, load func() (engineVi
 
 // liveEngine is the view of the engine job the queue holds, when it hasn't
 // ended.
-func (d *client) liveEngine(engine int64) (core.JobView, bool) {
-	v, ok := jobOf(d.Queue(), sched.JobID(engine))
+func (d *client) liveEngine(engine sched.JobID) (core.JobView, bool) {
+	v, ok := jobOf(d.Queue(), engine)
 	return v, ok && !v.State.Finished()
 }
 
@@ -335,7 +335,7 @@ func resumeEngine(c *cobra.Command, cmd, id string, st *flowcore.Common, auto bo
 		return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow %s: %s is %s; resume queues the engine of a running %s (a parked one takes loom flow %s answer)", cmd, id, st.Status, cmd, cmd)}
 	}
 	return flowDaemon(c, func(d *client) error {
-		if v, ok := d.liveEngine(st.Engine); ok {
+		if v, ok := d.liveEngine(sched.JobID(st.Engine)); ok {
 			if auto {
 				fmt.Fprint(c.OutOrStdout(), notLost)
 				return nil
