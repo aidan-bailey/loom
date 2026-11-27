@@ -185,6 +185,11 @@ func (e *Engine) Run(main func(t *Track) error) error {
 	return e.outcome
 }
 
+// Closed is closed once the run has closed (parked, stopped, ended or failed):
+// a track waiting on something only another goroutine of the engine ends
+// selects on it too, since that goroutine's Go is skipped on a closed run.
+func (e *Engine) Closed() <-chan struct{} { return e.over }
+
 // Finish closes the run with err, its first outcome (nil: the main track
 // ended); a later outcome changes nothing. It is called under the lock.
 func (e *Engine) Finish(err error) {
@@ -412,12 +417,16 @@ func (t *Track) Retake(name string) {
 	}
 	if t.Recall("head:adopt:"+name, &h) {
 		t.Head = h
-		short := h
-		if len(short) > 9 {
-			short = short[:9]
-		}
-		t.Note(fmt.Sprintf("took the spec and plan commits up to %s before %s", short, name))
+		t.Note(fmt.Sprintf("took the spec and plan commits up to %s before %s", Short(h), name))
 	}
+}
+
+// Short is a commit's first nine characters, for a note.
+func Short(sha string) string {
+	if len(sha) > 9 {
+		return sha[:9]
+	}
+	return sha
 }
 
 // Agent is agent run name's report: memoized, followed when it exists, else

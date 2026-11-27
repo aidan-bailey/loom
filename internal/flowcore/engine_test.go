@@ -763,3 +763,31 @@ func TestEach_AForkStartsWhereItsParentIs(t *testing.T) {
 		})
 	}))
 }
+
+func TestShort_IsNineCharactersAtMost(t *testing.T) {
+	assert.Equal(t, "0123456789"[:9], Short("0123456789"))
+	assert.Equal(t, "abc", Short("abc"))
+}
+
+func TestClosed_IsClosedOnceTheRunHas(t *testing.T) {
+	h := newHarness()
+	e := h.engine()
+	var open bool
+	within(t, func() {
+		require.NoError(t, e.Run(func(*Track) error {
+			select {
+			case <-e.Closed():
+			default:
+				open = true
+			}
+			return nil
+		}))
+		e.Drain()
+	})
+	assert.True(t, open, "open while the main track runs")
+	select {
+	case <-e.Closed():
+	default:
+		t.Fatal("not closed once the run ended")
+	}
+}

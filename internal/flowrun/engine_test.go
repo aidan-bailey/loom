@@ -1966,3 +1966,11 @@ func TestRun_APairRestartedAtEverySaveSubmitsNothingTwice(t *testing.T) {
 		})
 	}
 }
+
+func TestTrackOf_AForeignCoreTrackIsNamedNotANilDereference(t *testing.T) {
+	e := newEngine(&State{}, nil)
+	foreign := e.core.NewTrack("", "h0")
+	assert.PanicsWithValue(t, "flowrun: a core track not made through wrap reached the hooks (this engine never forks with Track.Each)",
+		func() { e.trackOf(foreign) })
+	assert.Same(t, e.wrap(foreign, nil), e.trackOf(foreign), "a wrapped track is found")
+}

@@ -249,6 +249,17 @@ func (e *engine) wrap(t *flowcore.Track, lane *laneRun) *track {
 	return tr
 }
 
+// trackOf is the run's track around core track t. A core track not made
+// through wrap (a fork of Track.Each, which this engine never makes) is a
+// bug, named here rather than a nil dereference under the engine's lock.
+func (e *engine) trackOf(t *flowcore.Track) *track {
+	tr, ok := e.tracks[t]
+	if !ok {
+		panic("flowrun: a core track not made through wrap reached the hooks (this engine never forks with Track.Each)")
+	}
+	return tr
+}
+
 // asked sets q's story from the story in hand, and counts it in the story's
 // Row.Escalated when counted.
 func (e *engine) asked(t *flowcore.Track, q *Question, counted bool) {
@@ -262,7 +273,7 @@ func (e *engine) asked(t *flowcore.Track, q *Question, counted bool) {
 // the join to append, so their order doesn't depend on which track woke
 // first.
 func (e *engine) noted(t *flowcore.Track, line string) {
-	if l := e.tracks[t].lane; l != nil {
+	if l := e.trackOf(t).lane; l != nil {
 		l.notes = append(l.notes, line)
 		return
 	}
@@ -273,7 +284,7 @@ func (e *engine) noted(t *flowcore.Track, line string) {
 // track's, which answer compares HEAD in the session's worktree with (spec
 // §5.4), also for a lane track's question.
 func (e *engine) questionHead(t *flowcore.Track) string {
-	if e.tracks[t].lane != nil {
+	if e.trackOf(t).lane != nil {
 		return e.main.Head
 	}
 	return t.Head
@@ -281,14 +292,14 @@ func (e *engine) questionHead(t *flowcore.Track) string {
 
 // treeChecked is checkTree for the core's Agent, before a fresh dispatch.
 func (e *engine) treeChecked(t *flowcore.Track, name string) error {
-	return e.tracks[t].checkTree(name)
+	return e.trackOf(t).checkTree(name)
 }
 
 // judged is the manager's answer to q (Judge.Ask: a Managed kind in a run
 // with a spec); every other question, and every question of a lane track,
 // parks for the owner with no manager call.
 func (e *engine) judged(t *flowcore.Track, q *Question) (string, error) {
-	if e.tracks[t].lane != nil {
+	if e.trackOf(t).lane != nil {
 		return "", nil
 	}
 	return e.judge.Ask(t, q)
@@ -298,7 +309,7 @@ func (e *engine) judged(t *flowcore.Track, q *Question) (string, error) {
 // Replayed): take the heads the manager's commits made, and record an owner's
 // answer to a managed kind in the spec. A lane track does neither.
 func (e *engine) replayed(t *flowcore.Track, q Question, a string) error {
-	if e.tracks[t].lane != nil {
+	if e.trackOf(t).lane != nil {
 		return nil
 	}
 	return e.judge.Replayed(t, q, a)
@@ -941,7 +952,15 @@ func (e *track) laneDev() (Report, error) {
 func (e *track) join(l *laneRun) (string, Report, error) {
 	s := l.s
 	e.Cur, e.st.Phase = s.ID, "story "+s.ID
-	if err := e.Wait(func() error { <-l.done; return nil }); err != nil {
+	// l.done is closed by the lane's goroutine, which Go skips on a closed
+	// run, so the wait ends on the run's close too.
+	if err := e.Wait(func() error {
+		select {
+		case <-l.done:
+		case <-e.core.Closed():
+		}
+		return nil
+	}); err != nil {
 		return "", Report{}, err // a lane that failed has closed the run
 	}
 	e.st.Notes = append(e.st.Notes, l.notes...)

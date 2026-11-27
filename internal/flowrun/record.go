@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/aidan-bailey/loom/internal/flowcore"
 )
 
 // RecordInputs is what the record needs beside the state: the cost section
@@ -176,12 +178,7 @@ func gigabytes(n uint64) string {
 	return fmt.Sprintf("%.1f GB", gb)
 }
 
-func short(sha string) string {
-	if len(sha) > 9 {
-		return sha[:9]
-	}
-	return sha
-}
+func short(sha string) string { return flowcore.Short(sha) }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
