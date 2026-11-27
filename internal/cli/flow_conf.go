@@ -222,6 +222,36 @@ type runTools interface {
 // newRunTools is the runTools of the flow root root.
 var newRunTools = func(root string) runTools { return scriptTools{root: root} }
 
+// draftTools is runTools and the tools only a draft runs (flow in loom
+// pipeline part 2): `loom flow draft`'s effects call them. They sit beside
+// runTools, not in it, so the run's fakes need none of them; tests replace
+// newDraftTools.
+type draftTools interface {
+	runTools
+	// Skeleton is `check_plan.py --skeleton --json PLAN`'s JSON, or its FAIL
+	// lines when the skeleton check fails.
+	Skeleton(plan string) (json []byte, fails string, err error)
+	// Drafts is `flowconf.py drafts STEM`: the plan's drafts directory, made
+	// if missing and kept out of git.
+	Drafts(stem string) (string, error)
+	Drafter() (string, error) // flowconf.py show --for drafter: the drafter's profile block
+	Roster() (string, error)  // flowconf.py roster
+	// Join is plan_join.py's FAIL lines when the join fails, else "".
+	Join(plan, drafts string) (fails string, err error)
+	// Lint is the WARN [lint] lines of a plain check_plan.py run.
+	Lint(plan string) ([]string, error)
+	// Packet is plan_packet.py --seams's output (--changed when changed),
+	// read at rev.
+	Packet(plan, drafts, rev string, changed bool) (string, error)
+	// Select is plan_review.py --select's lines, or, when it exits 1, its
+	// stderr as fails.
+	Select(plan string) (out, fails string, err error)
+	CostsDraft(id string) ([]byte, error) // agent_costs.py draft ID --json
+}
+
+// newDraftTools is the draftTools of the flow root root.
+var newDraftTools = func(root string) draftTools { return scriptTools{root: root} }
+
 // scriptTools runs flow's scripts from root.
 type scriptTools struct{ root string }
 
@@ -327,4 +357,94 @@ func (s scriptTools) DocsCheck(base, head string) ([]string, error) {
 func (s scriptTools) Costs(run string) (string, error) {
 	out, _, err := s.run("agent_costs.py", []int{0}, "run", run)
 	return out, err
+}
+
+func (s scriptTools) Skeleton(plan string) ([]byte, string, error) {
+	out, code, err := s.run("check_plan.py", []int{0, 1}, "--skeleton", "--json", plan)
+	if err != nil {
+		return nil, "", err
+	}
+	if code == 1 {
+		return nil, out, nil
+	}
+	return []byte(out), "", nil
+}
+
+func (s scriptTools) Drafts(stem string) (string, error) {
+	out, _, err := s.run("flowconf.py", []int{0}, "drafts", stem)
+	return strings.TrimSpace(out), err
+}
+
+func (s scriptTools) Drafter() (string, error) {
+	out, _, err := s.run("flowconf.py", []int{0}, "show", "--for", "drafter")
+	return out, err
+}
+
+func (s scriptTools) Roster() (string, error) {
+	out, _, err := s.run("flowconf.py", []int{0}, "roster")
+	return strings.TrimSpace(out), err
+}
+
+func (s scriptTools) Join(plan, drafts string) (string, error) {
+	out, code, err := s.run("plan_join.py", []int{0, 1}, plan, "--drafts", drafts)
+	if err != nil || code == 0 {
+		return "", err
+	}
+	return out, nil
+}
+
+// Lint reads the warnings a plain run prints after its OK or FAIL lines.
+func (s scriptTools) Lint(plan string) ([]string, error) {
+	out, _, err := s.run("check_plan.py", []int{0, 1}, plan)
+	if err != nil {
+		return nil, err
+	}
+	var warns []string
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimRight(l, "\r"); strings.HasPrefix(l, "WARN [lint]") {
+			warns = append(warns, l)
+		}
+	}
+	return warns, nil
+}
+
+// Packet writes the packet and is the line plan_packet.py prints; exit 1 is
+// a FAIL line, an error here, since nothing was written.
+func (s scriptTools) Packet(plan, drafts, rev string, changed bool) (string, error) {
+	args := []string{plan, "--seams", "--rev", rev, "--drafts", drafts}
+	if changed {
+		args = append(args, "--changed")
+	}
+	out, code, err := s.run("plan_packet.py", []int{0, 1}, args...)
+	switch {
+	case err != nil:
+		return "", err
+	case code == 1:
+		return "", fmt.Errorf("plan_packet.py: %s", strings.TrimSpace(out))
+	}
+	return out, nil
+}
+
+// Select runs the plan review's selection. Exit 1 is the manager's to
+// settle, with the reason on stderr, so it is a failure text, not an error.
+func (s scriptTools) Select(plan string) (string, string, error) {
+	var out, errOut bytes.Buffer
+	code, err := flowScript(s.root, "plan_review.py", []string{"--select", plan}, strings.NewReader(""), &out, &errOut)
+	switch {
+	case err != nil:
+		return "", "", fmt.Errorf("plan_review.py: %w", err)
+	case code == 0:
+		return out.String(), "", nil
+	case code == 1:
+		if why := strings.TrimSpace(errOut.String()); why != "" {
+			return "", why, nil
+		}
+		return "", "plan_review.py exited 1 and said nothing", nil
+	}
+	return "", "", fmt.Errorf("plan_review.py exited %d: %s", code, strings.TrimSpace(errOut.String()))
+}
+
+func (s scriptTools) CostsDraft(id string) ([]byte, error) {
+	out, _, err := s.run("agent_costs.py", []int{0}, "draft", id, "--json")
+	return []byte(out), err
 }
