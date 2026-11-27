@@ -120,19 +120,24 @@ func lockStateDir(dir, name, cmd string) (func(), error) {
 }
 
 // latestRun is id checked, or dir's latest run when id is "".
-func latestRun(dir, id string) (string, error) {
+func latestRun(dir, id string) (string, error) { return latestState(engineRun, dir, id) }
+
+// latestState is id checked, or dir's latest run or draft (cmd is engineRun
+// or engineDraft) when id is "": the state files of both kinds are
+// <dir>/<id>.json.
+func latestState(cmd, dir, id string) (string, error) {
 	if id != "" {
 		if !flowName.MatchString(id) {
-			return "", &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run: bad run %q", id)}
+			return "", &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow %s: bad %s %q", cmd, cmd, id)}
 		}
 		if _, err := os.Stat(runStatePath(dir, id)); err != nil {
-			return "", &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow run: no run %s here", id)}
+			return "", &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow %s: no %s %s here", cmd, cmd, id)}
 		}
 		return id, nil
 	}
 	paths, err := filepath.Glob(filepath.Join(dir, "*.json"))
 	if err != nil {
-		return "", &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
+		return "", &ExitError{Code: exitNotRun, Msg: "loom flow " + cmd + ": " + err.Error()}
 	}
 	var latest string
 	var at time.Time
@@ -142,9 +147,28 @@ func latestRun(dir, id string) (string, error) {
 		}
 	}
 	if latest == "" {
-		return "", &ExitError{Code: exitUsage, Msg: "loom flow run: no run here; loom flow run start starts one"}
+		return "", &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow %s: no %s here; loom flow %s start starts one", cmd, cmd, cmd)}
 	}
 	return latest, nil
+}
+
+// readAnswer is the answer on stdin of `loom flow <cmd> answer` (cmd is
+// engineRun or engineDraft), once from, where it came from, is checked: at
+// most 48 KiB, and never empty.
+func readAnswer(c *cobra.Command, cmd, from string) (string, error) {
+	if from != flowcore.FromSpec && from != flowcore.FromOwner {
+		return "", &ExitError{Code: exitUsage, Msg: "loom flow " + cmd + ": --from spec or --from owner: say whether the spec settled it or you asked the owner"}
+	}
+	text, err := io.ReadAll(io.LimitReader(c.InOrStdin(), maxBrief+1))
+	switch {
+	case err != nil:
+		return "", &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow %s: the answer: %v", cmd, err)}
+	case strings.TrimSpace(string(text)) == "":
+		return "", &ExitError{Code: exitUsage, Msg: "loom flow " + cmd + ": the answer is empty; give it on stdin"}
+	case len(text) > maxBrief:
+		return "", &ExitError{Code: exitUsage, Msg: "loom flow " + cmd + ": the answer is at most 48 KiB"}
+	}
+	return string(text), nil
 }
 
 func optionalArg(args []string) string {
@@ -968,17 +992,9 @@ func newFlowRunAnswerCmd() *cobra.Command {
 			if err := beginJob(c); err != nil {
 				return err
 			}
-			if from != flowrun.FromSpec && from != flowrun.FromOwner {
-				return &ExitError{Code: exitUsage, Msg: "loom flow run: --from spec or --from owner: say whether the spec settled it or you asked the owner"}
-			}
-			text, err := io.ReadAll(io.LimitReader(c.InOrStdin(), maxBrief+1))
-			switch {
-			case err != nil:
-				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow run: the answer: %v", err)}
-			case strings.TrimSpace(string(text)) == "":
-				return &ExitError{Code: exitUsage, Msg: "loom flow run: the answer is empty; give it on stdin"}
-			case len(text) > maxBrief:
-				return &ExitError{Code: exitUsage, Msg: "loom flow run: the answer is at most 48 KiB"}
+			text, err := readAnswer(c, engineRun, from)
+			if err != nil {
+				return err
 			}
 			cwd, _, err := atRepoTop()
 			if err != nil {

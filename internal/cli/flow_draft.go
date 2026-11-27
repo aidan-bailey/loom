@@ -37,7 +37,7 @@ func newFlowDraftCmd() *cobra.Command {
 		Use:   "draft",
 		Short: "Draft a plan with the draft engine: it runs the drafters, the checks, the reviews and the commit, asks a headless manager each judgement it can, and parks on what only the owner can answer",
 	}
-	cmd.AddCommand(newFlowDraftStartCmd(), newFlowDraftEngineCmd())
+	cmd.AddCommand(newFlowDraftStartCmd(), newFlowDraftEngineCmd(), newFlowDraftAnswerCmd())
 	return cmd
 }
 
@@ -347,4 +347,124 @@ func newFlowDraftEngineCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// strayPaths is the paths git status lists in cwd's worktree other than
+// plan, the file a draft modifies until its commit.
+func strayPaths(cwd, plan string) ([]string, error) {
+	dirty, err := (&runFX{cwd: cwd}).Dirty()
+	if err != nil {
+		return nil, err
+	}
+	var strays []string
+	for _, p := range dirty {
+		if p != plan {
+			strays = append(strays, p)
+		}
+	}
+	return strays, nil
+}
+
+func newFlowDraftAnswerCmd() *cobra.Command {
+	var from, key string
+	cmd := &cobra.Command{
+		Use:   "answer DRAFT --from spec|owner [--key KEY] < ANSWER",
+		Short: "Answer a parked draft's question, on stdin, and queue its engine again",
+		Long: "--from says where the answer came from: spec when you settled it without the owner (from the spec, " +
+			"the plan or the code), owner when you asked the owner. --key answers only the question with that key: " +
+			"when the draft's open question has another, it refuses and nothing is answered. The last round of a " +
+			"question the engine asked in rounds (its fifth) takes only stop, or continue once you have edited the skeleton by " +
+			"hand, whatever its kind; continue on a tree-moved question takes a tree whose only change is the plan file.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			if err := beginJob(c); err != nil {
+				return err
+			}
+			text, err := readAnswer(c, engineDraft, from)
+			if err != nil {
+				return err
+			}
+			cwd, _, err := atRepoTop()
+			if err != nil {
+				return &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+			}
+			dirs, err := openRunDirs()
+			if err != nil {
+				return err
+			}
+			defer dirs.cleanup()
+			id, err := latestState(engineDraft, dirs.drafts, args[0])
+			if err != nil {
+				return err
+			}
+			unlock, err := lockDraftState(dirs.drafts)
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			st, err := loadDraft(dirs.drafts, id)
+			if err != nil {
+				return err
+			}
+			if st.Status != flowcore.Parked || st.Question == nil {
+				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow draft: %s is %s; only a parked draft takes an answer", id, st.Status)}
+			}
+			q := st.Question
+			if key != "" && q.Key != key {
+				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow draft answer: %s's open question is %s, not %s; nothing was answered", id, q.Key, key)}
+			}
+			// The last round of a question the engine asked in rounds (the flag
+			// decide sets) takes exactly stop or continue, whatever its kind
+			// takes: the kind's own check would refuse both words for a kind that
+			// takes only text, and leave the draft parked for good.
+			var word string
+			if q.Last {
+				word = strings.TrimSpace(text)
+				if word != flowcore.WordStop && word != flowcore.WordContinue {
+					return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow draft answer: the last round of %s's %s question takes only stop, "+
+						"or continue once you have edited the skeleton by hand; nothing was answered", id, q.Kind)}
+				}
+			} else if word, err = flowcore.CheckAnswer(q.Kind, text); err != nil {
+				return &ExitError{Code: exitUsage, Msg: "loom flow draft: " + err.Error()}
+			}
+			if word == flowcore.WordContinue && q.Kind == flowcore.KindTreeMoved {
+				strays, err := strayPaths(cwd, st.Plan)
+				if err != nil {
+					return &ExitError{Code: exitNotRun, Msg: "loom flow draft: " + err.Error()}
+				}
+				if len(strays) > 0 {
+					return &ExitError{Code: exitUsage, Msg: "loom flow draft: continue takes a tree whose only change is the plan file; these paths are changed too:\n" +
+						strings.Join(strays, "\n")}
+				}
+			}
+			// No HEAD goes with the answer: a draft's tree is never clean, and the
+			// engine's own tree check takes the head after a continue.
+			if err := st.Answer(text, os.Getenv("CLAUDE_CODE_SESSION_ID"), from, ""); err != nil {
+				return &ExitError{Code: exitUsage, Msg: "loom flow draft: " + err.Error()}
+			}
+			path := draftStatePath(dirs.drafts, id)
+			if err := flowdraft.Save(path, st); err != nil {
+				return &ExitError{Code: exitNotRun, Msg: "loom flow draft: the state: " + err.Error()}
+			}
+			var saveErr error
+			err = flowDaemon(c, func(d *client) error {
+				if err := d.queueDraftEngine(st, cwd); err != nil {
+					return err
+				}
+				saveErr = d.saveQueued(path, st)
+				return nil
+			})
+			if err != nil {
+				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("%v; the answer is kept, and loom flow draft resume %s queues the engine", err, id)}
+			}
+			if saveErr != nil {
+				return saveErr
+			}
+			fmt.Fprintf(c.OutOrStdout(), "answered %s: engine job %d\n", id, st.Engine)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&from, "from", "", "Where the answer came from: spec (settled without the owner) or owner (you asked the owner)")
+	cmd.Flags().StringVar(&key, "key", "", "The key of the question this answers: refuse when the draft's open question has another")
+	return cmd
 }

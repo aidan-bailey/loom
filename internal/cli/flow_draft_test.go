@@ -496,3 +496,208 @@ func TestFlowDraft_EngineStopsWithTheResumeHint(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "plan-draft: parked", "a parked draft is not an error")
 }
+
+// parkedDraft parks the draft on q, as its engine does, starting the draft
+// when none is saved yet.
+func parkedDraft(t *testing.T, env *draftEnv, q flowcore.Question) {
+	t.Helper()
+	if _, err := os.Stat(env.draftState("plan-draft")); err != nil {
+		_, _, err := runDraft(t, "", "start", "docs/plan.md")
+		require.NoError(t, err)
+	}
+	st, err := flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	st.Status, st.Question = flowcore.Parked, &q
+	require.NoError(t, flowdraft.Save(env.draftState("plan-draft"), st))
+}
+
+func mustLoadDraft(t *testing.T, env *draftEnv) *flowdraft.State {
+	t.Helper()
+	st, err := flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	return st
+}
+
+func settleQuestion(key string) flowcore.Question {
+	return flowcore.Question{Key: key, Kind: flowcore.KindSettle, Story: "1", Text: "Which colour?"}
+}
+
+// An answer is recorded in the memo under the question's key and in the
+// answers, from the session and the source it names, with no HEAD, and the
+// engine is queued again.
+func TestFlowDraft_AnswerRecordsItAndQueuesTheEngineAgain(t *testing.T) {
+	env := draftStartFixture(t)
+	parkedDraft(t, env, settleQuestion("settle:1"))
+	// HEAD moves while the draft is parked, as a manager session's commit to the spec would.
+	require.NoError(t, os.WriteFile(filepath.Join("docs", "spec.md"), []byte("# A spec, amended\n"), 0o600))
+	gitIn(t, ".", "commit", "-q", "-am", "docs: the owner's answer")
+
+	out, _, err := runDraft(t, "Blue.\n", "answer", "plan-draft", "--from", "owner", "--key=settle:1")
+	require.NoError(t, err, out)
+	assert.Regexp(t, `^answered plan-draft: engine job \d+\n$`, out)
+	st, err := flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	assert.Equal(t, flowcore.Running, st.Status)
+	assert.Nil(t, st.Question)
+	assert.Equal(t, int64(2), st.Engine, "a second engine job")
+	require.Len(t, st.Answers, 1)
+	assert.Equal(t, "Blue.", st.Answers[0].Answer)
+	assert.Equal(t, flowcore.FromOwner, st.Answers[0].From)
+	assert.Equal(t, "m1", st.Answers[0].Session)
+	assert.Equal(t, "settle:1", st.Answers[0].Key)
+	assert.Empty(t, st.Answers[0].Head, "the draft takes no HEAD with an answer: its own tree check takes it")
+	assert.JSONEq(t, `"Blue."`, string(st.Memo["q:settle:1"]))
+	assert.NotContains(t, st.Memo, "took:settle:1")
+}
+
+// The refusals are exit 2 and answer nothing: the state stays parked.
+func TestFlowDraft_AnswerRefusals(t *testing.T) {
+	env := draftStartFixture(t)
+	parkedDraft(t, env, settleQuestion("settle:1"))
+	stillParked := func(why string) {
+		t.Helper()
+		st, err := flowdraft.Load(env.draftState("plan-draft"))
+		require.NoError(t, err)
+		assert.Equal(t, flowcore.Parked, st.Status, why)
+		assert.Empty(t, st.Answers, why)
+	}
+
+	_, _, err := runDraft(t, "x", "answer", "plan-draft")
+	assert.Equal(t, exitUsage, exitCode(t, err), "an answer without --from")
+	_, _, err = runDraft(t, "x", "answer", "plan-draft", "--from", "manager")
+	assert.Equal(t, exitUsage, exitCode(t, err), "--from takes spec or owner")
+	_, _, err = runDraft(t, "  \n", "answer", "plan-draft", "--from", "spec")
+	assert.Equal(t, exitUsage, exitCode(t, err), "an empty answer")
+	_, _, err = runDraft(t, strings.Repeat("x", 48<<10+1), "answer", "plan-draft", "--from", "spec")
+	assert.Equal(t, exitUsage, exitCode(t, err), "an answer over 48 KiB")
+	_, _, err = runDraft(t, "retry", "answer", "plan-draft", "--from", "spec")
+	assert.Equal(t, exitUsage, exitCode(t, err), "a word a settle question doesn't take")
+	_, _, err = runDraft(t, "x", "answer", "other-draft", "--from", "spec")
+	assert.Equal(t, exitNotRun, exitCode(t, err), "no draft of that name")
+	stillParked("a refused answer")
+
+	_, _, err = runDraft(t, "Blue.", "answer", "plan-draft", "--from", "owner", "--key", "ctx:step:1:1")
+	assert.Equal(t, exitUsage, exitCode(t, err))
+	assert.EqualError(t, err, "loom flow draft answer: plan-draft's open question is settle:1, not ctx:step:1:1; nothing was answered")
+	stillParked("a question the sender didn't see")
+
+	st, err := flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	st.Status = flowcore.Running
+	require.NoError(t, flowdraft.Save(env.draftState("plan-draft"), st))
+	_, _, err = runDraft(t, "Blue.", "answer", "plan-draft", "--from", "spec")
+	assert.Equal(t, exitUsage, exitCode(t, err), "an answer to a draft that isn't parked")
+	assert.ErrorContains(t, err, "plan-draft is running; only a parked draft takes an answer")
+}
+
+// A question whose Last flag is set (the engine's fifth round of a question it
+// asked in rounds) takes exactly stop or continue, whatever its kind takes,
+// and refuses all else; the same text goes to a question without the flag, even
+// when its key ends in a round's number, as a redrafted story's needs-context
+// question does (Track.Settle keys it ctx:<step>:<pass>).
+func TestFlowDraft_AnswerOnTheLastRoundTakesOnlyStopOrContinue(t *testing.T) {
+	env := draftStartFixture(t)
+	last := func(q flowcore.Question) flowcore.Question { q.Last = true; return q }
+	for _, c := range []struct {
+		name string
+		q    flowcore.Question
+		text string
+		ok   bool
+	}{
+		{"a decision on the last round of a settle", last(settleQuestion("settle:5")), "Blue.", false},
+		{"a decision on the last round of a form", last(flowcore.Question{Key: "form:2:5", Kind: flowcore.KindForm, Text: "t"}), "Blue.", false},
+		{"full on the last round of a form", last(flowcore.Question{Key: "form:2:5", Kind: flowcore.KindForm, Text: "t"}), "full", false},
+		{"text on the last round of a needs-context", last(flowcore.Question{Key: "ctx:s:1:5", Kind: flowcore.KindNeedsContext, Text: "t"}), "Blue.", false},
+		{"text on the last round of a design-finding", last(flowcore.Question{Key: "spec:K1:5", Kind: flowcore.KindDesignFinding, Text: "t"}), "Blue.", false},
+		{"accept on the last round of a design-finding", last(flowcore.Question{Key: "spec:K1:5", Kind: flowcore.KindDesignFinding, Text: "t"}), "accept", false},
+		{"stop on the last round of a settle", last(settleQuestion("settle:5")), "stop", true},
+		{"continue on the last round of a settle", last(settleQuestion("settle:5")), "continue", true},
+		{"stop on the last round of a needs-context", last(flowcore.Question{Key: "ctx:s:1:5", Kind: flowcore.KindNeedsContext, Text: "t"}), "stop", true},
+		{"continue on the last round of a needs-context", last(flowcore.Question{Key: "ctx:s:1:5", Kind: flowcore.KindNeedsContext, Text: "t"}), "continue", true},
+		{"continue on the last round of a design-finding", last(flowcore.Question{Key: "spec:K1:5", Kind: flowcore.KindDesignFinding, Text: "t"}), "continue", true},
+		{"a decision on the fourth round", settleQuestion("settle:4"), "Blue.", true},
+		{"a decision on the first round", settleQuestion("settle:1"), "Blue.", true},
+		{"text on a ctx:<step>:5 question that is no round", flowcore.Question{Key: "ctx:s:5", Kind: flowcore.KindNeedsContext, Text: "t"}, "Blue.", true},
+		{"text on a settle that ends :5 and is no round", settleQuestion("settle:5"), "Blue.", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			parkedDraft(t, env, c.q)
+			out, _, err := runDraft(t, c.text, "answer", "plan-draft", "--from", "owner")
+			st, lerr := flowdraft.Load(env.draftState("plan-draft"))
+			require.NoError(t, lerr)
+			if c.ok {
+				require.NoError(t, err, out)
+				assert.Equal(t, flowcore.Running, st.Status)
+				return
+			}
+			assert.Equal(t, exitUsage, exitCode(t, err))
+			assert.ErrorContains(t, err, "the last round")
+			assert.ErrorContains(t, err, "nothing was answered")
+			assert.Equal(t, flowcore.Parked, st.Status, "the draft stays parked")
+		})
+	}
+}
+
+// continue on a tree-moved question takes a tree whose only change is the
+// plan file, which a draft modifies throughout; any other path refuses it. A
+// continue on another kind looks at no path.
+func TestFlowDraft_AnswerContinueLooksPastThePlanFile(t *testing.T) {
+	env := draftStartFixture(t)
+	parkedDraft(t, env, flowcore.Question{Key: "tree:p-draft-s1-draft1", Kind: flowcore.KindTreeMoved, Text: "moved"})
+	require.NoError(t, os.WriteFile(filepath.Join("docs", "plan.md"), []byte("# A plan, edited by the manager\n"), 0o600))
+	require.NoError(t, os.WriteFile("dirt.txt", []byte("x"), 0o600))
+
+	_, _, err := runDraft(t, "continue", "answer", "plan-draft", "--from", "owner")
+	assert.Equal(t, exitUsage, exitCode(t, err))
+	assert.ErrorContains(t, err, "continue takes a tree whose only change is the plan file")
+	assert.ErrorContains(t, err, "dirt.txt")
+	assert.NotContains(t, err.Error(), "docs/plan.md", "the plan file is no stray")
+	assert.Equal(t, flowcore.Parked, mustLoadDraft(t, env).Status)
+	out, _, err := runDraft(t, "stop", "answer", "plan-draft", "--from", "owner")
+	require.NoError(t, err, out)
+
+	// Only the plan changed: a draft's own edit doesn't refuse continue.
+	require.NoError(t, os.Remove("dirt.txt"))
+	parkedDraft(t, env, flowcore.Question{Key: "tree:x", Kind: flowcore.KindTreeMoved, Text: "moved"})
+	out, _, err = runDraft(t, "continue", "answer", "plan-draft", "--from", "owner")
+	require.NoError(t, err, out)
+	assert.Regexp(t, `^answered plan-draft: engine job \d+\n$`, out)
+
+	// Another kind's continue (the skeleton edited by hand) looks at no path.
+	parkedDraft(t, env, settleQuestion("settle:1"))
+	require.NoError(t, os.WriteFile("dirt.txt", []byte("x"), 0o600))
+	out, _, err = runDraft(t, "continue", "answer", "plan-draft", "--from", "owner")
+	require.NoError(t, err, out)
+}
+
+// An engine that can't be queued leaves the answer kept, and says how to
+// queue the engine.
+func TestFlowDraft_AnswerKeepsItWhenTheEngineIsNotQueued(t *testing.T) {
+	env := draftStartFixture(t)
+	parkedDraft(t, env, settleQuestion("settle:1"))
+	old := submitFlowJob
+	submitFlowJob = func(*client, sched.Submit) (sched.JobID, error) { return 0, errors.New("the queue is full") }
+	t.Cleanup(func() { submitFlowJob = old })
+	_, _, err := runDraft(t, "Blue.", "answer", "plan-draft", "--from", "owner")
+	assert.Equal(t, exitNotRun, exitCode(t, err))
+	assert.ErrorContains(t, err, "the answer is kept, and loom flow draft resume plan-draft queues the engine")
+	st, lerr := flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, lerr)
+	assert.Equal(t, flowcore.Running, st.Status, "the answer is saved")
+	assert.Len(t, st.Answers, 1)
+}
+
+// A state that can't be saved once the engine is queued again leaves no engine
+// running that the state doesn't name: it is cancelled, and the error says so.
+func TestFlowDraft_AnswerCancelsTheEngineItQueuedWhenTheStateIsNotSaved(t *testing.T) {
+	env := draftStartFixture(t)
+	parkedDraft(t, env, settleQuestion("settle:1")) // starts the draft: job 1, which ends at once
+	env.d.waitFinished(t, 1)
+	sleepingEngine()
+	denySavesAfterSubmit(t, filepath.Join(env.state, "drafts"))
+	_, _, err := runDraft(t, "Blue.", "answer", "plan-draft", "--from", "owner")
+	assert.Equal(t, exitNotRun, exitCode(t, err))
+	assert.ErrorContains(t, err, "loom flow draft: the state:")
+	assert.ErrorContains(t, err, "the engine just queued, job 2, was cancelled; loom flow draft resume plan-draft queues it again")
+	assert.Equal(t, sched.Cancelled, env.d.waitFinished(t, 2).State, "the queued engine does not run on")
+}
