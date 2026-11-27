@@ -90,10 +90,22 @@ func (f *flow) specStage() Stage {
 	return s
 }
 
+// draftUnfinished says the shown engine is a draft whose state has not ended
+// done (or can't be read, which draftEngineStage says).
+func (f *flow) draftUnfinished() bool {
+	d := f.draft()
+	return f.kind() == KindDraft && d != nil && (d.st == nil || d.st.Status != flowrun.Done)
+}
+
 func (f *flow) draftStage() Stage {
 	s := Stage{Name: StageDraft, State: StateTodo}
 	switch {
 	case f.design:
+	case f.draftUnfinished():
+		// The shown engine is a draft that has not finished: a Design stage
+		// line it stamped (the commit stamps before it commits, and a refused
+		// commit parks it) does not make the draft stage done.
+		return f.draftEngineStage()
 	case f.header.DesignStage != "":
 		s.State, s.Detail, s.Doc = StateDone, "by /flow:draft", DocPlan
 	case f.draftErr != nil:

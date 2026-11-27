@@ -114,9 +114,14 @@ func Detail(top, base, recordsDir, plan string) (FlowDetail, error) {
 	}
 	stages := stagesOf(f)
 	d := FlowDetail{Summary: summaryOf(f, stages), Stages: stages, Design: f.header.DesignStage}
+	// The engine not shown is every state of the other kind and the shown
+	// kind's older ones: nothing a state dir holds for the plan is dropped, an
+	// unreadable draft state beside a shown run included.
 	others := f.runs[min(1, len(f.runs)):]
+	olderDrafts := f.drafts
 	if f.kind() == KindDraft {
 		others = f.runs // the shown engine is a draft's: every run state is another
+		olderDrafts = f.drafts[1:]
 	}
 	for _, r := range others {
 		var c *flowcore.Common
@@ -125,15 +130,15 @@ func Detail(top, base, recordsDir, plan string) (FlowDetail, error) {
 		}
 		d.Others = append(d.Others, otherOf(c, r.path, r.err))
 	}
+	for _, df := range olderDrafts {
+		var c *flowcore.Common
+		if df.st != nil {
+			c = &df.st.Common
+		}
+		d.Others = append(d.Others, otherOf(c, df.path, df.err))
+	}
 	r := f.run()
 	if f.kind() == KindDraft {
-		for _, df := range f.drafts[1:] {
-			var c *flowcore.Common
-			if df.st != nil {
-				c = &df.st.Common
-			}
-			d.Others = append(d.Others, otherOf(c, df.path, df.err))
-		}
 		if st := f.draft().st; st != nil {
 			d.Base, d.Start, d.End, d.Managers, d.Notes = st.Base, st.Start, st.End, st.Managers, st.Notes
 			if st.Status == flowrun.Parked {

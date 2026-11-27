@@ -452,6 +452,7 @@ func TestFind_OfARunAndADraftTheOneThatStartedLaterIsShown(t *testing.T) {
 	}{
 		{"the run started later", "2026-11-09T12:00:00Z", KindRun, "r", 7},
 		{"the draft started later", "2026-11-09T08:00:00Z", KindDraft, "p-draft", 5},
+		{"both started together: the run, since one engine runs per worktree and the other has ended", "2026-11-09T10:00:00Z", KindRun, "r", 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, base, records := branchRepo(t)
@@ -563,6 +564,45 @@ func TestFind_TheDraftStageOfADraftEngine(t *testing.T) {
 			assert.Equal(t, StateTodo, stages[StageRun].State, "a draft is no run")
 		})
 	}
+}
+
+// A Design stage line the commit stamped does not make the draft stage done
+// while the shown draft engine runs or is parked (a refused commit parks it
+// after the stamp), and does once the engine ended done; a draft that ended
+// otherwise is not done either.
+func TestFind_AStampedDesignLineIsDoneOnlyForADraftThatFinished(t *testing.T) {
+	const stage = "draft run p-draft, a to b UTC: $12.05 logged, $12.16 with estimated thinking; 500 plan lines."
+	done := Stage{Name: StageDraft, State: StateDone, Detail: "by /flow:draft", Doc: DocPlan}
+	for _, tc := range []struct {
+		name   string
+		status string
+		want   Stage
+	}{
+		{"running", flowrun.Running, Stage{Name: StageDraft, State: StateNow, Detail: "1 of 1 drafted · committed", Doc: DocDraftsState}},
+		{"parked", flowrun.Parked, Stage{Name: StageDraft, State: StateNow, Detail: "1 of 1 drafted · committed", Doc: DocDraftsState}},
+		{"stopped", flowrun.Stopped, Stage{Name: StageDraft, State: StateNow, Detail: "1 of 1 drafted · committed · stopped", Doc: DocDraftsState}},
+		{"done", flowrun.Done, done},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, base, records := branchRepo(t)
+			commitFile(t, repo, specP, "# P design\n")
+			commitFile(t, repo, planP, joined(specP, stage, "1"))
+			st := draftState("p-draft", tc.status, true)
+			st.Phase = "committed"
+			writeDraft(t, flowStateDir(t, repo), st)
+			assert.Equal(t, tc.want, stageStates(t, repo, base, records, planP)[StageDraft])
+		})
+	}
+	t.Run("a run is shown", func(t *testing.T) {
+		repo, base, records := branchRepo(t)
+		commitFile(t, repo, specP, "# P design\n")
+		commitFile(t, repo, planP, joined(specP, stage, "1"))
+		draft := draftState("p-draft", flowrun.Done, true)
+		draft.Start = "2026-11-09T08:00:00Z"
+		writeDraft(t, flowStateDir(t, repo), draft)
+		writeRun(t, flowStateDir(t, repo), runState("r", flowrun.Running, flowrun.Story{ID: "1"}))
+		assert.Equal(t, done, stageStates(t, repo, base, records, planP)[StageDraft])
+	})
 }
 
 // A draft that started after an ended run is the flow's engine: the run stage

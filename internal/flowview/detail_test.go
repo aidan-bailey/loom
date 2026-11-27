@@ -342,7 +342,23 @@ func TestDetail_ARunLaterThanADraftIsTheBoard(t *testing.T) {
 	assert.Equal(t, KindRun, d.Kind)
 	assert.Equal(t, "r", d.Run)
 	assert.Nil(t, d.Question)
-	assert.Empty(t, d.Others)
+	assert.Equal(t, []OtherRun{{ID: "p-draft", Status: flowrun.Parked, Start: "2026-11-09T08:00:00Z"}}, d.Others,
+		"the draft that is not shown is another engine's state, listed")
+}
+
+// A draft state that can't be read, beside a shown run, is listed as
+// unreadable and not dropped.
+func TestDetail_AnUnreadableDraftBesideAShownRunIsListed(t *testing.T) {
+	repo, base, records, state := boardRepo(t)
+	writeRun(t, state, runState("r", flowrun.Running, flowrun.Story{ID: "1"}))
+	writeFile(t, state, "drafts/bad.json", `{"plan": "`+planP+`", "stories": 5}`)
+
+	d, err := Detail(repo, base, records, planP)
+	require.NoError(t, err)
+	assert.Equal(t, KindRun, d.Kind)
+	require.Len(t, d.Others, 1)
+	assert.Equal(t, "bad", d.Others[0].ID, "an unreadable state names its file's stem")
+	assert.NotEmpty(t, d.Others[0].Unreadable)
 }
 
 func TestDetail_NoSuchFlow(t *testing.T) {
