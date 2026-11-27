@@ -37,7 +37,7 @@ func TestFixJob_AFixerThatFailsParksForTheOwnerAndItsFindingIsNotFixed(t *testin
 	require.NoError(t, err)
 	assert.Equal(t, []string{"p-draft-s3-fix1", "p-draft-s3-fix2"}, h.f.submitted(), "a retry starts the next fix step")
 	assert.Equal(t, h.f.briefs["p-draft-s3-fix1"], h.f.briefs["p-draft-s3-fix2"], "with the same findings")
-	assert.Contains(t, h.f.briefs["p-draft-s3-fix1"], "a lint", "a join failure's fix job has no findings file, so its brief lists the findings")
+	assert.Contains(t, h.f.briefs["p-draft-s3-fix1"], "a lint", "a fix job of the join and check has no findings file, so its brief lists the findings")
 	assert.Equal(t, FindingFixed, h.st.findingByID("P1").State)
 	assert.Equal(t, "p-draft-s3-fix2", h.st.Stories[2].Row.Fixer, "the row names the step that fixed it")
 }
