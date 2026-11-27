@@ -14,6 +14,7 @@ import (
 	"github.com/aidan-bailey/loom/attention"
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/internal/flowrun"
+	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/session"
 )
 
@@ -303,7 +304,7 @@ func (w *pushWatch) observe(ws core.WorkspaceID, views []core.InstanceView) []pu
 //   - asks: a flow with a card whose run and key the session's previous
 //     projection did not list pushes once, as the baseline of a session new
 //     after it lists nothing;
-//   - flow_ended: a flow whose run the previous projection showed running or
+//   - flow_ended: a flow whose run (or draft) the previous projection showed running or
 //     parked and whose status is now ended (flowrun.Ended) pushes once. A run
 //     first seen ended, or whose engine is only lost, pushes nothing.
 //
@@ -332,7 +333,7 @@ func (w *pushWatch) observeFlows(ws core.WorkspaceID, views []core.InstanceView)
 			case f.Status == flowrun.Running || f.Status == flowrun.Parked:
 				seen.live[f.Run] = true
 			case baselined && flowrun.Ended(f.Status) && before.live[f.Run]:
-				jobs = append(jobs, pushJob{Kind: pushFlowEnded, Session: v.ID, Title: pushTitle(v), Body: pushPlain(f.Title, 80) + ": " + f.Status, Plan: f.Plan})
+				jobs = append(jobs, pushJob{Kind: pushFlowEnded, Session: v.ID, Title: pushTitle(v), Body: flowEndedBody(f), Plan: f.Plan})
 			}
 		}
 		next[v.ID] = seen
@@ -343,6 +344,15 @@ func (w *pushWatch) observeFlows(ws core.WorkspaceID, views []core.InstanceView)
 		jobs[i].Badge = badge
 	}
 	return jobs
+}
+
+// flowEndedBody is a flow end's push body: the plan's title and how the
+// engine ended, "drafted" for a draft that ended done.
+func flowEndedBody(f core.FlowSummary) string {
+	if f.Kind == flowview.KindDraft && f.Status == flowrun.Done {
+		return pushPlain(f.Title, 80) + ": drafted"
+	}
+	return pushPlain(f.Title, 80) + ": " + f.Status
 }
 
 // flowAsksBody is a flow card's push body: the manager's ask, else the

@@ -651,6 +651,11 @@ func runFlow(run, status, title string) core.FlowSummary {
 	return core.FlowSummary{Summary: flowview.Summary{Run: run, Status: status, Title: title}}
 }
 
+// draftFlow is a flow whose engine is a draft, with a status and a title.
+func draftFlow(run, status, title string) core.FlowSummary {
+	return core.FlowSummary{Summary: flowview.Summary{Kind: flowview.KindDraft, Run: run, Status: status, Title: title}}
+}
+
 // project is one projection of a workspace as pusher.apply sees it: observe
 // (which counts the badge), then observeFlows.
 func project(w *pushWatch, ws core.WorkspaceID, views ...core.InstanceView) []pushJob {
@@ -714,6 +719,52 @@ func TestPushWatch_AnEndedRunNeverSeenLiveNeverPushes(t *testing.T) {
 	assert.Empty(t, project(w, 10, flowView(1, session.Running, runFlow("r", flowrun.Done, "p"))))
 	assert.Empty(t, project(w, 10, flowView(1, session.Running, runFlow("r", flowrun.Done, "p"), runFlow("x", flowrun.Done, "p"))), "a run no earlier projection listed")
 	lost := runFlow("l", flowrun.Running, "p")
+	lost.Lost = true
+	assert.Empty(t, project(w, 10, flowView(1, session.Running, lost)))
+	assert.Empty(t, project(w, 10, flowView(1, session.Running, lost)), "a lost engine is not an end")
+}
+
+func TestPushWatch_ADraftThatEndsDonePushesDrafted(t *testing.T) {
+	w := newPushWatch()
+	project(w, 10, flowView(1, session.Running, draftFlow("d", flowrun.Running, "the plan")))
+	ended := flowView(1, session.Running, draftFlow("d", flowrun.Done, "the plan"))
+	ended.Flows[0].Plan = "docs/p.md"
+	jobs := project(w, 10, ended)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, pushJob{Kind: pushFlowEnded, Session: 1, Title: "fix the build", Body: "the plan: drafted", Plan: "docs/p.md"}, jobs[0])
+	assert.Empty(t, project(w, 10, ended), "the same again")
+}
+
+func TestPushWatch_ADraftThatEndsOtherwiseSaysItsStatus(t *testing.T) {
+	for _, tc := range []struct{ before, after string }{
+		{flowrun.Parked, flowrun.Stopped}, {flowrun.Running, flowrun.Cancelled},
+	} {
+		w := newPushWatch()
+		project(w, 10, flowView(1, session.Running, draftFlow("d", tc.before, "the plan")))
+		jobs := project(w, 10, flowView(1, session.Running, draftFlow("d", tc.after, "the plan")))
+		require.Len(t, jobs, 1, tc.after)
+		assert.Equal(t, "the plan: "+tc.after, jobs[0].Body)
+	}
+}
+
+func TestPushWatch_ARunThatEndsDoneStillSaysDone(t *testing.T) {
+	for _, kind := range []string{"", flowview.KindRun} {
+		w := newPushWatch()
+		run := runFlow("r", flowrun.Running, "the plan")
+		run.Kind = kind
+		project(w, 10, flowView(1, session.Running, run))
+		run.Status = flowrun.Done
+		jobs := project(w, 10, flowView(1, session.Running, run))
+		require.Len(t, jobs, 1, kind)
+		assert.Equal(t, "the plan: done", jobs[0].Body, kind)
+	}
+}
+
+func TestPushWatch_AnEndedDraftNeverSeenLiveNeverPushes(t *testing.T) {
+	w := newPushWatch()
+	assert.Empty(t, project(w, 10, flowView(1, session.Running, draftFlow("d", flowrun.Done, "p"))))
+	assert.Empty(t, project(w, 10, flowView(1, session.Running, draftFlow("d", flowrun.Done, "p"), draftFlow("x", flowrun.Done, "p"))), "a draft no earlier projection listed")
+	lost := draftFlow("l", flowrun.Running, "p")
 	lost.Lost = true
 	assert.Empty(t, project(w, 10, flowView(1, session.Running, lost)))
 	assert.Empty(t, project(w, 10, flowView(1, session.Running, lost)), "a lost engine is not an end")
