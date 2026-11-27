@@ -190,7 +190,7 @@ func replyFor(t *testing.T, events []Event, req ReqID) Reply {
 func boardFixture(t *testing.T, f *flowFixture) *[][]string {
 	t.Helper()
 	board := flowview.FlowDetail{
-		Summary: flowview.Summary{Plan: "docs/p.md", Spec: "docs/s-design.md", Run: "r", Status: flowrun.Running},
+		Summary: flowview.Summary{Plan: "docs/p.md", Spec: "docs/s-design.md", Kind: flowview.KindRun, Run: "r", Status: flowrun.Running},
 		Stories: []flowview.StoryView{{ID: "1", Steps: []flowview.StepView{
 			{Name: "r-s1-dev1", Kind: "dev", K: 1, Role: "intermediate-dev", Status: "DONE", Session: "dsess", Jobs: []sched.JobID{3}},
 			{Name: "r-s1-review1", Kind: "review", K: 1, Role: "code-quality-reviewer", Status: flowrun.AgentRunning, Jobs: []sched.JobID{8}},
@@ -263,6 +263,68 @@ func TestReadFlow_PricesAgainOnlyWhenTheAgentsMovedOrTimePassed(t *testing.T) {
 	f.m.ReadFlow(f.id, "docs/p.md", 3)
 	f.pump(t)
 	assert.Equal(t, 2, runs(), "an agent runs, and flowPriceEvery has passed")
+}
+
+// A draft is priced by `loom flow costs draft <id> --json`, with no --session
+// arguments (the command takes none), and priced again when its phase or its
+// rows moved or, while it runs, flowPriceEvery passed: a draft's detail has no
+// agent rows to key the pricing on.
+func TestReadFlow_ADraftIsPricedByCostsDraftAndAgainWhenItMoves(t *testing.T) {
+	f := newFlowFixture(t)
+	board := flowview.FlowDetail{Summary: flowview.Summary{
+		Plan: "docs/p.md", Spec: "docs/s-design.md", Kind: flowview.KindDraft, Run: "p-draft",
+		Status: flowrun.Running, Phase: "drafting 1 of 2", Drafted: 1,
+	}}
+	swap(t, &detailFlow, func(worktree, base, records, plan string) (flowview.FlowDetail, error) { return board, nil })
+	swap(t, &flowHistory, func(string) ([]flowview.PastRun, error) { return nil, nil })
+	swap(t, &flowRepoKey, func(string) (string, error) { return "-k", nil })
+	var calls [][]string
+	swap(t, &runFlowCosts, func(dir string, env []string, args ...string) ([]byte, error) {
+		calls = append(calls, args)
+		if args[0] == "design" {
+			return []byte(`{"sessions": [], "total": {"usd": 0}}`), nil
+		}
+		return []byte(`{"run": "p-draft", "agents": [], "managers": [], "total": {"usd": 2.5}}`), nil
+	})
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	swap(t, &flowNow, func() time.Time { return now })
+	priced := func() [][]string {
+		var out [][]string
+		for _, c := range calls {
+			if c[0] == "draft" {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	read := func(req ReqID) FlowView {
+		f.m.ReadFlow(f.id, "docs/p.md", req)
+		r := replyFor(t, f.pump(t), req)
+		require.NoError(t, r.Err)
+		return r.Flow
+	}
+
+	v := read(1)
+	require.Len(t, priced(), 1)
+	assert.Equal(t, []string{"draft", "p-draft", "--json"}, priced()[0])
+	assert.InDelta(t, 2.5, v.Costs.Spent, 1e-9)
+	assert.Nil(t, v.Costs.Projection)
+	assert.NotEmpty(t, v.Costs.Why)
+
+	read(2)
+	assert.Len(t, priced(), 1, "nothing moved")
+	board.Phase, board.Drafted = "drafting 2 of 2", 2
+	read(3)
+	assert.Len(t, priced(), 2, "the phase and the rows moved")
+	now = now.Add(flowPriceEvery)
+	read(4)
+	assert.Len(t, priced(), 3, "the draft runs, and flowPriceEvery has passed")
+	board.Status = flowrun.Parked
+	read(5)
+	assert.Len(t, priced(), 4, "the status moved")
+	now = now.Add(flowPriceEvery)
+	read(6)
+	assert.Len(t, priced(), 4, "a parked draft has no agent running: time alone prices nothing")
 }
 
 func TestReadFlow_APricerFailureIsTheCostsError(t *testing.T) {

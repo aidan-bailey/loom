@@ -383,6 +383,12 @@ func readFlowJob(id InstanceID, in flowReadInput) any {
 // priceKey is the run's agent runs with their statuses, which a pricing is
 // good for, and whether any of them runs.
 func priceKey(d flowview.FlowDetail) (string, bool) {
+	if d.Kind == flowview.KindDraft {
+		// A draft's detail has no agent rows: its pricing is good for the
+		// phase, the rows and the status it was taken at, and while it runs
+		// for flowPriceEvery.
+		return strings.Join([]string{d.Status, d.Phase, strconv.Itoa(d.Drafted)}, "|"), d.Status == flowrun.Running
+	}
 	var parts []string
 	running := false
 	for _, s := range allSteps(d) {
@@ -426,16 +432,18 @@ func stepTimes(d flowview.FlowDetail, times map[sched.JobID]JobTimes) map[sched.
 	return out
 }
 
-// priceRun runs `loom flow costs run <run> --json` in the worktree under
-// the session's account, naming each running agent's session that its job
-// log gives and its record doesn't yet; the error is its first stderr line.
+// priceRun runs `loom flow costs <kind> <run> --json` in the worktree under
+// the session's account (kind: the detail's, run or draft), naming each
+// running agent's session that its job log gives and its record doesn't yet
+// (a run's only: a draft's detail has no agent rows); the error is its first
+// stderr line.
 func priceRun(in flowReadInput, d flowview.FlowDetail) (*flowview.Priced, string) {
 	if in.envErr != nil {
 		return nil, "the session's account: " + in.envErr.Error()
 	}
-	args := []string{"run", d.Run, "--json"}
+	args := []string{d.Kind, d.Run, "--json"}
 	for _, s := range allSteps(d) {
-		if s.Session != "" || s.Status != flowrun.AgentRunning || len(s.Jobs) == 0 {
+		if d.Kind != flowview.KindRun || s.Session != "" || s.Status != flowrun.AgentRunning || len(s.Jobs) == 0 {
 			continue
 		}
 		if path, ok := in.logs[s.Jobs[len(s.Jobs)-1]]; ok {
