@@ -313,18 +313,21 @@ func TestReadFlow_ADraftIsPricedByCostsDraftAndAgainWhenItMoves(t *testing.T) {
 
 	read(2)
 	assert.Len(t, priced(), 1, "nothing moved")
-	board.Phase, board.Drafted = "drafting 2 of 2", 2
+	board.Phase = "drafting 2 of 2"
 	read(3)
-	assert.Len(t, priced(), 2, "the phase and the rows moved")
-	now = now.Add(flowPriceEvery)
+	assert.Len(t, priced(), 2, "the phase moved")
+	board.Drafted = 2
 	read(4)
-	assert.Len(t, priced(), 3, "the draft runs, and flowPriceEvery has passed")
-	board.Status = flowrun.Parked
-	read(5)
-	assert.Len(t, priced(), 4, "the status moved")
+	assert.Len(t, priced(), 3, "the rows moved")
 	now = now.Add(flowPriceEvery)
+	read(5)
+	assert.Len(t, priced(), 4, "the draft runs, and flowPriceEvery has passed")
+	board.Status = flowrun.Parked
 	read(6)
-	assert.Len(t, priced(), 4, "a parked draft has no agent running: time alone prices nothing")
+	assert.Len(t, priced(), 5, "the status moved")
+	now = now.Add(flowPriceEvery)
+	read(7)
+	assert.Len(t, priced(), 5, "a parked draft has no agent running: time alone prices nothing")
 }
 
 func TestReadFlow_APricerFailureIsTheCostsError(t *testing.T) {
