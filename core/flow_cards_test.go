@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/flow"
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/sched"
@@ -69,6 +70,63 @@ func TestFlowCards_ARunWithNoOpenQuestionHasNoCard(t *testing.T) {
 	assert.False(t, v.NeedsYou())
 }
 
+// A parked draft's question is the owner's card as a run's is: the draft's id
+// in Run, the question's words, and the answer's form from the kind's table.
+func TestFlowCards_ADraftsQuestionIsTheOwnersCard(t *testing.T) {
+	f := newFlowFixture(t)
+	q := flowrun.Question{Key: "settle:1", Kind: flowcore.KindSettle, Text: "The contract names no port.", Ask: "Which port?", Paths: []string{"findings/skeleton.md"}}
+	f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindDraft, Status: flowrun.Parked, Run: "p-draft", Asks: q.Kind, OpenQuestion: &q}}
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+
+	v := f.m.viewOf(f.inst)
+	require.Len(t, v.Flows, 1)
+	require.NotNil(t, v.Flows[0].Card)
+	words, text := flowrun.AnswerForm(flowcore.KindSettle)
+	assert.Equal(t, FlowCard{
+		Run: "p-draft", Key: "settle:1", Kind: "settle", Text: "The contract names no port.", Ask: "Which port?",
+		Paths: []string{"findings/skeleton.md"}, Words: words, FreeText: text,
+	}, *v.Flows[0].Card)
+	assert.NotEmpty(t, words, "the owner's way to answer a settlement is a button")
+	assert.True(t, v.NeedsYou(), "the card counts as needing the owner")
+}
+
+// A draft question's last round (`Question.Last`, which the draft engine sets
+// on its fifth round) takes only stop or continue, whatever its kind: the card
+// offers exactly those two words and no free text, because `loom flow draft
+// answer` refuses every other answer on it. The same kinds without the flag
+// keep their own form.
+func TestFlowCards_ALastRoundQuestionOffersOnlyStopAndContinue(t *testing.T) {
+	for _, kind := range []string{flowcore.KindSettle, flowcore.KindNeedsContext, flowcore.KindDesignFinding, flowcore.KindForm} {
+		for _, last := range []bool{false, true} {
+			name := kind
+			if last {
+				name += " last"
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newFlowFixture(t)
+				q := flowrun.Question{Key: kind + ":5", Kind: kind, Text: "Question.", Last: last}
+				f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindDraft, Status: flowrun.Parked, Run: "p-draft", Asks: q.Kind, OpenQuestion: &q}}
+				f.m.wantFlowLook(f.inst)
+				f.pump(t)
+
+				v := f.m.viewOf(f.inst)
+				require.Len(t, v.Flows, 1)
+				require.NotNil(t, v.Flows[0].Card)
+				card := *v.Flows[0].Card
+				if last {
+					assert.Equal(t, []string{flowrun.WordStop, flowrun.WordContinue}, card.Words)
+					assert.False(t, card.FreeText, "a last round takes no free text")
+					return
+				}
+				words, text := flowrun.AnswerForm(kind)
+				assert.Equal(t, words, card.Words, "without the flag the kind's own words")
+				assert.Equal(t, text, card.FreeText, "without the flag the kind's own free text")
+			})
+		}
+	}
+}
+
 // actCall is one run of a flow command, as runFlowAct saw it.
 type actCall struct {
 	dir   string
@@ -94,7 +152,7 @@ func newActFixture(t *testing.T, hooked, withRoot bool) *actFixture {
 	f := &actFixture{flowFixture: newFlowFixture(t), now: time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)}
 	swap(t, &flowNow, func() time.Time { return f.now })
 	q := &flowrun.Question{Key: "needs-context:r-s1-dev1", Kind: flowrun.KindNeedsContext, Story: "1", Text: "NEEDS_CONTEXT"}
-	f.sums = []flowview.Summary{{Plan: "docs/p.md", Status: flowrun.Parked, Run: "r", Asks: q.Kind, OpenQuestion: q}}
+	f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindRun, Status: flowrun.Parked, Run: "r", Asks: q.Kind, OpenQuestion: q}}
 	if hooked {
 		adoptLaunch(t, f.m, f.inst, "L1", time.Now())
 	}
@@ -115,7 +173,13 @@ func newActFixture(t *testing.T, hooked, withRoot bool) *actFixture {
 // runSummary is the summary of run r with the given status on engine job
 // engine, its state file last written ago before f's clock.
 func (f *actFixture) runSummary(status string, engine int64, ago time.Duration) flowview.Summary {
-	return flowview.Summary{Plan: "docs/p.md", Stage: flowview.StageRun, Status: status, Run: "r", Engine: engine, Total: 2, RunWritten: f.now.Add(-ago)}
+	return flowview.Summary{Plan: "docs/p.md", Kind: flowview.KindRun, Stage: flowview.StageRun, Status: status, Run: "r", Engine: engine, Total: 2, RunWritten: f.now.Add(-ago)}
+}
+
+// draftSummary is the summary of draft p-draft with the given status on engine
+// job engine, its state file last written ago before f's clock.
+func (f *actFixture) draftSummary(status string, engine int64, ago time.Duration) flowview.Summary {
+	return flowview.Summary{Plan: "docs/p.md", Kind: flowview.KindDraft, Stage: flowview.StageDraft, Status: status, Run: "p-draft", Engine: engine, Total: 2, RunWritten: f.now.Add(-ago)}
 }
 
 // lostRun is a running run, written an hour ago, whose engine, job 7, is the
@@ -162,6 +226,28 @@ func TestAnswerFlow_RunsItsCommandWhereAndAsTheSessionWould(t *testing.T) {
 	assert.Contains(t, c.env, account, "the engine and its agents bill the session's account, not the daemon's default")
 	assert.NoError(t, replyFor(t, events, 5).Err)
 	assert.Equal(t, before+1, f.looks, "a fresh look follows")
+}
+
+// A draft's question is answered through `loom flow draft answer`, the
+// subcommand of the summary's kind, with the same key, stdin and environment.
+func TestAnswerFlow_ADraftsQuestionIsAnsweredThroughLoomFlowDraft(t *testing.T) {
+	f := newActFixture(t, true, true)
+	q := &flowrun.Question{Key: "settle:1", Kind: flowcore.KindSettle, Text: "The contract names no port."}
+	f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindDraft, Status: flowrun.Parked, Run: "p-draft", Asks: q.Kind, OpenQuestion: q}}
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	f.calls = nil
+
+	f.m.AnswerFlow(f.id, "p-draft", "settle:1", "Port 4300.", 5)
+	events := f.pump(t)
+
+	require.Len(t, f.calls, 1)
+	c := f.calls[0]
+	assert.Equal(t, []string{"draft", "answer", "p-draft", "--from", "owner", "--key=settle:1"}, c.args)
+	assert.Equal(t, "Port 4300.", c.stdin)
+	assert.Contains(t, c.env, "LOOM_LAUNCH=L1")
+	assert.Contains(t, c.env, "LOOM_FLOW_ROOT="+f.root)
+	assert.NoError(t, replyFor(t, events, 5).Err)
 }
 
 // A session the daemon restarted under has no flow env of its own: the engine
@@ -250,6 +336,14 @@ func TestFlowCommands_RefuseBeforeAnyCommand(t *testing.T) {
 			f.m.AnswerFlow(f.id, "--help", "k", "a", 1)
 			return f, `answer a flow of owner: "--help" is not a run of the session's flows`
 		}},
+		{"a flow whose summary names no engine kind", func(t *testing.T) (*actFixture, string) {
+			f := newActFixture(t, true, true)
+			f.sums = []flowview.Summary{{Plan: "docs/p.md", Status: flowrun.Parked, Run: "r"}}
+			f.m.wantFlowLook(f.inst)
+			f.pump(t)
+			f.m.AnswerFlow(f.id, "r", "k", "a", 1)
+			return f, `answer a flow of owner: "r" names no engine kind in the session's flows, so no command can be built for it`
+		}},
 		{"a session with no launch id", func(t *testing.T) (*actFixture, string) {
 			f := newActFixture(t, false, true)
 			f.m.AnswerFlow(f.id, "r", "k", "a", 1)
@@ -328,6 +422,27 @@ func TestResumeFlow_RunsTheCommandForALostEngine(t *testing.T) {
 	assert.NoError(t, replyFor(t, events, 3).Err)
 }
 
+// A lost draft engine is queued again through `loom flow draft resume`, the
+// owner's way after the daemon's own try.
+func TestResumeFlow_ADraftsLostEngineIsResumedThroughLoomFlowDraft(t *testing.T) {
+	f := newActFixture(t, true, true)
+	f.job(7, sched.KindRun, 0, sched.Failed)
+	f.sums = []flowview.Summary{f.draftSummary(flowrun.Running, 7, time.Hour)}
+	f.m.wantFlowLook(f.inst)
+	f.pump(t) // the lost engine is the daemon's to try first
+	f.calls = nil
+
+	f.m.ResumeFlow(f.id, "p-draft", 3)
+	f.sums = []flowview.Summary{f.draftSummary(flowrun.Running, 9, time.Minute)} // what the command queued
+	f.job(9, sched.KindRun, 0, sched.Running)
+	events := f.pump(t)
+
+	require.Len(t, f.calls, 1)
+	assert.Equal(t, []string{"draft", "resume", "p-draft"}, f.calls[0].args)
+	assert.Empty(t, f.calls[0].stdin)
+	assert.NoError(t, replyFor(t, events, 3).Err)
+}
+
 // lostEngine makes f's run a running one whose engine, job 7, ended as state
 // with the reasons given and a log of its own, and returns that log's path.
 func (f *actFixture) lostEngine(t *testing.T, state sched.State, failure, cancel string) string {
@@ -368,6 +483,47 @@ func TestFlowAuto_ALostEngineIsResumedOnceByTheDaemon(t *testing.T) {
 	f.m.wantFlowLook(f.inst)
 	f.pump(t)
 	assert.Len(t, f.calls, 1, "once per engine job: the second look finds the same lost engine and runs nothing")
+}
+
+// The daemon's own resume of a lost draft engine is `loom flow draft resume
+// --auto`, once per engine job, as a run's is.
+func TestFlowAuto_ALostDraftEngineIsResumedOnceThroughLoomFlowDraft(t *testing.T) {
+	f := newActFixture(t, true, true)
+	f.sums = []flowview.Summary{f.draftSummary(flowrun.Running, 7, time.Hour)} // job 7 is not in the queue
+
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+
+	require.Len(t, f.calls, 1)
+	assert.Equal(t, []string{"draft", "resume", "p-draft", "--auto"}, f.calls[0].args)
+	assert.Equal(t, f.inst.GetWorktreePath(), f.calls[0].dir)
+
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	assert.Len(t, f.calls, 1, "once per engine job: the second look finds the same lost engine and runs nothing")
+}
+
+// A summary that names an engine but no kind has no subcommand to resume
+// through: the daemon runs nothing for it and does not use up its one try, so
+// the look that does name the kind still resumes the engine.
+func TestFlowAuto_ASummaryWithNoKindIsNotResumedAndNotMarkedTried(t *testing.T) {
+	f := newActFixture(t, true, true)
+	noKind := f.draftSummary(flowrun.Running, 7, time.Hour) // job 7 is not in the queue
+	noKind.Kind = ""
+	f.sums = []flowview.Summary{noKind}
+
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+
+	assert.Empty(t, f.calls, "no kind, no command")
+	assert.Empty(t, f.m.flows[f.id].resumed, "the daemon's one try is not used up")
+
+	f.sums = []flowview.Summary{f.draftSummary(flowrun.Running, 7, time.Hour)}
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+
+	require.Len(t, f.calls, 1, "the same engine, now with its kind, is resumed")
+	assert.Equal(t, []string{"draft", "resume", "p-draft", "--auto"}, f.calls[0].args)
 }
 
 // The daemon's try is once per engine job id: the engine the first resume

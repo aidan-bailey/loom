@@ -34,7 +34,7 @@ func newFlowFixture(t *testing.T) *flowFixture {
 	f := &flowFixture{m: wqModel(t)}
 	f.inst = activeInst(t, f.m, "owner")
 	f.id = f.m.idOf(f.inst)
-	f.sums = []flowview.Summary{{Plan: "docs/p.md", Stage: flowview.StageRun, Status: flowrun.Running, Run: "r", Engine: 7, Total: 2}}
+	f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindRun, Stage: flowview.StageRun, Status: flowrun.Running, Run: "r", Engine: 7, Total: 2}}
 	swap(t, &findFlows, func(worktree, base, records string) ([]flowview.Summary, error) {
 		f.looks++
 		assert.Equal(t, f.inst.GetWorktreePath(), worktree)

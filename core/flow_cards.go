@@ -26,9 +26,15 @@ import (
 // summaries of its last look, so every client sees it without a read.
 
 // flowCardOf is the card for the open question q of run: the question's own
-// words and paths, and the answer's form as flowrun.AnswerForm gives it.
+// words and paths, and the answer's form as flowrun.AnswerForm gives it,
+// except for a question whose Last flag is set (a draft's last round), whose
+// form is stop and continue and no free text, whatever its kind: those are the
+// only answers `loom flow draft answer` takes on it.
 func flowCardOf(run string, q flowrun.Question) *FlowCard {
 	words, text := flowrun.AnswerForm(q.Kind)
+	if q.Last {
+		words, text = []string{flowrun.WordStop, flowrun.WordContinue}, false
+	}
 	return &FlowCard{
 		Run: run, Key: q.Key, Kind: q.Kind, Story: q.Story, Text: q.Text,
 		Ask: q.Ask, Reading: q.Reading, Recommend: q.Recommend,
@@ -225,7 +231,8 @@ func (m *Model) resumeLostEngines(inst *session.Instance, fs *flowState) {
 // restart would start paid agents for that run again.
 const flowAutoResumeWithin = 24 * time.Hour
 
-// autoResume runs `loom flow run resume <run> --auto` for s's lost engine on
+// autoResume runs `loom flow <kind> resume <run> --auto` (kind: s.Kind, a run's
+// or a draft's) for s's lost engine on
 // a background job, once per engine job id: the command judges under the
 // run's lock whether the engine is lost, and queues it again unless it
 // already did for this loss (Story 3's `--auto`, `State.AutoResumed`, which
@@ -235,6 +242,11 @@ const flowAutoResumeWithin = 24 * time.Hour
 // (errLaunchNotAdopted) and a worktree no look can read any more are left to
 // the next look, and not marked tried.
 func (m *Model) autoResume(inst *session.Instance, fs *flowState, s flowview.Summary) {
+	if s.Kind == "" {
+		// No subcommand to resume through (`flowCommand` refuses the same
+		// summary): run nothing, and leave the engine's one try unused.
+		return
+	}
 	dir, _, lookable := flowLookable(inst)
 	if !lookable {
 		return
@@ -258,13 +270,13 @@ func (m *Model) autoResume(inst *session.Instance, fs *flowState, s flowview.Sum
 	}
 	fs.resumed[s.Engine] = true
 	facts := m.engineFactsOf(s.Engine)
-	run, engine := s.Run, s.Engine
+	run, engine, kind := s.Run, s.Engine, s.Kind
 	m.spawnBackground(func() any {
 		res := flowAutoResult{inst: inst, engine: engine, facts: facts}
 		if why != nil {
 			res.err = why
 		} else {
-			res.err = runFlowAct(dir, env, "", "run", "resume", run, "--auto")
+			res.err = runFlowAct(dir, env, "", kind, "resume", run, "--auto")
 		}
 		if res.err != nil {
 			res.last = lastLogLine(facts.log)
@@ -362,6 +374,7 @@ type flowCmd struct {
 	inst *session.Instance
 	dir  string
 	env  []string
+	kind string // the subcommand of `loom flow` that owns the engine: flowview.KindRun or KindDraft
 }
 
 // flowRunOf is the summary of session id's flow whose run is run, from the
@@ -378,7 +391,7 @@ func (m *Model) flowRunOf(id InstanceID, run string) (flowview.Summary, bool) {
 }
 
 // flowCommand admits op for session id and checks what its command needs, on
-// the model's goroutine: the session is one a look can read, run is a run of
+// the model's goroutine: the session is one a look can read, run is a run or a draft of
 // its flows (a lost one when lost: the run goes into the command's argv, so
 // a name the session does not hold is never passed on), and its launch, flow
 // files and account are there to take the command's environment from. A
@@ -400,6 +413,8 @@ func (m *Model) flowCommand(op requestOp, id InstanceID, run string, lost bool, 
 	switch {
 	case !found:
 		return refuse(fmt.Sprintf("%q is not a run of the session's flows", run))
+	case s.Kind == "":
+		return refuse(fmt.Sprintf("%q names no engine kind in the session's flows, so no command can be built for it", run))
 	case lost && !m.engineLost(s):
 		return refuse(fmt.Sprintf("the engine of %q is not lost (its run isn't running, or its engine job hasn't ended)", run))
 	}
@@ -407,7 +422,7 @@ func (m *Model) flowCommand(op requestOp, id InstanceID, run string, lost bool, 
 	if err != nil {
 		return refuse(err.Error())
 	}
-	return flowCmd{inst: inst, dir: dir, env: env}, true
+	return flowCmd{inst: inst, dir: dir, env: env, kind: s.Kind}, true
 }
 
 // flowActResult is AnswerFlow's and ResumeFlow's job result: the session the
@@ -429,9 +444,10 @@ func flowActJob(c flowCmd, stdin string, args []string) any {
 // finds out only from the command's failure.
 const flowAnswerMax = 48 << 10
 
-// AnswerFlow answers the open question key of run, a flow run of session
-// id's worktree, as its owner: it runs `loom flow run answer <run> --from
-// owner --key=<key>` there with the answer on stdin, so the command (which
+// AnswerFlow answers the open question key of run, a flow run or draft of
+// session id's worktree, as its owner: it runs `loom flow <kind> answer <run>
+// --from owner --key=<key>` there (kind: the summary's, run or draft) with
+// the answer on stdin, so the command (which
 // holds the run's lock) takes the head and queues the engine, and refuses an
 // answer to any question but the one its sender saw. The Reply comes when the
 // command ends: Err is nil, or the command's first stderr line; a session
@@ -445,12 +461,13 @@ func (m *Model) AnswerFlow(id InstanceID, run string, key string, answer string,
 		m.refuse(req, id, fmt.Errorf("%s %s: the answer is longer than %d KiB", opAnswerFlow, c.inst.Title, flowAnswerMax>>10))
 		return
 	}
-	args := []string{"run", "answer", run, "--from", flowrun.FromOwner, "--key=" + key}
+	args := []string{c.kind, "answer", run, "--from", flowrun.FromOwner, "--key=" + key}
 	m.spawn(m.track(req, id, func() any { return flowActJob(c, answer, args) }))
 }
 
-// ResumeFlow queues the engine of run, a flow run of session id's worktree
-// whose engine is lost, again: it runs `loom flow run resume <run>` there,
+// ResumeFlow queues the engine of run, a flow run or draft of session id's
+// worktree whose engine is lost, again: it runs `loom flow <kind> resume
+// <run>` there,
 // the owner's way after the daemon's own resume did not (`--auto`). The Reply
 // comes when the command ends, as AnswerFlow's does.
 func (m *Model) ResumeFlow(id InstanceID, run string, req ReqID) {
@@ -458,7 +475,7 @@ func (m *Model) ResumeFlow(id InstanceID, run string, req ReqID) {
 	if !ok {
 		return
 	}
-	args := []string{"run", "resume", run}
+	args := []string{c.kind, "resume", run}
 	m.spawn(m.track(req, id, func() any { return flowActJob(c, "", args) }))
 }
 
