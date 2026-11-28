@@ -43,7 +43,7 @@ What the design takes from them: 4 cores and 16 GB carry the gate; a warm `targe
 
 - **Placement** (`sched`: `Record`, `Submit`). A build job's placement is local, remote-eligible, or running on worker *W*.
   - `submitJob` sets it from the workspace's opt-in and the `--local`/`--remote` flags.
-  - The workspace opt-in is a `remote_jobs` field on the workspace's entry in `workspaces.json`, set with `loom workspace remote <name> on|off`. The same entry holds the workspace's `remote_env` and `remote_secret_patterns` lists (see Security). Part 1's recon confirms that an older build rewriting the file keeps these fields; if one would drop them, the settings move to a file that build leaves alone.
+  - The workspace opt-in, with the workspace's `remote_env` and `remote_secret_patterns` lists, lives in `remote.json` (see Mechanics and limits), keyed by the workspace's canonical path, and is set with `loom workspace remote <name> on|off`. It is not in `workspaces.json`: the registry round-trips through typed structs with no catch-all (`config/workspace.go`), so an older build rewriting it would drop the fields.
 - **Worker registry** (`core/worker*.go`, owned by the model). For each worker:
   - its ID and launcher;
   - its state: joining, bootstrapping, idle, busy or draining;
@@ -53,10 +53,10 @@ What the design takes from them: 4 cores and 16 GB carry the gate; a warm `targe
   - its session URL;
   - its age and when it was last seen.
 
-  Enrollment tokens and worker credentials are stored hashed, as `core/web_store.go` stores phone tokens, so a launch and a running worker survive a daemon restart.
+  Enrollment tokens and worker credentials are stored hashed in `remote.json`, as `core/web_store.go` stores phone tokens in `web.json`, so a launch and a running worker survive a daemon restart.
 - **Launchers** (new package `remote/`). `Launcher.Launch(ctx, Enrollment) (sessionURL string, err error)`.
   - The first implementation is `claudeRoutine`: `POST https://api.anthropic.com/v1/claude_code/routines/<id>/fire` with the beta header `experimental-cc-routine-2026-04-01`. The body's `text` carries the daemon's configured origin and the enrollment token, and nothing else.
-  - Config (`config.json`): `remote.launchers`, a list. Each entry has a kind, `routine_id`, `token_file` (a file of mode 0600 holding the routine's API token, which is never logged) and `max_workers` (default 1). Also `remote.remote_wait` (default 10m), `remote.idle_timeout` (default 15m), `remote.max_age` (default 4h) and `remote.job_cap` (default 90m).
+  - Config, from part 2: the launchers (each with a kind, `routine_id`, `token_file`, a file of mode 0600 holding the routine's API token, which is never logged, and `max_workers`, default 1) and `remote_wait` (default 10m). Part 2 settles which file holds them. Part 1 fixes the worker timings as constants (see Mechanics and limits); part 2 may make them settings.
 - **Worker routes** (`internal/web/worker*.go`, all under `/api/v1/worker/`):
   - `POST join`: an enrollment token for a worker credential.
   - `GET connect`: the WebSocket control channel.
@@ -135,7 +135,7 @@ Loom needs this binary to be static; `flake.nix` sets `CGO_ENABLED = "0"`, and p
 ## Sizing, learning and visibility
 
 - **Claims:** a remote job claims nothing on the host while it's remote, as `sched.Unclaimed` jobs do: no caps, grants, borrowing, ladder, freezing or scope there. A job that falls back to local is sized at local admission as today. A worker runs one job at a time.
-- **Learning:** a remote run's measurements are recorded under the host key `worker:<launcher>`, never in the host's own beliefs. The advisor agent and exploration ignore them.
+- **Learning:** beliefs have no host key today (they are keyed by signature alone). Part 1 records nothing from a remote run: `recordRun` skips it, so fresco's beliefs stay fresco's. Part 3 adds the `worker:<launcher>` store for remote runs; the advisor agent and exploration ignore them.
 - **Visibility:**
   - In the work view and on the phone, a remote job shows `on W` where a local job shows its claim, and a waiting one shows `waiting for worker (claude-routine, 3m of 10m)`.
   - `loom worker list`, and a workers row in the work view, show each worker's state, launcher, age, current job and session URL.
@@ -157,6 +157,96 @@ The repo's rules hold: fixtures go through the production path, both sides of ev
 | Acceptance (owner, manual) | The real routine on Prader: a cold prader-rs gate, a warm one, a cancel and a tunnel drop. |
 
 The daemon side keeps `GOOS=windows CGO_ENABLED=0 go build ./...` passing; `worker/` builds only on Linux.
+
+## Mechanics and limits
+
+Settled for part 1. A number here is a constant in part 1.
+
+**Files.**
+- `<globalDir>/remote.json`, mode 0600, written only by the model through `config.AtomicWriteFile`. It holds a `version` (1), the workspaces' settings keyed by canonical path (`remote_jobs`, `remote_env`, `secret_patterns`), the pending enrollments and the workers (each as a SHA-256 of its token, never the token). A newer version is refused and left untouched, as `web.json`'s is: remote placement then refuses with `remote.json is from a newer loom` and every job runs locally. A file that fails to parse is quarantined by the config rule.
+- A remote job's snapshot is written to `<job dir>/source/`: `head.bundle` (absent when the worker already holds the commit) and `changes.patch`.
+
+**Snapshot.** Taken from the job's checkout when the job is dispatched:
+1. List the untracked files that aren't ignored (`git ls-files --others --exclude-standard -z`). If one matches a secret pattern (by base name, `filepath.Match`), the job runs locally.
+2. Bundle `HEAD` against the commit the worker holds for the repo: `git bundle create head.bundle HEAD ^<have>`. If the worker already holds `HEAD`, no bundle.
+3. Patch the uncommitted and untracked changes through a temporary index under `source/` (`GIT_INDEX_FILE`, seeded with `git read-tree HEAD`, then `git add -A` and `git diff --cached --binary HEAD`). The checkout's own index is never touched.
+
+All git calls go through `internalexec.GitCommand`. The snapshot runs as a background job with a 5-minute timeout. A bundle over 2 GiB, a patch over 256 MiB or a timeout sends the job local, with the reason.
+
+**Worker checkouts.** `<work dir>/<repo key>`, where the repo key is the repo root's base name, a dash, and the first 8 hex digits of the SHA-256 of its canonical path. The worker keeps `refs/loom/last` at the last commit it ran, so `git gc` keeps it, and reports it in its hello as the commit it holds. Applying a snapshot runs, in order:
+1. `git fetch <bundle> HEAD`, when there's a bundle;
+2. `git checkout --detach <commit>`;
+3. `git reset --hard`;
+4. `git clean -fd`;
+5. `git apply --binary changes.patch`, when the patch isn't empty;
+6. `git update-ref refs/loom/last <commit>`;
+7. `direnv allow`.
+
+**Dispatch.** Each admission pass, before local admission:
+- A remote-eligible job that is queued and ready, and not blocked by a lock, goes to an idle worker in queue order. A dependent goes first to the worker its prerequisite ran on, when that worker is idle.
+- With no idle worker, the job's placement becomes local, its note reads `no worker was idle`, and local admission takes it in the same pass.
+
+A picked job is set running on the worker with its attempt unchanged, the snapshot is taken, and then the offer is sent. The worker answers `accepted` at once, then `started` when the process starts, or `refused` with a reason. A job not accepted within 30 s, or refused before `started`, goes back to queued as local, with the reason, without counting a requeue. Preparing (downloads, checkout, `direnv allow`) is capped at 15 min by the worker, which refuses the job past it.
+
+**The connection.**
+- One WebSocket per worker, JSON text frames of at most 1 MiB, each a `wire.Frame`.
+- Pings every 20 s, with 10 s to answer, as the terminal does. The worker's first frame is its hello, within 10 s.
+- A second connection from the same worker replaces the first. At most 8 workers are connected at once.
+- Log chunks carry at most 256 KiB of output at a byte offset. The daemon appends a chunk at the offset it expects and acknowledges the new length, ignores bytes it already holds, and refuses a gap.
+- The worker spools output to disk (at most 1 GiB a job; past that it kills the job, with the error `the log spool is full`) and resends from the last acknowledgement after a reconnect.
+- Reconnects back off from 1 s, doubling to 30 s.
+
+**Orders to a worker** (offer, cancel, drain) are events the model publishes to the web layer's connection only. Each is idempotent, keyed by job and attempt. On every connect the model answers with the worker's current assignment, so an order lost while it was disconnected is sent again.
+
+**Timings.**
+
+| Constant | Value |
+|---|---|
+| Grace before a disconnected worker is lost | 3 min |
+| A remote job's cap | 90 min (the daemon's deadline: cap plus grace) |
+| Worker idle timeout | 15 min |
+| Worker maximum age | 4 h (its credential expires with it) |
+| Cancel escalation (SIGTERM to SIGKILL) | 10 s |
+| Low disk (drain at idle) | under 5 GiB free on the work dir's filesystem |
+
+**Tokens.**
+- Enrollment tokens and credentials are 32 random bytes, base64url.
+- At most 4 enrollments are pending at once, and each lives 10 minutes.
+- The fifth wrong token revokes every pending enrollment, as the fifth wrong pairing code does.
+- At most 8 workers are enrolled at once.
+- `loom worker enroll` refuses while the web layer has no origin configured, since the worker needs it.
+
+**Bounds on input.**
+- At most 64 `remote_env` names, each a valid environment-variable name.
+- At most 64 secret patterns, each at most 256 bytes and valid for `filepath.Match`.
+- `--env` takes names, never values.
+
+**The binary.**
+- `GET /api/v1/worker/binary` serves `/proc/self/exe`, the running build even if the file on disk has been replaced.
+- A daemon not on Linux answers 501.
+- A join whose `arch` (GOOS/GOARCH) differs from the daemon's is refused (`this daemon serves linux/amd64 workers`).
+
+**Bootstrap** (the worker as root, unless `--no-bootstrap`, which runs jobs as the invoking user with no installs):
+1. Create the user `loomjob`.
+2. Create `/nix` owned by it.
+3. Install Nix single-user as `loomjob` from `https://nixos.org/nix/install` (`--no-daemon`), with `nix-command flakes` enabled in its `nix.conf`.
+4. Install direnv with `nix profile install nixpkgs#direnv`.
+
+Steps already done are skipped. The whole bootstrap has a 20-minute cap. A failure is reported to the daemon as `bootstrap failed: <reason>`, and the worker exits 1. Without root and without `--no-bootstrap`, the worker refuses to start: `run as root, or pass --no-bootstrap`.
+
+**A job's environment on the worker:**
+- the base: `HOME`, `USER`, `LOGNAME` and `SHELL` of the job user, a `PATH` with the Nix profile first, `LANG=C.UTF-8` and `TMPDIR`;
+- then the allowlisted entries from the offer;
+- then loom's parallelism hints for the worker's own CPU count.
+
+It's built explicitly, never from the worker's environment.
+
+**Not in part 1:**
+- launchers and `remote_wait` (part 2);
+- `on W` and fallback lines in notices, `loom worker list` and the work-view rows (part 3; part 1 records the reason in the job's `RemoteNote`);
+- pausing a remote job, which `stepJobControls` refuses with `a job on a worker can't be paused`.
+
+**Downgrade.** `jobs.json` keeps its version. An older build drops the new fields from it and treats a running remote job, which has no `run.lock`, as lost: the job ends, nothing is reported as passing, and the old build never touches `remote.json`.
 
 ## Delivery
 
