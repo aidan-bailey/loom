@@ -3,13 +3,17 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/aidan-bailey/loom/cmd"
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/remote"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/git"
 
@@ -230,6 +234,111 @@ func (c *client) served(name string) (core.WorkspaceView, bool) {
 	return core.WorkspaceView{}, false
 }
 
+// newWorkspaceRemoteCmd is `loom workspace remote`: it shows a workspace's
+// remote-jobs setting and, given on, off or a list flag, sets it first. It
+// reads the setting before writing one, so what it isn't told stays as it
+// was, and it validates nothing: the model refuses a bad name or pattern.
+func newWorkspaceRemoteCmd() *cobra.Command {
+	var env, secret []string
+	cmd := &cobra.Command{
+		Use:   "remote <name> [on|off] [--env NAME]... [--secret PATTERN]...",
+		Short: "Show or set whether a workspace's build jobs run on remote workers",
+		Long: "Shows whether the workspace's build jobs go to a remote worker, the environment variable names " +
+			"a worker's job is given beyond its defaults, and the secret-file patterns (the defaults, then the " +
+			"workspace's own). `on` or `off` turns it on or off; --env and --secret each replace their list whole " +
+			"(an empty value empties it), and a list given alone keeps on or off as it was.",
+		Args: cobra.RangeArgs(1, 2),
+		RunE: func(c *cobra.Command, args []string) error {
+			var on *bool
+			if len(args) == 2 {
+				switch args[1] {
+				case "on", "off":
+					v := args[1] == "on"
+					on = &v
+				default:
+					return fmt.Errorf("%q is not on or off", args[1])
+				}
+			}
+			envSet, secretSet := c.Flags().Changed("env"), c.Flags().Changed("secret")
+			return withDaemon(c, func(d *client) error {
+				ws, _, err := d.resolveWorkspace(args[0])
+				if err != nil {
+					return err
+				}
+				setting, err := d.getWorkspaceRemote(ws.Name)
+				if err != nil {
+					return err
+				}
+				if on != nil || envSet || secretSet {
+					if on != nil {
+						setting.On = *on
+					}
+					if envSet {
+						setting.Env = withoutEmpty(env)
+					}
+					if secretSet {
+						setting.SecretPatterns = withoutEmpty(secret)
+					}
+					if setting, err = d.setWorkspaceRemote(ws.Name, setting); err != nil {
+						return err
+					}
+				}
+				writeWorkspaceRemote(c.OutOrStdout(), setting)
+				return nil
+			})
+		},
+	}
+	cmd.Flags().StringArrayVar(&env, "env", nil, "An environment variable name a remote worker's job is given from the submitter's shell: a name, never NAME=VALUE (repeatable; replaces the list)")
+	cmd.Flags().StringArrayVar(&secret, "secret", nil, "A file-name pattern that keeps an untracked file from being shipped, beside the defaults (repeatable; replaces the list)")
+	return cmd
+}
+
+// withoutEmpty is list without its empty values, so `--env ""` empties a
+// list the flag would otherwise be unable to.
+func withoutEmpty(list []string) []string {
+	return slices.DeleteFunc(slices.Clone(list), func(s string) bool { return s == "" })
+}
+
+// getWorkspaceRemote makes the GetWorkspaceRemote request for the workspace
+// called name and waits for its Reply: the setting, or the daemon's refusal.
+func (d *client) getWorkspaceRemote(name string) (core.WorkspaceRemote, error) {
+	d.GetWorkspaceRemote(name, sessionReq)
+	return d.workspaceRemoteReply()
+}
+
+// setWorkspaceRemote makes the SetWorkspaceRemote request and waits for its
+// Reply: the setting as the daemon stored it, or its refusal.
+func (d *client) setWorkspaceRemote(name string, set core.WorkspaceRemote) (core.WorkspaceRemote, error) {
+	d.SetWorkspaceRemote(name, set, sessionReq)
+	return d.workspaceRemoteReply()
+}
+
+// workspaceRemoteReply waits for the Reply of the request just made.
+func (d *client) workspaceRemoteReply() (core.WorkspaceRemote, error) {
+	reply, err := d.awaitReply(sessionReq)
+	switch {
+	case err != nil:
+		return core.WorkspaceRemote{}, err
+	case reply.Err != nil:
+		return core.WorkspaceRemote{}, reply.Err
+	}
+	return reply.WorkspaceRemote, nil
+}
+
+// writeWorkspaceRemote prints a workspace's setting: on or off, the env names
+// (or none), and the secret patterns that apply, the defaults first.
+func writeWorkspaceRemote(w io.Writer, s core.WorkspaceRemote) {
+	state, env := "off", "none"
+	if s.On {
+		state = "on"
+	}
+	if len(s.Env) > 0 {
+		env = strings.Join(s.Env, ", ")
+	}
+	patterns := slices.Concat(remote.DefaultSecretPatterns, s.SecretPatterns)
+	fmt.Fprintf(w, "Remote jobs: %s\nEnv: %s\nSecret patterns: %s\n", state, env, strings.Join(patterns, ", "))
+}
+
 func init() {
 	workspaceAddCmd.Flags().StringVar(&workspaceName, "name", "", "Override workspace name (defaults to directory basename)")
 	WorkspaceCmd.AddCommand(workspaceAddCmd)
@@ -238,4 +347,5 @@ func init() {
 	WorkspaceCmd.AddCommand(workspaceUseCmd)
 	WorkspaceCmd.AddCommand(workspaceRenameCmd)
 	WorkspaceCmd.AddCommand(workspaceStatusCmd)
+	WorkspaceCmd.AddCommand(newWorkspaceRemoteCmd())
 }
