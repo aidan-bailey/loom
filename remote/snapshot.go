@@ -140,3 +140,237 @@ func HeldCommit(ctx context.Context, checkout string, prep func(*exec.Cmd)) (str
 	}
 	return strings.TrimSpace(out), nil
 }
+
+// TakeSnapshot captures checkout's state for a worker, writing head.bundle
+// (when the worker lacks HEAD) and changes.patch into outDir, which it makes;
+// the daemon passes <job dir>/source/<attempt>. checkout is the working
+// tree's top. have is the commit the worker holds for the repo, "" when it
+// holds nothing. patterns are a workspace's secret patterns, which add to
+// DefaultSecretPatterns.
+//
+// In order: the untracked files that are not ignored are listed, and one
+// that looks like a secret refuses the job (a *SecretFileError) before
+// anything is written; HEAD is bundled against have, with no bundle when the
+// worker holds HEAD or a commit that contains it, and a full one when the
+// repo does not know have, and a bundle that does not hold the commit this
+// resolved (HEAD moved meanwhile) is an error; and the uncommitted and
+// untracked changes are written as a binary patch through a temporary index
+// in outDir, seeded with a copy of the checkout's own index, so that index
+// is only read, never written. The files the temporary index adds are
+// checked for secrets again before the patch is written, which catches a
+// staged secret and one created after the listing. An error leaves nothing
+// of its own behind. A cancelled ctx gives an error that wraps ctx.Err().
+func TakeSnapshot(ctx context.Context, checkout string, have string, patterns []string, outDir string) (snap Snapshot, err error) {
+	outDir, err = filepath.Abs(outDir)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("resolve the snapshot directory: %w", err)
+	}
+
+	listed, err := runGit(ctx, checkout, nil, noLocks, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return Snapshot{}, err
+	}
+	untracked := splitNUL(listed)
+	if path, found := SecretFile(untracked, patterns); found {
+		return Snapshot{}, &SecretFileError{Path: path}
+	}
+
+	revOut, err := runGit(ctx, checkout, nil, noLocks, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return Snapshot{}, err
+	}
+	commit := strings.TrimSpace(revOut)
+
+	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		return Snapshot{}, fmt.Errorf("make %s: %w", outDir, err)
+	}
+	indexPath := filepath.Join(outDir, indexName)
+	bundlePath := filepath.Join(outDir, bundleName)
+	patchPath := filepath.Join(outDir, patchName)
+	defer func() {
+		_ = os.Remove(indexPath)
+		_ = os.Remove(indexPath + ".lock")
+		if err != nil {
+			_ = os.Remove(bundlePath)
+			_ = os.Remove(patchPath)
+			_ = os.Remove(outDir) // only when empty
+		}
+	}()
+	snap = Snapshot{Commit: commit, Patch: patchPath}
+
+	bundle, exclude, err := wantBundle(ctx, checkout, commit, have)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if bundle {
+		args := []string{"bundle", "create", "--quiet", bundlePath, "HEAD"}
+		if exclude != "" {
+			args = append(args, "^"+exclude)
+		}
+		if _, err := runGit(ctx, checkout, nil, noLocks, args...); err != nil {
+			return Snapshot{}, err
+		}
+		// The bundle holds whatever HEAD is when it is written, and the
+		// agent keeps working in the checkout while this runs.
+		if err := checkBundleHead(ctx, checkout, bundlePath, commit); err != nil {
+			return Snapshot{}, err
+		}
+		snap.Bundle = bundlePath
+	}
+
+	// The patch is built in an index of its own: a copy of the checkout's
+	// (or HEAD's tree), which git add -A then brings to the working tree's
+	// state, and the diff against the commit is the patch. The checkout's real
+	// index is only read, never written or locked.
+	idxEnv := []string{"GIT_INDEX_FILE=" + indexPath, "GIT_OPTIONAL_LOCKS=0"}
+	if err := seedIndex(ctx, checkout, commit, indexPath, idxEnv); err != nil {
+		return Snapshot{}, err
+	}
+	if _, err := runGit(ctx, checkout, nil, idxEnv, "add", "-A"); err != nil {
+		return Snapshot{}, err
+	}
+	// The patch holds more than the untracked listing covered: a file staged
+	// in the checkout's index, and one created since the listing. Check what
+	// the patch adds before it is written.
+	added, err := runGit(ctx, checkout, nil, idxEnv, "diff", "--cached", "--name-only", "--diff-filter=A", "-z", "--no-renames", commit, "--")
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if path, found := SecretFile(splitNUL(added), patterns); found {
+		return Snapshot{}, &SecretFileError{Path: path}
+	}
+	f, err := os.OpenFile(patchPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("create %s: %w", patchPath, err)
+	}
+	// The user's diff config must not change what the worker applies: the
+	// prefixes are pinned and no external diff or textconv runs.
+	diffErr := runGitTo(ctx, checkout, nil, idxEnv, f,
+		"-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
+		"diff", "--cached", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv",
+		"--no-renames", "--src-prefix=a/", "--dst-prefix=b/", commit, "--")
+	if closeErr := f.Close(); diffErr == nil {
+		diffErr = closeErr
+	}
+	if diffErr != nil {
+		return Snapshot{}, diffErr
+	}
+	return snap, nil
+}
+
+// seedIndex makes the temporary index at indexPath: a copy of the
+// checkout's own index, which keeps its stat data so that git add -A hashes
+// only what changed, or HEAD's tree (commit) when the checkout has no index.
+// The checkout's index is only read. A split index keeps its shared part
+// beside the checkout's index, so its copy cannot be read and the snapshot
+// fails, which sends the job local. env is the environment of the git
+// command that reads the tree.
+func seedIndex(ctx context.Context, checkout, commit, indexPath string, env []string) error {
+	out, err := runGit(ctx, checkout, nil, noLocks, "rev-parse", "--git-path", "index")
+	if err != nil {
+		return err
+	}
+	realIndex := strings.TrimSuffix(out, "\n")
+	if !filepath.IsAbs(realIndex) {
+		realIndex = filepath.Join(checkout, realIndex)
+	}
+	src, err := os.Open(realIndex)
+	if errors.Is(err, fs.ErrNotExist) {
+		_, err := runGit(ctx, checkout, nil, env, "read-tree", commit)
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("open %s: %w", realIndex, err)
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(indexPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", indexPath, err)
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		return fmt.Errorf("copy %s: %w", realIndex, err)
+	}
+	if err := dst.Close(); err != nil {
+		return fmt.Errorf("write %s: %w", indexPath, err)
+	}
+	return nil
+}
+
+// errHeadMoved is the error for a bundle that does not hold the commit the
+// snapshot resolved.
+var errHeadMoved = errors.New("HEAD moved during the snapshot")
+
+// checkBundleHead requires the HEAD of the bundle at bundlePath to be
+// commit. git bundle create reads HEAD when it runs, not the commit
+// TakeSnapshot resolved earlier, so an agent that amends, resets or switches
+// branch in the checkout meanwhile leaves a bundle without the commit the
+// worker will check out.
+func checkBundleHead(ctx context.Context, checkout, bundlePath, commit string) error {
+	out, err := runGit(ctx, checkout, nil, noLocks, "bundle", "list-heads", bundlePath)
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[1] == "HEAD" {
+			if f[0] == commit {
+				return nil
+			}
+			return errHeadMoved
+		}
+	}
+	return errHeadMoved
+}
+
+// wantBundle says whether the worker needs a bundle, and the commit to leave
+// out of it (exclude, "" for a full bundle). It needs none when it holds
+// commit or a commit that contains it; it needs a full one when have is not
+// a commit ID or the repo does not know it. have comes from the worker, so
+// only a hex ID is ever given to git.
+func wantBundle(ctx context.Context, checkout, commit, have string) (bundle bool, exclude string, err error) {
+	switch {
+	case !isHex(have):
+		return true, "", nil
+	case have == commit:
+		return false, "", nil
+	}
+	if _, err := runGit(ctx, checkout, nil, noLocks, "rev-parse", "--verify", "--quiet", have+"^{commit}"); err != nil {
+		if gitExit(err) == 1 {
+			return true, "", nil
+		}
+		return false, "", err
+	}
+	_, err = runGit(ctx, checkout, nil, noLocks, "merge-base", "--is-ancestor", commit, have)
+	switch {
+	case err == nil:
+		return false, "", nil
+	case gitExit(err) == 1:
+		return true, have, nil
+	}
+	return false, "", err
+}
+
+// isHex reports whether s is the 40 or 64 lower-case hex digits of a commit
+// ID, which is all that is safe to give git from a worker.
+func isHex(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// splitNUL splits git's -z output into its non-empty names.
+func splitNUL(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, "\x00") {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}

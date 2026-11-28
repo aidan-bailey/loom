@@ -4,8 +4,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
 	"github.com/stretchr/testify/assert"
@@ -92,4 +94,257 @@ func TestHeldCommit(t *testing.T) {
 	got, err := HeldCommit(ctx, src, nil)
 	require.NoError(t, err)
 	assert.Equal(t, head, got)
+}
+
+// snapAge sets the modification time of dir's file rel to long ago, which
+// makes its index entry stat-dirty though its content is unchanged.
+func snapAge(t *testing.T, dir, rel string) {
+	t.Helper()
+	old := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, os.Chtimes(filepath.Join(dir, filepath.FromSlash(rel)), old, old))
+}
+
+// snapIndex is the bytes of dir's real index.
+func snapIndex(t *testing.T, dir string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, ".git", "index"))
+	require.NoError(t, err)
+	return b
+}
+
+// snapLoose is how many loose objects dir's repo holds: it grows when
+// something is hashed into it.
+func snapLoose(t *testing.T, dir string) int {
+	t.Helper()
+	fields := strings.Fields(snapGit(t, dir, "count-objects"))
+	require.NotEmpty(t, fields)
+	n, err := strconv.Atoi(fields[0])
+	require.NoError(t, err)
+	return n
+}
+
+func TestTakeSnapshot_BundleAgainstWhatTheWorkerHolds(t *testing.T) {
+	src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+	c1 := snapGit(t, src, "rev-parse", "HEAD")
+	snapWrite(t, src, "a.txt", "two\n")
+	c2 := snapCommit(t, src, "two")
+	snapWrite(t, src, "a.txt", "three\n")
+	c3 := snapCommit(t, src, "three")
+
+	tests := []struct {
+		name   string
+		have   string
+		bundle bool // a bundle is written
+		full   bool // and it needs nothing the worker lacks
+	}{
+		{"the worker holds nothing", "", true, true},
+		{"the worker holds HEAD", c3, false, false},
+		{"the worker holds an older commit", c1, true, false},
+		{"the repo does not know what the worker holds", strings.Repeat("a", 40), true, true},
+		{"what the worker holds is not a commit ID", "--output=x", true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "source", "1")
+			s, err := TakeSnapshot(context.Background(), src, tt.have, nil, out)
+			require.NoError(t, err)
+			assert.Equal(t, c3, s.Commit)
+			assert.Equal(t, filepath.Join(out, "changes.patch"), s.Patch)
+			assert.FileExists(t, s.Patch)
+			if !tt.bundle {
+				assert.Empty(t, s.Bundle)
+				assert.NoFileExists(t, filepath.Join(out, "head.bundle"))
+				return
+			}
+			require.Equal(t, filepath.Join(out, "head.bundle"), s.Bundle)
+			// A bundle that leaves out what the worker holds lists it as a
+			// prerequisite, which a repo without it cannot verify.
+			empty := t.TempDir()
+			snapGit(t, empty, "init", "-q")
+			_, err = snapGitOut(t, empty, "bundle", "verify", s.Bundle)
+			if tt.full {
+				assert.NoError(t, err)
+			} else {
+				assert.Error(t, err)
+			}
+		})
+	}
+
+	t.Run("HEAD is behind what the worker holds", func(t *testing.T) {
+		snapGit(t, src, "checkout", "-q", "--detach", c2)
+		out := filepath.Join(t.TempDir(), "source", "1")
+		s, err := TakeSnapshot(context.Background(), src, c3, nil, out)
+		require.NoError(t, err)
+		assert.Equal(t, c2, s.Commit)
+		assert.Empty(t, s.Bundle)
+		assert.NoFileExists(t, filepath.Join(out, "head.bundle"))
+	})
+}
+
+func TestTakeSnapshot_PatchHoldsEveryUncommittedChange(t *testing.T) {
+	src := snapRepo(t, map[string]string{
+		".gitignore": "target/\n",
+		"a.txt":      "one\n",
+		"dir/b.txt":  "bee\n",
+		"c.txt":      "cee\n",
+	})
+	// modified, deleted, untracked, untracked and binary, ignored, staged
+	snapWrite(t, src, "a.txt", "two\n")
+	require.NoError(t, os.Remove(filepath.Join(src, "dir", "b.txt")))
+	snapWrite(t, src, "new.txt", "fresh\n")
+	bin := []byte{0, 1, 2, 255, 254, 0, 7}
+	require.NoError(t, os.WriteFile(filepath.Join(src, "bin.dat"), bin, 0o644))
+	snapWrite(t, src, "target/out", "built\n")
+	snapWrite(t, src, "c.txt", "staged\n")
+	snapGit(t, src, "add", "c.txt")
+
+	out := filepath.Join(t.TempDir(), "source", "1")
+	s, err := TakeSnapshot(context.Background(), src, "", nil, out)
+	require.NoError(t, err)
+	assert.NoFileExists(t, filepath.Join(out, "index.tmp"), "the temporary index is removed")
+
+	// The patch applies to a clean clone of HEAD and rebuilds the tree.
+	clone := filepath.Join(t.TempDir(), "clone")
+	snapGit(t, "", "clone", "-q", src, clone)
+	snapGit(t, clone, "apply", "--binary", s.Patch)
+	assert.Equal(t, "two\n", snapRead(t, clone, "a.txt"))
+	assert.NoFileExists(t, filepath.Join(clone, "dir", "b.txt"))
+	assert.Equal(t, "fresh\n", snapRead(t, clone, "new.txt"))
+	got, err := os.ReadFile(filepath.Join(clone, "bin.dat"))
+	require.NoError(t, err)
+	assert.Equal(t, bin, got)
+	assert.Equal(t, "staged\n", snapRead(t, clone, "c.txt"))
+	assert.NoFileExists(t, filepath.Join(clone, "target", "out"), "an ignored file is not shipped")
+}
+
+func TestTakeSnapshot_LeavesTheRealIndexAlone(t *testing.T) {
+	src := snapRepo(t, map[string]string{"a.txt": "one\n", "b.txt": "bee\n"})
+	// a modified file, a staged one and an untracked one
+	snapWrite(t, src, "a.txt", "two\n")
+	snapWrite(t, src, "staged.txt", "s\n")
+	snapGit(t, src, "add", "staged.txt")
+	snapWrite(t, src, "new.txt", "fresh\n")
+	// and an unchanged one whose stat data no longer matches its index entry,
+	// which a porcelain git command refreshes by rewriting the index
+	snapAge(t, src, "b.txt")
+	before := snapIndex(t, src)
+
+	out := filepath.Join(t.TempDir(), "source", "1")
+	s, err := TakeSnapshot(context.Background(), src, "", nil, out)
+	require.NoError(t, err)
+
+	assert.Equal(t, before, snapIndex(t, src), "the checkout's index is byte for byte what it was")
+	assert.Equal(t, "staged.txt", snapGit(t, src, "diff", "--cached", "--name-only"), "only what the user staged is staged")
+	assert.NoFileExists(t, filepath.Join(src, ".git", "index.lock"))
+	patch, err := os.ReadFile(s.Patch)
+	require.NoError(t, err)
+	for _, name := range []string{"a.txt", "staged.txt", "new.txt"} {
+		assert.Contains(t, string(patch), name, "the patch still holds %s", name)
+	}
+	assert.NotContains(t, string(patch), "b.txt", "a file whose content did not change is not in the patch")
+}
+
+func TestTakeSnapshot_ASecretFileRefusesTheJobBeforeAnythingIsWritten(t *testing.T) {
+	src := snapRepo(t, map[string]string{".gitignore": "ignored.pem\n", "a.txt": "one\n"})
+	snapWrite(t, src, ".env", "TOKEN=1\n")
+	snapWrite(t, src, "cfg/id_rsa", "k\n")
+	// ignored, so never listed
+	snapWrite(t, src, "ignored.pem", "x\n")
+	snapWrite(t, src, "mine.secret", "x\n")
+	out := filepath.Join(t.TempDir(), "source", "1")
+	ctx := context.Background()
+	index, loose := snapIndex(t, src), snapLoose(t, src)
+
+	_, err := TakeSnapshot(ctx, src, "", nil, out)
+	var sfe *SecretFileError
+	require.ErrorAs(t, err, &sfe)
+	assert.Equal(t, ".env", sfe.Path)
+	assert.EqualError(t, err, "an untracked file looks like a secret: .env")
+	assert.NoDirExists(t, out, "nothing is written for a refused job")
+	assert.Equal(t, loose, snapLoose(t, src), "nothing is hashed for a refused job")
+	assert.Equal(t, index, snapIndex(t, src))
+
+	// A workspace's own pattern adds to the defaults.
+	require.NoError(t, os.Remove(filepath.Join(src, ".env")))
+	require.NoError(t, os.Remove(filepath.Join(src, "cfg", "id_rsa")))
+	_, err = TakeSnapshot(ctx, src, "", []string{"*.secret"}, out)
+	require.ErrorAs(t, err, &sfe)
+	assert.Equal(t, "mine.secret", sfe.Path)
+	assert.NoDirExists(t, out)
+
+	// With nothing secret left among the untracked files the job is taken,
+	// and the ignored .pem is not in the patch.
+	require.NoError(t, os.Remove(filepath.Join(src, "mine.secret")))
+	s, err := TakeSnapshot(ctx, src, "", []string{"*.secret"}, out)
+	require.NoError(t, err)
+	patch, err := os.ReadFile(s.Patch)
+	require.NoError(t, err)
+	assert.NotContains(t, string(patch), "ignored.pem")
+}
+
+func TestTakeSnapshot_AStagedSecretFileRefusesTheJob(t *testing.T) {
+	src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+	// Staged, so it is not among the untracked files the first check lists,
+	// but the patch would carry it.
+	snapWrite(t, src, ".env", "TOKEN=1\n")
+	snapWrite(t, src, "ok.txt", "fine\n")
+	snapGit(t, src, "add", ".env", "ok.txt")
+	out := filepath.Join(t.TempDir(), "source", "1")
+	ctx := context.Background()
+
+	_, err := TakeSnapshot(ctx, src, "", nil, out)
+	var sfe *SecretFileError
+	require.ErrorAs(t, err, &sfe)
+	assert.Equal(t, ".env", sfe.Path)
+	assert.NoDirExists(t, out, "nothing is left behind for a refused job")
+
+	// An ordinary staged file is shipped.
+	snapGit(t, src, "rm", "-q", "-f", "--cached", ".env")
+	require.NoError(t, os.Remove(filepath.Join(src, ".env")))
+	s, err := TakeSnapshot(ctx, src, "", nil, out)
+	require.NoError(t, err)
+	patch, err := os.ReadFile(s.Patch)
+	require.NoError(t, err)
+	assert.Contains(t, string(patch), "ok.txt")
+}
+
+func TestSeedIndex(t *testing.T) {
+	ctx := context.Background()
+	src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+	snapWrite(t, src, "staged.txt", "s\n")
+	snapGit(t, src, "add", "staged.txt")
+	realIdx := snapIndex(t, src)
+	commit := snapGit(t, src, "rev-parse", "HEAD")
+
+	t.Run("a copy of the checkout's index", func(t *testing.T) {
+		idx := filepath.Join(t.TempDir(), "index.tmp")
+		require.NoError(t, seedIndex(ctx, src, commit, idx, []string{"GIT_INDEX_FILE=" + idx}))
+		got, err := os.ReadFile(idx)
+		require.NoError(t, err)
+		assert.Equal(t, realIdx, got, "the staged file and every entry's stat data come along")
+		assert.Equal(t, realIdx, snapIndex(t, src), "the checkout's index is only read")
+	})
+
+	t.Run("HEAD's tree when the checkout has no index", func(t *testing.T) {
+		require.NoError(t, os.Remove(filepath.Join(src, ".git", "index")))
+		idx := filepath.Join(t.TempDir(), "index.tmp")
+		require.NoError(t, seedIndex(ctx, src, commit, idx, []string{"GIT_INDEX_FILE=" + idx}))
+		t.Setenv("GIT_INDEX_FILE", idx)
+		assert.Equal(t, "a.txt", snapGit(t, src, "ls-files"))
+		assert.NoFileExists(t, filepath.Join(src, ".git", "index"), "no index is made in the checkout")
+	})
+}
+
+func TestCheckBundleHead(t *testing.T) {
+	ctx := context.Background()
+	src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+	c1 := snapGit(t, src, "rev-parse", "HEAD")
+	snapWrite(t, src, "a.txt", "two\n")
+	c2 := snapCommit(t, src, "two")
+	bundle := filepath.Join(t.TempDir(), "head.bundle")
+	snapGit(t, src, "bundle", "create", "--quiet", bundle, "HEAD") // made at c2
+
+	require.NoError(t, checkBundleHead(ctx, src, bundle, c2))
+	err := checkBundleHead(ctx, src, bundle, c1)
+	assert.EqualError(t, err, "HEAD moved during the snapshot")
 }
