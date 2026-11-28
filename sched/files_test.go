@@ -286,6 +286,40 @@ func TestShimFiles_RoundTrip(t *testing.T) {
 	assertJobFileMode(t, filepath.Join(jobDir, ExitFile), 0o600)
 }
 
+// TestWriteExit_WritesWhatTheShimWrites: the model settles a worker's job by
+// writing its exit.json, and every reader of that file (ReadExit, the
+// supervision pass) must see the shim's own format: the same bytes, mode
+// 0600, written atomically.
+func TestWriteExit_WritesWhatTheShimWrites(t *testing.T) {
+	t0 := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+	exit := Exit{Code: 3, Signal: "SIGTERM", Ended: t0, MaxRSSKB: 2048, CPUSeconds: 1.5, Error: "cancelled"}
+
+	jobDir := t.TempDir()
+	require.NoError(t, WriteExit(jobDir, exit))
+	got, err := ReadExit(jobDir)
+	require.NoError(t, err)
+	assert.Equal(t, exit, got)
+
+	shimDir := t.TempDir()
+	require.NoError(t, writeExit(shimDir, exit))
+	want, err := os.ReadFile(filepath.Join(shimDir, ExitFile))
+	require.NoError(t, err)
+	have, err := os.ReadFile(filepath.Join(jobDir, ExitFile))
+	require.NoError(t, err)
+	assert.Equal(t, string(want), string(have), "the shim's bytes")
+
+	entries, err := os.ReadDir(jobDir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "the atomic write leaves no temp file")
+	assert.Equal(t, ExitFile, entries[0].Name())
+	assertJobFileMode(t, filepath.Join(jobDir, ExitFile), 0o600)
+
+	require.NoError(t, WriteExit(jobDir, Exit{Code: 0, Ended: t0}))
+	got, err = ReadExit(jobDir)
+	require.NoError(t, err)
+	assert.Equal(t, Exit{Code: 0, Ended: t0}, got, "a second write replaces the first")
+}
+
 // TestJobFiles_AbsentAndCorrupt: an absent file's error wraps fs.ErrNotExist,
 // which is how the model tells "not yet" from "unreadable"; a file that does
 // not parse is an error of its own.

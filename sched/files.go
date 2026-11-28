@@ -180,3 +180,8 @@ func writeStarted(jobDir string, s Started) error {
 func writeExit(jobDir string, e Exit) error {
 	return saveJSON(filepath.Join(jobDir, ExitFile), e)
 }
+
+// WriteExit writes jobDir's exit.json atomically, as the shim does: the
+// model's way to settle a job a worker ran, whose shim is not on this host.
+// The shim's own call sites keep writeExit.
+func WriteExit(jobDir string, e Exit) error { return writeExit(jobDir, e) }
