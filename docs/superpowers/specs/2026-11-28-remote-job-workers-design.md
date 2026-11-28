@@ -34,7 +34,7 @@ What the design takes from them: 4 cores and 16 GB carry the gate; a warm `targe
 | Who starts workers | Loom, on demand, through a launcher. The first launcher fires a Claude routine. |
 | Worker lifetime | A worker takes jobs one after another and leaves after an idle timeout or at a maximum age. |
 | Source | The daemon ships it over the tunnel: a git bundle of the job's commit, incremental against the heads the worker holds, plus the uncommitted diff and untracked files. Nothing is pushed to GitHub. |
-| Environment | The worker installs Nix and direnv and runs the job's argv unchanged, so `direnv exec . …` gets the repo's own devshell. |
+| Environment | The worker installs Nix and direnv and runs the job's argv under `direnv exec <folder>` when direnv is installed and the checkout has an `.envrc`, otherwise unchanged, so a bare `cargo …` gets the repo's own devshell (the owner, 2026-11-28: agents submit bare `cargo nextest …`, which resolves locally only through the submitter's devshell `PATH`). |
 | Wire | Worker routes on the web layer: bearer-token auth, one WebSocket per worker for control, logs and results, and HTTP GET for bulk downloads. |
 
 ## Components
@@ -71,9 +71,9 @@ What the design takes from them: 4 cores and 16 GB carry the gate; a warm `targe
 - **Bootstrap**, on first start. It installs Nix (with flakes) and direnv if they're missing, creates the unprivileged user `loomjob`, and runs `direnv allow` in each checkout. `--no-bootstrap` skips this, for tests and for machines already set up.
 - **Join** with the enrollment token, then hold the control channel open.
 - **Each offer:**
-  1. Update the repo's persistent checkout (`~/loom-work/<repo key>`) from the bundle: `git checkout --detach <commit>`, `git reset --hard`, `git clean -fd` (never `-x`, so ignored files such as `target/` stay warm), then apply the patch and the untracked files.
-  2. Map the job's folder to the same path relative to the repo root.
-  3. Run the argv unchanged, as `loomjob`, in its own process group. The environment is the allowlisted one plus the worker's own; parallelism hints come from the worker's `nproc`.
+  1. Update the repo's persistent checkout (`~/loom-work/<repo key>`) from the bundle: `git checkout --force --detach <commit>`, `git reset --hard`, `git clean -fd` (never `-x`, so ignored files such as `target/` stay warm), then apply the patch and the untracked files. Every git command here runs as `loomjob`, never as root.
+  2. Map the job's folder to the same path relative to the job's worktree top.
+  3. Run the argv as `loomjob`, in its own process group: under `direnv exec <folder>` when direnv is installed and the checkout has an `.envrc`, otherwise unchanged. The environment is the allowlisted one plus the worker's own; parallelism hints come from the worker's `nproc` and replace any the offer carries.
   4. Stream output as numbered chunks, saving them to disk until the daemon acknowledges them.
   5. Report the exit code, peak RSS, CPU-seconds and wall time.
 - **Leave** after `idle_timeout` with no offer, at `max_age`, on low disk, or when the daemon says its build is stale. It finishes the current job first.
@@ -129,7 +129,7 @@ Loom needs this binary to be static; `flake.nix` sets `CGO_ENABLED = "0"`, and p
   - keep its own channel alive.
 
   Nothing else: no sessions, no other jobs, no submitting jobs or controlling the queue, no browser route. Its worst case is reading the source of the jobs it's offered and reporting fake results for them; every notice names where a job ran.
-- **Environment:** an allowlist, not the submitter's environment. It holds `CARGO_*`, `RUST*`, `NEXTEST_*` and `TERM`, the workspace's `remote_env` list, and any `--env NAME` given at submit. Everything else (`LOOM_*`, `ANTHROPIC_*`, `GH_TOKEN`, `SSH_AUTH_SOCK`, …) is left out by construction.
+- **Environment:** an allowlist, not the submitter's environment. It holds `CARGO_*`, `RUST*`, `NEXTEST_*` and `TERM`, the workspace's `remote_env` list, and any `--env NAME` given at submit. Everything else (`LOOM_*`, `ANTHROPIC_*`, `GH_TOKEN`, `SSH_AUTH_SOCK`, …) is left out by construction. The prefixes leave out names that carry a host path or tool: those ending `_HOME`, `_DIR`, `_PATH` or `_WRAPPER`, and `RUSTC`, `RUSTDOC` and `CARGO`, which would point a worker at fresco's paths and tools (`CARGO_HOME`, `CARGO_TARGET_DIR`, `RUSTUP_HOME`, `RUSTC_WRAPPER=sccache`). A `remote_env` or `--env` name still passes one of them by name (the owner, 2026-11-28).
 - **Source:** only opted-in workspaces, and `--remote` jobs, are shipped. If an untracked file in the snapshot matches a secret pattern, the job runs locally and says why. The patterns are `.env*`, `*.pem`, `*.key`, `id_*` and `credentials*`, plus the workspace's `remote_secret_patterns`.
 
 ## Sizing, learning and visibility
@@ -164,18 +164,20 @@ Settled for part 1. A number here is a constant in part 1.
 
 **Files.**
 - `<globalDir>/remote.json`, mode 0600, written only by the model through `config.AtomicWriteFile`. It holds a `version` (1), the workspaces' settings keyed by canonical path (`remote_jobs`, `remote_env`, `secret_patterns`), the pending enrollments and the workers (each as a SHA-256 of its token, never the token). A newer version is refused and left untouched, as `web.json`'s is: remote placement then refuses with `remote.json is from a newer loom` and every job runs locally. A file that fails to parse is quarantined by the config rule.
-- A remote job's snapshot is written to `<job dir>/source/`: `head.bundle` (absent when the worker already holds the commit) and `changes.patch`.
+- A remote job's snapshot is written to `<job dir>/source/<attempt>/`, one directory per attempt so a requeued attempt never writes over files an earlier one is still writing or serving: `head.bundle` (absent when the worker already holds the commit) and `changes.patch`.
 
 **Snapshot.** Taken from the job's checkout when the job is dispatched:
 1. List the untracked files that aren't ignored (`git ls-files --others --exclude-standard -z`). If one matches a secret pattern (by base name, `filepath.Match`), the job runs locally.
-2. Bundle `HEAD` against the commit the worker holds for the repo: `git bundle create head.bundle HEAD ^<have>`. If the worker already holds `HEAD`, no bundle.
-3. Patch the uncommitted and untracked changes through a temporary index under `source/` (`GIT_INDEX_FILE`, seeded with `git read-tree HEAD`, then `git add -A` and `git diff --cached --binary HEAD`). The checkout's own index is never touched.
+2. Bundle `HEAD` against the commit the worker holds for the repo: `git bundle create head.bundle HEAD ^<have>`. If the worker already holds `HEAD`, or `HEAD` is an ancestor of the commit it holds (`git merge-base --is-ancestor`), no bundle; if the repo doesn't know the commit it holds, a full bundle of `HEAD`.
+3. Before anything is hashed, add up the sizes of the untracked files step 1 listed and of the modified tracked files; past the patch cap the job runs locally. Then patch the uncommitted and untracked changes through a temporary index under `source/<attempt>/` (`GIT_INDEX_FILE`, seeded with `git read-tree HEAD`, then `git add -A` and `git diff --cached --binary HEAD`). The checkout's own index is never touched.
+
+(Steps 2 and 3's extra cases, the per-attempt directory, and the worker checkouts' repo key, step order and job user below were settled while drafting part 1, 2026-11-28.)
 
 All git calls go through `internalexec.GitCommand`. The snapshot runs as a background job with a 5-minute timeout. A bundle over 2 GiB, a patch over 256 MiB or a timeout sends the job local, with the reason.
 
-**Worker checkouts.** `<work dir>/<repo key>`, where the repo key is the repo root's base name, a dash, and the first 8 hex digits of the SHA-256 of its canonical path. The worker keeps `refs/loom/last` at the last commit it ran, so `git gc` keeps it, and reports it in its hello as the commit it holds. Applying a snapshot runs, in order:
+**Worker checkouts.** `<work dir>/<repo key>`, where the repo key is the repo root's base name, a dash, and the first 8 hex digits of the SHA-256 of its canonical path. The repo root is the main worktree's top (the parent of `FindRepo`'s common dir), so every session worktree of one repo shares one worker checkout and its warm `target/`; the offer's folder is relative to the job's own worktree top. The worker keeps `refs/loom/last` at the last commit it ran, so `git gc` keeps it, and reports it in its hello as the commit it holds. Applying a snapshot runs, in order, every git command as the job user (a root git in a checkout `loomjob` can write would run `loomjob`'s `.git/config`):
 1. `git fetch <bundle> HEAD`, when there's a bundle;
-2. `git checkout --detach <commit>`;
+2. `git checkout --force --detach <commit>` (the last job's patch and build leave tracked files dirty);
 3. `git reset --hard`;
 4. `git clean -fd`;
 5. `git apply --binary changes.patch`, when the patch isn't empty;
@@ -205,7 +207,7 @@ A picked job is set running on the worker with its attempt unchanged, the snapsh
 | Grace before a disconnected worker is lost | 3 min |
 | A remote job's cap | 90 min (the daemon's deadline: cap plus grace) |
 | Worker idle timeout | 15 min |
-| Worker maximum age | 4 h (its credential expires with it) |
+| Worker maximum age | 4 h (its credential expires with it; no offer goes to a worker with less than the job cap plus the grace period of its life left, so its last job ends in time: the owner, 2026-11-28) |
 | Cancel escalation (SIGTERM to SIGKILL) | 10 s |
 | Low disk (drain at idle) | under 5 GiB free on the work dir's filesystem |
 
@@ -213,7 +215,7 @@ A picked job is set running on the worker with its attempt unchanged, the snapsh
 - Enrollment tokens and credentials are 32 random bytes, base64url.
 - At most 4 enrollments are pending at once, and each lives 10 minutes.
 - The fifth wrong token revokes every pending enrollment, as the fifth wrong pairing code does.
-- At most 8 workers are enrolled at once.
+- At most 8 workers are enrolled at once. A worker disconnected past the grace period is revoked, since it kills its job and exits at that point, so a worker killed without a word doesn't hold a slot for 4 h (settled while drafting part 1, 2026-11-28).
 - `loom worker enroll` refuses while the web layer has no origin configured, since the worker needs it.
 
 **Bounds on input.**
@@ -232,12 +234,12 @@ A picked job is set running on the worker with its attempt unchanged, the snapsh
 3. Install Nix single-user as `loomjob` from `https://nixos.org/nix/install` (`--no-daemon`), with `nix-command flakes` enabled in its `nix.conf`.
 4. Install direnv with `nix profile install nixpkgs#direnv`.
 
-Steps already done are skipped. The whole bootstrap has a 20-minute cap. A failure is reported to the daemon as `bootstrap failed: <reason>`, and the worker exits 1. Without root and without `--no-bootstrap`, the worker refuses to start: `run as root, or pass --no-bootstrap`.
+Steps already done are skipped. The whole bootstrap has a 20-minute cap. The worker joins and connects before it bootstraps, since its enrollment token lives 10 minutes and the bootstrap up to 20: it sends its hello, then `state` bootstrapping, and takes no offer until it sends `state` idle (settled while drafting part 1, 2026-11-28). A failure is reported to the daemon as `bootstrap failed: <reason>`, its `leaving` reason, and the worker exits 1. Without root and without `--no-bootstrap`, the worker refuses to start: `run as root, or pass --no-bootstrap`.
 
 **A job's environment on the worker:**
 - the base: `HOME`, `USER`, `LOGNAME` and `SHELL` of the job user, a `PATH` with the Nix profile first, `LANG=C.UTF-8` and `TMPDIR`;
 - then the allowlisted entries from the offer;
-- then loom's parallelism hints for the worker's own CPU count.
+- then loom's parallelism hints for the worker's own CPU count, replacing any the offer carried.
 
 It's built explicitly, never from the worker's environment.
 
