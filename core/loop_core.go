@@ -239,6 +239,16 @@ func (l *Loop) EnrollWorker(req ReqID) {
 	l.do(func(m *Model) { m.EnrollWorker(req) })
 }
 
+// SetWorkspaceRemote runs Model.SetWorkspaceRemote on the loop.
+func (l *Loop) SetWorkspaceRemote(name string, set WorkspaceRemote, req ReqID) {
+	l.do(func(m *Model) { m.SetWorkspaceRemote(name, set, req) })
+}
+
+// GetWorkspaceRemote runs Model.GetWorkspaceRemote on the loop.
+func (l *Loop) GetWorkspaceRemote(name string, req ReqID) {
+	l.do(func(m *Model) { m.GetWorkspaceRemote(name, req) })
+}
+
 // Queue runs Model.Queue on the loop.
 func (l *Loop) Queue() QueueView { return get(l, (*Model).Queue) }
 

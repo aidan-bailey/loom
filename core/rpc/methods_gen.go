@@ -768,6 +768,27 @@ type EnrollWorkerParams struct {
 type EnrollWorkerResult struct {
 }
 
+// SetWorkspaceRemoteParams are SetWorkspaceRemote's parameters on the wire.
+type SetWorkspaceRemoteParams struct {
+	Name string               `json:"name"`
+	Set  core.WorkspaceRemote `json:"set"`
+	Req  core.ReqID           `json:"req"`
+}
+
+// SetWorkspaceRemoteResult is SetWorkspaceRemote's result on the wire; an error travels in the reply.
+type SetWorkspaceRemoteResult struct {
+}
+
+// GetWorkspaceRemoteParams are GetWorkspaceRemote's parameters on the wire.
+type GetWorkspaceRemoteParams struct {
+	Name string     `json:"name"`
+	Req  core.ReqID `json:"req"`
+}
+
+// GetWorkspaceRemoteResult is GetWorkspaceRemote's result on the wire; an error travels in the reply.
+type GetWorkspaceRemoteResult struct {
+}
+
 // QueueParams are Queue's parameters on the wire.
 type QueueParams struct {
 }
@@ -1034,6 +1055,8 @@ var methods = []methodInfo{
 	{Name: "RevokeDevice", Kind: kindRequest, Params: RevokeDeviceParams{}, Result: RevokeDeviceResult{}},
 	{Name: "SetWebTerminal", Kind: kindRequest, Params: SetWebTerminalParams{}, Result: SetWebTerminalResult{}},
 	{Name: "EnrollWorker", Kind: kindRequest, Params: EnrollWorkerParams{}, Result: EnrollWorkerResult{}},
+	{Name: "SetWorkspaceRemote", Kind: kindRequest, Params: SetWorkspaceRemoteParams{}, Result: SetWorkspaceRemoteResult{}},
+	{Name: "GetWorkspaceRemote", Kind: kindRequest, Params: GetWorkspaceRemoteParams{}, Result: GetWorkspaceRemoteResult{}},
 	{Name: "Queue", Kind: kindLocal, Params: QueueParams{}, Result: QueueResult{}},
 	{Name: "SubmitJob", Kind: kindRequest, Params: SubmitJobParams{}, Result: SubmitJobResult{}},
 	{Name: "CancelJob", Kind: kindRequest, Params: CancelJobParams{}, Result: CancelJobResult{}},
@@ -1651,6 +1674,26 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		}
 		b.EnrollWorker(p.Req)
 		return EnrollWorkerResult{}, nil, true
+	case "SetWorkspaceRemote":
+		var p SetWorkspaceRemoteParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.SetWorkspaceRemote(p.Name, p.Set, p.Req)
+		return SetWorkspaceRemoteResult{}, nil, true
+	case "GetWorkspaceRemote":
+		var p GetWorkspaceRemoteParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.GetWorkspaceRemote(p.Name, p.Req)
+		return GetWorkspaceRemoteResult{}, nil, true
 	case "Queue":
 		var p QueueParams
 		if err := decodeParams(params, &p); err != nil {
@@ -2313,6 +2356,18 @@ func (c *Client) SetWebTerminal(on bool) error {
 func (c *Client) EnrollWorker(req core.ReqID) {
 	var r EnrollWorkerResult
 	c.noteRefused(c.requestNoErr("EnrollWorker", EnrollWorkerParams{Req: req}, &r), req)
+}
+
+// SetWorkspaceRemote is core.Core's SetWorkspaceRemote (request).
+func (c *Client) SetWorkspaceRemote(name string, set core.WorkspaceRemote, req core.ReqID) {
+	var r SetWorkspaceRemoteResult
+	c.noteRefused(c.requestNoErr("SetWorkspaceRemote", SetWorkspaceRemoteParams{Name: name, Set: set, Req: req}, &r), req)
+}
+
+// GetWorkspaceRemote is core.Core's GetWorkspaceRemote (request).
+func (c *Client) GetWorkspaceRemote(name string, req core.ReqID) {
+	var r GetWorkspaceRemoteResult
+	c.noteRefused(c.requestNoErr("GetWorkspaceRemote", GetWorkspaceRemoteParams{Name: name, Req: req}, &r), req)
 }
 
 // Queue is core.Core's Queue (local).

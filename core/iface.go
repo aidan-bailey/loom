@@ -181,6 +181,19 @@ type Core interface {
 	// tokens wait, and while MaxWorkers workers are enrolled. The ReqID must
 	// be set: nobody else could receive the token.
 	EnrollWorker(req ReqID)
+	// SetWorkspaceRemote sets the remote-jobs setting of the registered
+	// workspace called name, whole (set replaces what was kept), and writes
+	// remote.json; the Reply's WorkspaceRemote is what is stored. Refused
+	// (ErrRefused) for an unknown name, more than sched.MaxRemoteEnv env
+	// names or remote.MaxPatterns patterns, a name sched.ValidEnvName
+	// refuses, a pattern remote.ValidPattern refuses, and while remote.json is
+	// left alone.
+	SetWorkspaceRemote(name string, set WorkspaceRemote, req ReqID)
+	// GetWorkspaceRemote answers with the setting of the registered
+	// workspace called name in the Reply's WorkspaceRemote: the zero one (off,
+	// no lists) when none is kept. Refused for an unknown name and while
+	// remote.json is left alone.
+	GetWorkspaceRemote(name string, req ReqID)
 
 	// The work queue (package sched, owned by the model): its published
 	// state, which a replica answers, and the requests that change it. Each

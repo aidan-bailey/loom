@@ -256,6 +256,10 @@ type Reply struct {
 	// expires and the origin the worker dials; zero on every other reply and
 	// on a refusal.
 	Enrollment WorkerEnrollment
+	// WorkspaceRemote is SetWorkspaceRemote's and GetWorkspaceRemote's
+	// answer: the workspace's setting as kept; zero on every other reply and
+	// on a refusal.
+	WorkspaceRemote WorkspaceRemote
 }
 
 // FlowDocView is one of a flow's documents (flowview.ReadDoc): its path,
