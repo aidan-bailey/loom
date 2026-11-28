@@ -73,7 +73,7 @@ What the design takes from them: 4 cores and 16 GB carry the gate; a warm `targe
 - **Each offer:**
   1. Update the repo's persistent checkout (`~/loom-work/<repo key>`) from the bundle: `git checkout --force --detach <commit>`, `git reset --hard`, `git clean -fd` (never `-x`, so ignored files such as `target/` stay warm), then apply the patch and the untracked files. Every git command here runs as `loomjob`, never as root.
   2. Map the job's folder to the same path relative to the job's worktree top.
-  3. Run the argv as `loomjob`, in its own process group: under `direnv exec <folder>` when direnv is installed and the checkout has an `.envrc`, otherwise unchanged. The environment is the allowlisted one plus the worker's own; parallelism hints come from the worker's `nproc` and replace any the offer carries.
+  3. Run the argv as `loomjob`, in its own process group: under `direnv exec <folder>` when direnv is installed and the checkout has an `.envrc`, otherwise unchanged. The environment is the allowlisted one plus the worker's own; parallelism hints come from the worker's `nproc`, added where the offer carries none, as `sched.Hints` keeps a job's own value locally.
   4. Stream output as numbered chunks, saving them to disk until the daemon acknowledges them.
   5. Report the exit code, peak RSS, CPU-seconds and wall time.
 - **Leave** after `idle_timeout` with no offer, at `max_age`, on low disk, or when the daemon says its build is stale. It finishes the current job first.
@@ -239,7 +239,7 @@ Steps already done are skipped. The whole bootstrap has a 20-minute cap. The wor
 **A job's environment on the worker:**
 - the base: `HOME`, `USER`, `LOGNAME` and `SHELL` of the job user, a `PATH` with the Nix profile first, `LANG=C.UTF-8` and `TMPDIR`;
 - then the allowlisted entries from the offer;
-- then loom's parallelism hints for the worker's own CPU count, replacing any the offer carried.
+- then loom's parallelism hints for the worker's own CPU count, where the offer carries none of them (a submitter's own `RUST_TEST_THREADS=1` is kept, as it is locally).
 
 It's built explicitly, never from the worker's environment.
 
