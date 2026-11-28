@@ -101,7 +101,7 @@ Loom needs this binary to be static; `flake.nix` sets `CGO_ENABLED = "0"`, and p
    When the worker accepts, the job is *running on W*, and the daemon snapshots `HEAD`, the uncommitted diff and the untracked files that aren't ignored.
 5. **Run.** Chunks are appended to the job's own `output.log`, so `ReadJobLog`, the TUI, the phone and `[loom] job N` notices need no change.
 6. **Exit.** The daemon writes `exit.json` as the shim does, and the notice adds `on worker W (claude-routine)`.
-7. **Chains.** A dependent of a job that ran on W prefers W, since it may need what that job built: when W goes idle, it is offered its own prerequisites' dependents before any other job. If W is gone, the dependent runs wherever it can.
+7. **Chains.** A dependent of a job that ran on W prefers W, since it may need what that job built: when W goes idle, it is offered its own prerequisites' dependents before any other job. If W is gone, the dependent runs wherever it can. A dependent of a job that ran locally runs locally, with the note `its prerequisite ran locally`, since the snapshot never ships the ignored build output it may need (the owner, 2026-11-28).
 
 ## Failures
 
@@ -122,7 +122,7 @@ Loom needs this binary to be static; `flake.nix` sets `CGO_ENABLED = "0"`, and p
 
 ## Security
 
-- **Enrollment tokens:** single-use, a 10-minute life, belong to one launch, stored hashed, and wrong attempts count toward a lockout, as pairing codes do. They're the only secret in the fire text, which the Claude transcript keeps.
+- **Enrollment tokens:** single-use, a 10-minute life, belong to one launch, stored hashed. A wrong token is refused and logged and voids nothing: a token is 32 random bytes, so a lockout would guard nothing and would let anyone who reaches the open join route void the owner's pending token (the owner, 2026-11-28). They're the only secret in the fire text, which the Claude transcript keeps.
 - **A worker credential** belongs to one worker and is revoked when that worker leaves or reaches `max_age`. It can:
   - fetch the source of a job currently offered to that worker, checked against the attempt;
   - send that job's chunks and its exit;
@@ -148,7 +148,7 @@ The repo's rules hold: fixtures go through the production path, both sides of ev
 | Layer | Tests |
 |---|---|
 | `sched` | Placement: an opted-in workspace's build job, `--local`, `--remote`, and agent and run jobs never. Admission: offered to an idle worker or left for local, `remote_wait` expiring, locks held across local and remote, and a dependent's affinity to its prerequisite's worker. |
-| `core` | Enrollment tokens: single use, expiry and lockout. The attempt check: a stale result refused and the current one accepted. A restart with a remote job running: no PID probe, the grace period, then requeue or `Lost`. Cancel, with the worker reachable and unreachable. The env allowlist: a secret variable absent from the offer and an allowlisted one present. A secret-pattern file sends the job local, and an ordinary untracked file ships. |
+| `core` | Enrollment tokens: single use and expiry, and a wrong token voiding nothing. The attempt check: a stale result refused and the current one accepted. A restart with a remote job running: no PID probe, the grace period, then requeue or `Lost`. Cancel, with the worker reachable and unreachable. The env allowlist: a secret variable absent from the offer and an allowlisted one present. A secret-pattern file sends the job local, and an ordinary untracked file ships. |
 | `internal/web` | A bearer token refused on browser routes, the cookie refused on worker routes, and the Origin check skipped only on worker routes. The generated files are fresh. |
 | `remote/` | The routine launcher against `httptest`: the request's shape and beta header, backoff on 429 and `Retry-After`, and the token absent from every log. |
 | `worker/` | A real git repo in a temp dir: the checkout update keeps ignored `target/`, and the patch and untracked files apply. Streaming resumes from the acknowledged chunk. Cancel kills the process group. `job_cap` holds. |
@@ -214,7 +214,7 @@ A picked job is set running on the worker with its attempt unchanged, the snapsh
 **Tokens.**
 - Enrollment tokens and credentials are 32 random bytes, base64url.
 - At most 4 enrollments are pending at once, and each lives 10 minutes.
-- The fifth wrong token revokes every pending enrollment, as the fifth wrong pairing code does.
+- A wrong token is refused (401) and voids nothing; there is no lockout (the owner, 2026-11-28).
 - At most 8 workers are enrolled at once. A worker disconnected past the grace period is revoked, since it kills its job and exits at that point, so a worker killed without a word doesn't hold a slot for 4 h (settled while drafting part 1, 2026-11-28).
 - `loom worker enroll` refuses while the web layer has no origin configured, since the worker needs it.
 
