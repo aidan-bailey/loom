@@ -4,7 +4,13 @@
 // worker must not link the daemon's code.
 package wire
 
-import "fmt"
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+)
 
 // The bounds of a frame (remote job workers spec, "The connection"): a frame
 // is at most MaxFrame bytes of JSON, and a chunk carries at most MaxChunk
@@ -279,4 +285,43 @@ func (f Frame) checkBounds() error {
 		}
 	}
 	return nil
+}
+
+// Encode returns f as the JSON text of one WebSocket message. It refuses an
+// invalid frame, and one whose JSON is over MaxFrame bytes, so a peer built
+// from this package never sends what its own Decode would refuse.
+func Encode(f Frame) ([]byte, error) {
+	if err := f.Validate(); err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(f)
+	if err != nil {
+		return nil, fmt.Errorf("frame: encode: %w", err)
+	}
+	if len(b) > MaxFrame {
+		return nil, fmt.Errorf("frame: the encoded frame is %d bytes: at most %d", len(b), MaxFrame)
+	}
+	return b, nil
+}
+
+// Decode parses one WebSocket message. It refuses a payload over MaxFrame
+// bytes before parsing it, anything after the frame's JSON but white space,
+// and a frame that is not valid. It ignores a field it does not know, so a
+// build older than the sender still reads the frames it understands.
+func Decode(b []byte) (Frame, error) {
+	if len(b) > MaxFrame {
+		return Frame{}, fmt.Errorf("frame: the payload is %d bytes: at most %d", len(b), MaxFrame)
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	var f Frame
+	if err := dec.Decode(&f); err != nil {
+		return Frame{}, fmt.Errorf("frame: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return Frame{}, errors.New("frame: unexpected data after the frame")
+	}
+	if err := f.Validate(); err != nil {
+		return Frame{}, err
+	}
+	return f, nil
 }

@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"go/parser"
@@ -258,4 +259,131 @@ func TestWire_ImportsOnlyTheStandardLibrary(t *testing.T) {
 		checked++
 	}
 	assert.NotZero(t, checked, "no source file was checked")
+}
+
+// TestFrame_EncodeDecodeRoundTrips: every type survives the wire with every
+// field it carries.
+func TestFrame_EncodeDecodeRoundTrips(t *testing.T) {
+	for _, f := range sampleFrames() {
+		t.Run(f.Type, func(t *testing.T) {
+			b, err := Encode(f)
+			require.NoError(t, err)
+			got, err := Decode(b)
+			require.NoError(t, err)
+			assert.Equal(t, f, got)
+		})
+	}
+}
+
+func TestEncode_RefusesAnInvalidFrame(t *testing.T) {
+	_, err := Encode(Frame{})
+	assert.EqualError(t, err, `frame: unknown type ""`)
+	_, err = Encode(Frame{Type: TypeChunk, Chunk: &Chunk{Offset: -1}})
+	assert.ErrorContains(t, err, "can't be negative")
+}
+
+// TestEncode_TheLimitIsMaxFrame: an Offer whose JSON is exactly MaxFrame
+// bytes encodes and decodes, and one byte more is refused.
+func TestEncode_TheLimitIsMaxFrame(t *testing.T) {
+	offer := func(n int) Frame {
+		return Frame{Type: TypeOffer, Offer: &Offer{Job: 7, Argv: []string{strings.Repeat("a", n)}}}
+	}
+	base, err := Encode(offer(0))
+	require.NoError(t, err)
+	fits := MaxFrame - len(base)
+
+	b, err := Encode(offer(fits))
+	require.NoError(t, err)
+	assert.Len(t, b, MaxFrame)
+	got, err := Decode(b)
+	require.NoError(t, err)
+	assert.Equal(t, offer(fits), got)
+
+	_, err = Encode(offer(fits + 1))
+	assert.EqualError(t, err, "frame: the encoded frame is 1048577 bytes: at most 1048576")
+}
+
+// TestEncode_AMaxChunkFits: the largest chunk the daemon accepts, in base64
+// with its envelope, is inside MaxFrame.
+func TestEncode_AMaxChunkFits(t *testing.T) {
+	data := bytes.Repeat([]byte{0xfe, 0x01, 0x7f}, MaxChunk/3+1)[:MaxChunk]
+	f := Frame{Type: TypeChunk, Chunk: &Chunk{Job: 7, Attempt: 2, Offset: 1 << 40, Data: data}}
+	b, err := Encode(f)
+	require.NoError(t, err)
+	assert.Less(t, len(b), MaxFrame)
+	got, err := Decode(b)
+	require.NoError(t, err)
+	assert.Equal(t, f, got)
+}
+
+func TestDecode_RefusesWhatIsNotAValidFrame(t *testing.T) {
+	const cancel = `{"type":"cancel","cancel":{"job":1,"attempt":0}}`
+	tests := []struct {
+		name string
+		in   string
+		want string // a part of the error
+	}{
+		{"an unknown type with a payload", `{"type":"ping","ping":{"job":1}}`, `unknown type "ping"`},
+		{"a second frame after the first", cancel + `{"type":"drain","drain":{"reason":"x"}}`, "unexpected data after the frame"},
+		{"junk after the frame", cancel + " x", "unexpected data after the frame"},
+		{"a stray brace after the frame", cancel + "}", "unexpected data after the frame"},
+		{"no payload for the type", `{"type":"hello"}`, `type "hello" needs its hello payload`},
+		{"an empty object", `{}`, `unknown type ""`},
+		{"null", `null`, `unknown type ""`},
+		{"an array", `[]`, ""},
+		{"not JSON", `nope`, ""},
+		{"nothing", ``, ""},
+		{"a payload of the wrong shape", `{"type":"cancel","cancel":"x"}`, ""},
+		{"data that is not base64", `{"type":"chunk","chunk":{"job":1,"attempt":0,"offset":0,"data":"***"}}`, ""},
+		{"a negative attempt", `{"type":"cancel","cancel":{"job":1,"attempt":-1}}`, "can't be negative"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Decode([]byte(tc.in))
+			require.Error(t, err)
+			assert.True(t, strings.HasPrefix(err.Error(), "frame: "), err.Error())
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+// TestDecode_IgnoresAFieldItDoesNotKnow: a newer daemon's frame carries fields
+// this build lacks, at the top level and inside a payload, and still decodes
+// to the frame it knows, so an older worker reads it.
+func TestDecode_IgnoresAFieldItDoesNotKnow(t *testing.T) {
+	want := Frame{Type: TypeCancel, Cancel: &JobRef{Job: 1}}
+	for name, in := range map[string]string{
+		"a top-level field": `{"type":"cancel","cancel":{"job":1,"attempt":0},"extra":1}`,
+		"a nested field":    `{"type":"cancel","cancel":{"job":1,"attempt":0,"why":"x"}}`,
+		"a nested object":   `{"type":"cancel","cancel":{"job":1,"attempt":0},"later":{"a":[1,2,{"b":null}]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := Decode([]byte(in))
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+func TestDecode_AcceptsWhiteSpaceAroundTheFrame(t *testing.T) {
+	got, err := Decode([]byte("  \n{\"type\":\"cancel\",\"cancel\":{\"job\":1,\"attempt\":0}}\r\n\t "))
+	require.NoError(t, err)
+	assert.Equal(t, Frame{Type: TypeCancel, Cancel: &JobRef{Job: 1}}, got)
+}
+
+// TestDecode_TheLimitIsMaxFrame: a frame of exactly MaxFrame bytes decodes, a
+// byte more is refused, and a payload that is not JSON at all is refused for
+// its size before it is parsed.
+func TestDecode_TheLimitIsMaxFrame(t *testing.T) {
+	const valid = `{"type":"cancel","cancel":{"job":1,"attempt":0}}`
+	padded := func(n int) []byte { return []byte(valid + strings.Repeat(" ", n-len(valid))) }
+
+	_, err := Decode(padded(MaxFrame))
+	assert.NoError(t, err, "MaxFrame bytes")
+
+	_, err = Decode(padded(MaxFrame + 1))
+	assert.EqualError(t, err, "frame: the payload is 1048577 bytes: at most 1048576")
+
+	_, err = Decode(bytes.Repeat([]byte("x"), MaxFrame+1))
+	assert.EqualError(t, err, "frame: the payload is 1048577 bytes: at most 1048576", "the size comes before the parse")
 }

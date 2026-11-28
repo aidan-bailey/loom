@@ -30,3 +30,7 @@ The join request and its answer are `JoinRequest` and `JoinResponse`.
 ## Bounds
 
 A frame is at most `MaxFrame` bytes of JSON and a chunk carries at most `MaxChunk` bytes of output. `Frame.Validate` also requires that the payload the type names is set and no other is, and that no attempt or offset is negative. Every error starts `frame: `.
+
+## Encoding
+
+`Encode` validates a frame and returns its JSON, refusing one over `MaxFrame`. `Decode` is its inverse: it refuses a payload over `MaxFrame` before parsing it, data after the frame (white space is fine) and an invalid frame, and it ignores a field it does not know, so an older worker still reads a newer daemon's frames.
