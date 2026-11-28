@@ -191,6 +191,27 @@ func TestPickRemote_Locks(t *testing.T) {
 			picks: []RemotePick{{Job: 3, Worker: "w-a"}},
 		},
 		{
+			name: "a dependent blocked by a running job's lock on its prerequisite's worker is in neither list",
+			jobs: []Record{
+				ranOn(1, "w-b"),
+				locked(runningJob(9, admitSmall), "port:4300"),
+				locked(dependent(remoteQueued(2), 1), "port:4300"),
+				remoteQueued(3),
+			},
+			idle:  []string{"w-a", "w-b"},
+			picks: []RemotePick{{Job: 3, Worker: "w-a"}},
+		},
+		{
+			name: "a dependent's first-pass pick takes the lock ahead of an earlier job, which is in neither list",
+			jobs: []Record{
+				ranOn(1, "w-b"),
+				locked(remoteQueued(2), "port:4300"),
+				locked(dependent(remoteQueued(3), 1), "port:4300"),
+			},
+			idle:  []string{"w-a", "w-b"},
+			picks: []RemotePick{{Job: 3, Worker: "w-b"}},
+		},
+		{
 			name: "jobs on different locks are both picked",
 			jobs: []Record{
 				locked(remoteQueued(1), "port:4300"),
