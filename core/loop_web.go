@@ -90,6 +90,27 @@ func (l *Loop) WebServing(addr string, err error) {
 	l.webCall(func(m *Model) bool { return m.WebServing(addr, err) })
 }
 
+// RedeemEnrollment runs Model.RedeemEnrollment on the loop. After Stop it
+// answers ErrUnavailable: the loop runs nothing, and a nil error would read as
+// a worker.
+func (l *Loop) RedeemEnrollment(token string, build string, arch string) (worker string, credential string, err error) {
+	err = ErrUnavailable
+	l.do(func(m *Model) { worker, credential, err = m.RedeemEnrollment(token, build, arch) })
+	return worker, credential, err
+}
+
+// WorkerByCredential runs Model.WorkerByCredential on the loop. After Stop it
+// answers ("", false), so a caller treats a stopped loop like no worker.
+func (l *Loop) WorkerByCredential(hash [32]byte) (worker string, ok bool) {
+	l.do(func(m *Model) { worker, ok = m.WorkerByCredential(hash) })
+	return worker, ok
+}
+
+// EnrollmentPending runs Model.EnrollmentPending on the loop.
+func (l *Loop) EnrollmentPending(hash [32]byte) bool {
+	return get(l, func(m *Model) bool { return m.EnrollmentPending(hash) })
+}
+
 // webCall runs f on the loop and wakes the client when f says it changed the
 // model's Web view, or when the model has events queued after it (a Notice).
 // A wake has the server build and diff every view, so a call that changed

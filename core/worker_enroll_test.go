@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -186,4 +188,320 @@ func TestReply_TheEnrollmentCrossesTheWire(t *testing.T) {
 	var out Reply
 	require.NoError(t, json.Unmarshal(data, &out))
 	assert.Equal(t, in.Enrollment, out.Enrollment, "a Reply has a wire form of its own (replyJSON): a field it does not list reads as zero")
+}
+
+// thisArch is the platform the test daemon serves workers for.
+var thisArch = runtime.GOOS + "/" + runtime.GOARCH
+
+// redeem trades token for a worker as the join route does, for a worker
+// reporting build v1.2.3 on this platform.
+func redeem(m *Model, token string) (worker, credential string, err error) {
+	return m.RedeemEnrollment(token, "v1.2.3", thisArch)
+}
+
+// secretHash is the hash the web layer takes for a token's or a credential's
+// text: the SHA-256 of its 32 decoded bytes.
+func secretHash(t *testing.T, text string) [32]byte {
+	t.Helper()
+	raw, err := base64.RawURLEncoding.DecodeString(text)
+	require.NoError(t, err)
+	require.Len(t, raw, 32)
+	return sha256.Sum256(raw)
+}
+
+// wrongToken is a well-formed token no enrollment holds.
+func wrongToken(t *testing.T) string {
+	t.Helper()
+	text, _, err := newRemoteSecret()
+	require.NoError(t, err)
+	return text
+}
+
+// joinWorker enrolls a worker through the model, as the join route does, and
+// returns its ID and its credential.
+func joinWorker(t *testing.T, m *Model, req ReqID) (worker, credential string) {
+	t.Helper()
+	worker, credential, err := redeem(m, mint(t, m, req).Token)
+	require.NoError(t, err)
+	return worker, credential
+}
+
+func TestRedeemEnrollment_TradesTheTokenForAWorkerAndACredential(t *testing.T) {
+	m := enrollModel(t)
+	e := mint(t, m, 1)
+
+	worker, credential, err := redeem(m, e.Token)
+
+	require.NoError(t, err)
+	assert.Regexp(t, `^w-[0-9a-f]{8}$`, worker)
+	raw, err := base64.RawURLEncoding.DecodeString(credential)
+	require.NoError(t, err)
+	assert.Len(t, raw, 32, "32 random bytes, as unpadded base64url")
+	require.Len(t, m.remote.workers, 1)
+	w := m.remote.workers[0]
+	assert.Equal(t, worker, w.id)
+	assert.Equal(t, sha256.Sum256(raw), w.credHash)
+	assert.Equal(t, webT0, w.enrolled)
+	assert.Equal(t, webT0.Add(WorkerMaxAge), w.expires)
+	assert.Equal(t, "v1.2.3", w.build)
+	assert.Equal(t, thisArch, w.arch)
+	assert.Empty(t, m.remote.enrollments, "the token is spent")
+	data := string(remoteFileBytes(t, m))
+	assert.Contains(t, data, worker)
+	assert.NotContains(t, data, credential, "the file never holds the credential")
+	assert.NotContains(t, data, e.Token)
+
+	_, _, err = redeem(m, e.Token)
+	assert.ErrorIs(t, err, ErrEnrollmentInvalid, "a token works once")
+	assert.Len(t, m.remote.workers, 1)
+}
+
+func TestRedeemEnrollment_AnArchOtherThanTheDaemonsIsRefusedAndSpendsNothing(t *testing.T) {
+	m := enrollModel(t)
+	e := mint(t, m, 1)
+
+	_, _, err := m.RedeemEnrollment(e.Token, "v1.2.3", "plan9/arm")
+
+	assert.ErrorIs(t, err, ErrWorkerArch)
+	assert.EqualError(t, err, "this daemon serves "+runtime.GOOS+"/"+runtime.GOARCH+" workers")
+	assert.Empty(t, m.remote.workers)
+	assert.True(t, m.EnrollmentPending(secretHash(t, e.Token)), "the owner can start a worker of the right platform")
+
+	_, _, err = redeem(m, e.Token)
+	assert.NoError(t, err)
+}
+
+func TestRedeemEnrollment_ATokenIsGoodUntilItsExpiryNotAtIt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   time.Duration
+		ok   bool
+	}{
+		{"a nanosecond before it expires", EnrollmentTTL - time.Nanosecond, true},
+		{"at its expiry", EnrollmentTTL, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := enrollModel(t)
+			e := mint(t, m, 1)
+			m.remote.now = func() time.Time { return webT0.Add(tc.at) }
+
+			_, _, err := redeem(m, e.Token)
+
+			if tc.ok {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, ErrEnrollmentInvalid)
+			}
+		})
+	}
+}
+
+func TestRedeemEnrollment_WrongTokensAreRefusedAndVoidNothing(t *testing.T) {
+	m := enrollModel(t)
+	first := mint(t, m, 1)
+	second := mint(t, m, 2)
+	for i := 1; i <= 5; i++ {
+		_, _, err := redeem(m, wrongToken(t))
+		require.ErrorIs(t, err, ErrEnrollmentInvalid, "wrong token %d", i)
+	}
+
+	assert.Len(t, m.remote.enrollments, 2, "no wrong token spends or voids an enrollment")
+	assert.True(t, m.EnrollmentPending(secretHash(t, first.Token)))
+	assert.True(t, m.EnrollmentPending(secretHash(t, second.Token)))
+
+	_, _, err := redeem(m, first.Token)
+	assert.NoError(t, err, "the right token still opens it after five wrong ones")
+	_, _, err = redeem(m, wrongToken(t))
+	assert.ErrorIs(t, err, ErrEnrollmentInvalid, "a sixth wrong token is the same refusal")
+	_, _, err = redeem(m, second.Token)
+	assert.NoError(t, err, "and the other enrollment is still good")
+}
+
+func TestRedeemEnrollment_AMalformedTokenIsRefused(t *testing.T) {
+	m := enrollModel(t)
+	e := mint(t, m, 1)
+	short := base64.RawURLEncoding.EncodeToString(make([]byte, 16))
+
+	for _, bad := range []string{"%%%", "", short} {
+		_, _, err := redeem(m, bad)
+		assert.ErrorIs(t, err, ErrEnrollmentInvalid, "%q", bad)
+	}
+
+	assert.Empty(t, m.remote.workers)
+	assert.True(t, m.EnrollmentPending(secretHash(t, e.Token)), "and none of them touches the pending token")
+}
+
+func TestRedeemEnrollment_AtMaxWorkersLeavesTheTokenUnspent(t *testing.T) {
+	m := enrollModel(t)
+	seedWorkers(m, MaxWorkers-1)
+	e := mint(t, m, 1)
+	seedWorkers(m, 1)
+
+	_, _, err := redeem(m, e.Token)
+
+	assert.ErrorIs(t, err, ErrTooManyWorkers)
+	assert.Len(t, m.remote.workers, MaxWorkers)
+	assert.True(t, m.EnrollmentPending(secretHash(t, e.Token)), "the token is not spent")
+
+	require.NoError(t, m.revokeWorker("w-00000001"))
+	_, _, err = redeem(m, e.Token)
+	assert.NoError(t, err, "a free slot takes it")
+}
+
+func TestRedeemEnrollment_AFailedWriteChangesNothing(t *testing.T) {
+	m := enrollModel(t)
+	e := mint(t, m, 1)
+	good := m.remote.path
+	blockRemotePath(t, m)
+
+	_, _, err := redeem(m, e.Token)
+
+	assert.ErrorContains(t, err, "enrollment:")
+	assert.Empty(t, m.remote.workers)
+	assert.True(t, m.EnrollmentPending(secretHash(t, e.Token)), "the token is still good")
+
+	m.remote.path = good
+	_, _, err = redeem(m, e.Token)
+	assert.NoError(t, err)
+}
+
+func TestRedeemEnrollment_RefusesWhileTheFileIsLeftAlone(t *testing.T) {
+	m := enrollModel(t)
+	e := mint(t, m, 1)
+	m.remote.loadErr = "a value this build would never write"
+
+	_, _, err := redeem(m, e.Token)
+
+	assert.Regexp(t, "^remote.json is left alone: ", err.Error(), "refused before anything is spent, not by the failed save")
+	assert.Empty(t, m.remote.workers)
+}
+
+func TestRedeemEnrollment_KeepsAtMost128BytesOfTheWorkersBuild(t *testing.T) {
+	m := enrollModel(t)
+	e := mint(t, m, 1)
+
+	_, _, err := m.RedeemEnrollment(e.Token, strings.Repeat("b", 200), thisArch)
+
+	require.NoError(t, err)
+	assert.Len(t, m.remote.workers[0].build, 128)
+}
+
+func TestWorkerByCredential_FindsALiveWorkerOnly(t *testing.T) {
+	m := enrollModel(t)
+	worker, credential := joinWorker(t, m, 1)
+	hash := secretHash(t, credential)
+
+	got, ok := m.WorkerByCredential(hash)
+	assert.True(t, ok)
+	assert.Equal(t, worker, got)
+	_, ok = m.WorkerByCredential(sha256.Sum256([]byte("not a credential")))
+	assert.False(t, ok, "an unknown hash")
+
+	seedWorkers(m, 1)
+	m.remote.workers[1].credHash = [32]byte{}
+	_, ok = m.WorkerByCredential([32]byte{})
+	assert.False(t, ok, "the zero hash is no credential, even for a record that holds it")
+
+	m.remote.now = func() time.Time { return webT0.Add(WorkerMaxAge - time.Nanosecond) }
+	_, ok = m.WorkerByCredential(hash)
+	assert.True(t, ok, "good until its expiry")
+	m.remote.now = func() time.Time { return webT0.Add(WorkerMaxAge) }
+	_, ok = m.WorkerByCredential(hash)
+	assert.False(t, ok, "and not at it")
+
+	m.remote.now = func() time.Time { return webT0 }
+	require.NoError(t, m.revokeWorker(worker))
+	_, ok = m.WorkerByCredential(hash)
+	assert.False(t, ok, "a revoked credential stops at once")
+}
+
+func TestEnrollmentPending_SpendsNothing(t *testing.T) {
+	m := enrollModel(t)
+	e := mint(t, m, 1)
+	hash := secretHash(t, e.Token)
+
+	assert.True(t, m.EnrollmentPending(hash))
+	assert.False(t, m.EnrollmentPending(secretHash(t, wrongToken(t))))
+	assert.Len(t, m.remote.enrollments, 1, "asking spends nothing")
+
+	m.remote.enrollments = append(m.remote.enrollments, &enrollment{id: "e-zero", expires: webT0.Add(time.Hour)})
+	assert.False(t, m.EnrollmentPending([32]byte{}), "the zero hash is no token, even for a record that holds it")
+
+	m.remote.now = func() time.Time { return webT0.Add(EnrollmentTTL - time.Nanosecond) }
+	assert.True(t, m.EnrollmentPending(hash), "good until its expiry")
+	m.remote.now = func() time.Time { return webT0.Add(EnrollmentTTL) }
+	assert.False(t, m.EnrollmentPending(hash), "and not at it")
+}
+
+func TestRevokeWorker_DropsTheRecordAndSavesIt(t *testing.T) {
+	m := enrollModel(t)
+	a, credA := joinWorker(t, m, 1)
+	b, credB := joinWorker(t, m, 2)
+
+	require.NoError(t, m.revokeWorker(a))
+
+	assert.Nil(t, m.remote.worker(a))
+	assert.NotNil(t, m.remote.worker(b), "the other worker is untouched")
+	_, ok := m.WorkerByCredential(secretHash(t, credA))
+	assert.False(t, ok)
+	_, ok = m.WorkerByCredential(secretHash(t, credB))
+	assert.True(t, ok)
+	data := string(remoteFileBytes(t, m))
+	assert.NotContains(t, data, a)
+	assert.Contains(t, data, b)
+}
+
+func TestRevokeWorker_AFailedWriteKeepsTheWorker(t *testing.T) {
+	m := enrollModel(t)
+	worker, credential := joinWorker(t, m, 1)
+	blockRemotePath(t, m)
+
+	err := m.revokeWorker(worker)
+
+	require.Error(t, err)
+	assert.NotNil(t, m.remote.worker(worker), "put back, so the caller can try again")
+	_, ok := m.WorkerByCredential(secretHash(t, credential))
+	assert.True(t, ok)
+}
+
+func TestRevokeWorker_AnUnknownWorkerIsNothingToDo(t *testing.T) {
+	m := enrollModel(t)
+
+	assert.NoError(t, m.revokeWorker("w-deadbeef"))
+
+	assert.NoFileExists(t, m.remote.path, "nothing changed, so nothing is written")
+}
+
+func TestLoopWebHost_EnrollmentCallsRunOnTheModel(t *testing.T) {
+	m := enrollModel(t)
+	e := mint(t, m, 1)
+	l := StartForTest(m)
+	t.Cleanup(l.Stop)
+	hash := secretHash(t, e.Token)
+	assert.True(t, l.EnrollmentPending(hash))
+
+	worker, credential, err := l.RedeemEnrollment(e.Token, "v1.2.3", thisArch)
+
+	require.NoError(t, err)
+	assert.False(t, l.EnrollmentPending(hash))
+	got, ok := l.WorkerByCredential(secretHash(t, credential))
+	assert.True(t, ok)
+	assert.Equal(t, worker, got)
+	_, _, err = l.RedeemEnrollment(e.Token, "v1.2.3", thisArch)
+	assert.ErrorIs(t, err, ErrEnrollmentInvalid)
+}
+
+func TestLoopWebHost_AStoppedLoopEnrollsNobody(t *testing.T) {
+	m := enrollModel(t)
+	e := mint(t, m, 1)
+	l := StartForTest(m)
+	l.Stop()
+
+	_, _, err := l.RedeemEnrollment(e.Token, "v1.2.3", thisArch)
+
+	assert.ErrorIs(t, err, ErrUnavailable, "a nil error would read as a worker")
+	assert.False(t, l.EnrollmentPending(secretHash(t, e.Token)))
+	_, ok := l.WorkerByCredential(secretHash(t, e.Token))
+	assert.False(t, ok)
+	assert.Len(t, m.remote.enrollments, 1, "the stopped loop ran nothing")
 }

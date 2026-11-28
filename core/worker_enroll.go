@@ -3,11 +3,14 @@ package core
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/aidan-bailey/loom/log"
@@ -139,4 +142,145 @@ func (m *Model) EnrollWorker(req ReqID) {
 	}
 	log.For("remote").Info("remote.enrollment_made", "enrollment", id, "expires", e.expires)
 	m.reply(req, Reply{Enrollment: WorkerEnrollment{Token: token, Expires: e.expires, Origin: m.web.origin}})
+}
+
+// maxWorkerBuild is the longest build string kept for a worker.
+const maxWorkerBuild = 128
+
+// capBuild is build cut to maxWorkerBuild bytes and to valid UTF-8, since a
+// joining worker names it and the file keeps it.
+func capBuild(build string) string {
+	if len(build) > maxWorkerBuild {
+		build = build[:maxWorkerBuild]
+	}
+	return strings.ToValidUTF8(build, "")
+}
+
+// remoteSecretHash is the hash the model keeps for text, the unpadded base64url
+// of a token or a credential: the SHA-256 of its 32 decoded bytes, as the web
+// layer's tokenHash computes it. It reports false unless text decodes to
+// exactly 32 bytes.
+func remoteSecretHash(text string) ([32]byte, bool) {
+	raw, err := base64.RawURLEncoding.DecodeString(text)
+	if err != nil || len(raw) != remoteSecretBytes {
+		return [32]byte{}, false
+	}
+	return sha256.Sum256(raw), true
+}
+
+// RedeemEnrollment trades an enrollment token for a worker and its credential
+// (WebHost). A token that matches no unexpired enrollment, a malformed one
+// included, is refused with ErrEnrollmentInvalid and logged; it voids nothing,
+// and no number of them locks redeeming. A match is checked against the daemon's platform (ErrWorkerArch)
+// and the worker cap (ErrTooManyWorkers) before it is spent, so a refusal
+// there costs nothing; a failed write puts the enrollment back and enrolls
+// nobody. The matching compares each pending hash in constant time. Loop
+// goroutine only.
+func (m *Model) RedeemEnrollment(token, build, arch string) (worker, credential string, err error) {
+	r := &m.remote
+	if r.loadErr != "" {
+		return "", "", r.leftAlone()
+	}
+	r.prune()
+	at := -1
+	if hash, ok := remoteSecretHash(token); ok {
+		for i, e := range r.enrollments {
+			if subtle.ConstantTimeCompare(e.tokenHash[:], hash[:]) == 1 {
+				at = i
+			}
+		}
+	}
+	if at < 0 {
+		log.For("remote").Warn("remote.enrollment_refused")
+		return "", "", ErrEnrollmentInvalid
+	}
+	if arch != daemonArch() {
+		return "", "", ErrWorkerArch
+	}
+	if len(r.workers) >= MaxWorkers {
+		return "", "", ErrTooManyWorkers
+	}
+	credential, credHash, err := newRemoteSecret()
+	if err != nil {
+		return "", "", fmt.Errorf("enrollment: %w", err)
+	}
+	worker, err = newRemoteID("w-", func(id string) bool { return r.worker(id) != nil })
+	if err != nil {
+		return "", "", fmt.Errorf("enrollment: %w", err)
+	}
+	now := r.clock()
+	prevEnrollments, prevWorkers := r.enrollments, r.workers
+	r.enrollments = slices.Delete(slices.Clone(prevEnrollments), at, at+1)
+	r.workers = append(prevWorkers[:len(prevWorkers):len(prevWorkers)], &enrolledWorker{
+		id:       worker,
+		credHash: credHash,
+		enrolled: now,
+		expires:  now.Add(WorkerMaxAge),
+		build:    capBuild(build),
+		arch:     arch,
+	})
+	if err := m.saveRemote(); err != nil {
+		r.enrollments, r.workers = prevEnrollments, prevWorkers
+		return "", "", fmt.Errorf("enrollment: %w", err)
+	}
+	log.For("remote").Info("remote.worker_enrolled", "worker", worker)
+	return worker, credential, nil
+}
+
+// WorkerByCredential finds the worker whose credential hashes to hash, the
+// SHA-256 of the credential's 32 raw bytes (WebHost). A credential is good
+// until its expiry, not at it; a revoked, expired or unknown one, and the zero
+// hash, find nobody. Every record is compared in constant time. Loop
+// goroutine only.
+func (m *Model) WorkerByCredential(hash [32]byte) (string, bool) {
+	if hash == ([32]byte{}) {
+		return "", false
+	}
+	now := m.remote.clock()
+	found := ""
+	for _, w := range m.remote.workers {
+		if subtle.ConstantTimeCompare(w.credHash[:], hash[:]) == 1 && now.Before(w.expires) {
+			found = w.id
+		}
+	}
+	return found, found != ""
+}
+
+// EnrollmentPending reports whether an unexpired enrollment hashes to hash
+// (WebHost). It spends nothing: the binary route asks it
+// before a worker has joined. The zero hash matches nothing. Loop goroutine
+// only.
+func (m *Model) EnrollmentPending(hash [32]byte) bool {
+	if hash == ([32]byte{}) {
+		return false
+	}
+	now := m.remote.clock()
+	found := false
+	for _, e := range m.remote.enrollments {
+		if subtle.ConstantTimeCompare(e.tokenHash[:], hash[:]) == 1 && now.Before(e.expires) {
+			found = true
+		}
+	}
+	return found
+}
+
+// revokeWorker drops the worker's record and saves, so its credential stops
+// working at once (WorkerByCredential). A save that fails puts the record
+// back, in its place, and returns the error: the caller (a worker that left
+// or expired) tries again. An ID no worker has is nothing to do and writes
+// nothing. Loop goroutine only.
+func (m *Model) revokeWorker(id string) error {
+	r := &m.remote
+	i := slices.IndexFunc(r.workers, func(w *enrolledWorker) bool { return w.id == id })
+	if i < 0 {
+		return nil
+	}
+	prev := r.workers
+	r.workers = slices.Delete(slices.Clone(prev), i, i+1)
+	if err := m.saveRemote(); err != nil {
+		r.workers = prev
+		return fmt.Errorf("revoke worker %s: %w", id, err)
+	}
+	log.For("remote").Info("remote.worker_revoked", "worker", id)
+	return nil
 }
