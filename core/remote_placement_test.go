@@ -256,6 +256,9 @@ func TestWorkspaceRemoteFor_ALinkedWorktreeOutsideTheWorkspaceBelongsToItsReposW
 
 	assert.True(t, ok, "the lane's repository is the workspace's")
 	assert.Equal(t, set, got, "with the workspace's own Env and patterns")
+	placement, env, _ := m.placeJob(sched.Submit{Cwd: sub})
+	assert.Equal(t, sched.PlaceRemote, placement, "a job in the lane is placed by the workspace's setting")
+	assert.Equal(t, []string{"A"}, env)
 
 	_, ok = m.workspaceRemoteFor(t.TempDir())
 	assert.False(t, ok, "a folder in no repository is still in no workspace")
@@ -274,4 +277,137 @@ func TestReply_TheWorkspaceRemoteCrossesTheWire(t *testing.T) {
 	var out Reply
 	require.NoError(t, json.Unmarshal(data, &out))
 	assert.Equal(t, in.WorkspaceRemote, out.WorkspaceRemote, "a Reply has a wire form of its own (replyJSON): a field it does not list reads as zero")
+}
+
+func TestPlaceJob_FollowsTheWorkspaceAndTheFlags(t *testing.T) {
+	on, off := &WorkspaceRemote{On: true}, &WorkspaceRemote{Env: []string{"A"}}
+	for _, tc := range []struct {
+		name      string
+		entry     *WorkspaceRemote // the workspace's stored setting; nil for none
+		outside   bool             // the job runs outside every workspace
+		kind      string
+		placement string
+		want      string
+	}{
+		{"opted in, no flag", on, false, "", "", sched.PlaceRemote},
+		{"opted in, --local", on, false, "", sched.PlaceLocal, ""},
+		{"opted in, --remote", on, false, "", sched.PlaceRemote, sched.PlaceRemote},
+		{"opted in, an agent job", on, false, sched.KindAgent, "", ""},
+		{"opted in, a run job", on, false, sched.KindRun, "", ""},
+		{"opted out, no flag", off, false, "", "", ""},
+		{"opted out, --remote", off, false, "", sched.PlaceRemote, sched.PlaceRemote},
+		{"no setting kept, no flag", nil, false, "", "", ""},
+		{"no setting kept, --remote", nil, false, "", sched.PlaceRemote, sched.PlaceRemote},
+		{"outside every workspace, no flag", on, true, "", "", ""},
+		{"outside every workspace, --remote", on, true, "", sched.PlaceRemote, sched.PlaceRemote},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, repo, key := placementModel(t)
+			if tc.entry != nil {
+				m.remote.setWorkspace(key, *tc.entry)
+			}
+			cwd := repo
+			if tc.outside {
+				cwd = t.TempDir()
+			}
+
+			got, _, warning := m.placeJob(sched.Submit{Cwd: cwd, Kind: tc.kind, Placement: tc.placement})
+
+			assert.Equal(t, tc.want, got)
+			assert.Empty(t, warning)
+		})
+	}
+}
+
+func TestPlaceJob_TheEnvNamesAreTheWorkspacesThenTheSubmissionsWithoutRepeats(t *testing.T) {
+	m, repo, key := placementModel(t)
+	m.remote.setWorkspace(key, WorkspaceRemote{On: true, Env: []string{"A", "B"}})
+
+	placement, env, _ := m.placeJob(sched.Submit{Cwd: repo, RemoteEnv: []string{"B", "C"}})
+
+	assert.Equal(t, sched.PlaceRemote, placement)
+	assert.Equal(t, []string{"A", "B", "C"}, env)
+
+	_, env, _ = m.placeJob(sched.Submit{Cwd: t.TempDir(), Placement: sched.PlaceRemote, RemoteEnv: []string{"C"}})
+	assert.Equal(t, []string{"C"}, env, "a job outside the workspace has only its own names")
+
+	placement, env, _ = m.placeJob(sched.Submit{Cwd: repo, Placement: sched.PlaceLocal, RemoteEnv: []string{"C"}})
+	assert.Empty(t, placement)
+	assert.Empty(t, env, "a local job carries no names")
+}
+
+func TestPlaceJob_ANewerRemoteFileRunsEveryBuildJobLocallyAndSaysSo(t *testing.T) {
+	m, repo, key := placementModel(t)
+	m.remote.setWorkspace(key, WorkspaceRemote{On: true})
+	m.remote.newer = true
+	const warning = "remote.json is from a newer loom; running locally"
+	for _, tc := range []struct {
+		name, kind, placement, warning string
+	}{
+		{"a build job in an opted-in workspace", "", "", warning},
+		{"--remote", "", sched.PlaceRemote, warning},
+		{"--local", "", sched.PlaceLocal, ""},
+		{"an agent job", sched.KindAgent, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, env, w := m.placeJob(sched.Submit{Cwd: repo, Kind: tc.kind, Placement: tc.placement, RemoteEnv: []string{"A"}})
+
+			assert.Empty(t, got)
+			assert.Empty(t, env)
+			assert.Equal(t, tc.warning, w)
+		})
+	}
+}
+
+func TestSubmitJob_RecordsThePlacementAndTheEnvNamesAndSavesThem(t *testing.T) {
+	m, repo, _ := placementModel(t)
+	require.NoError(t, setRemote(t, m, "alpha", WorkspaceRemote{On: true, Env: []string{"A", "B"}}).Err)
+	// The prerequisite keeps the dependent held, so no admission pass moves
+	// it: what is asserted is what submitJob wrote.
+	prereq := wqSubmit(t, m, "sleep", "30")
+	sub := wqJob(t, "true")
+	sub.Cwd, sub.After, sub.RemoteEnv = repo, prereq, []string{"B", "C"}
+
+	id, warning, err := m.submitJob(sub)
+
+	require.NoError(t, err)
+	assert.Empty(t, warning)
+	rec := wqRecord(t, m, id)
+	require.Equal(t, sched.Held, rec.State, "fixture: held behind its prerequisite")
+	assert.Equal(t, sched.PlaceRemote, rec.Placement)
+	assert.Equal(t, []string{"A", "B", "C"}, rec.RemoteEnv)
+	assert.Empty(t, wqRecord(t, m, prereq).Placement, "a job outside the workspace, with no flag, is local")
+	saved, err := sched.LoadStore(m.queue.dir)
+	require.NoError(t, err)
+	require.Len(t, saved.Jobs, 2)
+	assert.Equal(t, sched.PlaceRemote, saved.Jobs[1].Placement, "written to jobs.json")
+	assert.Equal(t, []string{"A", "B", "C"}, saved.Jobs[1].RemoteEnv)
+
+	local := wqJob(t, "true")
+	local.Cwd, local.After, local.Placement = repo, prereq, sched.PlaceLocal
+	id, _, err = m.submitJob(local)
+	require.NoError(t, err)
+	assert.Empty(t, wqRecord(t, m, id).Placement, "--local wins over the workspace")
+}
+
+func TestSubmitJob_ANewerRemoteFileWarnsBesideTheUnknownLaunchWarning(t *testing.T) {
+	m, repo, _ := placementModel(t)
+	m.remote.newer = true
+	sub := wqJob(t, "true")
+	sub.Cwd = repo
+
+	id, warning, err := m.submitJob(sub)
+
+	require.NoError(t, err)
+	assert.Equal(t, "remote.json is from a newer loom; running locally", warning)
+	assert.Empty(t, wqRecord(t, m, id).Placement)
+
+	sub = wqJob(t, "true")
+	sub.Cwd, sub.Launch = repo, "nope"
+	id, warning, err = m.submitJob(sub)
+
+	require.NoError(t, err)
+	assert.Contains(t, warning, "isn't one the daemon serves", "the unknown launch's text first")
+	assert.Contains(t, warning, "; remote.json is from a newer loom; running locally")
+	assert.Empty(t, wqRecord(t, m, id).Placement)
 }

@@ -169,3 +169,43 @@ func (m *Model) workspaceRemoteFor(cwd string) (WorkspaceRemote, bool) {
 	}
 	return copyWorkspaceRemote(w), true
 }
+
+// remoteNewerWarning is submitJob's warning when remote.json is from a newer
+// loom: its settings can't be read, so a build job that isn't forced local
+// runs locally, whatever its workspace has.
+const remoteNewerWarning = "remote.json is from a newer loom; running locally"
+
+// placeJob is the placement a submission gets, the environment names its
+// offer will pass on, and the warning to tell its submitter. Only a build job
+// is eligible: an agent or run job, and a job asking for PlaceLocal, are
+// "". With remote.json from a newer loom no setting is known, so every other
+// build job is "" with remoteNewerWarning. Otherwise a job is PlaceRemote
+// when it asks for it or its workspace (the one holding its folder, or its
+// repository's main worktree: workspaceRemoteFor) has remote
+// jobs on. The names are the workspace's, then the submission's, once each.
+func (m *Model) placeJob(s sched.Submit) (placement string, env []string, warning string) {
+	if s.Kind != "" || s.Placement == sched.PlaceLocal {
+		return "", nil, ""
+	}
+	if m.remote.newer {
+		return "", nil, remoteNewerWarning
+	}
+	ws, known := m.workspaceRemoteFor(s.Cwd)
+	if s.Placement != sched.PlaceRemote && !(known && ws.On) {
+		return "", nil, ""
+	}
+	return sched.PlaceRemote, unionNames(ws.Env, s.RemoteEnv), ""
+}
+
+// unionNames is the names of each list in order, each once. nil for none.
+func unionNames(lists ...[]string) []string {
+	var out []string
+	for _, list := range lists {
+		for _, name := range list {
+			if !slices.Contains(out, name) {
+				out = append(out, name)
+			}
+		}
+	}
+	return out
+}
