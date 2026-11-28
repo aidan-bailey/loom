@@ -277,6 +277,33 @@ type Record struct {
 	// Key is the submission's idempotency key (Submit.Key), "" for none.
 	Key string `json:"key,omitempty"`
 
+	// Remote workers (spec 2026-11-28-remote-job-workers): Placement is
+	// PlaceRemote for a job that may run on a worker, waiting or running,
+	// and "" for a local one.
+	Placement string `json:"placement,omitempty"`
+
+	// Worker is the worker running the job now, or the one that ran it to
+	// its end. Every return to local (a refusal, a failed snapshot, an offer
+	// not accepted, a loss, a requeue) clears it, so a job running locally is
+	// never Remote().
+	Worker string `json:"worker,omitempty"`
+
+	// RemoteNote is why a remote-eligible job ran locally.
+	RemoteNote string `json:"remote_note,omitempty"`
+
+	// RemoteEnv is the environment names its offer passes on beyond the
+	// allowlist's prefixes.
+	RemoteEnv []string `json:"remote_env,omitempty"`
+
+	// RemoteCommit and RemoteBundle are the current attempt's snapshot
+	// commit and whether it holds a bundle, set once the snapshot has
+	// finished: RemoteCommit "" on a Remote() record means its source is not
+	// complete. RemoteStarted is when the worker reported started for the
+	// attempt.
+	RemoteCommit  string    `json:"remote_commit,omitempty"`
+	RemoteBundle  bool      `json:"remote_bundle,omitempty"`
+	RemoteStarted time.Time `json:"remote_started,omitzero"`
+
 	// Job controls (spec 2026-11-16-job-controls §4): the owner started it
 	// past the queue (start now), parked it, or paused it. Unparked is its
 	// last unpark (QueuedSince); PausedAt is set while it is paused and
@@ -312,6 +339,12 @@ func (r Record) QueuedSince() time.Time {
 
 // Paused reports whether the owner has r paused (job controls spec §5.3).
 func (r Record) Paused() bool { return !r.PausedAt.IsZero() }
+
+// Remote reports whether a worker holds r now: it is running with a worker
+// named. A queued or ended job that still names one, and a remote-eligible
+// job no worker holds yet, are not Remote; a worker's job has no run.lock,
+// so the local machinery must leave a Remote job alone.
+func (r Record) Remote() bool { return r.Worker != "" && r.State == Running }
 
 // PausedFor is how long r has been paused in this attempt as of now: its
 // PausedSecs, plus the current pause while it is paused.
@@ -361,6 +394,15 @@ const KindRun = "run"
 // job. Such jobs are never sized, granted or contained, and get no
 // parallelism hints.
 func Unclaimed(kind string) bool { return kind == KindAgent || kind == KindRun }
+
+// A job's placement (spec 2026-11-28-remote-job-workers): PlaceLocal asks
+// for the host's own machinery and PlaceRemote for a worker's. A Record
+// holds "" for a local job and PlaceRemote for a remote-eligible one,
+// never PlaceLocal.
+const (
+	PlaceLocal  = "local"
+	PlaceRemote = "remote"
+)
 
 // Submit is what a client sends to queue a job.
 type Submit struct {

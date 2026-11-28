@@ -1,6 +1,7 @@
 package sched
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -150,6 +151,63 @@ func TestSubmit_ValidateReportsTheFirstFault(t *testing.T) {
 		fixes[i](&s)
 	}
 	assert.NoError(t, s.Validate())
+}
+
+// TestRecord_Remote: a job is a worker's (Remote) only while it is running
+// with a worker named. A leftover worker on a queued or ended job, and a
+// remote-eligible job that no worker holds yet, are not.
+func TestRecord_Remote(t *testing.T) {
+	tests := []struct {
+		name string
+		r    Record
+		want bool
+	}{
+		{"running on a worker", Record{State: Running, Worker: "w-1", Placement: PlaceRemote}, true},
+		{"running on a worker, whatever its placement says", Record{State: Running, Worker: "w-1"}, true},
+		{"running locally", Record{State: Running}, false},
+		{"remote-eligible and running with no worker", Record{State: Running, Placement: PlaceRemote}, false},
+		{"queued with a worker left over", Record{State: Queued, Worker: "w-1", Placement: PlaceRemote}, false},
+		{"done on a worker", Record{State: Done, Worker: "w-1", Placement: PlaceRemote}, false},
+		{"lost on a worker", Record{State: Lost, Worker: "w-1", Placement: PlaceRemote}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.r.Remote())
+		})
+	}
+}
+
+// TestRecord_RemoteFieldsJSON pins the keys jobs.json holds for a remote
+// job, and that a local job's record carries none of them: an older build
+// reads the file, and a local record must stay as it was.
+func TestRecord_RemoteFieldsJSON(t *testing.T) {
+	started := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+	remote := Record{
+		ID: 7, Placement: PlaceRemote, Worker: "w-1", RemoteNote: "no worker was idle",
+		RemoteEnv: []string{"RUST_LOG"}, RemoteCommit: "abc123", RemoteBundle: true, RemoteStarted: started,
+	}
+	data, err := json.Marshal(remote)
+	require.NoError(t, err)
+	var keys map[string]any
+	require.NoError(t, json.Unmarshal(data, &keys))
+	for key, want := range map[string]any{
+		"placement": "remote", "worker": "w-1", "remote_note": "no worker was idle",
+		"remote_env": []any{"RUST_LOG"}, "remote_commit": "abc123", "remote_bundle": true,
+		"remote_started": "2026-11-28T09:00:00Z",
+	} {
+		assert.Equal(t, want, keys[key], key)
+	}
+	var back Record
+	require.NoError(t, json.Unmarshal(data, &back))
+	assert.Equal(t, remote, back)
+
+	data, err = json.Marshal(Record{ID: 8})
+	require.NoError(t, err)
+	keys = nil
+	require.NoError(t, json.Unmarshal(data, &keys))
+	for _, key := range []string{"placement", "worker", "remote_note", "remote_env", "remote_commit", "remote_bundle", "remote_started"} {
+		assert.NotContains(t, keys, key, "a local record leaves %s out", key)
+	}
 }
 
 func TestCheckClaim(t *testing.T) {
