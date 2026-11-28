@@ -5,6 +5,7 @@ The code a loom worker and the daemon share for remote job workers, which let a 
 ## Files
 
 - `wire/wire.go` — the frames of the worker's WebSocket, the bodies of the join request, and `Frame.Validate`. Standard library only.
+- `env.go` — `Env`, the environment allowlist; `SecretFile`, `DefaultSecretPatterns` and `ValidPattern`, the secret-file check; `RepoKey`, a repo's checkout name on a worker.
 
 ## The frames
 
@@ -34,3 +35,11 @@ A frame is at most `MaxFrame` bytes of JSON and a chunk carries at most `MaxChun
 ## Encoding
 
 `Encode` validates a frame and returns its JSON, refusing one over `MaxFrame`. `Decode` is its inverse: it refuses a payload over `MaxFrame` before parsing it, data after the frame (white space is fine) and an invalid frame, and it ignores a field it does not know, so an older worker still reads a newer daemon's frames.
+
+## Environment and secrets
+
+`Env` builds a job's environment for the worker from the submitter's: it keeps the entries whose name starts with `CARGO_`, `RUST` or `NEXTEST_`, `TERM`, and the names the submitter or the workspace asked for. Names ending `_HOME`, `_DIR`, `_PATH`, `_WRAPPER`, `_LINKER`, `_RUNNER` or `_TOKEN`, names starting `CARGO_REGISTRY_` or `CARGO_REGISTRIES_`, and `RUSTC`, `RUSTDOC`, `CARGO`, `CARGO_BUILD_RUSTC`, `CARGO_BUILD_RUSTDOC` and `RUSTUP_TOOLCHAIN`, stay behind unless asked for by name: they name the submitter's own paths, tools and credentials. Every other entry stays behind.
+
+`SecretFile` finds the first path whose base name matches `DefaultSecretPatterns` (`.env*`, `*.pem`, `*.key`, `id_*`, `credentials*`) or one of a workspace's own patterns, which add to the defaults and never replace them. A workspace's patterns are checked with `ValidPattern` (at most `MaxPatterns` of them, each at most 256 bytes, with no `/` since a pattern matches a file's base name, and well formed for `path.Match`).
+
+`RepoKey` is the root's base name, a dash and the first 8 hex digits of the SHA-256 of the root: the directory name of a repo's checkout under the worker's work dir. Callers pass the main worktree's top, so every worktree of a repo shares one checkout.
