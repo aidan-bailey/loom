@@ -464,3 +464,68 @@ func checkBundleSize(path string) error {
 	}
 	return nil
 }
+
+// ApplySnapshot makes checkout match s: the state TakeSnapshot captured. It
+// makes checkout with git init when it has no .git, and then, in order:
+// fetches s.Bundle's HEAD when there is a bundle; checks out s.Commit
+// detached, with --force, since the last job may have left a tracked file
+// modified; resets hard; cleans untracked files with -fd, never -x, so an
+// ignored build directory such as target/ survives from job to job; applies
+// s.Patch when it is not empty; and points refs/loom/last at s.Commit.
+// s.Bundle and s.Patch must be readable by the user prep runs git as. It
+// does not run direnv allow, which is the worker's.
+//
+// prep, when non-nil, is applied to every git command before it runs, so a
+// worker started as root can run them as the job user, which then owns what
+// they write. A cancelled ctx gives an error that wraps ctx.Err().
+func ApplySnapshot(ctx context.Context, checkout string, s Snapshot, prep func(*exec.Cmd)) error {
+	if !isHex(s.Commit) {
+		return fmt.Errorf("snapshot: %q is not a commit ID", s.Commit)
+	}
+	checkout, err := filepath.Abs(checkout)
+	if err != nil {
+		return fmt.Errorf("resolve the checkout: %w", err)
+	}
+	if _, err := os.Stat(filepath.Join(checkout, ".git")); errors.Is(err, fs.ErrNotExist) {
+		if _, err := runGit(ctx, "", prep, nil, "init", "--quiet", checkout); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return fmt.Errorf("look for %s's .git: %w", checkout, err)
+	}
+
+	var steps [][]string
+	if s.Bundle != "" {
+		bundle, err := filepath.Abs(s.Bundle)
+		if err != nil {
+			return fmt.Errorf("resolve the bundle: %w", err)
+		}
+		steps = append(steps, []string{"fetch", "--quiet", bundle, "HEAD"})
+	}
+	steps = append(steps,
+		[]string{"checkout", "--quiet", "--force", "--detach", s.Commit},
+		[]string{"reset", "--quiet", "--hard"},
+		[]string{"clean", "-fdq"},
+	)
+	if s.Patch != "" {
+		fi, err := os.Stat(s.Patch)
+		if err != nil {
+			return fmt.Errorf("look at the patch: %w", err)
+		}
+		if fi.Size() > 0 {
+			patch, err := filepath.Abs(s.Patch)
+			if err != nil {
+				return fmt.Errorf("resolve the patch: %w", err)
+			}
+			steps = append(steps, []string{"apply", "--binary", patch})
+		}
+	}
+	steps = append(steps, []string{"update-ref", lastRef, s.Commit})
+
+	for _, args := range steps {
+		if _, err := runGit(ctx, checkout, prep, nil, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}

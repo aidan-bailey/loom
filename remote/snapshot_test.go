@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -472,4 +473,184 @@ func TestCheckBundleSize(t *testing.T) {
 	err := checkBundleSize(p)
 	require.ErrorIs(t, err, ErrTooBig)
 	assert.ErrorContains(t, err, "the bundle is 11 bytes")
+}
+
+// snapVerbs returns a prep that records each git command's subcommand in rec.
+func snapVerbs(rec *[]string) func(*exec.Cmd) {
+	return func(c *exec.Cmd) {
+		args := c.Args[1:]
+		for i := 0; i < len(args); i++ {
+			if args[i] == "-C" || args[i] == "-c" {
+				i++
+				continue
+			}
+			*rec = append(*rec, args[i])
+			return
+		}
+	}
+}
+
+func TestApplySnapshot_RoundTrip(t *testing.T) {
+	ctx := context.Background()
+	src := snapRepo(t, map[string]string{".gitignore": "target/\n", "a.txt": "one\n", "dir/b.txt": "bee\n"})
+	head := snapGit(t, src, "rev-parse", "HEAD")
+	snapWrite(t, src, "a.txt", "two\n")
+	require.NoError(t, os.Remove(filepath.Join(src, "dir", "b.txt")))
+	snapWrite(t, src, "new.txt", "fresh\n")
+	bin := []byte{0, 1, 2, 255, 254, 0, 7}
+	require.NoError(t, os.WriteFile(filepath.Join(src, "bin.dat"), bin, 0o644))
+	snapWrite(t, src, "target/out", "built\n")
+
+	s, err := TakeSnapshot(ctx, src, "", nil, filepath.Join(t.TempDir(), "source", "1"))
+	require.NoError(t, err)
+	dst := filepath.Join(t.TempDir(), "work", "repo-1234") // neither level exists yet
+	require.NoError(t, ApplySnapshot(ctx, dst, s, nil))
+
+	assert.Equal(t, "two\n", snapRead(t, dst, "a.txt"))
+	assert.NoFileExists(t, filepath.Join(dst, "dir", "b.txt"))
+	assert.Equal(t, "fresh\n", snapRead(t, dst, "new.txt"))
+	got, err := os.ReadFile(filepath.Join(dst, "bin.dat"))
+	require.NoError(t, err)
+	assert.Equal(t, bin, got)
+	assert.NoFileExists(t, filepath.Join(dst, "target", "out"))
+	held, err := HeldCommit(ctx, dst, nil)
+	require.NoError(t, err)
+	assert.Equal(t, head, held)
+}
+
+func TestApplySnapshot_AnIgnoredBuildSurvivesAndTheLastJobsLeftoversGo(t *testing.T) {
+	ctx := context.Background()
+	src := snapRepo(t, map[string]string{".gitignore": "target/\n", "a.txt": "one\n"})
+	dst := filepath.Join(t.TempDir(), "w")
+	first, err := TakeSnapshot(ctx, src, "", nil, filepath.Join(t.TempDir(), "source", "1"))
+	require.NoError(t, err)
+	require.NoError(t, ApplySnapshot(ctx, dst, first, nil))
+
+	// the worker's own build output, and a file the last job left that is not ignored
+	snapWrite(t, dst, "target/artifact", "keep\n")
+	snapWrite(t, dst, "stray.txt", "x\n")
+
+	snapWrite(t, src, "a.txt", "two\n")
+	c2 := snapCommit(t, src, "two")
+	snapWrite(t, src, "extra.txt", "e\n")
+	held, err := HeldCommit(ctx, dst, nil)
+	require.NoError(t, err)
+	second, err := TakeSnapshot(ctx, src, held, nil, filepath.Join(t.TempDir(), "source", "2"))
+	require.NoError(t, err)
+	require.NotEmpty(t, second.Bundle, "the worker lacks c2, so it is sent a bundle")
+	snapGit(t, dst, "bundle", "verify", second.Bundle) // the incremental bundle fits what the worker holds
+
+	require.NoError(t, ApplySnapshot(ctx, dst, second, nil))
+	assert.Equal(t, "two\n", snapRead(t, dst, "a.txt"))
+	assert.Equal(t, "e\n", snapRead(t, dst, "extra.txt"))
+	assert.NoFileExists(t, filepath.Join(dst, "stray.txt"), "git clean -fd removes an untracked file")
+	assert.Equal(t, "keep\n", snapRead(t, dst, "target/artifact"), "an ignored file survives: no -x")
+	held, err = HeldCommit(ctx, dst, nil)
+	require.NoError(t, err)
+	assert.Equal(t, c2, held)
+}
+
+func TestApplySnapshot_ChecksOutOverADirtyTrackedFile(t *testing.T) {
+	ctx := context.Background()
+	src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+	dst := filepath.Join(t.TempDir(), "w")
+	first, err := TakeSnapshot(ctx, src, "", nil, filepath.Join(t.TempDir(), "source", "1"))
+	require.NoError(t, err)
+	require.NoError(t, ApplySnapshot(ctx, dst, first, nil))
+
+	snapWrite(t, dst, "a.txt", "dirty\n") // what the last job's patch left behind
+	snapWrite(t, src, "a.txt", "two\n")
+	snapCommit(t, src, "two")
+	held, err := HeldCommit(ctx, dst, nil)
+	require.NoError(t, err)
+	second, err := TakeSnapshot(ctx, src, held, nil, filepath.Join(t.TempDir(), "source", "2"))
+	require.NoError(t, err)
+
+	require.NoError(t, ApplySnapshot(ctx, dst, second, nil))
+	assert.Equal(t, "two\n", snapRead(t, dst, "a.txt"))
+}
+
+func TestApplySnapshot_EveryGitCommandGoesThroughPrep(t *testing.T) {
+	ctx := context.Background()
+	src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+	snapWrite(t, src, "a.txt", "two\n")
+	s, err := TakeSnapshot(ctx, src, "", nil, filepath.Join(t.TempDir(), "source", "1"))
+	require.NoError(t, err)
+	require.NotEmpty(t, s.Bundle)
+	dst := filepath.Join(t.TempDir(), "w")
+
+	var verbs []string
+	require.NoError(t, ApplySnapshot(ctx, dst, s, snapVerbs(&verbs)))
+	assert.Equal(t, []string{"init", "fetch", "checkout", "reset", "clean", "apply", "update-ref"}, verbs)
+
+	verbs = nil
+	held, err := HeldCommit(ctx, dst, snapVerbs(&verbs))
+	require.NoError(t, err)
+	assert.Equal(t, s.Commit, held)
+	assert.Equal(t, []string{"rev-parse"}, verbs)
+
+	verbs = nil
+	_, err = HeldCommit(ctx, filepath.Join(t.TempDir(), "nope"), snapVerbs(&verbs))
+	require.NoError(t, err)
+	assert.Empty(t, verbs, "no checkout, no git")
+}
+
+func TestApplySnapshot_SkipsWhatIsEmpty(t *testing.T) {
+	ctx := context.Background()
+	src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+	head := snapGit(t, src, "rev-parse", "HEAD")
+	first, err := TakeSnapshot(ctx, src, "", nil, filepath.Join(t.TempDir(), "source", "1"))
+	require.NoError(t, err)
+	dst := filepath.Join(t.TempDir(), "w")
+	require.NoError(t, ApplySnapshot(ctx, dst, first, nil))
+
+	held, err := TakeSnapshot(ctx, src, head, nil, filepath.Join(t.TempDir(), "source", "2"))
+	require.NoError(t, err)
+	require.Empty(t, held.Bundle)
+	fi, err := os.Stat(held.Patch)
+	require.NoError(t, err)
+	require.Zero(t, fi.Size())
+
+	for name, s := range map[string]Snapshot{
+		"an empty patch file": held,
+		"no patch":            {Commit: head},
+	} {
+		var verbs []string
+		require.NoError(t, ApplySnapshot(ctx, dst, s, snapVerbs(&verbs)), name)
+		assert.Equal(t, []string{"checkout", "reset", "clean", "update-ref"}, verbs, name)
+	}
+}
+
+func TestApplySnapshot_RefusesACommitThatIsNotAnID(t *testing.T) {
+	var verbs []string
+	err := ApplySnapshot(context.Background(), filepath.Join(t.TempDir(), "w"), Snapshot{Commit: "--detach"}, snapVerbs(&verbs))
+	require.Error(t, err)
+	assert.Empty(t, verbs, "git never ran")
+}
+
+func TestApplySnapshot_ACancelledRunReportsTheContext(t *testing.T) {
+	snapIsolate(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	slow := func(c *exec.Cmd) { c.Path, c.Args = "/bin/sh", []string{"sh", "-c", "exec sleep 30"} }
+
+	err := ApplySnapshot(ctx, filepath.Join(t.TempDir(), "w"), Snapshot{Commit: strings.Repeat("a", 40)}, slow)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestTakeSnapshot_TheUsersDiffConfigChangesNothing(t *testing.T) {
+	ctx := context.Background()
+	src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	require.NoError(t, os.WriteFile(cfg, []byte("[diff]\n\tnoprefix = true\n\tmnemonicPrefix = true\n\texternal = /bin/false\n"), 0o644))
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	snapWrite(t, src, "a.txt", "two\n")
+	snapWrite(t, src, "new.txt", "fresh\n")
+
+	s, err := TakeSnapshot(ctx, src, "", nil, filepath.Join(t.TempDir(), "source", "1"))
+	require.NoError(t, err)
+	dst := filepath.Join(t.TempDir(), "w")
+	require.NoError(t, ApplySnapshot(ctx, dst, s, nil))
+	assert.Equal(t, "two\n", snapRead(t, dst, "a.txt"))
+	assert.Equal(t, "fresh\n", snapRead(t, dst, "new.txt"))
 }
