@@ -759,6 +759,15 @@ type SetWebTerminalParams struct {
 type SetWebTerminalResult struct {
 }
 
+// EnrollWorkerParams are EnrollWorker's parameters on the wire.
+type EnrollWorkerParams struct {
+	Req core.ReqID `json:"req"`
+}
+
+// EnrollWorkerResult is EnrollWorker's result on the wire; an error travels in the reply.
+type EnrollWorkerResult struct {
+}
+
 // QueueParams are Queue's parameters on the wire.
 type QueueParams struct {
 }
@@ -1024,6 +1033,7 @@ var methods = []methodInfo{
 	{Name: "PairDevice", Kind: kindRequest, Params: PairDeviceParams{}, Result: PairDeviceResult{}},
 	{Name: "RevokeDevice", Kind: kindRequest, Params: RevokeDeviceParams{}, Result: RevokeDeviceResult{}},
 	{Name: "SetWebTerminal", Kind: kindRequest, Params: SetWebTerminalParams{}, Result: SetWebTerminalResult{}},
+	{Name: "EnrollWorker", Kind: kindRequest, Params: EnrollWorkerParams{}, Result: EnrollWorkerResult{}},
 	{Name: "Queue", Kind: kindLocal, Params: QueueParams{}, Result: QueueResult{}},
 	{Name: "SubmitJob", Kind: kindRequest, Params: SubmitJobParams{}, Result: SubmitJobResult{}},
 	{Name: "CancelJob", Kind: kindRequest, Params: CancelJobParams{}, Result: CancelJobResult{}},
@@ -1631,6 +1641,16 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		}
 		err := b.SetWebTerminal(p.On)
 		return SetWebTerminalResult{}, err, true
+	case "EnrollWorker":
+		var p EnrollWorkerParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.EnrollWorker(p.Req)
+		return EnrollWorkerResult{}, nil, true
 	case "Queue":
 		var p QueueParams
 		if err := decodeParams(params, &p); err != nil {
@@ -2287,6 +2307,12 @@ func (c *Client) RevokeDevice(name string) error {
 func (c *Client) SetWebTerminal(on bool) error {
 	var r SetWebTerminalResult
 	return c.request("SetWebTerminal", SetWebTerminalParams{On: on}, &r)
+}
+
+// EnrollWorker is core.Core's EnrollWorker (request).
+func (c *Client) EnrollWorker(req core.ReqID) {
+	var r EnrollWorkerResult
+	c.noteRefused(c.requestNoErr("EnrollWorker", EnrollWorkerParams{Req: req}, &r), req)
 }
 
 // Queue is core.Core's Queue (local).

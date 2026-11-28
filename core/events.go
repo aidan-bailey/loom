@@ -252,6 +252,10 @@ type Reply struct {
 	// shell, tmux.ToLoomTmuxName(tmux.TerminalSessionName(title)); empty on
 	// every other reply and on a refusal.
 	Terminal string
+	// Enrollment is EnrollWorker's answer: the single-use token, when it
+	// expires and the origin the worker dials; zero on every other reply and
+	// on a refusal.
+	Enrollment WorkerEnrollment
 }
 
 // FlowDocView is one of a flow's documents (flowview.ReadDoc): its path,

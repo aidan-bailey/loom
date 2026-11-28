@@ -173,6 +173,14 @@ type Core interface {
 	// It never bumps WebView.Rev, so the layer neither rebinds nor ends its
 	// streams; the layer follows WebView.Terminal.
 	SetWebTerminal(on bool) error
+	// EnrollWorker makes a single-use token for a remote job worker the owner
+	// starts by hand and answers with it in the Reply's Enrollment: the token,
+	// when it expires, and the web origin the worker dials. The token is
+	// the one secret the reply carries; the model keeps only its hash. Refused
+	// (ErrRefused) while the web has no origin, while MaxPendingEnrollments
+	// tokens wait, and while MaxWorkers workers are enrolled. The ReqID must
+	// be set: nobody else could receive the token.
+	EnrollWorker(req ReqID)
 
 	// The work queue (package sched, owned by the model): its published
 	// state, which a replica answers, and the requests that change it. Each

@@ -302,6 +302,46 @@ func TestSetWebTerminal_ARefusalCrossesTheWire(t *testing.T) {
 	assert.False(t, c.Web().Terminal, "a refused request changes nothing")
 }
 
+// TestEnrollWorker_ThroughTheClient: the request's Reply carries the token,
+// its expiry and the origin over the wire; the fifth enrollment is refused
+// with ErrRefused and its text, and a refusal carries no token.
+func TestEnrollWorker_ThroughTheClient(t *testing.T) {
+	loop := core.StartForTest(webModel(t))
+	c := pair(t, loop)
+	c.Sync() // the snapshot
+
+	replyTo := func(req core.ReqID) core.Reply {
+		t.Helper()
+		require.NoError(t, c.FlushForTest())
+		for _, ev := range c.Sync() {
+			if r, ok := ev.(core.Reply); ok && r.Req == req {
+				return r
+			}
+		}
+		require.Failf(t, "no Reply", "request %d", req)
+		return core.Reply{}
+	}
+
+	c.EnrollWorker(31)
+	r := replyTo(31)
+	require.NoError(t, r.Err)
+	assert.NotEmpty(t, r.Enrollment.Token)
+	assert.Equal(t, "https://loom.example.com", r.Enrollment.Origin)
+	assert.WithinDuration(t, time.Now().Add(core.EnrollmentTTL), r.Enrollment.Expires, time.Minute)
+
+	for i := 1; i < core.MaxPendingEnrollments; i++ {
+		req := core.ReqID(31 + i)
+		c.EnrollWorker(req)
+		require.NoError(t, replyTo(req).Err)
+	}
+	c.EnrollWorker(40)
+	refused := replyTo(40)
+	require.Error(t, refused.Err)
+	assert.ErrorIs(t, refused.Err, core.ErrRefused)
+	assert.Contains(t, refused.Err.Error(), "4 enrollments are already pending")
+	assert.Empty(t, refused.Enrollment.Token)
+}
+
 // TestRequest_ItsEventsArriveBeforeItsReply: a read right after a request
 // sees the request's effect, with no barrier.
 func TestRequest_ItsEventsArriveBeforeItsReply(t *testing.T) {

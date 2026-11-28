@@ -234,6 +234,11 @@ func (l *Loop) SetWebTerminal(on bool) error {
 	return get(l, func(m *Model) error { return m.SetWebTerminal(on) })
 }
 
+// EnrollWorker runs Model.EnrollWorker on the loop.
+func (l *Loop) EnrollWorker(req ReqID) {
+	l.do(func(m *Model) { m.EnrollWorker(req) })
+}
+
 // Queue runs Model.Queue on the loop.
 func (l *Loop) Queue() QueueView { return get(l, (*Model).Queue) }
 
