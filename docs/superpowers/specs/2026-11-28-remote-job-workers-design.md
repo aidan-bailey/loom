@@ -167,11 +167,11 @@ Settled for part 1. A number here is a constant in part 1.
 - A remote job's snapshot is written to `<job dir>/source/<attempt>/`, one directory per attempt so a requeued attempt never writes over files an earlier one is still writing or serving: `head.bundle` (absent when the worker already holds the commit) and `changes.patch`.
 
 **Snapshot.** Taken from the job's checkout when the job is dispatched:
-1. List the untracked files that aren't ignored (`git ls-files --others --exclude-standard -z`). If one matches a secret pattern (by base name, `filepath.Match`), the job runs locally.
+1. List the untracked files that aren't ignored (`git ls-files --others --exclude-standard -z`). If one matches a secret pattern (by base name, `path.Match`), the job runs locally. The check runs again over every file the temp index of step 3 adds relative to `HEAD` before the patch is written, so a staged new file, or one created after the listing, is checked too.
 2. Bundle `HEAD` against the commit the worker holds for the repo: `git bundle create head.bundle HEAD ^<have>`. If the worker already holds `HEAD`, or `HEAD` is an ancestor of the commit it holds (`git merge-base --is-ancestor`), no bundle; if the repo doesn't know the commit it holds, a full bundle of `HEAD`.
-3. Before anything is hashed, add up the sizes of the untracked files step 1 listed and of the modified tracked files; past the patch cap the job runs locally. Then patch the uncommitted and untracked changes through a temporary index under `source/<attempt>/` (`GIT_INDEX_FILE`, seeded with `git read-tree HEAD`, then `git add -A` and `git diff --cached --binary HEAD`). The checkout's own index is never touched.
+3. Before anything is hashed, add up the sizes of the untracked files step 1 listed and of the modified tracked files; past the patch cap the job runs locally. Then patch the uncommitted and untracked changes through a temporary index under `source/<attempt>/` (`GIT_INDEX_FILE`, seeded with a copy of the checkout's index, which keeps its stat data, or with `git read-tree HEAD` when it has none, then `git add -A` and `git diff --cached --binary HEAD`). The checkout's own index is only read, never written or refreshed (sizes come from `git diff-index`, never porcelain `git diff`), and the bundle's `HEAD` must be the commit the snapshot resolved.
 
-(Steps 2 and 3's extra cases, the per-attempt directory, and the worker checkouts' repo key, step order and job user below were settled while drafting part 1, 2026-11-28.)
+(Step 1's second check, steps 2 and 3's extra cases, the per-attempt directory, and the worker checkouts' repo key, step order and job user below were settled while drafting part 1, 2026-11-28.)
 
 All git calls go through `internalexec.GitCommand`. The snapshot runs as a background job with a 5-minute timeout. A bundle over 2 GiB, a patch over 256 MiB or a timeout sends the job local, with the reason.
 
