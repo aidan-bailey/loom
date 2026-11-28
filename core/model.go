@@ -216,6 +216,13 @@ type Model struct {
 	// Loop-goroutine only.
 	web webState
 
+	// remote is remote job workers' state (remote.json): the workspaces'
+	// opt-ins, the pending enrollments and the enrolled workers. Loaded by
+	// Boot (initRemote) and changed by the requests and WebHost calls of
+	// worker_enroll.go and the stories after it. The zero value holds
+	// nothing. Loop-goroutine only.
+	remote remoteState
+
 	// ids is each reported instance's ID (idOf), and idHolders the instance
 	// each ID is cached for. An instance no loaded workspace holds is
 	// forgotten at the next publish, or earlier when another asks for its ID.

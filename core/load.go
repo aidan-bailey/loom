@@ -203,7 +203,7 @@ func syncSessionFlags(cfg *config.Config, cfgDir string) {
 
 // Boot readies the model to serve, before its loop starts (the model is
 // single-goroutine until then). In order, it loads the account registry
-// (InitAccounts) and web.json (initWeb); detects the default account's
+// (InitAccounts), web.json (initWeb) and remote.json (initRemote); detects the default account's
 // remote-control auth, when the global config enables remote control or an
 // extra account is registered (the identity it reads also locates the main
 // config dir the accounts link to); and loads every workspace the model
@@ -219,6 +219,7 @@ func (m *Model) Boot() []Event {
 	m.modsSince = time.Now()
 	m.InitAccounts()
 	m.initWeb()
+	m.initRemote()
 	m.initBuildSweep()
 	if remoteControlConfigured() || m.HasExtraAccounts() {
 		m.SetRCAuth(session.DetectClaudeRemoteControlAuth(m.program, m.executor()))
