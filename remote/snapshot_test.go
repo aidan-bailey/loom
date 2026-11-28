@@ -348,3 +348,128 @@ func TestCheckBundleHead(t *testing.T) {
 	err := checkBundleHead(ctx, src, bundle, c1)
 	assert.EqualError(t, err, "HEAD moved during the snapshot")
 }
+
+// setCaps lowers the snapshot's bounds for one test.
+func setCaps(t *testing.T, bundle, patch int64) {
+	t.Helper()
+	ob, op := maxBundleBytes, maxPatchBytes
+	maxBundleBytes, maxPatchBytes = bundle, patch
+	t.Cleanup(func() { maxBundleBytes, maxPatchBytes = ob, op })
+}
+
+func TestTakeSnapshot_Caps(t *testing.T) {
+	ctx := context.Background()
+	big := strings.Repeat("x", 199) + "\n" // 200 bytes
+
+	t.Run("changes over the bound are refused before anything is hashed", func(t *testing.T) {
+		setCaps(t, MaxBundleBytes, 100)
+		src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+		snapWrite(t, src, "big.txt", big)
+		out := filepath.Join(t.TempDir(), "source", "1")
+		loose := snapLoose(t, src)
+
+		_, err := TakeSnapshot(ctx, src, "", nil, out)
+		require.ErrorIs(t, err, ErrTooBig)
+		assert.ErrorContains(t, err, "the changes are 200 bytes")
+		assert.NoDirExists(t, out)
+		assert.Equal(t, loose, snapLoose(t, src), "git add never ran")
+	})
+
+	t.Run("changes under the bound are shipped", func(t *testing.T) {
+		setCaps(t, MaxBundleBytes, 1000)
+		src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+		snapWrite(t, src, "big.txt", big)
+		out := filepath.Join(t.TempDir(), "source", "1")
+
+		s, err := TakeSnapshot(ctx, src, "", nil, out)
+		require.NoError(t, err)
+		assert.FileExists(t, s.Patch)
+	})
+
+	t.Run("a patch larger than the files it holds is refused and leaves nothing", func(t *testing.T) {
+		setCaps(t, MaxBundleBytes, 100)
+		src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+		raw := make([]byte, 90) // under the bound as a file, over it as a patch
+		for i := range raw {
+			raw[i] = byte(i*131 + 7)
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(src, "b.bin"), raw, 0o644))
+		out := filepath.Join(t.TempDir(), "source", "1")
+
+		_, err := TakeSnapshot(ctx, src, "", nil, out)
+		require.ErrorIs(t, err, ErrTooBig)
+		assert.ErrorContains(t, err, "the changes are")
+		for _, name := range []string{"changes.patch", "head.bundle", "index.tmp"} {
+			assert.NoFileExists(t, filepath.Join(out, name))
+		}
+	})
+
+	t.Run("a bundle estimated over the bound is refused before it is written", func(t *testing.T) {
+		src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+		trace := filepath.Join(t.TempDir(), "trace")
+		t.Setenv("GIT_TRACE", trace) // git appends each command it runs
+		ran := func() string {
+			b, err := os.ReadFile(trace)
+			require.NoError(t, err)
+			return string(b)
+		}
+
+		// With room for it the bundle is made, which shows the trace sees it.
+		_, err := TakeSnapshot(ctx, src, "", nil, filepath.Join(t.TempDir(), "source", "1"))
+		require.NoError(t, err)
+		require.Contains(t, ran(), "bundle create")
+		require.NoError(t, os.Remove(trace))
+
+		setCaps(t, 1, MaxPatchBytes)
+		out := filepath.Join(t.TempDir(), "source", "2")
+		_, err = TakeSnapshot(ctx, src, "", nil, out)
+		require.ErrorIs(t, err, ErrTooBig)
+		assert.ErrorContains(t, err, "the bundle is")
+		assert.NotContains(t, ran(), "bundle create", "no bundle is written for a refused job")
+		assert.NoDirExists(t, out)
+	})
+}
+
+func TestChangedBytes_LeavesTheRealIndexAlone(t *testing.T) {
+	src := snapRepo(t, map[string]string{"a.txt": "one\n", "b.txt": "bee\n"})
+	// 5 and 6 bytes, and an unchanged file whose stat data is stale
+	snapWrite(t, src, "a.txt", "two!\n")
+	snapWrite(t, src, "new.txt", "fresh\n")
+	snapAge(t, src, "b.txt")
+	before := snapIndex(t, src)
+
+	n, err := changedBytes(context.Background(), src, []string{"new.txt"})
+	require.NoError(t, err)
+
+	assert.GreaterOrEqual(t, n, int64(11), "the modified and the untracked file are counted")
+	assert.Equal(t, before, snapIndex(t, src), "the checkout's index is byte for byte what it was")
+	assert.NoFileExists(t, filepath.Join(src, ".git", "index.lock"))
+}
+
+func TestBundleEstimate(t *testing.T) {
+	ctx := context.Background()
+	src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+	c1 := snapGit(t, src, "rev-parse", "HEAD")
+	snapWrite(t, src, "a.txt", "two\n")
+	c2 := snapCommit(t, src, "two")
+
+	full, err := bundleEstimate(ctx, src, c2, "")
+	require.NoError(t, err)
+	incremental, err := bundleEstimate(ctx, src, c2, c1)
+	require.NoError(t, err)
+	assert.Positive(t, incremental, "the new commit's own objects are counted")
+	assert.Greater(t, full, incremental, "what the worker holds is left out of the estimate")
+}
+
+func TestCheckBundleSize(t *testing.T) {
+	setCaps(t, 10, MaxPatchBytes)
+	p := filepath.Join(t.TempDir(), "head.bundle")
+
+	require.NoError(t, os.WriteFile(p, []byte("0123456789"), 0o600))
+	assert.NoError(t, checkBundleSize(p), "a bundle at the bound is shipped")
+
+	require.NoError(t, os.WriteFile(p, []byte("0123456789x"), 0o600))
+	err := checkBundleSize(p)
+	require.ErrorIs(t, err, ErrTooBig)
+	assert.ErrorContains(t, err, "the bundle is 11 bytes")
+}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
@@ -175,6 +176,16 @@ func TakeSnapshot(ctx context.Context, checkout string, have string, patterns []
 		return Snapshot{}, &SecretFileError{Path: path}
 	}
 
+	// The bound is checked on the files' own sizes, before git add hashes
+	// any of them into the repo.
+	changed, err := changedBytes(ctx, checkout, untracked)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if changed > maxPatchBytes {
+		return Snapshot{}, fmt.Errorf("%w: the changes are %d bytes", ErrTooBig, changed)
+	}
+
 	revOut, err := runGit(ctx, checkout, nil, noLocks, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return Snapshot{}, err
@@ -203,6 +214,13 @@ func TakeSnapshot(ctx context.Context, checkout string, have string, patterns []
 		return Snapshot{}, err
 	}
 	if bundle {
+		est, err := bundleEstimate(ctx, checkout, commit, exclude)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		if est > maxBundleBytes {
+			return Snapshot{}, fmt.Errorf("%w: the bundle is about %d bytes", ErrTooBig, est)
+		}
 		args := []string{"bundle", "create", "--quiet", bundlePath, "HEAD"}
 		if exclude != "" {
 			args = append(args, "^"+exclude)
@@ -213,6 +231,9 @@ func TakeSnapshot(ctx context.Context, checkout string, have string, patterns []
 		// The bundle holds whatever HEAD is when it is written, and the
 		// agent keeps working in the checkout while this runs.
 		if err := checkBundleHead(ctx, checkout, bundlePath, commit); err != nil {
+			return Snapshot{}, err
+		}
+		if err := checkBundleSize(bundlePath); err != nil {
 			return Snapshot{}, err
 		}
 		snap.Bundle = bundlePath
@@ -254,6 +275,13 @@ func TakeSnapshot(ctx context.Context, checkout string, have string, patterns []
 	}
 	if diffErr != nil {
 		return Snapshot{}, diffErr
+	}
+	fi, err := os.Stat(patchPath)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("size the patch: %w", err)
+	}
+	if fi.Size() > maxPatchBytes {
+		return Snapshot{}, fmt.Errorf("%w: the changes are %d bytes", ErrTooBig, fi.Size())
 	}
 	return snap, nil
 }
@@ -373,4 +401,66 @@ func splitNUL(s string) []string {
 		}
 	}
 	return out
+}
+
+// changedBytes is the combined size of the files the patch will carry: the
+// untracked files listed and the tracked files that differ from HEAD. A
+// deleted file, a directory (an untracked repo) and anything else that is
+// not a regular file counts nothing. The tracked files come from plumbing,
+// git diff-index, which never refreshes or writes the checkout's index (the
+// porcelain git diff does, under index.lock, whenever an entry's stat data
+// is stale, and GIT_OPTIONAL_LOCKS does not stop it); it lists a file with
+// stale stat data and the same content too, which only over-counts.
+func changedBytes(ctx context.Context, checkout string, untracked []string) (int64, error) {
+	diffed, err := runGit(ctx, checkout, nil, noLocks, "diff-index", "--name-only", "-z", "--no-renames", "HEAD", "--")
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, name := range append(splitNUL(diffed), untracked...) {
+		fi, err := os.Lstat(filepath.Join(checkout, filepath.FromSlash(name)))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, fmt.Errorf("size %s: %w", name, err)
+		}
+		if fi.Mode().IsRegular() {
+			total += fi.Size()
+		}
+	}
+	return total, nil
+}
+
+// bundleEstimate is the disk size git reports for the objects a bundle of
+// commit would hold, without those reachable from exclude when it is not
+// "". It is made before the bundle is, so a full bundle of a large history
+// is refused without being written to the host's disk first.
+func bundleEstimate(ctx context.Context, checkout, commit, exclude string) (int64, error) {
+	args := []string{"rev-list", "--objects", "--disk-usage", commit}
+	if exclude != "" {
+		args = append(args, "^"+exclude)
+	}
+	out, err := runGit(ctx, checkout, nil, noLocks, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("size the bundle: git rev-list printed %q", strings.TrimSpace(out))
+	}
+	return n, nil
+}
+
+// checkBundleSize refuses the written bundle at path when it is over the
+// bound.
+func checkBundleSize(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("size the bundle: %w", err)
+	}
+	if fi.Size() > maxBundleBytes {
+		return fmt.Errorf("%w: the bundle is %d bytes", ErrTooBig, fi.Size())
+	}
+	return nil
 }
