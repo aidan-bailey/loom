@@ -584,3 +584,14 @@ func TestRootCmd_RegistersLoomWatch(t *testing.T) {
 		assert.Empty(t, rest, sub)
 	}
 }
+
+func TestRootCmd_RegistersLoomWorker(t *testing.T) {
+	found, _, err := rootCmd.Find([]string{"worker"})
+	require.NoError(t, err)
+	assert.Same(t, cli.WorkerCmd, found, "main attaches the cli package's command")
+
+	found, rest, err := rootCmd.Find([]string{"worker", "enroll"})
+	require.NoError(t, err)
+	assert.Equal(t, "enroll", found.Name())
+	assert.Empty(t, rest)
+}
