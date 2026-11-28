@@ -1048,7 +1048,7 @@ func TestJobContext_NamesOnlyFlagsTheCommandsHave(t *testing.T) {
 		assert.Contains(t, para, "subagent", name)
 		assert.Contains(t, para, "even after it has finished", name)
 		flags := flagName.FindAllString(para, -1)
-		assert.ElementsMatch(t, []string{"--cpus", "--mem", "--io", "--exclusive", "--lock", "--after"}, flags, name)
+		assert.ElementsMatch(t, []string{"--cpus", "--mem", "--io", "--exclusive", "--lock", "--local", "--remote", "--env", "--after"}, flags, name)
 		for _, flag := range flags {
 			for _, command := range []*cobra.Command{newJobSubmitCmd(), newJobRunCmd()} {
 				assert.NotNil(t, command.Flags().Lookup(strings.TrimPrefix(flag, "--")), "%s: loom job %s has no %s", name, command.Name(), flag)
@@ -1144,6 +1144,35 @@ func TestJobSubmission_TheLockFlag(t *testing.T) {
 	sub, err = f.submission(c, args, true, defaultTail)
 	require.NoError(t, err)
 	assert.Empty(t, sub.Locks, "none")
+}
+
+func TestJobSubmission_ThePlacementFlags(t *testing.T) {
+	f, c, args := parsedSubmit(t, "--remote", "--env", "RUST_LOG", "--env", "CI", "--", "true")
+	sub, err := f.submission(c, args, true, defaultTail)
+	require.NoError(t, err)
+	assert.Equal(t, sched.PlaceRemote, sub.Placement)
+	assert.Equal(t, []string{"RUST_LOG", "CI"}, sub.RemoteEnv)
+
+	f, c, args = parsedSubmit(t, "--local", "--", "true")
+	sub, err = f.submission(c, args, true, defaultTail)
+	require.NoError(t, err)
+	assert.Equal(t, sched.PlaceLocal, sub.Placement)
+	assert.Empty(t, sub.RemoteEnv)
+
+	f, c, args = parsedSubmit(t, "--", "true")
+	sub, err = f.submission(c, args, true, defaultTail)
+	require.NoError(t, err)
+	assert.Empty(t, sub.Placement, "no flag: the workspace's setting decides")
+	assert.Empty(t, sub.RemoteEnv)
+
+	f, c, args = parsedSubmit(t, "--local", "--remote", "--", "true")
+	_, err = f.submission(c, args, true, defaultTail)
+	assert.EqualError(t, err, "--local and --remote can't both be given")
+
+	f, c, args = parsedSubmit(t, "--env", "A=b", "--", "true")
+	sub, err = f.submission(c, args, true, defaultTail)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"A=b"}, sub.RemoteEnv, "sent as given: the daemon refuses a value, with its own text")
 }
 
 // Two jobs naming one lock take turns: the second queues behind the first,
