@@ -207,7 +207,7 @@ A picked job is set running on the worker with its attempt unchanged, the snapsh
 | Grace before a disconnected worker is lost | 3 min |
 | A remote job's cap | 90 min (the daemon's deadline: cap plus grace) |
 | Worker idle timeout | 15 min |
-| Worker maximum age | 4 h (its credential expires with it; no offer goes to a worker with less than the job cap plus the grace period of its life left, so its last job ends in time: the owner, 2026-11-28) |
+| Worker maximum age | 4 h (its credential expires with it; no offer goes to a worker with less than the whole path of its life left (the snapshot's timeout, the accept wait, the prepare cap, the job cap and the grace period), so its last job ends in time: the owner, 2026-11-28) |
 | Cancel escalation (SIGTERM to SIGKILL) | 10 s |
 | Low disk (drain at idle) | under 5 GiB free on the work dir's filesystem |
 
