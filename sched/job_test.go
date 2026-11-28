@@ -108,6 +108,19 @@ func TestSubmit_Validate(t *testing.T) {
 		{"a lock twice", func(s *Submit) { s.Locks = []string{"port:4300", "port:4300"} }, "--lock port:4300 is given twice"},
 		{"an agent job with a lock", func(s *Submit) { s.Kind, s.Locks = KindAgent, []string{"port:4300"} }, "an agent job takes no lock"},
 		{"a run job with a lock", func(s *Submit) { s.Kind, s.Locks = KindRun, []string{"port:4300"} }, "a run job takes no lock"},
+		{"no placement", func(s *Submit) { s.Placement = "" }, ""},
+		{"a local placement", func(s *Submit) { s.Placement = PlaceLocal }, ""},
+		{"a remote placement", func(s *Submit) { s.Placement = PlaceRemote }, ""},
+		{"an unknown placement", func(s *Submit) { s.Placement = "cloud" }, "placement must be local or remote"},
+		{"a remote agent job", func(s *Submit) { s.Kind, s.Placement = KindAgent, PlaceRemote }, "an agent or run job can't run on a worker"},
+		{"a remote run job", func(s *Submit) { s.Kind, s.Placement = KindRun, PlaceRemote }, "an agent or run job can't run on a worker"},
+		{"a local agent job", func(s *Submit) { s.Kind, s.Placement = KindAgent, PlaceLocal }, ""},
+		{"64 env names", func(s *Submit) { s.RemoteEnv = envNames(64) }, ""},
+		{"65 env names", func(s *Submit) { s.RemoteEnv = envNames(65) }, "at most 64 --env names"},
+		{"env names", func(s *Submit) { s.RemoteEnv = []string{"RUST_LOG", "MY_TOKEN_2"} }, ""},
+		{"an env assignment", func(s *Submit) { s.RemoteEnv = []string{"RUST_LOG=debug"} }, "--env takes a variable's name, not NAME=VALUE"},
+		{"a bad placement is reported before a bad env name", func(s *Submit) { s.Placement, s.RemoteEnv = "cloud", []string{"A=B"} }, "placement must be local or remote"},
+		{"too many env names are reported before a bad one", func(s *Submit) { s.RemoteEnv = append(envNames(64), "A=B") }, "at most 64 --env names"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -208,6 +221,66 @@ func TestRecord_RemoteFieldsJSON(t *testing.T) {
 	for _, key := range []string{"placement", "worker", "remote_note", "remote_env", "remote_commit", "remote_bundle", "remote_started"} {
 		assert.NotContains(t, keys, key, "a local record leaves %s out", key)
 	}
+}
+
+// envNames is n distinct valid environment-variable names.
+func envNames(n int) []string {
+	names := make([]string, n)
+	for i := range names {
+		names[i] = "V" + strings.Repeat("X", i)
+	}
+	return names
+}
+
+func TestValidEnvName(t *testing.T) {
+	const refusal = "--env takes a variable's name, not NAME=VALUE"
+	tests := []struct {
+		name string
+		in   string
+		ok   bool
+	}{
+		{"a letter", "A", true},
+		{"an underscore", "_", true},
+		{"a usual name", "RUST_LOG", true},
+		{"lower case", "path", true},
+		{"a digit after the first character", "A1", true},
+		{"an underscore then a digit", "_1", true},
+		{"256 bytes", strings.Repeat("A", 256), true},
+		{"257 bytes", strings.Repeat("A", 257), false},
+		{"empty", "", false},
+		{"a leading digit", "1A", false},
+		{"a dash", "A-B", false},
+		{"a space", "A B", false},
+		{"an assignment", "A=B", false},
+		{"a trailing equals sign", "A=", false},
+		{"a non-ASCII letter", "É", false},
+		{"a newline", "A\n", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.ok {
+				assert.NoError(t, ValidEnvName(tc.in))
+				return
+			}
+			assert.EqualError(t, ValidEnvName(tc.in), refusal)
+		})
+	}
+}
+
+func TestSubmit_RemoteFieldsJSON(t *testing.T) {
+	data, err := json.Marshal(Submit{Placement: PlaceRemote, RemoteEnv: []string{"RUST_LOG"}})
+	require.NoError(t, err)
+	var keys map[string]any
+	require.NoError(t, json.Unmarshal(data, &keys))
+	assert.Equal(t, "remote", keys["placement"])
+	assert.Equal(t, []any{"RUST_LOG"}, keys["remote_env"])
+
+	data, err = json.Marshal(Submit{})
+	require.NoError(t, err)
+	keys = nil
+	require.NoError(t, json.Unmarshal(data, &keys))
+	assert.NotContains(t, keys, "placement", "a submission that names no placement leaves it out")
+	assert.NotContains(t, keys, "remote_env")
 }
 
 func TestCheckClaim(t *testing.T) {

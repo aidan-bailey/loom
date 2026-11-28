@@ -423,6 +423,14 @@ type Submit struct {
 	// answer and nothing is queued. A client that lost the daemon mid-submit
 	// sends the same submission again; "" for none.
 	Key string `json:"key,omitempty"`
+
+	// Placement is where the submitter wants the job to run: "" to follow
+	// the workspace's setting, PlaceLocal, or PlaceRemote (--remote).
+	Placement string `json:"placement,omitempty"`
+
+	// RemoteEnv is the environment names (--env NAME) a remote run passes on
+	// beyond the allowlist's prefixes: names, never values.
+	RemoteEnv []string `json:"remote_env,omitempty"`
 }
 
 // totalBytes is the summed length of items.
@@ -442,7 +450,9 @@ func totalBytes(items []string) int {
 // key is at most 200 bytes; the folder is absolute; the prerequisite is not
 // negative (0 is none); an agent or run job claims nothing and runs after
 // nothing, and no other kind is known; at most maxLocks locks, each a lock
-// name (ValidLockName) given once, and none on an agent or run job. It does
+// name (ValidLockName) given once, and none on an agent or run job; a
+// placement that is "", PlaceLocal or PlaceRemote, and never PlaceRemote on
+// an agent or run job; at most MaxRemoteEnv env names, each a ValidEnvName. It does
 // not check that the folder exists, or that the prerequisite does, which the
 // model does. It changes nothing: the caller stores the trimmed description.
 func (s Submit) Validate() error {
@@ -491,7 +501,62 @@ func (s Submit) Validate() error {
 	case s.Kind == KindRun && (s.Claim != Claim{} || s.After != 0):
 		return errors.New("a run job claims nothing and runs after nothing")
 	}
-	return checkLocks(s.Locks, s.Kind)
+	if err := checkLocks(s.Locks, s.Kind); err != nil {
+		return err
+	}
+	return checkRemote(s)
+}
+
+// MaxRemoteEnv is how many --env names one submission may carry, and
+// maxEnvNameBytes how long one name may be.
+const (
+	MaxRemoteEnv    = 64
+	maxEnvNameBytes = 256
+)
+
+// checkRemote is Validate's check of a submission's placement and of the
+// environment names it passes on to a worker.
+func checkRemote(s Submit) error {
+	switch s.Placement {
+	case "", PlaceLocal:
+	case PlaceRemote:
+		if Unclaimed(s.Kind) {
+			return errors.New("an agent or run job can't run on a worker")
+		}
+	default:
+		return errors.New("placement must be local or remote")
+	}
+	if len(s.RemoteEnv) > MaxRemoteEnv {
+		return fmt.Errorf("at most %d --env names", MaxRemoteEnv)
+	}
+	for _, name := range s.RemoteEnv {
+		if err := ValidEnvName(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidEnvName reports whether name is an environment variable's name: a
+// letter or underscore, then letters, digits and underscores, at most
+// maxEnvNameBytes. The error is the one --env gives, which names the usual
+// mistake (an assignment) so a value never reaches a flag that takes names.
+func ValidEnvName(name string) error {
+	ok := name != "" && len(name) <= maxEnvNameBytes
+	for i := 0; ok && i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c == '_', c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z':
+		case c >= '0' && c <= '9':
+			ok = i > 0
+		default:
+			ok = false
+		}
+	}
+	if !ok {
+		return errors.New("--env takes a variable's name, not NAME=VALUE")
+	}
+	return nil
 }
 
 // maxLocks is how many locks one job may name, and maxLockChars how long a
