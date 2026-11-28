@@ -1,6 +1,6 @@
 # remote
 
-The code a loom worker (on another machine) and the daemon share for remote job workers: the wire frames and join bodies in `wire/wire.go`, and the pure helpers in this package's own files. A worker's build may differ from the daemon's, so what is here is a contract between two builds, and every input it checks comes from a peer that is authenticated but not trusted.
+The code a loom worker (on another machine) and the daemon share for remote job workers: the wire frames and join bodies in `wire/wire.go`, and the helpers in this package's own files (`env.go` is pure; `snapshot.go` runs git). A worker's build may differ from the daemon's, so what is here is a contract between two builds, and every input it checks comes from a peer that is authenticated but not trusted.
 
 ## Rules when modifying this package
 

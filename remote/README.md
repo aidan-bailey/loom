@@ -6,6 +6,7 @@ The code a loom worker and the daemon share for remote job workers, which let a 
 
 - `wire/wire.go` — the frames of the worker's WebSocket, the bodies of the join request, and `Frame.Validate`. Standard library only.
 - `env.go` — `Env`, the environment allowlist; `SecretFile`, `DefaultSecretPatterns` and `ValidPattern`, the secret-file check; `RepoKey`, a repo's checkout name on a worker.
+- `snapshot.go` — `TakeSnapshot` (daemon) and `ApplySnapshot` (worker), which carry a checkout's state to a worker's checkout, and `HeldCommit`, the commit a worker's checkout holds.
 
 ## The frames
 
@@ -43,3 +44,7 @@ A frame is at most `MaxFrame` bytes of JSON and a chunk carries at most `MaxChun
 `SecretFile` finds the first path whose base name matches `DefaultSecretPatterns` (`.env*`, `*.pem`, `*.key`, `id_*`, `credentials*`) or one of a workspace's own patterns, which add to the defaults and never replace them. A workspace's patterns are checked with `ValidPattern` (at most `MaxPatterns` of them, each at most 256 bytes, with no `/` since a pattern matches a file's base name, and well formed for `path.Match`).
 
 `RepoKey` is the root's base name, a dash and the first 8 hex digits of the SHA-256 of the root: the directory name of a repo's checkout under the worker's work dir. Callers pass the main worktree's top, so every worktree of a repo shares one checkout.
+
+## Snapshots
+
+A worker keeps one checkout per repo (`RepoKey`) and records the commit it last ran in `refs/loom/last`, so `git gc` keeps it. `HeldCommit` reads that ref: the worker reports it in its hello, and the daemon bundles `HEAD` against it. Every git command in `snapshot.go` is built by `internalexec.GitCommand`.
