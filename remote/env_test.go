@@ -31,8 +31,11 @@ func TestEnv_KeepsOnlyTheAllowlist(t *testing.T) {
 			"CARGO_REGISTRY_TOKEN=t", "CARGO_REGISTRIES_MINE_TOKEN=t", "CARGO_REGISTRIES_MINE_INDEX=sparse+https://example.com/",
 			"CARGO_REGISTRY_DEFAULT=mine", "CARGO_NET_TOKEN=t",
 		}, nil},
-		{"a name that merely contains an excepted ending or prefix", []string{"CARGO_HOMEDIR=1", "RUST_DIRECT=1", "CARGO_PATHS=1", "RUSTC_WRAPPERS=1", "CARGO_TOKENS=1", "RUST_LINKERS=1", "CARGO_REGISTRYX=1", "CARGO_BUILD_RUSTCFLAGS=1"},
-			[]string{"CARGO_HOMEDIR=1", "RUST_DIRECT=1", "CARGO_PATHS=1", "RUSTC_WRAPPERS=1", "CARGO_TOKENS=1", "RUST_LINKERS=1", "CARGO_REGISTRYX=1", "CARGO_BUILD_RUSTCFLAGS=1"}},
+		{"Cargo's other host settings stay behind", []string{
+			"CARGO_HTTP_PROXY=http://user:pw@proxy:3128", "CARGO_HTTP_CAINFO=/etc/ca.pem", "CARGO_INSTALL_ROOT=/home/me/.local", "RUSTUP_ROOT=/opt/rustup",
+		}, nil},
+		{"a name that merely contains an excepted ending or prefix", []string{"CARGO_HOMEDIR=1", "RUST_DIRECT=1", "CARGO_PATHS=1", "RUSTC_WRAPPERS=1", "CARGO_TOKENS=1", "RUST_LINKERS=1", "CARGO_REGISTRYX=1", "CARGO_BUILD_RUSTCFLAGS=1", "CARGO_ROOTS=1", "CARGO_HTTPX=1"},
+			[]string{"CARGO_HOMEDIR=1", "RUST_DIRECT=1", "CARGO_PATHS=1", "RUSTC_WRAPPERS=1", "CARGO_TOKENS=1", "RUST_LINKERS=1", "CARGO_REGISTRYX=1", "CARGO_BUILD_RUSTCFLAGS=1", "CARGO_ROOTS=1", "CARGO_HTTPX=1"}},
 		{"entries that are not NAME=value", []string{"CARGO_X", "=v", "", "TERM"}, nil},
 		{"an empty value, and a value holding equals signs", []string{"TERM=", "RUSTFLAGS=-C a=b"}, []string{"TERM=", "RUSTFLAGS=-C a=b"}},
 		{"a repeated name stays repeated", []string{"RUST_LOG=a", "RUST_LOG=b"}, []string{"RUST_LOG=a", "RUST_LOG=b"}},
@@ -51,9 +54,9 @@ func TestEnv_KeepsOnlyTheAllowlist(t *testing.T) {
 }
 
 func TestEnv_NamesPassWhatTheAllowlistLeavesOut(t *testing.T) {
-	env := []string{"HOME=/h", "MY_TOKEN=t", "RUST_LOG=debug", "CARGO_HOME=/c", "RUSTC_WRAPPER=sccache", "CARGO_REGISTRY_TOKEN=r", "CARGO_REGISTRIES_MINE_INDEX=i", "RUSTUP_TOOLCHAIN=nightly", "OTHER=o"}
-	got := Env(env, []string{"MY_TOKEN", "RUSTC_WRAPPER", "CARGO_HOME", "CARGO_REGISTRY_TOKEN", "CARGO_REGISTRIES_MINE_INDEX", "RUSTUP_TOOLCHAIN", "ABSENT"})
-	assert.Equal(t, []string{"MY_TOKEN=t", "RUST_LOG=debug", "CARGO_HOME=/c", "RUSTC_WRAPPER=sccache", "CARGO_REGISTRY_TOKEN=r", "CARGO_REGISTRIES_MINE_INDEX=i", "RUSTUP_TOOLCHAIN=nightly"}, got,
+	env := []string{"HOME=/h", "MY_TOKEN=t", "RUST_LOG=debug", "CARGO_HOME=/c", "RUSTC_WRAPPER=sccache", "CARGO_REGISTRY_TOKEN=r", "CARGO_REGISTRIES_MINE_INDEX=i", "RUSTUP_TOOLCHAIN=nightly", "CARGO_HTTP_PROXY=p", "OTHER=o"}
+	got := Env(env, []string{"MY_TOKEN", "RUSTC_WRAPPER", "CARGO_HOME", "CARGO_REGISTRY_TOKEN", "CARGO_REGISTRIES_MINE_INDEX", "RUSTUP_TOOLCHAIN", "CARGO_HTTP_PROXY", "ABSENT"})
+	assert.Equal(t, []string{"MY_TOKEN=t", "RUST_LOG=debug", "CARGO_HOME=/c", "RUSTC_WRAPPER=sccache", "CARGO_REGISTRY_TOKEN=r", "CARGO_REGISTRIES_MINE_INDEX=i", "RUSTUP_TOOLCHAIN=nightly", "CARGO_HTTP_PROXY=p"}, got,
 		"named entries pass, even an excepted name, in the environment's order; an absent one adds nothing")
 
 	assert.Empty(t, Env([]string{"MY_TOKEN_2=t", "my_token=t", "MY=t"}, []string{"MY_TOKEN"}), "a name matches exactly, with its case")

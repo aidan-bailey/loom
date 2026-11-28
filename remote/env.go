@@ -34,22 +34,21 @@ const (
 // worker nobody watches must not be given.
 var (
 	envPrefixes         = []string{"CARGO_", "RUST", "NEXTEST_"}
-	envSuffixes         = []string{"_HOME", "_DIR", "_PATH", "_WRAPPER", "_LINKER", "_RUNNER", "_TOKEN"}
-	envExceptedPrefixes = []string{"CARGO_REGISTRY_", "CARGO_REGISTRIES_"}
+	envSuffixes         = []string{"_HOME", "_DIR", "_PATH", "_WRAPPER", "_LINKER", "_RUNNER", "_TOKEN", "_ROOT"}
+	envExceptedPrefixes = []string{"CARGO_REGISTRY_", "CARGO_REGISTRIES_", "CARGO_HTTP_"}
 	envExcepted         = []string{"RUSTC", "RUSTDOC", "CARGO", "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTDOC", "RUSTUP_TOOLCHAIN"}
 )
 
 // Env is the part of env, the submitter's NAME=value entries, that a worker's
 // job receives: in order, the entries whose name starts with CARGO_, RUST or
 // NEXTEST_ (except a name ending _HOME, _DIR, _PATH, _WRAPPER, _LINKER,
-// _RUNNER or _TOKEN, a name starting CARGO_REGISTRY_ or CARGO_REGISTRIES_,
-// and RUSTC, RUSTDOC, CARGO, CARGO_BUILD_RUSTC, CARGO_BUILD_RUSTDOC and
-// RUSTUP_TOOLCHAIN, which name the submitter's own paths, tools and
-// credentials), is TERM, or is one of names, exactly (which passes an excepted
-// name too). It is an
-// allowlist: every other entry, ANTHROPIC_*, GH_TOKEN and SSH_AUTH_SOCK among
-// them, is left out by construction. An entry with no "=" or an empty name is
-// dropped.
+// _RUNNER, _TOKEN or _ROOT, a name starting CARGO_REGISTRY_, CARGO_REGISTRIES_
+// or CARGO_HTTP_, and RUSTC, RUSTDOC, CARGO, CARGO_BUILD_RUSTC,
+// CARGO_BUILD_RUSTDOC and RUSTUP_TOOLCHAIN, which name the submitter's own
+// paths, tools and credentials), is TERM, or is one of names, exactly (which
+// passes an excepted name too). It is an allowlist: every other entry,
+// ANTHROPIC_*, GH_TOKEN and SSH_AUTH_SOCK among them, is left out by
+// construction. An entry with no "=" or an empty name is dropped.
 func Env(env []string, names []string) []string {
 	var out []string
 	for _, entry := range env {
