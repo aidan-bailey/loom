@@ -187,7 +187,7 @@ func admitWith(jobs []Record, p Policy, now time.Time, f fitter, limits AccountL
 			queued = append(queued, r)
 		}
 	}
-	byOrder := func(a, b Record) int { return cmp.Or(cmp.Compare(a.Order, b.Order), cmp.Compare(a.ID, b.ID)) }
+	byOrder := queueOrder
 	// Run jobs (flow in loom part 3b, spec §5.2) start at once while
 	// admission has a usable policy, and are never a head.
 	slices.SortFunc(runs, byOrder)
@@ -295,6 +295,11 @@ func admitWith(jobs []Record, p Policy, now time.Time, f fitter, limits AccountL
 		d.Start = append(d.Start, r.ID)
 	}
 	return d
+}
+
+// queueOrder orders records as the queue does: by Order, then by ID.
+func queueOrder(a, b Record) int {
+	return cmp.Or(cmp.Compare(a.Order, b.Order), cmp.Compare(a.ID, b.ID))
 }
 
 // locks maps each lock a running job, or one a pass starts, holds to that
