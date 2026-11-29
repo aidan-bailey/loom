@@ -94,6 +94,7 @@ Every name one story defines and another uses. A story may add names of its own;
   - `RemoteEnv []string` tagged `json:"remote_env,omitempty"`: the environment names its offer passes on, beyond the allowlist's prefixes.
   - `RemoteCommit string` tagged `json:"remote_commit,omitempty"` and `RemoteBundle bool` tagged `json:"remote_bundle,omitempty"`: the current attempt's snapshot commit and whether it holds a bundle, set only once the snapshot has finished; `RemoteCommit == ""` on a `Remote()` record means its source isn't complete.
   - `RemoteStarted time.Time` tagged `json:"remote_started,omitzero"`: when the worker reported `started` for the current attempt.
+  - `RemoteForced bool` tagged `json:"remote_forced,omitempty"`: the submission asked for `PlaceRemote` (`--remote`), so dispatch doesn't re-check its workspace's opt-in (added by Story 7's fix round, 2026-11-29; `submitJob` sets it, `requeueJob` keeps it).
 - `Submit` gains `Placement string` tagged `json:"placement,omitempty"` (`""`, `PlaceLocal` or `PlaceRemote`) and `RemoteEnv []string` tagged `json:"remote_env,omitempty"` (Story 1).
 - `const MaxRemoteEnv = 64` (Story 1).
 - `func ValidEnvName(name string) error` (Story 1), in `sched/job.go`: a name of `[A-Za-z_][A-Za-z0-9_]*`, at most 256 bytes, else the error `--env takes a variable's name, not NAME=VALUE`. `Validate` and Story 5's `SetWorkspaceRemote` both call it.
