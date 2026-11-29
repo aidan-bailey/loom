@@ -273,3 +273,54 @@ func (w *workerSet) newConn(slot *workerSlot, hash [32]byte, ws *websocket.Conn,
 	}
 	return c
 }
+
+// workerConnect answers GET /api/v1/worker/connect: the worker's WebSocket. It
+// runs behind workerAuthed, so worker is an enrolled worker's ID, and checks
+// no Origin: a worker is no browser, guard exempts its path, and the bearer
+// credential authenticates it, so the library's own origin check is off.
+// Everything that can be refused is refused before the upgrade, as JSON, and
+// first of all a request that is not a WebSocket upgrade (426) or whose
+// handshake Accept would refuse (400), then the slot (a stopping layer or no
+// listener 503, past core.MaxWorkers 429). The slot is reserved before Accept
+// and released when this handler returns; a second connection of the same
+// worker replaces the first. After Accept the connection is the library's: its
+// endings are close frames (workerEnd*), and the frames are never logged.
+func (l *Layer) workerConnect(w http.ResponseWriter, r *http.Request, worker string) {
+	a := actionLog{device: worker, worker: worker, name: "worker_connect"}
+	if l.refuseHandshake(w, r, a) {
+		return
+	}
+	hash, ok := workerBearerHash(r)
+	if !ok {
+		l.refuse(w, a, http.StatusUnauthorized, msgWorkerNotEnrolled)
+		return
+	}
+	set := l.workerConns
+	slot, err := set.reserve(worker)
+	if err != nil {
+		status, msg := errStatus(err)
+		l.refuse(w, a, status, msg)
+		return
+	}
+	defer set.release(slot)
+	// Accept is handed the writer recordHijack gives, which keeps the
+	// connection Accept hijacks: the connection closes it outright when its
+	// close handshake outlasts closeWait.
+	rw, hijacked := recordHijack(w)
+	ws, err := websocket.Accept(rw, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		// The handshake was checked above and the origin check is off, so the
+		// one failure left to Accept is a connection it cannot hijack, which it
+		// has answered 500 itself.
+		l.record(a, http.StatusInternalServerError, "the connection could not be hijacked: "+err.Error())
+		return
+	}
+	conn := set.newConn(slot, hash, ws, hijacked())
+	slot.attach(conn)
+	l.record(a, http.StatusSwitchingProtocols, "ok")
+	set.lg.Info("web.worker_open", "worker", worker, "conn", slot.serial)
+	// The request's context is not used after Accept: the connection ends
+	// itself, and run returns when it does.
+	end := conn.run(context.Background())
+	set.lg.Info("web.worker_close", "worker", worker, "conn", slot.serial, "reason", workerCloseReason(end))
+}

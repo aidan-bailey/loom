@@ -77,6 +77,10 @@ type Layer struct {
 	// terminal (terminal.go).
 	terms *terminals
 
+	// workerConns is the worker connections' part: the slots and connections of
+	// the workers' control channels (workers.go).
+	workerConns *workerSet
+
 	// onAction, when set, takes the place of the log for the result of each
 	// action (record): a test seam.
 	onAction func(a actionLog, result string)
@@ -110,6 +114,8 @@ func (l *Layer) startParts() {
 	l.addSink(l.push)
 	l.terms = newTerminals(l)
 	l.addSink(l.terms)
+	l.workerConns = newWorkerSet(l)
+	l.addSink(l.workerConns)
 }
 
 // stopParts stops the layer's parts, first in Close.
@@ -117,9 +123,11 @@ func (l *Layer) stopParts() {
 	// Deferred, so a panic in an earlier part's close cannot leave the sender
 	// pushing after the layer stopped. The terminals' part closes after the
 	// streams hear their bye and before the listener closes: it ends every
-	// connection as loom stopping and waits for their closing frames.
+	// connection as loom stopping and waits for their closing frames. The worker
+	// connections' part closes the same way, with its own ending (4105).
 	defer l.push.close()
 	defer l.terms.close()
+	defer l.workerConns.close()
 	l.hub.close()
 }
 

@@ -269,6 +269,13 @@ A download, not a page: one part of the source of a job the model offered this w
 - Auth: the worker's credential (`Authorization: Bearer`), never the cookie
 - Download: a file, not a page; the generated client builds its URL as `workerSourceURL`.
 
+### `GET /api/v1/worker/connect`
+
+A WebSocket upgrade, not a page: a worker's control channel of JSON text frames (`remote/wire`, at most 1 MiB). Takes the worker's `Authorization: Bearer` credential, never the cookie, and checks no `Origin`. The first frame is its `hello` within 10 s; each later frame is reported to the model, whose answer and orders (offer, cancel, drain) come back on the channel. Refused before the upgrade, as JSON: 426 not an upgrade, 400 a bad handshake or the cookie, 401 no enrolled credential, 429 past 8 workers, 503 stopping. A second connection of a worker replaces the first. Endings are close codes: 4101 no hello, 4102 replaced, 4103 bad frame, 4104 credential revoked, 4105 daemon stopping.
+
+- Auth: the worker's credential (`Authorization: Bearer`), never the cookie
+- Download: a file, not a page; the generated client builds its URL as `workerConnectURL`.
+
 ## Stream events
 
 `GET /api/v1/stream` sends these server-sent events; the first is always `snapshot`.

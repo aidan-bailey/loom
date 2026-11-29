@@ -3,11 +3,17 @@ package web
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/remote/wire"
+	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -290,4 +296,306 @@ func TestWorkerSet_NewConnAsksTheModelAsItsWorkerAndSerial(t *testing.T) {
 	assert.True(t, c.revoked(), "a credential that now names another worker is")
 	delete(held, deviceTokenHash(5))
 	assert.True(t, c.revoked(), "so is one that names no worker")
+}
+
+// revokeWorker makes the host forget the worker whose credential is
+// deviceToken(seed); renameWorker makes that credential name another worker;
+// credentialAsks is how many times the host was asked for a credential.
+func (h *scriptedHost) revokeWorker(seed byte) {
+	h.workerMu.Lock()
+	defer h.workerMu.Unlock()
+	delete(h.workers, deviceTokenHash(seed))
+}
+
+func (h *scriptedHost) renameWorker(seed byte, worker string) {
+	h.workerMu.Lock()
+	defer h.workerMu.Unlock()
+	h.workers[deviceTokenHash(seed)] = worker
+}
+
+func (h *scriptedHost) credentialAsks() int {
+	h.workerMu.Lock()
+	defer h.workerMu.Unlock()
+	return len(h.askedCredentials)
+}
+
+// workerAction is one action the layer recorded.
+type workerAction struct {
+	a      actionLog
+	result string
+}
+
+// workerRouteRig is a layer serving only the connect route over httptest, as
+// the route table mounts it, with a scripted host (worker "w-1" holds the
+// credential deviceToken(5) and "w-2" deviceToken(6)) and the model's worker
+// requests scripted.
+type workerRouteRig struct {
+	l     *Layer
+	host  *scriptedHost
+	set   *workerSet
+	model *connModel
+	srv   *httptest.Server
+
+	mu      sync.Mutex
+	actions []workerAction
+}
+
+func newWorkerRouteRig(t *testing.T) *workerRouteRig {
+	t.Helper()
+	host := &scriptedHost{}
+	host.holdWorker("w-1", 5)
+	host.holdWorker("w-2", 6)
+	l := &Layer{host: host}
+	rule := originSet{{scheme: "http", host: "loom.test"}}
+	l.rule.Store(&rule)
+	set := newWorkerSet(l)
+	set.grace = time.Second
+	l.workerConns = set
+	model := &connModel{welcome: []wire.Frame{workerWelcome()}}
+	model.install(set)
+	rig := &workerRouteRig{l: l, host: host, set: set, model: model}
+	l.onAction = func(a actionLog, result string) {
+		rig.mu.Lock()
+		defer rig.mu.Unlock()
+		rig.actions = append(rig.actions, workerAction{a, result})
+	}
+	mux := http.NewServeMux()
+	l.mountRoutes(mux, []route{routeOf(t, l, http.MethodGet, "/api/v1/worker/connect")})
+	rig.srv = httptest.NewServer(mux)
+	t.Cleanup(rig.srv.Close)
+	t.Cleanup(set.close)
+	return rig
+}
+
+func (r *workerRouteRig) loggedActions() []workerAction {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]workerAction(nil), r.actions...)
+}
+
+// dial makes the worker's handshake with the credential deviceToken(seed).
+func (r *workerRouteRig) dial(seed byte) (*websocket.Conn, *http.Response, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return websocket.Dial(ctx, "ws"+strings.TrimPrefix(r.srv.URL, "http")+"/api/v1/worker/connect", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + deviceToken(seed)}},
+	})
+}
+
+func (r *workerRouteRig) mustDial(t *testing.T, seed byte) *websocket.Conn {
+	t.Helper()
+	c, _, err := r.dial(seed)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.CloseNow() })
+	return c
+}
+
+func TestWorkerConnect_RefusesBeforeTheUpgradeAndTakesNoSlot(t *testing.T) {
+	rig := newWorkerRouteRig(t)
+	// w-1 already holds a slot: a refusal that reserved first would end it with
+	// 4102, which only the slot's own ending shows (the count stays at 1).
+	held, err := rig.set.reserve("w-1")
+	require.NoError(t, err)
+	t.Cleanup(func() { rig.set.release(held) })
+	upgrade := http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}, "Sec-WebSocket-Version": {"13"}}
+	cases := []struct {
+		name   string
+		auth   string
+		header http.Header
+		status int
+		msg    string
+	}{
+		{"not an upgrade", "Bearer " + deviceToken(5), nil, http.StatusUpgradeRequired, "this route is a WebSocket upgrade"},
+		{"an upgrade with no key", "Bearer " + deviceToken(5), upgrade, http.StatusBadRequest, "this route needs WebSocket version 13 and one Sec-WebSocket-Key of 16 bytes"},
+		{"a credential no worker holds", "Bearer " + deviceToken(9), upgrade, http.StatusUnauthorized, msgWorkerNotEnrolled},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, rig.srv.URL+"/api/v1/worker/connect", nil)
+			require.NoError(t, err)
+			for k, v := range tc.header {
+				req.Header[k] = v
+			}
+			req.Header.Set("Authorization", tc.auth)
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.status, resp.StatusCode)
+			assert.Contains(t, string(body), tc.msg)
+			assert.Equal(t, 1, rig.set.count(), "no slot was taken but the one held")
+			_, ended := workerEndedWith(held)
+			assert.False(t, ended, "the held slot was not ended: a refusal reserves nothing")
+			assert.Empty(t, rig.model.connectCalls(), "the model was asked nothing")
+		})
+	}
+}
+
+func TestWorkerConnect_AnEnrolledWorkerUpgradesAndTheModelHearsItsHello(t *testing.T) {
+	rig := newWorkerRouteRig(t)
+	c := rig.mustDial(t, 5)
+
+	writeWorkerFrame(t, c, workerHello("b1"))
+	assert.Equal(t, workerWelcome(), readWorkerFrame(t, c), "the model's welcome reaches the worker")
+
+	assert.Equal(t, []connectCall{{worker: "w-1", conn: 1, hello: *workerHello("b1").Hello}}, rig.model.connectCalls(), "the model is asked as the worker the credential names, with the first serial")
+	assert.Equal(t, 1, rig.set.count())
+	acts := rig.loggedActions()
+	require.Len(t, acts, 1)
+	assert.Equal(t, "worker_connect", acts[0].a.name)
+	assert.Equal(t, "w-1", acts[0].a.worker, "the log names the worker")
+	assert.Equal(t, "101 ok", acts[0].result)
+}
+
+func TestWorkerConnect_ASecondConnectionOfTheSameWorkerReplacesTheFirst(t *testing.T) {
+	rig := newWorkerRouteRig(t)
+	first := rig.mustDial(t, 5)
+	writeWorkerFrame(t, first, workerHello("b1"))
+	readWorkerFrame(t, first)
+
+	second := rig.mustDial(t, 5)
+
+	_, ce, err := readUntilClose(first)
+	require.NoError(t, err)
+	require.NotNil(t, ce)
+	assert.Equal(t, websocket.StatusCode(4102), ce.Code)
+	assert.Equal(t, "replaced by a newer connection", ce.Reason)
+	require.Eventually(t, func() bool { return len(rig.model.goneCalls()) == 1 }, 5*time.Second, 10*time.Millisecond)
+	assert.Equal(t, goneCall{worker: "w-1", conn: 1}, rig.model.goneCalls()[0], "the replaced connection's end is told to the model with its own serial")
+
+	writeWorkerFrame(t, second, workerHello("b2"))
+	assert.Equal(t, workerWelcome(), readWorkerFrame(t, second))
+	calls := rig.model.connectCalls()
+	require.Len(t, calls, 2)
+	assert.Equal(t, uint64(2), calls[1].conn, "the new connection has the next serial")
+	assert.Equal(t, 1, rig.set.count(), "the worker holds one slot")
+}
+
+func TestWorkerConnect_RefusesAWorkerPastTheCapButNotOneThatHoldsASlot(t *testing.T) {
+	rig := newWorkerRouteRig(t)
+	var slots []*workerSlot
+	hold := func(name string) {
+		s, err := rig.set.reserve(name)
+		require.NoError(t, err)
+		slots = append(slots, s)
+	}
+	hold("w-1")
+	for i := 1; i < core.MaxWorkers; i++ {
+		hold("x-" + string(rune('a'+i)))
+	}
+	t.Cleanup(func() {
+		for _, s := range slots {
+			rig.set.release(s)
+		}
+	})
+	require.Equal(t, core.MaxWorkers, rig.set.count())
+
+	_, resp, err := rig.dial(6) // w-2: one worker too many
+	require.Error(t, err)
+	require.NotNil(t, resp)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
+	assert.Contains(t, string(body), "too many connected workers")
+	assert.Empty(t, rig.model.connectCalls())
+
+	c := rig.mustDial(t, 5) // w-1 holds a slot: it replaces it
+	writeWorkerFrame(t, c, workerHello("b1"))
+	assert.Equal(t, workerWelcome(), readWorkerFrame(t, c))
+	assert.Equal(t, core.MaxWorkers, rig.set.count())
+}
+
+func TestWorkerConnect_EndAllAndCloseEndTheConnectionWith4105(t *testing.T) {
+	rig := newWorkerRouteRig(t)
+	c := rig.mustDial(t, 5)
+	frames, ended := pumpWorkerFrames(c)
+	writeWorkerFrame(t, c, workerHello("b1"))
+	nextFrame(t, frames)
+
+	rig.set.endAll(workerEndStopping)
+
+	ce := closeOf(t, ended)
+	assert.Equal(t, websocket.StatusCode(4105), ce.Code)
+	assert.Equal(t, "the daemon is stopping", ce.Reason)
+	require.Eventually(t, func() bool { return len(rig.model.goneCalls()) == 1 }, 5*time.Second, 10*time.Millisecond)
+
+	rig.set.close()
+	_, resp, err := rig.dial(5)
+	require.Error(t, err)
+	require.NotNil(t, resp)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, "a closed part takes no more connections")
+	assert.Contains(t, string(body), "loom is stopping")
+}
+
+func TestWorkerConnect_ARevokedCredentialEndsTheConnectionWith4104(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(h *scriptedHost)
+	}{
+		{"the credential names no worker", func(h *scriptedHost) { h.revokeWorker(5) }},
+		{"the credential names another worker", func(h *scriptedHost) { h.renameWorker(5, "w-2") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWorkerRouteRig(t)
+			rig.set.pingEvery = 20 * time.Millisecond
+			c := rig.mustDial(t, 5)
+			frames, ended := pumpWorkerFrames(c)
+			writeWorkerFrame(t, c, workerHello("b1"))
+			nextFrame(t, frames)
+
+			// While the host holds the credential its ticks ask it, and the
+			// connection stays.
+			asked := rig.host.credentialAsks()
+			require.Eventually(t, func() bool { return rig.host.credentialAsks() >= asked+3 }, 5*time.Second, 5*time.Millisecond)
+			select {
+			case err := <-ended:
+				t.Fatalf("the connection ended while its credential was held: %v", err)
+			default:
+			}
+
+			tc.change(rig.host)
+
+			ce := closeOf(t, ended)
+			assert.Equal(t, websocket.StatusCode(4104), ce.Code)
+			assert.Equal(t, "the worker's credential was revoked", ce.Reason)
+			require.Eventually(t, func() bool { return len(rig.model.goneCalls()) == 1 }, 5*time.Second, 10*time.Millisecond)
+		})
+	}
+}
+
+func TestLayer_UnbindEndsTheWorkerConnectionsAndRefusesNewOnes(t *testing.T) {
+	l := &Layer{}
+	rule := originSet{{scheme: "http", host: "loom.test"}}
+	l.rule.Store(&rule)
+	l.workerConns = newWorkerSet(l)
+	slot, err := l.workerConns.reserve("w-1")
+	require.NoError(t, err)
+
+	l.bindMu.Lock()
+	l.unbindLocked()
+	l.bindMu.Unlock()
+
+	end, ended := workerEndedWith(slot)
+	assert.True(t, ended, "a rebind ends the connections of the listener it closes")
+	assert.Equal(t, workerEndStopping, end)
+	_, err = l.workerConns.reserve("w-2")
+	assert.Equal(t, errWorkersStopping, err, "and with the rule cleared no connection is counted")
+}
+
+func TestLayer_StartBuildsTheWorkerSetAndStopClosesIt(t *testing.T) {
+	s := newWebStack(t)
+	s.start(t)
+	set := s.layer.workerConns
+	require.NotNil(t, set, "startParts builds the worker connections' part")
+	assert.Contains(t, s.layer.sinks, sink(set), "and adds its sink, so the model's orders reach it")
+	assert.False(t, set.isClosed())
+
+	s.layer.Close()
+
+	assert.True(t, set.isClosed(), "stopParts closes it")
 }

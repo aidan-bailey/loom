@@ -664,6 +664,7 @@ export interface Client {
   joinWorker(body: JoinRequest): Promise<Outcome<JoinResponse>>;
   workerBinaryURL(): string;
   workerSourceURL(job: number): string;
+  workerConnectURL(): string;
 }
 
 function queryOf(query: object | undefined): Record<string, string> | undefined {
@@ -710,5 +711,6 @@ export function createClient(t: Transport): Client {
     joinWorker: (body) => t.send<JoinResponse>("POST", "/api/v1/worker/join", undefined, body),
     workerBinaryURL: () => "/api/v1/worker/binary",
     workerSourceURL: (job) => `/api/v1/worker/jobs/${job}/source`,
+    workerConnectURL: () => "/api/v1/worker/connect",
   };
 }

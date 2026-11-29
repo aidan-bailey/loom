@@ -892,6 +892,7 @@ func TestRoutes_TheTableHoldsExactlyTheRoutesOfTheAPI(t *testing.T) {
 		"POST /api/v1/worker/join joinWorker",
 		"GET /api/v1/worker/binary workerBinary",
 		"GET /api/v1/worker/jobs/{job}/source workerSource",
+		"GET /api/v1/worker/connect workerConnect",
 	}
 	var got []string
 	for _, rt := range (&Layer{}).routes() {
@@ -1050,4 +1051,24 @@ func TestRoutes_EveryWorkerRouteRefusesACookieAndAnUnenrolledWorker(t *testing.T
 	assert.Empty(t, host.touched, "no device was touched")
 	assert.Empty(t, host.asked, "no worker route looks a cookie up")
 	assert.Empty(t, host.sourceCalls, "no handler ran")
+}
+
+func TestRoutes_TheWorkerConnectIsAWorkerPageEntryForAWebSocket(t *testing.T) {
+	rt := routeOf(t, &Layer{}, http.MethodGet, "/api/v1/worker/connect")
+	assert.True(t, rt.page, "the generated client builds its URL and no more: the worker opens the WebSocket itself")
+	assert.True(t, rt.spec.worker, "a worker's credential, never the cookie")
+	assert.False(t, rt.spec.open)
+	assert.Equal(t, "workerConnect", rt.spec.client)
+	assert.Equal(t, "worker_connect", rt.spec.log)
+	assert.Equal(t, http.StatusSwitchingProtocols, rt.spec.ok)
+	assert.Contains(t, rt.spec.doc, "WebSocket upgrade", "the generated reference prints every page entry as an iframe's HTML: the doc must say what this one is")
+	for _, status := range []string{"426", "400", "401", "429", "503"} {
+		assert.Contains(t, rt.spec.doc, status, "the doc lists every refusal before the upgrade")
+	}
+	for _, code := range []string{"4101", "4102", "4103", "4104", "4105"} {
+		assert.Contains(t, rt.spec.doc, code, "and every ending")
+	}
+	assert.Nil(t, rt.resp)
+	assert.Nil(t, rt.query)
+	assert.Nil(t, rt.body)
 }

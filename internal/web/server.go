@@ -239,6 +239,7 @@ func (l *Layer) bind(key webKey) (string, error) {
 func (l *Layer) unbindLocked() {
 	l.rule.Store(nil)
 	l.terms.endAll(termEndStopping)
+	l.workerConns.endAll(workerEndStopping)
 	if l.srv != nil {
 		_ = l.srv.Close()
 		l.srv = nil
