@@ -632,7 +632,7 @@ func TestResolveCommand(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := resolveCommand(tc.argv0, tc.env, cwd)
+			got, err := ResolveCommand(tc.argv0, tc.env, cwd)
 			if tc.want == "" {
 				require.ErrorIs(t, err, exec.ErrNotFound)
 				return

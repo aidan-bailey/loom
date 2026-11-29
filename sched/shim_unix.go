@@ -204,7 +204,7 @@ func RunShim(jobDir string) int {
 		return shimReport(jobDir, Exit{Code: 127, Ended: time.Now(), Error: err.Error()})
 	}
 	waitErr := cmd.Wait()
-	exit := exitOf(cmd.ProcessState, waitErr)
+	exit := ExitOf(cmd.ProcessState, waitErr)
 	if measured {
 		// The command and the descendants it reaped are in the shim's own
 		// counters now (smart scheduler spec §5.2).
@@ -278,7 +278,7 @@ func shimGiveUp(jobDir string, cause error) int {
 // environment, no shell and stdin on /dev/null. The shim's stdout and
 // stderr, which are output.log, are the command's.
 func startCommand(spec Spec, env []string) (*exec.Cmd, error) {
-	path, err := resolveCommand(spec.Argv[0], env, spec.Cwd)
+	path, err := ResolveCommand(spec.Argv[0], env, spec.Cwd)
 	if err != nil {
 		return nil, err
 	}
@@ -296,11 +296,11 @@ func startCommand(spec Spec, env []string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-// exitOf describes how the command ended. Code is the exit code, or -1 and
+// ExitOf describes how the command ended. Code is the exit code, or -1 and
 // the signal's name when a signal ended it; MaxRSSKB is the command's, and
 // its waited-for descendants', peak memory from rusage, and CPUSeconds their
 // user and system time.
-func exitOf(ps *os.ProcessState, waitErr error) Exit {
+func ExitOf(ps *os.ProcessState, waitErr error) Exit {
 	if ps == nil {
 		return Exit{Code: 127, Ended: time.Now(), Error: fmt.Sprintf("waiting for the command: %v", waitErr)}
 	}
