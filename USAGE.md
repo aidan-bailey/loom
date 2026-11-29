@@ -1070,6 +1070,27 @@ loom job agent                              # the scheduler's agent: its state, 
 - **The work view.** `w` shows the host's caps, what the running jobs claim and use, the running, queued and recent jobs, and the selected job's log tail (keys: [Work View](#work-view-after-pressing-w)). A session's card in the rail and the overview shows `⚙ job 14` (with `+N` for more running) or `⚙ queued`.
 - **Files.** Everything is under `~/.loom/jobs/`: `jobs.json`, `beliefs.json` (what each command measured, at most 1,000 commands and 20 runs each) and, per job, `<id>/output.log` (no size cap; `keep_finished` bounds how many finished jobs are kept). A `jobs.json` the daemon cannot read is left untouched and the queue refuses submissions, saying why; a `beliefs.json` it cannot read is left untouched too, and jobs take the default claim until it is fixed (`learning off` in `loom job list` and the work view).
 
+### Remote Job Workers
+
+A build job can run on another Linux machine, so a heavy gate stops competing with the agents for this host's memory. The worker is a `loom worker` you start by hand (loom starts none yet); the job's log and exit code come back into the queue as if it had run here, so `loom job run`, `wait`, `logs` and the finishing message work as before. A worker runs on Linux only, and only build jobs go to it: agent jobs and flow run jobs never go remote.
+
+```
+loom workspace remote myrepo on              # build jobs submitted from this workspace may run on a worker
+loom workspace remote myrepo                 # show: Remote jobs, Env and Secret patterns
+loom workspace remote myrepo --env RUST_LOG --env CI    # environment names a worker's job is given (replaces the list)
+loom workspace remote myrepo --secret '*.token'          # file patterns that keep an untracked file off a worker, beside the defaults (replaces the list)
+loom job submit --remote -d "tests" -- cargo nextest run   # ask for a worker though the workspace is off
+loom job submit --local -d "tests" -- cargo nextest run    # keep this one here
+loom worker enroll                           # a single-use token, and the command to run on the worker
+```
+
+- **Enrolling.** `loom worker enroll` needs the web app on with an origin (`loom web enable …`; without one it says `set the web origin first: loom web enable --listen <addr> --origin <url>`). It prints `Enrollment token (single use, expires HH:MM): <token>` and `On the worker, as root: loom worker --daemon <origin> --join <token>`. The token lives 10 minutes and works once; at most 4 are pending (`4 enrollments are already pending`) and at most 8 workers enrolled (`8 workers are already enrolled`). A wrong token is refused (`the enrollment token is not valid`) and voids nothing: the pending tokens stay good, there is no lockout.
+- **Starting a worker.** On a Linux machine of the daemon's architecture, as root: fetch the daemon's binary with the token (`curl -H "Authorization: Bearer <token>" -o loom <origin>/api/v1/worker/binary`, `chmod +x loom`), then run the printed command. Root creates the user `loomjob` and installs Nix and direnv for it (20 minutes at most, steps already done skipped); `--no-bootstrap` runs jobs as the invoking user and installs nothing; `--state-dir` and `--work-dir` move its credentials and checkouts. Without root and without `--no-bootstrap` it refuses: `run as root, or pass --no-bootstrap`. Off Linux it prints `workers run only on Linux`.
+- **What runs where.** Only build jobs: a job goes to a worker when its workspace has remote jobs on (or `--remote`) and a worker is idle, in queue order, the one its `--after` prerequisite ran on first; otherwise it runs here at once and says why in its record (`remote_note`: `no worker was idle`, `its prerequisite ran locally`, `an untracked file looks like a secret: <path>`, `worker <id> was lost`, `worker <id> passed the 90m cap`, `worker <id> did not start it in time`, `worker <id> did not take it within 30s`, `worker <id> was unreachable when the job was cancelled`). A job that waits on another with `--after` goes to the worker that ran its prerequisite when that worker is idle; when the prerequisite ran here it runs here too, since the snapshot ships none of the ignored build output (a warm `target/`) the dependent may need. `--local` and `--remote` exclude each other (`--local and --remote can't both be given`). `--env NAME` names a variable from your shell to pass on: names, never `NAME=VALUE`.
+- **What a worker is given.** The commit as a git bundle (incremental against what the worker holds) plus your uncommitted and untracked changes as a patch, over the tunnel; nothing is pushed anywhere. An untracked file whose name matches `.env*`, `*.pem`, `*.key`, `id_*`, `credentials*` or a `--secret` pattern keeps the job here; so does a matching file that only the snapshot's own staging finds (a new file you `git add`ed, or one created while the snapshot ran). Your checkout's index is read and never written. The environment is an allowlist, never yours: `CARGO_*`, `RUST*`, `NEXTEST_*` and `TERM`, less the names that carry a host path, a tool or a credential (those ending `_HOME`, `_DIR`, `_PATH`, `_WRAPPER`, `_LINKER`, `_RUNNER` or `_TOKEN`, those starting `CARGO_REGISTRY_` or `CARGO_REGISTRIES_`, and `RUSTC`, `RUSTDOC`, `CARGO`, `CARGO_BUILD_RUSTC`, `CARGO_BUILD_RUSTDOC` and `RUSTUP_TOOLCHAIN`), plus the workspace's and `--env` names, which pass even then. The worker adds its own parallelism settings for its CPU count, except for any the job's environment sets itself (a `RUST_TEST_THREADS=1` stays). The job runs as `loomjob` in the repo's own devshell: under `direnv exec` when the checkout has an `.envrc` and direnv is installed, so a bare `cargo` resolves as it does for you. Every session worktree of one repo shares one checkout there, so a warm `target/` carries over.
+- **Limits and failures.** A worker takes one job at a time, leaves after 15 idle minutes or at 4 hours (and is offered no job unless the whole path of one fits in its life: 5 minutes to snapshot, 30 seconds to accept, 15 to prepare, the 90-minute job cap and 3 minutes' grace), and finishes its job first; a daemon upgrade tells an older worker to finish and leave. A job over 90 minutes is lost. A worker out of touch for 3 minutes is lost: its job is requeued here as the next attempt (unless `--no-requeue` or the requeue limit), else it ends `lost`. `loom job cancel` stops a remote job (SIGTERM to its process group, SIGKILL 10 s later); a remote job can't be paused. Daemon restarts: a remote job waits 3 minutes for its worker to reconnect.
+- A note that an older loom drops the new fields from `jobs.json` and treats a running remote job as lost, and never touches `remote.json`.
+
 ### Watch Labelled Issues (the Issue Watcher)
 
 A repository that files work as GitHub issues can have loom run it. The watcher is a part of the daemon: for each open issue carrying the label you choose it starts one session, nudges the session (each nudge opens with `From loom-watch:`) when its pull request goes red, conflicts or the issue changes, escalates to you when the session is stuck, and kills the session once its PR merges. It replaces a cron job or a systemd timer that did the same.
@@ -1334,6 +1355,7 @@ loom [command]
 | `workspace use <name>` | Set the default workspace |
 | `workspace rename <old> <new>` | Rename a workspace; open looms keep its tab under the new name |
 | `workspace status [name]` | Show instance counts as the daemon serves them (defaults to CWD workspace) |
+| `workspace remote <name> [on\|off] [--env NAME]... [--secret PATTERN]...` | Show or set whether the workspace's build jobs may run on a remote worker: with no `on` or `off` it prints `Remote jobs: on` or `off`, then `Env: <names or none>` and `Secret patterns: <the defaults, then yours>`; `--env` and `--secret` replace their lists and keep the on/off setting (see [Remote Job Workers](#remote-job-workers)) |
 | `workspace migrate [--dry-run] [--backup=false]` | Move global instances to their matching workspace directories (refused while the daemon runs). `--dry-run` prints the plan and changes nothing; each `state.json` it overwrites is first copied to `state.json.bak` unless `--backup=false` |
 
 ### Account Subcommands
@@ -1366,8 +1388,8 @@ A job's command follows `--`. The claim flags are `--cpus <n>`, `--mem <gb>`, `-
 
 | Command | Description |
 |---------|-------------|
-| `job submit [-d <desc>] [claim flags] [--tail <n>] [--no-notify] -- <cmd…>` | Queue the command and return: `job 14 queued (3rd in line, 2 running)` or `job 14 started`. A refusal (a claim over a cap, admission paused, a bound exceeded) is printed with exit 1. The owner's Claude is messaged when the job ends; `--tail` (0–200, default 20) sets how many log lines the message carries |
-| `job run [-d <desc>] [claim flags] -- <cmd…>` | Queue the command and follow it: the log on stdout, status lines on stderr, the job's exit code (see [The Work Queue](#the-work-queue)) |
+| `job submit [-d <desc>] [claim flags] [--local\|--remote] [--env NAME]... [--tail <n>] [--no-notify] -- <cmd…>` | Queue the command and return: `job 14 queued (3rd in line, 2 running)` or `job 14 started`. A refusal (a claim over a cap, admission paused, a bound exceeded) is printed with exit 1. The owner's Claude is messaged when the job ends; `--tail` (0–200, default 20) sets how many log lines the message carries. `--remote` asks for a worker though the workspace has remote jobs off, `--local` keeps the job here, `--env NAME` (repeatable) names a variable to pass on |
+| `job run [-d <desc>] [claim flags] [--local\|--remote] [--env NAME]... -- <cmd…>` | Queue the command and follow it: the log on stdout, status lines on stderr, the job's exit code (see [The Work Queue](#the-work-queue)) |
 | `job wait <id>` | Follow an existing job the same way |
 | `job logs <id> [--tail <n>] [-f]` | Print the job's output, all of it or the last `n` lines; `-f` follows until the job ends |
 | `job list [--all]` | The running and queued jobs, with why each waits; `--all` adds the finished ones kept |
@@ -1429,6 +1451,13 @@ Inside a session loom launched, each tool runs from the session's own copy (`$LO
 | `web devices [--json]` | Each device: name, when paired, last seen, notifications, push state (`ok`, `expired`, `failing: <status>`, or none) |
 | `web revoke <name>` or `web revoke --all` | Unpair a device, or every device: its app returns to pairing and its push subscription is dropped |
 | `web status` | The settings, whether the web app serves or why not, its local origin (the `Local:` row), the number of devices and the `Terminal:` switch |
+
+### Worker Subcommands
+
+| Command | Description |
+|---------|-------------|
+| `worker enroll` | Print a single-use token (10 minutes) and the command to run on the worker; refused while the web app has no origin, at 4 pending enrollments and at 8 workers |
+| `worker --daemon <url> --join <token> [--no-bootstrap] [--state-dir <dir>] [--work-dir <dir>]` | Run a worker on this Linux machine (as root, or with `--no-bootstrap`): join the daemon, take its remote jobs, run each as `loomjob`, leave when idle for 15 minutes, at 4 hours, on low disk or when told the daemon was upgraded. Ctrl-C kills its job and stops it |
 
 ### Examples
 
