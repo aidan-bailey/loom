@@ -1170,6 +1170,10 @@ func TestWorkerReport_AReportFromAnOlderConnectionChangesNothing(t *testing.T) {
 			assert.NoFileExists(t, filepath.Join(m.queue.jobDir(id), sched.ExitFile))
 		})
 	}
+
+	r, _ := reportOn(t, m, "w-00000001", 2, exitFrame(id, 0, 0))
+	require.NoError(t, r.Err, "the live connection's own exit is taken")
+	assert.Equal(t, sched.Done, wqRecord(t, m, id).State)
 }
 
 func TestWorkerReport_LeavingTakesTheWorkerOutOfThePool(t *testing.T) {
@@ -1192,4 +1196,238 @@ func chunkFrame(job sched.JobID, attempt int, offset int64, data string) wire.Fr
 
 func exitFrame(job sched.JobID, attempt, code int) wire.Frame {
 	return wire.Frame{Type: wire.TypeExit, Exit: &wire.Exit{Job: int64(job), Attempt: attempt, Code: code, MaxRSSKB: 2048, CPUSeconds: 1.5, WallSeconds: 3}}
+}
+
+// ackFor is the ack frame a chunk or an exit is answered with.
+func ackFor(job sched.JobID, attempt int, offset int64, exit bool) wire.Frame {
+	return wire.Frame{Type: wire.TypeAck, Ack: &wire.Ack{Job: int64(job), Attempt: attempt, Offset: offset, Exit: exit}}
+}
+
+func TestWorkerReport_AChunkIsAppendedAtItsOffsetAndAcknowledged(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := runningOn(t, m, repo, "w-00000001", true)
+	path := filepath.Join(m.queue.jobDir(id), sched.LogFile)
+	send := func(offset int64, data string) wire.Frame {
+		r, _ := reportFrom(t, m, "w-00000001", chunkFrame(id, 0, offset, data))
+		require.NoError(t, r.Err)
+		require.Len(t, r.WorkerFrames, 1)
+		return r.WorkerFrames[0]
+	}
+	read := func() string {
+		b, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return string(b)
+	}
+
+	assert.Equal(t, ackFor(id, 0, 5, false), send(0, "hello"))
+	assert.Equal(t, ackFor(id, 0, 11, false), send(5, " world"))
+	assert.Equal(t, "hello world", read())
+
+	assert.Equal(t, ackFor(id, 0, 11, false), send(0, "hello"), "bytes the daemon holds are ignored")
+	assert.Equal(t, "hello world", read())
+
+	assert.Equal(t, ackFor(id, 0, 13, false), send(8, "rld!!"), "an overlapping chunk adds only what is new")
+	assert.Equal(t, "hello world!!", read())
+
+	assert.Equal(t, ackFor(id, 0, 13, false), send(20, "late"), "a gap is not written: the ack tells the worker where to resume")
+	assert.Equal(t, "hello world!!", read())
+}
+
+func TestWorkerReport_AChunkStartsTheLogWhenStartedWasNotSeen(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := runningOn(t, m, repo, "w-00000001", false)
+
+	r, _ := reportFrom(t, m, "w-00000001", chunkFrame(id, 0, 0, "early"))
+
+	require.NoError(t, r.Err)
+	assert.Equal(t, []wire.Frame{ackFor(id, 0, 5, false)}, r.WorkerFrames)
+	b, err := os.ReadFile(filepath.Join(m.queue.jobDir(id), sched.LogFile))
+	require.NoError(t, err)
+	assert.Equal(t, "early", string(b))
+	info, err := os.Stat(filepath.Join(m.queue.jobDir(id), sched.LogFile))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "as a shim's log is")
+}
+
+func TestWorkerReport_AStaleChunkIsAnsweredWithACancelAndWritesNothing(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := runningOn(t, m, repo, "w-00000001", true)
+	other := seedRemote(t, m, repo, "w-00000002", nil)
+
+	for _, tc := range []struct {
+		name    string
+		job     sched.JobID
+		attempt int
+	}{
+		{"another attempt of its own job", id, 1},
+		{"a job running on another worker", other, 0},
+		{"no such job", 99, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := reportFrom(t, m, "w-00000001", chunkFrame(tc.job, tc.attempt, 0, "x"))
+
+			require.NoError(t, r.Err)
+			assert.Equal(t, []wire.Frame{cancelFrame(tc.job, tc.attempt)}, r.WorkerFrames)
+			assert.NoFileExists(t, filepath.Join(m.queue.jobDir(tc.job), sched.LogFile))
+		})
+	}
+}
+
+func TestWorkerReport_AnExitSettlesTheJobAsALocalEndDoes(t *testing.T) {
+	cancelled := func(r *sched.Record) { r.CancelReason = "from the work view" }
+	for _, tc := range []struct {
+		name    string
+		edit    func(*sched.Record)
+		exit    wire.Exit
+		want    sched.State
+		failure string
+	}{
+		{"code 0", nil, wire.Exit{Code: 0}, sched.Done, ""},
+		{"a non-zero code", nil, wire.Exit{Code: 3}, sched.Failed, ""},
+		{"a signal", nil, wire.Exit{Code: -1, Signal: "SIGTERM"}, sched.Failed, ""},
+		{"an error of the worker's", nil, wire.Exit{Code: 1, Error: "the log spool is full"}, sched.Failed, "the log spool is full"},
+		{"a cancel asked for meanwhile", cancelled, wire.Exit{Code: 0}, sched.Cancelled, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, repo := dispatchModel(t)
+			id := runningOn(t, m, repo, "w-00000001", true)
+			if tc.edit != nil {
+				tc.edit(&m.queue.store.Jobs[m.queue.index(id)])
+			}
+			reportFrom(t, m, "w-00000001", chunkFrame(id, 0, 0, "abc"))
+			f := wire.Frame{Type: wire.TypeExit, Exit: &tc.exit}
+			f.Exit.Job, f.Exit.Attempt, f.Exit.MaxRSSKB, f.Exit.CPUSeconds = int64(id), 0, 2048, 1.5
+
+			r, _ := reportFrom(t, m, "w-00000001", f)
+
+			require.NoError(t, r.Err)
+			assert.Equal(t, []wire.Frame{ackFor(id, 0, 3, true)}, r.WorkerFrames, "acknowledged, with the output it holds")
+			rec := wqRecord(t, m, id)
+			assert.Equal(t, tc.want, rec.State)
+			assert.Equal(t, "w-00000001", rec.Worker, "the worker that ran it is kept")
+			assert.Equal(t, tc.failure, rec.Failure)
+			require.NotNil(t, rec.Exit)
+			assert.Empty(t, rec.Exit.Error, "a job that started has no start error: the worker's text is its Failure")
+			assert.Equal(t, tc.exit.Code, rec.Exit.Code)
+			assert.Equal(t, tc.exit.Signal, rec.Exit.Signal)
+			assert.Equal(t, int64(2048), rec.PeakRSSKB)
+			written, err := sched.ReadExit(m.queue.jobDir(id))
+			require.NoError(t, err, "exit.json is written, as the shim writes it")
+			assert.Equal(t, tc.exit.Code, written.Code)
+			assert.Empty(t, written.Error, "nor does exit.json say so")
+			assert.Equal(t, 1.5, written.CPUSeconds)
+			assert.False(t, written.Ended.IsZero())
+		})
+	}
+}
+
+func TestWorkerReport_AWorkersErrorOnAJobThatStartedIsItsFailureAndNoStartError(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := runningOn(t, m, repo, "w-00000001", true)
+	f := exitFrame(id, 0, -1)
+	f.Exit.Signal, f.Exit.Error = "SIGKILL", "the job passed the 90m cap"
+
+	r, _ := reportFrom(t, m, "w-00000001", f)
+
+	require.NoError(t, r.Err)
+	rec := wqRecord(t, m, id)
+	assert.Equal(t, sched.Failed, rec.State)
+	assert.Equal(t, "the job passed the 90m cap", rec.Failure)
+	require.NotNil(t, rec.Exit)
+	assert.Empty(t, rec.Exit.Error, "an exit error reads as a job that could not start (startFailed)")
+	assert.Equal(t, "SIGKILL", rec.Exit.Signal)
+	written, err := sched.ReadExit(m.queue.jobDir(id))
+	require.NoError(t, err)
+	assert.Empty(t, written.Error)
+	assert.False(t, startFailed(rec.State, rec.Failure, rec.Exit))
+	head := noticeHead(rec, "")
+	assert.Contains(t, head, "was killed by SIGKILL (the job passed the 90m cap)")
+	assert.NotContains(t, head, "could not start", "a job that ran for 90 minutes did start")
+}
+
+func TestWorkerReport_AWorkersErrorOnAJobThatNeverStartedIsItsStartError(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := runningOn(t, m, repo, "w-00000001", false)
+	f := exitFrame(id, 0, 127)
+	f.Exit.Error = "fork/exec /nope: no such file or directory"
+
+	r, _ := reportFrom(t, m, "w-00000001", f)
+
+	require.NoError(t, r.Err)
+	rec := wqRecord(t, m, id)
+	assert.Equal(t, sched.Failed, rec.State)
+	assert.Equal(t, "fork/exec /nope: no such file or directory", rec.Failure)
+	require.NotNil(t, rec.Exit)
+	assert.Equal(t, "fork/exec /nope: no such file or directory", rec.Exit.Error)
+	written, err := sched.ReadExit(m.queue.jobDir(id))
+	require.NoError(t, err)
+	assert.Equal(t, "fork/exec /nope: no such file or directory", written.Error)
+	assert.True(t, startFailed(rec.State, rec.Failure, rec.Exit))
+	assert.Contains(t, noticeHead(rec, ""), "could not start: fork/exec /nope: no such file or directory")
+}
+
+func TestWorkerReport_AnExitFreesTheWorkerSoADependentGoesToTheSameOne(t *testing.T) {
+	m, repo := dispatchModel(t)
+	first := runningOn(t, m, repo, "w-00000001", true)
+	enrollWorker(m, "w-00000002", time.Now(), WorkerMaxAge)
+	readyWorker(t, m, "w-00000002")
+	m.workers["w-00000002"].IdleSince = workerT0 // idle far longer than the worker that is about to be freed
+	dependent := seedRemote(t, m, repo, "", func(r *sched.Record) {
+		r.State, r.Started, r.After, r.Ready = sched.Held, time.Time{}, first, time.Time{}
+	})
+
+	r, _ := reportFrom(t, m, "w-00000001", exitFrame(first, 0, 0))
+
+	require.NoError(t, r.Err)
+	rec := wqRecord(t, m, dependent)
+	assert.Equal(t, sched.Running, rec.State, "released by its prerequisite's end, and picked in the same request")
+	assert.Equal(t, "w-00000001", rec.Worker, "the worker its prerequisite ran on, though w-00000002 has been idle longer")
+	assert.Equal(t, "w-00000001", wqRecord(t, m, first).Worker)
+}
+
+func TestWorkerReport_AnExitThatCannotBeWrittenIsRefusedAndChangesNothing(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := runningOn(t, m, repo, "w-00000001", true)
+	require.NoError(t, os.Mkdir(filepath.Join(m.queue.jobDir(id), sched.ExitFile), 0o700)) // a directory where exit.json goes
+
+	r, _ := reportFrom(t, m, "w-00000001", exitFrame(id, 0, 0))
+
+	require.Error(t, r.Err)
+	assert.ErrorIs(t, r.Err, ErrRefused)
+	assert.Contains(t, r.Err.Error(), "exit")
+	assert.Empty(t, r.WorkerFrames, "no ack: the worker keeps its exit and sends it again")
+	assert.Equal(t, sched.Running, wqRecord(t, m, id).State)
+	e := m.workers["w-00000001"]
+	assert.Equal(t, id, e.Job)
+	assert.False(t, e.Idle)
+}
+
+func TestWorkerReport_AnExitSentAgainIsAnsweredWithACancel(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := runningOn(t, m, repo, "w-00000001", true)
+	reportFrom(t, m, "w-00000001", exitFrame(id, 0, 0))
+	require.Equal(t, sched.Done, wqRecord(t, m, id).State)
+	ended := wqRecord(t, m, id).Ended
+
+	r, _ := reportFrom(t, m, "w-00000001", exitFrame(id, 0, 7))
+
+	require.NoError(t, r.Err)
+	assert.Equal(t, []wire.Frame{cancelFrame(id, 0)}, r.WorkerFrames, "the worker drops what the daemon has settled")
+	rec := wqRecord(t, m, id)
+	assert.Equal(t, sched.Done, rec.State, "a second exit settles nothing")
+	assert.Equal(t, 0, rec.Exit.Code)
+	assert.Equal(t, ended, rec.Ended)
+}
+
+func TestWorkerReport_AnExitFromAnotherWorkerSettlesNothing(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := runningOn(t, m, repo, "w-00000001", true)
+	enrollWorker(m, "w-00000002", time.Now(), WorkerMaxAge)
+	connectWorker(t, m, "w-00000002", 1, helloOf(m))
+
+	r, _ := reportFrom(t, m, "w-00000002", exitFrame(id, 0, 0))
+
+	assert.Equal(t, []wire.Frame{cancelFrame(id, 0)}, r.WorkerFrames)
+	assert.Equal(t, sched.Running, wqRecord(t, m, id).State)
+	assert.NoFileExists(t, filepath.Join(m.queue.jobDir(id), sched.ExitFile))
 }

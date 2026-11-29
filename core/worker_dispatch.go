@@ -285,8 +285,9 @@ func (m *Model) WorkerConnected(worker string, conn uint64, hello wire.Hello, re
 // refused, which ends that connection. A frame that names a job is fenced
 // (fenced): a stale one is answered with a cancel and changes nothing. Refused
 // for a worker that said no hello, a frame that is invalid or is no report (a
-// hello, or one of the daemon's own types), and an unknown state. Chunks and
-// exits are Task 7.6's. Loop goroutine only.
+// hello, or one of the daemon's own types), and an unknown state. A chunk is
+// appended to the job's log and acknowledged; an exit is recorded and settles
+// the job. Loop goroutine only.
 func (m *Model) WorkerReport(worker string, conn uint64, frame wire.Frame, req ReqID) {
 	e := m.workers[worker]
 	if e == nil {
@@ -315,6 +316,14 @@ func (m *Model) WorkerReport(worker string, conn uint64, frame wire.Frame, req R
 		frames = m.reportStarted(e, *frame.Started, now)
 	case wire.TypeRefused:
 		frames = m.reportRefused(e, *frame.Refused, now)
+	case wire.TypeChunk:
+		frames = m.reportChunk(e, *frame.Chunk)
+	case wire.TypeExit:
+		var err error
+		if frames, err = m.reportExit(e, *frame.Exit, now); err != nil {
+			m.refuse(req, 0, err)
+			return
+		}
 	case wire.TypeLeaving:
 		e.Left, e.Idle = true, false
 		log.For("remote").Info("worker.leaving", "worker", worker, "reason", frame.Leaving.Reason)
@@ -717,4 +726,92 @@ func (m *Model) freeWorker(worker string, job sched.JobID, now time.Time) {
 	if e.Connected && !e.Draining && !e.Left {
 		e.Idle, e.IdleSince = true, now
 	}
+}
+
+// appendOutput appends data, which starts at byte offset of the job's output,
+// to the log at path, which it makes (mode 0600, as a shim's is) when it is
+// absent, and returns the length the log has after. What the log already holds
+// is not written again: a chunk wholly inside it adds nothing and an
+// overlapping one only its new bytes. A chunk that starts past the end of the
+// log is not written: the gap would put the output in the wrong place.
+func appendOutput(path string, offset int64, data []byte) (have int64, err error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+	}()
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	have = info.Size()
+	if offset > have || offset+int64(len(data)) <= have {
+		return have, nil
+	}
+	n, err := f.Write(data[have-offset:])
+	return have + int64(n), err
+}
+
+// reportChunk appends a chunk of the job's output to its output.log at the
+// chunk's offset and answers with an ack at the length the daemon holds. A
+// write that fails is logged and answered with the length the daemon still
+// holds, so the worker sends it again.
+func (m *Model) reportChunk(e *workerEntry, c wire.Chunk) []wire.Frame {
+	i, stale := m.fenced(e.ID, c.Job, c.Attempt)
+	if stale != nil {
+		return stale
+	}
+	id := m.queue.store.Jobs[i].ID
+	have, err := appendOutput(filepath.Join(m.queue.jobDir(id), sched.LogFile), c.Offset, c.Data)
+	if err != nil {
+		log.For("remote").Warn("worker.chunk_failed", "worker", e.ID, "job", int64(id), "offset", c.Offset, "err", err)
+	}
+	return []wire.Frame{{Type: wire.TypeAck, Ack: &wire.Ack{Job: c.Job, Attempt: c.Attempt, Offset: have}}}
+}
+
+// reportExit records a worker's report that the job ended. exit.json is
+// written first, through sched.WriteExit as the shim writes it: when that fails
+// nothing else changes and the request is refused, so the worker, which keeps
+// its exit until it is acknowledged, sends it again. Then the worker is freed,
+// before the job settles, so the dependents the settle releases find it idle
+// and, with its prerequisite's affinity, go to it; and the job settles as a
+// local end does (settleGone, with the exit as what its pass observed), which
+// ends it cancelled when a cancel was asked for, failed for a non-zero code, a
+// signal or the worker's own error, and done otherwise. The worker's Error is
+// exit.json's and the exit record's Error only for a job that never reported
+// started (it could not start); for one that did it is the record's Failure,
+// so a job stopped at the cap or for a full spool does not read as one that
+// could not start. The ack carries the output the daemon holds, measured
+// before the settle, and Exit.
+func (m *Model) reportExit(e *workerEntry, x wire.Exit, now time.Time) ([]wire.Frame, error) {
+	i, stale := m.fenced(e.ID, x.Job, x.Attempt)
+	if stale != nil {
+		return stale, nil
+	}
+	q := m.queue
+	id := q.store.Jobs[i].ID
+	exit := sched.Exit{Code: x.Code, Signal: x.Signal, Ended: now, MaxRSSKB: x.MaxRSSKB, Error: x.Error, CPUSeconds: x.CPUSeconds}
+	started := !q.store.Jobs[i].RemoteStarted.IsZero()
+	if started {
+		// The worker's error for a job that ran (the cap, a full spool) is why
+		// it was stopped, not a failure to start: an exit's Error reads as the
+		// second (startFailed), so it goes to the record's Failure instead.
+		exit.Error = ""
+	}
+	if err := sched.WriteExit(q.jobDir(id), exit); err != nil {
+		return nil, fmt.Errorf("record job %d's exit: %w", id, err)
+	}
+	offset := m.outputLen(id)
+	m.freeWorker(e.ID, id, now)
+	m.stopSnapshot(id)
+	if started {
+		q.store.Jobs[i].Failure = x.Error
+	}
+	m.settleGone(i, jobObs{id: id, gone: true, exit: &exit}, now)
+	m.afterSettle()
+	return []wire.Frame{{Type: wire.TypeAck, Ack: &wire.Ack{Job: x.Job, Attempt: x.Attempt, Offset: offset, Exit: true}}}, nil
 }
