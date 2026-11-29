@@ -262,6 +262,13 @@ A download, not a page: the daemon's own running binary as `application/octet-st
 - Auth: none (open)
 - Page: HTML for the app's iframe; the generated client builds its URL as `workerBinaryURL`.
 
+### `GET /api/v1/worker/jobs/{job}/source`
+
+A download, not a page: one part of the source of a job the model offered this worker, `?attempt=<n>&part=bundle|patch`, as `application/octet-stream`. Takes the worker's `Authorization: Bearer` credential, never the cookie: a request with the cookie is 400 and one with no enrolled credential 401. A malformed `job`, `attempt` or `part` is 400, and a job not running on this worker at that attempt, a snapshot not yet done or a part that does not exist is 404.
+
+- Auth: the worker's credential (`Authorization: Bearer`), never the cookie
+- Page: HTML for the app's iframe; the generated client builds its URL as `workerSourceURL`.
+
 ## Stream events
 
 `GET /api/v1/stream` sends these server-sent events; the first is always `snapshot`.

@@ -488,3 +488,4 @@ JoinResponse.credential: string
 JoinResponse.worker: string
 POST /api/v1/worker/join body=JoinRequest resp=JoinResponse ok=200 open
 GET /api/v1/worker/binary ok=200 open page
+GET /api/v1/worker/jobs/{job}/source ok=200 worker page

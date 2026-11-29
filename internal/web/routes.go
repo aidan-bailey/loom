@@ -382,6 +382,10 @@ func (l *Layer) routes() []route {
 			method: http.MethodGet, path: "/api/v1/worker/binary", open: true, log: "worker_binary", client: "workerBinary", ok: http.StatusOK,
 			doc: "A download, not a page: the daemon's own running binary as `application/octet-stream`, for a worker to install before or after it joins. Served with no cookie; the handler takes `Authorization: Bearer` with an enrolled worker's credential or a pending enrollment token. A request with the device cookie is 400, one with no such bearer 401, and a daemon that does not run on Linux answers 501 `workers need a Linux daemon`.",
 		}, l.workerBinary),
+		page(l, spec{
+			method: http.MethodGet, path: "/api/v1/worker/jobs/{job}/source", worker: true, log: "worker_source", client: "workerSource", ok: http.StatusOK,
+			doc: "A download, not a page: one part of the source of a job the model offered this worker, `?attempt=<n>&part=bundle|patch`, as `application/octet-stream`. Takes the worker's `Authorization: Bearer` credential, never the cookie: a request with the cookie is 400 and one with no enrolled credential 401. A malformed `job`, `attempt` or `part` is 400, and a job not running on this worker at that attempt, a snapshot not yet done or a part that does not exist is 404.",
+		}, l.workerSource),
 	}
 }
 

@@ -2,15 +2,18 @@ package web
 
 import (
 	"errors"
+	"io/fs"
 	"net/http"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/log"
 	"github.com/aidan-bailey/loom/remote/wire"
+	"github.com/aidan-bailey/loom/sched"
 )
 
 // The worker routes live under /api/v1/worker/ and are called by a loom
@@ -225,4 +228,55 @@ func (l *Layer) workerBinary(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	defer f.Close()
 	l.serveFile(w, r, a, "loom", f)
+}
+
+// workerSource answers GET /api/v1/worker/jobs/{job}/source?attempt=<n>&part=
+// bundle|patch: one part of the source of a job the model offered this worker,
+// streamed. It runs behind workerAuthed, so worker is an enrolled worker's ID.
+// The job, the attempt and the part are checked before the model is asked
+// (400); the model alone decides whether this worker may have that part
+// (core.ErrWorkerSource, a 404 with the sentinel's text), and what it hands
+// back is a path of its own, never one the request names. A part that vanished
+// since is the same 404; any other failure is a fixed 500, logged with its
+// cause.
+func (l *Layer) workerSource(w http.ResponseWriter, r *http.Request, worker string) {
+	a := actionLog{device: worker, worker: worker, name: "worker_source"}
+	job, err := strconv.ParseInt(r.PathValue("job"), 10, 64)
+	if err != nil || job <= 0 {
+		l.refuse(w, a, http.StatusBadRequest, "the job is not a number")
+		return
+	}
+	query := r.URL.Query()
+	attempt, err := strconv.Atoi(query.Get("attempt"))
+	if err != nil || attempt < 0 {
+		l.refuse(w, a, http.StatusBadRequest, "attempt must be a number from 0")
+		return
+	}
+	part := query.Get("part")
+	if part != "bundle" && part != "patch" {
+		l.refuse(w, a, http.StatusBadRequest, "part must be bundle or patch")
+		return
+	}
+	file, err := l.host.WorkerSource(worker, sched.JobID(job), attempt, part)
+	if err != nil {
+		if errors.Is(err, core.ErrWorkerSource) {
+			l.refuse(w, a, http.StatusNotFound, core.ErrWorkerSource.Error())
+			return
+		}
+		log.For("web").Error("web.worker_source_failed", "worker", worker, "job", job, "err", err)
+		l.refuse(w, a, http.StatusInternalServerError, "the source could not be read")
+		return
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			l.refuse(w, a, http.StatusNotFound, core.ErrWorkerSource.Error())
+			return
+		}
+		log.For("web").Error("web.worker_source_failed", "worker", worker, "job", job, "err", err)
+		l.refuse(w, a, http.StatusInternalServerError, "the source could not be read")
+		return
+	}
+	defer f.Close()
+	l.serveFile(w, r, a, part, f)
 }

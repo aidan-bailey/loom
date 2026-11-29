@@ -579,7 +579,7 @@ func TestRoutes_EveryClosedRouteRefusesAnUnpairedDevice(t *testing.T) {
 	}
 	closed := 0
 	for _, rt := range l.routes() {
-		if rt.spec.open {
+		if rt.spec.open || rt.spec.worker {
 			continue
 		}
 		closed++
@@ -891,6 +891,7 @@ func TestRoutes_TheTableHoldsExactlyTheRoutesOfTheAPI(t *testing.T) {
 		"DELETE /api/v1/device deleteDevice",
 		"POST /api/v1/worker/join joinWorker",
 		"GET /api/v1/worker/binary workerBinary",
+		"GET /api/v1/worker/jobs/{job}/source workerSource",
 	}
 	var got []string
 	for _, rt := range (&Layer{}).routes() {
@@ -971,4 +972,82 @@ func TestRoutes_TheWorkerBinaryIsAnOpenPageEntryForADownload(t *testing.T) {
 	assert.Nil(t, rt.resp)
 	assert.Nil(t, rt.query)
 	assert.Nil(t, rt.body)
+}
+
+func TestRoutes_TheWorkerSourceIsAWorkerPageEntryForADownload(t *testing.T) {
+	rt := routeOf(t, &Layer{}, http.MethodGet, "/api/v1/worker/jobs/{job}/source")
+	assert.True(t, rt.page, "the generated client builds its URL and no more")
+	assert.True(t, rt.spec.worker, "a worker's credential, never the cookie")
+	assert.False(t, rt.spec.open)
+	assert.Equal(t, "workerSource", rt.spec.client)
+	assert.Equal(t, "worker_source", rt.spec.log)
+	assert.Equal(t, http.StatusOK, rt.spec.ok)
+	assert.Contains(t, rt.spec.doc, "A download, not a page")
+	for _, status := range []string{"400", "401", "404"} {
+		assert.Contains(t, rt.spec.doc, status, "the doc lists every refusal")
+	}
+	assert.Nil(t, rt.resp)
+	assert.Nil(t, rt.query, "the page handler reads its own query")
+	assert.Nil(t, rt.body)
+}
+
+func TestRoutes_NoRouteIsBothOpenAndWorker(t *testing.T) {
+	for _, rt := range (&Layer{}).routes() {
+		assert.False(t, rt.spec.open && rt.spec.worker, "%s %s: open wins in mountRoutes, so a worker flag beside it authenticates nothing", rt.spec.method, rt.spec.path)
+	}
+}
+
+func TestRoutes_EveryWorkerRouteRefusesACookieAndAnUnenrolledWorker(t *testing.T) {
+	host := &scriptedHost{}
+	host.hold("iPhone", 7)
+	host.holdWorker("w-1", 5)
+	l := &Layer{host: host}
+	m := http.NewServeMux()
+	l.registerRoutes(m)
+	cases := []struct {
+		name          string
+		authorization string
+		cookie        *http.Cookie
+		status        int
+	}{
+		{"no credential", "", nil, http.StatusUnauthorized},
+		{"a credential no worker holds", "Bearer " + deviceToken(9), nil, http.StatusUnauthorized},
+		{"a device's token as the bearer", "Bearer " + deviceToken(7), nil, http.StatusUnauthorized},
+		{"a paired device's cookie", "", &http.Cookie{Name: cookieName, Value: deviceToken(7)}, http.StatusBadRequest},
+		{"a good credential beside the cookie", "Bearer " + deviceToken(5), &http.Cookie{Name: cookieName, Value: deviceToken(7)}, http.StatusBadRequest},
+	}
+	workers := 0
+	for _, rt := range l.routes() {
+		if !rt.spec.worker {
+			continue
+		}
+		workers++
+		for _, tc := range cases {
+			req := httptest.NewRequest(rt.spec.method, concretePath(rt.spec.path), strings.NewReader(`{}`))
+			if tc.authorization != "" {
+				req.Header.Set("Authorization", tc.authorization)
+			}
+			if tc.cookie != nil {
+				req.AddCookie(tc.cookie)
+			}
+			rec := httptest.NewRecorder()
+
+			// The layer has no client, so a worker route behind no
+			// authentication reaches a handler that panics on the model:
+			// report that as this route's failure.
+			func() {
+				defer func() {
+					if p := recover(); p != nil {
+						t.Errorf("%s %s with %s ran without an enrolled worker and panicked: %v", rt.spec.method, rt.spec.path, tc.name, p)
+					}
+				}()
+				m.ServeHTTP(rec, req)
+				assert.Equal(t, tc.status, rec.Code, "%s %s with %s", rt.spec.method, rt.spec.path, tc.name)
+			}()
+		}
+	}
+	assert.NotZero(t, workers)
+	assert.Empty(t, host.touched, "no device was touched")
+	assert.Empty(t, host.asked, "no worker route looks a cookie up")
+	assert.Empty(t, host.sourceCalls, "no handler ran")
 }

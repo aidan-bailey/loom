@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/sched"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -455,4 +456,159 @@ func TestWorkerBinary_TheLogRecordsTheStatusServeContentWrote(t *testing.T) {
 	require.Len(t, *logged, 2)
 	assert.Equal(t, "206 partial content", (*logged)[0].result)
 	assert.Equal(t, "416 requested range not satisfiable", (*logged)[1].result, "the log says what the worker was answered, not 200")
+}
+
+// sourceRequest is GET of a job's source on the worker route, with the given
+// query and bearer credential (none when "").
+func sourceRequest(job, query, authorization string) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/worker/jobs/"+job+"/source?"+query, nil)
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
+	}
+	return req
+}
+
+// sourceHost is a host that knows worker w-1 by deviceToken(5) and serves
+// the file holding content as the part it names.
+func sourceHost(t *testing.T, content string) (*scriptedHost, string) {
+	t.Helper()
+	part := filepath.Join(t.TempDir(), "head.bundle")
+	require.NoError(t, os.WriteFile(part, []byte(content), 0o600))
+	host := &scriptedHost{sourcePath: part}
+	host.holdWorker("w-1", 5)
+	return host, part
+}
+
+func TestWorkerSource_StreamsThePartTheHostNames(t *testing.T) {
+	host, _ := sourceHost(t, "the-bundle-bytes")
+	l := &Layer{host: host}
+	logged := recordActions(l)
+
+	rec := serveWorker(l, sourceRequest("7", "attempt=2&part=bundle", "Bearer "+deviceToken(5)))
+
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "the-bundle-bytes", rec.Body.String())
+	assert.Equal(t, "application/octet-stream", rec.Header().Get("Content-Type"))
+	assert.Equal(t, []sourceCall{{"w-1", sched.JobID(7), 2, "bundle"}}, host.sourceCalls, "asked as the authenticated worker, for the path's job and the query's attempt and part")
+	require.Len(t, *logged, 1)
+	assert.Equal(t, "worker_source", (*logged)[0].a.name)
+	assert.Equal(t, "w-1", (*logged)[0].a.worker)
+	assert.Equal(t, "200 ok", (*logged)[0].result)
+
+	rec = serveWorker(l, sourceRequest("7", "attempt=0&part=patch", "Bearer "+deviceToken(5)))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, sourceCall{"w-1", sched.JobID(7), 0, "patch"}, host.sourceCalls[1], "attempt 0 and the patch part")
+}
+
+func TestWorkerSource_TheLogRecordsTheStatusServeContentWrote(t *testing.T) {
+	host, _ := sourceHost(t, "the-bundle-bytes")
+	l := &Layer{host: host}
+	logged := recordActions(l)
+
+	req := sourceRequest("7", "attempt=0&part=bundle", "Bearer "+deviceToken(5))
+	req.Header.Set("Range", "bytes=100-")
+	rec := serveWorker(l, req)
+
+	assert.Equal(t, http.StatusRequestedRangeNotSatisfiable, rec.Code)
+	require.Len(t, *logged, 1)
+	assert.Equal(t, "416 requested range not satisfiable", (*logged)[0].result, "the log says what the worker was answered, not 200")
+}
+
+func TestWorkerSource_RefusesAMalformedRequestWithoutAskingTheHost(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		job   string
+		query string
+	}{
+		{"a job that is no number", "x", "attempt=0&part=bundle"},
+		{"job 0", "0", "attempt=0&part=bundle"},
+		{"a negative job", "-3", "attempt=0&part=bundle"},
+		{"no attempt", "7", "part=bundle"},
+		{"an attempt that is no number", "7", "attempt=x&part=bundle"},
+		{"a negative attempt", "7", "attempt=-1&part=bundle"},
+		{"no part", "7", "attempt=0"},
+		{"a part that is neither", "7", "attempt=0&part=head.bundle"},
+		{"a part in upper case", "7", "attempt=0&part=BUNDLE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host, _ := sourceHost(t, "x")
+
+			rec := serveWorker(&Layer{host: host}, sourceRequest(tc.job, tc.query, "Bearer "+deviceToken(5)))
+
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.Empty(t, host.sourceCalls, "the model is never asked for a request that can't be one")
+		})
+	}
+}
+
+func TestWorkerSource_AnswersWhatTheHostSays(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		text   string
+		hidden string
+	}{
+		{"a part this worker may not have is a 404", core.ErrWorkerSource, http.StatusNotFound, core.ErrWorkerSource.Error(), ""},
+		{"the sentinel's text, not what the host wrapped round it", fmt.Errorf("job dir /home/alice/.loom/jobs/7: %w", core.ErrWorkerSource), http.StatusNotFound, core.ErrWorkerSource.Error(), "alice"},
+		{"any other failure is a fixed 500", errors.New("stat /home/alice/x: boom"), http.StatusInternalServerError, "the source could not be read", "alice"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host, _ := sourceHost(t, "x")
+			host.sourceErr = tc.err
+
+			rec := serveWorker(&Layer{host: host}, sourceRequest("7", "attempt=0&part=bundle", "Bearer "+deviceToken(5)))
+
+			assert.Equal(t, tc.status, rec.Code)
+			assert.Equal(t, tc.text, apiErrorOf(t, rec.Body.Bytes()))
+			if tc.hidden != "" {
+				assert.NotContains(t, rec.Body.String(), tc.hidden)
+			}
+		})
+	}
+}
+
+func TestWorkerSource_APartThatVanishedIs404AndAnUnopenableOneA500(t *testing.T) {
+	host, part := sourceHost(t, "x")
+	require.NoError(t, os.Remove(part))
+	rec := serveWorker(&Layer{host: host}, sourceRequest("7", "attempt=0&part=bundle", "Bearer "+deviceToken(5)))
+	assert.Equal(t, http.StatusNotFound, rec.Code, "gone between the host's answer and the open")
+	assert.Equal(t, core.ErrWorkerSource.Error(), apiErrorOf(t, rec.Body.Bytes()))
+
+	host, part = sourceHost(t, "x")
+	host.sourcePath = filepath.Join(part, "below-a-file")
+	rec = serveWorker(&Layer{host: host}, sourceRequest("7", "attempt=0&part=bundle", "Bearer "+deviceToken(5)))
+	assert.Equal(t, http.StatusInternalServerError, rec.Code, "an open that fails for any other reason (a path below a file)")
+	assert.Equal(t, "the source could not be read", apiErrorOf(t, rec.Body.Bytes()))
+	assert.NotContains(t, rec.Body.String(), "below-a-file", "the answer names no path")
+}
+
+func TestWorkerSource_NeedsAnEnrolledWorkerAndNoCookie(t *testing.T) {
+	cookie := &http.Cookie{Name: cookieName, Value: deviceToken(7)}
+	for _, tc := range []struct {
+		name          string
+		authorization string
+		cookie        *http.Cookie
+		status        int
+	}{
+		{"no credential", "", nil, http.StatusUnauthorized},
+		{"a credential no worker holds", "Bearer " + deviceToken(9), nil, http.StatusUnauthorized},
+		{"a paired device's cookie", "", cookie, http.StatusBadRequest},
+		{"the cookie beside a good credential", "Bearer " + deviceToken(5), cookie, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host, _ := sourceHost(t, "the-bundle-bytes")
+			host.hold("iPhone", 7)
+			req := sourceRequest("7", "attempt=0&part=bundle", tc.authorization)
+			if tc.cookie != nil {
+				req.AddCookie(tc.cookie)
+			}
+
+			rec := serveWorker(&Layer{host: host}, req)
+
+			assert.Equal(t, tc.status, rec.Code)
+			assert.NotContains(t, rec.Body.String(), "the-bundle-bytes")
+			assert.Empty(t, host.sourceCalls, "the source of a job is asked of the model only for an enrolled worker")
+		})
+	}
 }
