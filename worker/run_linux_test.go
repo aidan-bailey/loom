@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/remote"
 	"github.com/aidan-bailey/loom/remote/wire"
 )
@@ -1375,6 +1376,7 @@ func TestGrace_IsCountedFromTheLossOfAConnectionThatWasWelcomed(t *testing.T) {
 }
 
 func TestGraceLimit_EndsBeforeTheDaemonRetiresTheWorker(t *testing.T) {
+	assert.Equal(t, core.WorkerGrace, reconnectGrace, "the worker's copy of the daemon's grace must not drift from it")
 	assert.Equal(t, reconnectGrace-(pingEvery+pongWait+dialWait), graceLimit, "the daemon's clock starts first: the worker needs up to a ping and a pong to notice a loss, and a dial to fail")
 	assert.Less(t, graceLimit, reconnectGrace)
 }
