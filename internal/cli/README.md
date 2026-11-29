@@ -7,12 +7,13 @@ The `loom workspace`, `loom account`, `loom session`, `loom web`, `loom sweep`, 
 | File | Holds |
 |---|---|
 | `join.go` | `Join` (the join seam `main.go` sets to `joinCLI`), `withDaemon`, `client` (`events`, `await`, `awaitReply`, `awaitStart`, `awaitSend`, `request`; `ctx`, which ends a wait), `accountWait` |
-| `workspace.go` | `WorkspaceCmd` and `add`, `list`, `remove`, `use`, `rename`, `status`; `client.resolveWorkspace`, `client.served` |
+| `workspace.go` | `WorkspaceCmd` and `add`, `list`, `remove`, `use`, `rename`, `status`, `remote`; `client.resolveWorkspace`, `client.served` |
 | `session.go` | `SessionCmd` (built by `newSessionCmd`) and `list`, `new`, `send`, `kill`, `pause`, `resume`; `findSession`, `client.launchOptions`, `sessionJSON` (the `--json` row) |
 | `account.go` | `AccountCmd` and `add`, `login`, `list`, `use`, `sync`, `remove`; the environment guards and credential warnings |
 | `web.go` | `WebCmd` (built by `newWebCmd`) and `enable`, `disable`, `pair`, `open`, `devices`, `revoke`, `status`; `client.awaitServing`, `servesAlready`, `webSettled`, `sameAddr`, `webDeviceJSON` (the `devices --json` row), `webWait` |
 | `web_open.go`, `open_unix.go`, `open_windows.go` | `open` (built by `newWebOpenCmd`), `webLocalOrigin`, `defaultDesktopName`; the opener: `openBrowser` (the seam tests replace), `startBrowser`, `openerCommand` (the platform's command, in the `_unix.go` and `_windows.go` files), `waitOpener`, `openerWait` |
-| `job.go` | `JobCmd` (built by `newJobCmd`) and `submit`, `cancel`; `claimFlags` (`submission`: the argv, directory, environment and `$LOOM_LAUNCH` a job is sent with), `client.submitJob`, `client.awaitJob`, `ExitError` (a command's exit code, which `main.go` honours), the helpers the other files share |
+| `job.go` | `JobCmd` (built by `newJobCmd`) and `submit`, `cancel`; `claimFlags` (`submission`: the argv, directory, environment and `$LOOM_LAUNCH` a job is sent with; `--local`, `--remote` and `--env` are its placement and environment flags), `client.submitJob`, `client.awaitJob`, `ExitError` (a command's exit code, which `main.go` honours), the helpers the other files share |
+| `worker.go` | `WorkerCmd` (built by `newWorkerCmd`) with `enroll` (prints the daemon's single-use token and the worker's command line) and the worker's own run (`serveWorker`: the refusals in order, then `worker.Run` with `cli.Build`; `workerRun`, `workerOS` and `workerEUID` are the seams tests replace) |
 | `job_follow.go` | `run`, `wait`, `logs`; `jobFollower` (the follower of `run`, `wait` and `logs -f`), `jobOutcome` (a job's last line and exit code), `interruptible` and `notifySignals` (the interrupt), `tailOffset` |
 | `job_list.go` | `list` and `writeJobList` |
 | `job_unix.go`, `job_windows.go` | `signalExit` (the name of the signal that killed a job to the exit code 128 + its number, through `unix.SignalNum`, or the n of a `SIG<n>` name; the Windows stub maps none) |
@@ -34,6 +35,7 @@ The flow commands that wait (the run engine, `flow run wait`, `flow agent wait`,
 | `workspace use` | `SetLastUsed` |
 | `workspace rename` | `RenameWorkspace` |
 | `workspace status` | `ReloadRegistry`, then `Workspaces` and `Views` |
+| `workspace remote` | `ReloadRegistry`, then `GetWorkspaceRemote`, or `SetWorkspaceRemote` when `on`, `off`, `--env` or `--secret` is given, each a wait for its `Reply`; prints `Remote jobs: on\|off`, `Env: …` and `Secret patterns: …` |
 | `account add` | `AddAccount`, then `claude auth login` in the command's terminal unless `--no-login` |
 | `account login` | `claude auth login`, then a refresh of the daemon's auth |
 | `account list` | `RequestUsageProbe` and a wait, then the published accounts and usage |
@@ -63,6 +65,9 @@ The flow commands that wait (the run engine, `flow run wait`, `flow agent wait`,
 | `watch on`, `off` | `ReloadRegistry`, then `SetWatch` and a wait for its `Reply` (`request`); prints `watch on: <workspace>` or `watch off: <workspace>` |
 | `watch status` | `ReloadRegistry`, then `ReadWatch` and a wait for its `Reply`, whose `Watch` view it prints (`--json` for the view itself) |
 | `watch dry-run` | `ReloadRegistry`, then `ReadWatch` with `dryRun`, then a wait for its `Reply`: the actions the next tick would take, none taken, the switch on or off (`--json` for the view) |
+| `worker enroll` | `EnrollWorker`, then a wait for its `Reply`, whose `Enrollment` it prints as `Enrollment token (single use, expires HH:MM): <token>` and `On the worker, as root: loom worker --daemon <origin> --join <token>` |
+
+`loom worker` itself joins no daemon over the rpc socket: it is the worker, a Linux-only client of the web layer over HTTPS and a WebSocket (`worker.Run`); off Linux it prints `workers run only on Linux` and exits 1, and without root (and without `--no-bootstrap`) it refuses with `run as root, or pass --no-bootstrap`.
 
 A command waits for a round the daemon runs by its data, not by the next event, for up to `accountWait`; a request with a `ReqID` waits for its `Reply`. The daemon probes usage only once an extra account exists, so `account list` with only the default account shows no usage.
 
