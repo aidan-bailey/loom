@@ -300,3 +300,58 @@ func TestWorkerE2E_ARemoteJobsLogAndExitLandInTheQueue(t *testing.T) {
 	assert.Empty(t, exit.Error)
 	assert.Equal(t, idle, r.awaitIdle(1), "the worker is idle again once its exit is settled")
 }
+
+// gateArgv is the argv of a job that says "up" and waits for the gate file:
+// this test binary as the gate command (TestMain), with the file to write its
+// pid to when pidFile is not "".
+func gateArgv(t *testing.T, gate, pidFile string) []string {
+	t.Helper()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	argv := []string{exe, gateArg, gate}
+	if pidFile != "" {
+		argv = append(argv, pidFile)
+	}
+	return argv
+}
+
+// A dependent is offered first to the worker its prerequisite ran on, since it
+// may need what that job built. The second worker has been idle longer than
+// the first will have been once the prerequisite ends, so dispatch's own order
+// (longest idle first) would pick it: only the affinity sends the dependent
+// back to the first worker.
+func TestWorkerE2E_ADependentGoesToTheWorkerItsPrerequisiteRanOn(t *testing.T) {
+	r := newWorkerRig(t)
+	gate := filepath.Join(t.TempDir(), "gate")
+	r.startWorker()
+	first := r.awaitIdle(1)[0]
+	one := r.submit("prerequisite", 0, gateArgv(t, gate, "")...)
+	r.awaitLog(one, "up\n")
+	running, ok := r.record(one)
+	require.True(t, ok)
+	require.Equal(t, first, running.Worker, "the only worker took the prerequisite")
+
+	// The second worker joins while the prerequisite runs, so it is the idle
+	// one, and the first will be idle later than it.
+	r.startWorker()
+	idle := r.awaitIdle(1)
+	require.NotEqual(t, first, idle[0], "the one idle worker is the second")
+	second := idle[0]
+
+	two := r.submit("dependent", one, "sh", "-c", "echo two")
+	held, ok := r.record(two)
+	require.True(t, ok)
+	assert.Equal(t, sched.Held, held.State, "the dependent is held by its prerequisite")
+	assert.Empty(t, held.Worker)
+
+	require.NoError(t, os.WriteFile(gate, nil, 0o644), "the prerequisite may end")
+	prereq := r.awaitRecord(one, "ended", func(rec sched.Record) bool { return rec.State.Finished() })
+	dependent := r.awaitRecord(two, "ended", func(rec sched.Record) bool { return rec.State.Finished() })
+
+	assert.Equal(t, sched.Done, prereq.State)
+	assert.Equal(t, first, prereq.Worker)
+	assert.Equal(t, sched.Done, dependent.State, "the dependent ran: %q", r.logOf(two))
+	assert.Equal(t, first, dependent.Worker, "the dependent went to its prerequisite's worker")
+	assert.NotEqual(t, second, dependent.Worker, "and not to the one that had been idle longest")
+	assert.Equal(t, "two\n", r.logOf(two))
+}
