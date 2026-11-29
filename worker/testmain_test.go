@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"sort"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -125,6 +126,29 @@ func runHelper(mode, arg string) int {
 		}
 		fmt.Println("child", child.Process.Pid)
 		time.Sleep(time.Hour)
+		return 0
+	case "nap":
+		ms, _ := strconv.Atoi(arg)
+		time.Sleep(time.Duration(ms) * time.Millisecond)
+		return 0
+	case "flood":
+		buf := []byte(strings.Repeat("x", 4096))
+		for {
+			if _, err := os.Stdout.Write(buf); err != nil {
+				return 1
+			}
+		}
+	case "inspect":
+		wd, _ := os.Getwd()
+		fmt.Println("cwd=" + wd)
+		for _, name := range strings.Split(arg, ",") {
+			b, err := os.ReadFile(name)
+			if err != nil {
+				fmt.Println(name + "=<" + err.Error() + ">")
+				continue
+			}
+			fmt.Println(name + "=" + strings.TrimSuffix(string(b), "\n"))
+		}
 		return 0
 	default:
 		fmt.Fprintln(os.Stderr, "unknown helper mode", mode)
