@@ -300,6 +300,24 @@ func TestTendWorkers_AnOfferNotAcceptedInTimeGoesBackToLocalWithoutARequeue(t *t
 	assert.Equal(t, cancelFrame(id, 0), orders[0].Frame, "an offer it answers late is cancelled")
 }
 
+func TestTendWorkers_ADisconnectedWorkersUnansweredOfferIsKeptUntilTheGraceThenLostAsARequeue(t *testing.T) {
+	m, repo := tendModel(t)
+	id := workerJob(t, m, repo, "w-00000001", false)
+	m.WorkerDisconnected("w-00000001", 1)
+
+	m.tendWorkers(workerT0.Add(OfferAcceptWait))
+	rec := wqRecord(t, m, id)
+	assert.True(t, rec.Remote(), "a worker that is not connected has the grace period, not the acceptance wait")
+	assert.Equal(t, 0, rec.Attempt)
+
+	m.tendWorkers(workerT0.Add(WorkerGrace))
+	rec = wqRecord(t, m, id)
+	assert.False(t, rec.Remote())
+	assert.Equal(t, "worker w-00000001 was lost", rec.RemoteNote)
+	assert.Equal(t, 1, rec.Attempt, "its offer went out, so the worker may have run it: a requeue is counted")
+	assert.Nil(t, m.remote.worker("w-00000001"))
+}
+
 func TestTendWorkers_AnOfferWhoseSnapshotIsStillBeingTakenHasNoAcceptanceWait(t *testing.T) {
 	m, repo := tendModel(t)
 	enrollWorker(m, "w-00000001", workerT0, WorkerMaxAge)
