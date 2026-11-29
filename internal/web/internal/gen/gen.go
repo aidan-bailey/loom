@@ -757,8 +757,11 @@ func (m *model) webAPI() ([]byte, error) {
 			b.WriteString(r.Doc + "\n\n")
 		}
 		auth := "the device cookie"
-		if r.Open {
+		switch {
+		case r.Open:
 			auth = "none (open)"
+		case r.Worker:
+			auth = "the worker's credential (`Authorization: Bearer`), never the cookie"
 		}
 		fmt.Fprintf(&b, "- Auth: %s\n", auth)
 		if r.Page {
@@ -855,6 +858,9 @@ func (m *model) fieldLines() ([]string, error) {
 		}
 		if r.Open {
 			parts = append(parts, "open")
+		}
+		if r.Worker {
+			parts = append(parts, "worker")
 		}
 		if r.Page {
 			parts = append(parts, "page")

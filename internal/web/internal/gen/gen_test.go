@@ -434,6 +434,40 @@ func TestWebAPI_ListsEveryRouteEventTypeAndUnion(t *testing.T) {
 	assert.Contains(t, md, "### `Level`\n\n`\"low\"`, `\"high\"`, `\"\"`\n")
 }
 
+// workerSample is a contract with a worker route (a page, as the source
+// route is) beside a browser's page route and an open route.
+func workerSample() web.ContractSpec {
+	return web.ContractSpec{
+		Routes: []web.ContractRoute{
+			{Method: "GET", Path: "/api/v1/w/{job}/part", Client: "part", OK: 200, Doc: "A worker's part.", Page: true, Worker: true},
+			{Method: "GET", Path: "/api/v1/b/{id}/view", Client: "view", OK: 200, Doc: "A browser's page.", Page: true},
+			{Method: "GET", Path: "/api/v1/o/binary", Client: "binary", OK: 200, Doc: "An open download.", Page: true, Open: true},
+		},
+		Events: []web.ContractEvent{{Name: "notice", Data: reflect.TypeFor[noticeJSON]()}},
+	}
+}
+
+func TestWebAPI_AWorkerRouteNamesItsCredentialNotTheCookie(t *testing.T) {
+	m, err := build(workerSample())
+	require.NoError(t, err)
+	out, err := m.webAPI()
+	require.NoError(t, err)
+	md := string(out)
+
+	assert.Contains(t, md, "### `GET /api/v1/w/{job}/part`\n\nA worker's part.\n\n- Auth: the worker's credential (`Authorization: Bearer`), never the cookie\n")
+	assert.Contains(t, md, "### `GET /api/v1/b/{id}/view`\n\nA browser's page.\n\n- Auth: the device cookie\n", "a browser route still says the cookie")
+	assert.Contains(t, md, "### `GET /api/v1/o/binary`\n\nAn open download.\n\n- Auth: none (open)\n", "an open route still says none")
+}
+
+func TestGenerate_AWorkerRouteCarriesAWorkerFlag(t *testing.T) {
+	out, err := Generate(workerSample(), nil)
+	require.NoError(t, err)
+
+	assert.Contains(t, out.Fields, "GET /api/v1/w/{job}/part ok=200 worker page")
+	assert.Contains(t, out.Fields, "GET /api/v1/b/{id}/view ok=200 page", "a browser route carries no flag")
+	assert.Contains(t, out.Fields, "GET /api/v1/o/binary ok=200 open page")
+}
+
 func TestGenerate_WritesTheFieldLines(t *testing.T) {
 	out, err := Generate(sample(), nil)
 	require.NoError(t, err)
