@@ -299,6 +299,36 @@ func TestInitRemote_AnUnparseableFileIsQuarantinedAndTheStateStartsEmpty(t *test
 	assert.FileExists(t, m.remote.path)
 }
 
+func TestInitRemote_AnUnparseableFileThatCannotBeMovedIsLeftAloneAndRefusesWrites(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can move a file out of a read-only directory")
+	}
+	body := `{not json`
+	dir := t.TempDir()
+	t.Setenv(config.EnvGlobalDir, dir)
+	path := filepath.Join(dir, RemoteFile)
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+	// A read-only directory: the file reads, but cannot be renamed.
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	m := NewForTest(Options{})
+
+	m.initRemote()
+
+	assert.NotEmpty(t, m.remote.loadErr, "the load is latched")
+	assert.False(t, m.remote.newer)
+	assert.ErrorContains(t, m.saveRemote(), "remote.json is left alone")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, body, string(data), "the bytes are unchanged")
+	matches, err := filepath.Glob(path + ".corrupted-*")
+	require.NoError(t, err)
+	assert.Empty(t, matches)
+	texts := noticeTexts(m.Drain().Events)
+	require.Len(t, texts, 1)
+	assert.Contains(t, texts[0], "remote.json is left as it is")
+}
+
 func TestInitRemote_AValueThisBuildWouldNeverWriteIsLeftAlone(t *testing.T) {
 	cases := []struct {
 		name string
