@@ -17,7 +17,8 @@ func (m *Model) refreshHolds(policy sched.Policy, now time.Time) {
 	holding := map[sched.JobID]sched.Need{}
 	for i := range q.store.Jobs {
 		rec := &q.store.Jobs[i]
-		if rec.State != sched.Running {
+		if rec.State != sched.Running || rec.Remote() {
+			// A job a worker holds takes nothing from this host's caps.
 			continue
 		}
 		tr := q.traces[rec.ID]
