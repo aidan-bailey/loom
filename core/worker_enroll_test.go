@@ -162,6 +162,7 @@ func TestEnrollWorker_RefusesWhileTheFileIsLeftAlone(t *testing.T) {
 	err := enrollRefusal(t, m, 1)
 
 	assert.Regexp(t, "^remote.json is left alone: ", err.Error(), "refused before anything is made, not by the failed save")
+	assert.ErrorIs(t, err, ErrRemoteLeftAlone)
 	assert.Empty(t, m.remote.enrollments)
 }
 
@@ -373,6 +374,7 @@ func TestRedeemEnrollment_RefusesWhileTheFileIsLeftAlone(t *testing.T) {
 	_, _, err := redeem(m, e.Token)
 
 	assert.Regexp(t, "^remote.json is left alone: ", err.Error(), "refused before anything is spent, not by the failed save")
+	assert.ErrorIs(t, err, ErrRemoteLeftAlone, "the web layer matches it by sentinel")
 	assert.Empty(t, m.remote.workers)
 }
 

@@ -121,9 +121,16 @@ func (r *remoteState) clock() time.Time {
 	return time.Now()
 }
 
-// leftAlone is why a change is refused while remote.json is left alone.
+// ErrRemoteLeftAlone is the refusal while remote.json is left alone (a newer
+// version, or a value this build would never write). leftAlone wraps it with
+// why, and that text can name the file's absolute path, so a caller outside
+// the TUI matches it with errors.Is and answers its own text.
+var ErrRemoteLeftAlone = errors.New("remote.json is left alone")
+
+// leftAlone is why a change is refused while remote.json is left alone: the
+// sentinel, then why.
 func (r *remoteState) leftAlone() error {
-	return fmt.Errorf("remote.json is left alone: %s", r.loadErr)
+	return fmt.Errorf("%w: %s", ErrRemoteLeftAlone, r.loadErr)
 }
 
 // prune drops the enrollments that expired: one is good until its expiry, not

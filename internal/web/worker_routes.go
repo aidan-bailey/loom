@@ -98,9 +98,10 @@ func (l *Layer) workerAuthed(h deviceHandler) http.Handler {
 // characters, a build and a platform a few more.
 const maxJoinField = 256
 
-// leftAlonePrefix starts the store's refusal while remote.json is left alone
-// ("remote.json is left alone: <why>"), which is no sentinel.
-const leftAlonePrefix = "remote.json is left alone: "
+// msgRemoteLeftAlone answers a join refused while remote.json is left alone.
+// The store's own text names the file's absolute path and the route is open,
+// so a caller gets this and the log gets the cause.
+const msgRemoteLeftAlone = "workers are unavailable: remote.json is left alone; the daemon's log says why"
 
 // joinRefusals are the host's refusals of a join with the status each earns,
 // tried in order with errors.Is. A refusal answers its sentinel's own text,
@@ -122,8 +123,9 @@ var joinRefusals = []struct {
 // the token is right (it spends it and makes the worker);
 // this bounds the fields and maps the answer, and no refusal text carries the
 // token. An error in joinRefusals answers as that row says, the store's
-// left-alone refusal answers 503 with its own text, and any other error is a
-// fixed 500 whose cause is in the log.
+// left-alone refusal (core.ErrRemoteLeftAlone) answers 503 with fixed text and
+// its cause in the log, and any other error is a fixed 500 whose cause is in
+// the log.
 func (l *Layer) joinWorker(c *call, in wire.JoinRequest) (wire.JoinResponse, error) {
 	if len(in.Token) > maxJoinField || len(in.Build) > maxJoinField || len(in.Arch) > maxJoinField {
 		return wire.JoinResponse{}, &statusError{http.StatusBadRequest, "the join request is too long"}
@@ -133,8 +135,9 @@ func (l *Layer) joinWorker(c *call, in wire.JoinRequest) (wire.JoinResponse, err
 		c.a.worker = worker
 		return wire.JoinResponse{Worker: worker, Credential: credential}, nil
 	}
-	if strings.HasPrefix(err.Error(), leftAlonePrefix) {
-		return wire.JoinResponse{}, &statusError{http.StatusServiceUnavailable, err.Error()}
+	if errors.Is(err, core.ErrRemoteLeftAlone) {
+		log.For("web").Error("web.worker_join_refused", "err", err)
+		return wire.JoinResponse{}, &statusError{http.StatusServiceUnavailable, msgRemoteLeftAlone}
 	}
 	for _, refusal := range joinRefusals {
 		if errors.Is(err, refusal.err) {

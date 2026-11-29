@@ -232,7 +232,7 @@ func TestJoin_AnswersWhatTheHostSays(t *testing.T) {
 		{"the sentinel's text, not what the host wrapped round it", fmt.Errorf("redeem /home/alice/.loom/remote.json: %w", core.ErrEnrollmentInvalid), http.StatusUnauthorized, core.ErrEnrollmentInvalid.Error(), "alice", ""},
 		{"the worker cap is a 409", core.ErrTooManyWorkers, http.StatusConflict, core.ErrTooManyWorkers.Error(), "", ""},
 		{"a platform the daemon has no binary for is a 400 with the daemon's platform", core.ErrWorkerArch, http.StatusBadRequest, core.ErrWorkerArch.Error(), "", ""},
-		{"a store left alone is a 503 with why", errors.New("remote.json is left alone: a value this build would never write"), http.StatusServiceUnavailable, "remote.json is left alone: a value this build would never write", "", ""},
+		{"a store left alone is a 503 with fixed text, not the path its cause names", fmt.Errorf("%w: /home/alice/.loom/remote.json: a value this build would never write", core.ErrRemoteLeftAlone), http.StatusServiceUnavailable, msgRemoteLeftAlone, "alice", ""},
 		{"a stopped daemon is a 503", core.ErrUnavailable, http.StatusServiceUnavailable, core.ErrUnavailable.Error(), "", ""},
 		{"any other failure is a fixed 500", errors.New("enrollment: read /dev/urandom: boom"), http.StatusInternalServerError, "joining failed; the daemon's log says why", "urandom", ""},
 	} {

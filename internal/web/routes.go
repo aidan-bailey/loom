@@ -376,7 +376,7 @@ func (l *Layer) routes() []route {
 		}, l.terminal),
 		typed(l, spec{
 			method: http.MethodPost, path: "/api/v1/worker/join", open: true, log: "worker_join", client: "joinWorker", ok: http.StatusOK,
-			doc: "`{token, build, arch}`: a worker trades its single-use enrollment token for its ID and credential, `{worker, credential}`; every later worker route takes the credential as `Authorization: Bearer`. Served with no cookie and no Origin check. A wrong, used or expired token is 401 `the enrollment token is not valid` (any number of wrong tokens, since a wrong token locks nothing), a platform the daemon has no binary for (`arch`, GOOS/GOARCH) 400 with the daemon's own, 8 workers already enrolled 409, a store left alone or a stopping daemon 503, a field over 256 bytes 400, and any other failure a fixed 500.",
+			doc: "`{token, build, arch}`: a worker trades its single-use enrollment token for its ID and credential, `{worker, credential}`; every later worker route takes the credential as `Authorization: Bearer`. Served with no cookie and no Origin check. A wrong, used or expired token is 401 `the enrollment token is not valid` (any number of wrong tokens, since a wrong token locks nothing), a platform the daemon has no binary for (`arch`, GOOS/GOARCH) 400 with the daemon's own, 8 workers already enrolled 409, a store left alone (fixed text, the cause in the log) or a stopping daemon 503, a field over 256 bytes 400, and any other failure a fixed 500.",
 		}, l.joinWorker),
 		page(l, spec{
 			method: http.MethodGet, path: "/api/v1/worker/binary", open: true, log: "worker_binary", client: "workerBinary", ok: http.StatusOK,
