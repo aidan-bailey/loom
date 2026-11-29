@@ -867,3 +867,329 @@ func TestStopSnapshot_CancelsTheSnapshotAndForgetsIt(t *testing.T) {
 	assert.Equal(t, 1, called)
 	assert.Empty(t, m.snapshots)
 }
+
+// reportFrom hands the model a frame from worker, on the connection the worker
+// has now (1 for one with no entry), as request 12, and returns the Reply and
+// everything the model produced with it (its other events, and the jobs it
+// queued).
+func reportFrom(t *testing.T, m *Model, worker string, f wire.Frame) (Reply, Out) {
+	t.Helper()
+	conn := uint64(1)
+	if e := m.workers[worker]; e != nil {
+		conn = e.Conn
+	}
+	return reportOn(t, m, worker, conn, f)
+}
+
+// reportOn is reportFrom on connection conn.
+func reportOn(t *testing.T, m *Model, worker string, conn uint64, f wire.Frame) (Reply, Out) {
+	t.Helper()
+	m.WorkerReport(worker, conn, f, 12)
+	out := m.Drain()
+	var got []Reply
+	for _, ev := range out.Events {
+		if r, ok := ev.(Reply); ok {
+			got = append(got, r)
+		}
+	}
+	require.Len(t, got, 1)
+	assert.Equal(t, ReqID(12), got[0].Req)
+	return got[0], out
+}
+
+// The frames a worker sends, and the cancel the daemon answers a stale one
+// with.
+func stateFrame(state string) wire.Frame {
+	return wire.Frame{Type: wire.TypeState, State: &wire.State{State: state}}
+}
+
+func acceptedFrame(job sched.JobID, attempt int) wire.Frame {
+	return wire.Frame{Type: wire.TypeAccepted, Accepted: &wire.JobRef{Job: int64(job), Attempt: attempt}}
+}
+
+func startedFrame(job sched.JobID, attempt int) wire.Frame {
+	return wire.Frame{Type: wire.TypeStarted, Started: &wire.JobRef{Job: int64(job), Attempt: attempt}}
+}
+
+func refusedFrame(job sched.JobID, attempt int, reason string) wire.Frame {
+	return wire.Frame{Type: wire.TypeRefused, Refused: &wire.Refused{Job: int64(job), Attempt: attempt, Reason: reason}}
+}
+
+func cancelFrame(job sched.JobID, attempt int) wire.Frame {
+	return wire.Frame{Type: wire.TypeCancel, Cancel: &wire.JobRef{Job: int64(job), Attempt: attempt}}
+}
+
+// runningOn enrolls worker, seeds a remote job running on it (its snapshot
+// done, and started when started says so), and connects the worker, which
+// finds its job again. It returns the job's ID.
+func runningOn(t *testing.T, m *Model, repo, worker string, started bool) sched.JobID {
+	t.Helper()
+	enrollWorker(m, worker, time.Now(), WorkerMaxAge)
+	id := seedRemote(t, m, repo, worker, func(r *sched.Record) {
+		r.RemoteCommit = "abc"
+		if started {
+			r.RemoteStarted = workerT0
+		}
+	})
+	connectWorker(t, m, worker, 1, helloOf(m))
+	return id
+}
+
+func TestWorkerReport_StateIdleFreesTheWorkerAndRunsAnAdmissionPass(t *testing.T) {
+	m, _ := dispatchModel(t)
+	enrollWorker(m, "w-00000001", time.Now(), WorkerMaxAge)
+	connectWorker(t, m, "w-00000001", 1, helloOf(m))
+	e := m.workers["w-00000001"]
+	m.remote.now = func() time.Time { return workerT0 }
+	before := m.queue.lastPass
+
+	r, _ := reportFrom(t, m, "w-00000001", stateFrame(wire.StateIdle))
+
+	require.NoError(t, r.Err)
+	assert.Empty(t, r.WorkerFrames)
+	assert.True(t, e.Idle)
+	assert.Equal(t, workerT0, e.IdleSince)
+	assert.True(t, m.queue.lastPass.After(before), "an admission pass ran: a queued job would be offered to it now")
+
+	m.remote.now = func() time.Time { return workerT0.Add(time.Minute) }
+	reportFrom(t, m, "w-00000001", stateFrame(wire.StateIdle))
+	assert.Equal(t, workerT0, e.IdleSince, "idle again is no later idleness")
+}
+
+func TestWorkerReport_OtherStatesTakeNoOffer(t *testing.T) {
+	m, repo := dispatchModel(t)
+	idleWorker(t, m, "w-00000001")
+	e := m.workers["w-00000001"]
+
+	reportFrom(t, m, "w-00000001", stateFrame(wire.StateBootstrapping))
+	assert.False(t, e.Idle)
+	assert.False(t, e.Draining)
+
+	reportFrom(t, m, "w-00000001", stateFrame(wire.StateIdle))
+	require.True(t, e.Idle)
+	reportFrom(t, m, "w-00000001", stateFrame(wire.StateDraining))
+	assert.False(t, e.Idle)
+	assert.True(t, e.Draining)
+
+	reportFrom(t, m, "w-00000001", stateFrame(wire.StateIdle))
+	assert.False(t, e.Idle, "a draining worker stays out of the pool until it reconnects")
+
+	id := submitRemote(t, m, repo, nil)
+	assert.Empty(t, wqRecord(t, m, id).Worker, "so a job is not offered to it")
+	assert.Equal(t, "no worker was idle", wqRecord(t, m, id).RemoteNote)
+}
+
+func TestWorkerReport_ANewStateIsRefusedAndAnIdleWorkerWithAJobStaysBusy(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := runningOn(t, m, repo, "w-00000001", true)
+	e := m.workers["w-00000001"]
+	require.Equal(t, id, e.Job)
+
+	r, _ := reportFrom(t, m, "w-00000001", stateFrame("sleeping"))
+	require.Error(t, r.Err)
+	assert.ErrorIs(t, r.Err, ErrRefused)
+	assert.Equal(t, `unknown worker state "sleeping"`, r.Err.Error())
+
+	r, _ = reportFrom(t, m, "w-00000001", stateFrame(wire.StateIdle))
+	require.NoError(t, r.Err)
+	assert.False(t, e.Idle, "the daemon says it holds a job: that is not idle")
+}
+
+func TestWorkerReport_RefusesWhatItCannotTake(t *testing.T) {
+	m, _ := dispatchModel(t)
+	idleWorker(t, m, "w-00000001")
+
+	m.WorkerReport("w-00000009", 1, stateFrame(wire.StateIdle), 12)
+	rs := replies(m.Drain())
+	require.Len(t, rs, 1)
+	assert.ErrorIs(t, rs[0].Err, ErrRefused)
+	assert.Equal(t, "worker w-00000009 has said no hello", rs[0].Err.Error())
+
+	r, _ := reportFrom(t, m, "w-00000001", wire.Frame{Type: wire.TypeState})
+	require.Error(t, r.Err)
+	assert.ErrorIs(t, r.Err, ErrRefused)
+	assert.Contains(t, r.Err.Error(), "frame: ", "an invalid frame is refused with Validate's text")
+
+	for _, f := range []wire.Frame{
+		{Type: wire.TypeHello, Hello: &wire.Hello{}},
+		{Type: wire.TypeAck, Ack: &wire.Ack{}},
+	} {
+		r, _ = reportFrom(t, m, "w-00000001", f)
+		require.Error(t, r.Err, f.Type)
+		assert.Equal(t, fmt.Sprintf("a %q frame is not a report", f.Type), r.Err.Error())
+	}
+}
+
+func TestWorkerReport_AcceptedAndStartedAreNotedAndSaved(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := runningOn(t, m, repo, "w-00000001", false)
+	e := m.workers["w-00000001"]
+	m.remote.now = func() time.Time { return workerT0 }
+
+	r, _ := reportFrom(t, m, "w-00000001", acceptedFrame(id, 0))
+	require.NoError(t, r.Err)
+	assert.Empty(t, r.WorkerFrames)
+	assert.True(t, e.Accepted)
+	assert.False(t, e.Started)
+	assert.True(t, wqRecord(t, m, id).RemoteStarted.IsZero())
+
+	m.remote.now = func() time.Time { return workerT0.Add(time.Minute) }
+	r, _ = reportFrom(t, m, "w-00000001", startedFrame(id, 0))
+
+	require.NoError(t, r.Err)
+	assert.Empty(t, r.WorkerFrames)
+	assert.True(t, e.Started)
+	assert.Equal(t, workerT0.Add(time.Minute), wqRecord(t, m, id).RemoteStarted)
+	assert.FileExists(t, filepath.Join(m.queue.jobDir(id), sched.LogFile), "the log exists from the start, as a shim's does")
+	saved, err := sched.LoadStore(m.queue.dir)
+	require.NoError(t, err)
+	assert.Equal(t, workerT0.Add(time.Minute).UTC(), saved.Jobs[0].RemoteStarted.UTC(), "written to jobs.json")
+
+	m.remote.now = func() time.Time { return workerT0.Add(time.Hour) }
+	reportFrom(t, m, "w-00000001", startedFrame(id, 0))
+	assert.Equal(t, workerT0.Add(time.Minute), wqRecord(t, m, id).RemoteStarted, "a second started does not move the first")
+}
+
+func TestWorkerReport_ARefusalSendsTheJobLocalAndLeavesTheWorkerNotIdleUntilItSaysSo(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := runningOn(t, m, repo, "w-00000001", false)
+	m.remote.now = func() time.Time { return workerT0 }
+	next := seedRemote(t, m, repo, "", func(r *sched.Record) { r.State, r.Started = sched.Queued, time.Time{} })
+
+	r, out := reportFrom(t, m, "w-00000001", refusedFrame(id, 0, "no space left on device"))
+
+	require.NoError(t, r.Err)
+	assert.Empty(t, r.WorkerFrames)
+	rec := wqRecord(t, m, id)
+	assert.Empty(t, rec.Worker)
+	assert.Empty(t, rec.Placement)
+	assert.Equal(t, "worker w-00000001 refused it: no space left on device", rec.RemoteNote)
+	assert.Empty(t, rec.RemoteCommit)
+	assert.Zero(t, rec.Requeues, "a refusal is no requeue")
+	assert.Zero(t, rec.Attempt)
+	assert.Equal(t, sched.Running, rec.State, "local admission took it in the same request")
+	assert.True(t, m.queue.starting[id])
+	assert.Empty(t, ordersIn(out.Events), "and nothing is offered again")
+	e := m.workers["w-00000001"]
+	assert.Zero(t, e.Job, "the job is off the worker")
+	assert.False(t, e.Idle, "but the worker that refused is not idle: it says so when it can take one")
+	following := wqRecord(t, m, next)
+	assert.Empty(t, following.Worker, "so the next job is not offered to it in the same request")
+	assert.Equal(t, "no worker was idle", following.RemoteNote)
+
+	m.remote.now = func() time.Time { return workerT0.Add(time.Minute) }
+	reportFrom(t, m, "w-00000001", stateFrame(wire.StateIdle))
+	assert.True(t, e.Idle, "its own state idle frees it")
+	assert.Equal(t, workerT0.Add(time.Minute), e.IdleSince)
+}
+
+func TestWorkerReport_ARefusalAfterTheJobStartedIsNotBelieved(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := runningOn(t, m, repo, "w-00000001", true)
+
+	r, _ := reportFrom(t, m, "w-00000001", refusedFrame(id, 0, "too late"))
+
+	require.NoError(t, r.Err)
+	assert.Empty(t, r.WorkerFrames)
+	rec := wqRecord(t, m, id)
+	assert.Equal(t, sched.Running, rec.State)
+	assert.Equal(t, "w-00000001", rec.Worker, "it may be running there, and must not run twice")
+	assert.Equal(t, id, m.workers["w-00000001"].Job)
+}
+
+func TestWorkerReport_AStaleReportIsAnsweredWithACancelAndChangesNothing(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := runningOn(t, m, repo, "w-00000001", false)
+	other := seedRemote(t, m, repo, "w-00000002", nil)
+	e := m.workers["w-00000001"]
+	for _, tc := range []struct {
+		name    string
+		job     sched.JobID
+		attempt int
+	}{
+		{"a job the queue has never heard of", 99, 0},
+		{"a job running on another worker", other, 0},
+		{"another attempt of its own job", id, 1},
+	} {
+		for kind, frame := range map[string]func(sched.JobID, int) wire.Frame{
+			"accepted": acceptedFrame,
+			"started":  startedFrame,
+			"refused":  func(j sched.JobID, a int) wire.Frame { return refusedFrame(j, a, "no") },
+		} {
+			t.Run(tc.name+", "+kind, func(t *testing.T) {
+				r, _ := reportFrom(t, m, "w-00000001", frame(tc.job, tc.attempt))
+
+				require.NoError(t, r.Err)
+				assert.Equal(t, []wire.Frame{cancelFrame(tc.job, tc.attempt)}, r.WorkerFrames)
+				assert.False(t, e.Accepted)
+				assert.False(t, e.Started)
+				rec := wqRecord(t, m, id)
+				assert.Equal(t, "w-00000001", rec.Worker, "its own job is untouched")
+				assert.True(t, rec.RemoteStarted.IsZero())
+				assert.Equal(t, "w-00000002", wqRecord(t, m, other).Worker)
+			})
+		}
+	}
+}
+
+func TestWorkerReport_AReportFromAnOlderConnectionChangesNothing(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := runningOn(t, m, repo, "w-00000001", true)
+	hello := helloOf(m, wire.RepoHead{Repo: "app-1a2b3c4d", Commit: "c1"})
+	hello.Held = &wire.Held{Job: int64(id), Attempt: 0} // the worker still runs its job after the reconnect
+	connectWorker(t, m, "w-00000001", 2, hello)         // replaces connection 1
+	e := m.workers["w-00000001"]
+	require.Equal(t, id, e.Job, "fixture: found again from the queue")
+	require.False(t, e.Idle)
+
+	for name, f := range map[string]wire.Frame{
+		"a state idle":  stateFrame(wire.StateIdle),
+		"a leaving":     {Type: wire.TypeLeaving, Leaving: &wire.Reason{Reason: "idle for 15m"}},
+		"a chunk":       chunkFrame(id, 0, 0, "late"),
+		"an exit":       exitFrame(id, 0, 0),
+		"a draining":    stateFrame(wire.StateDraining),
+		"a refusal":     refusedFrame(id, 0, "no"),
+		"a bad state":   stateFrame("sleeping"),
+		"a stale frame": acceptedFrame(99, 0),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := reportOn(t, m, "w-00000001", 1, f)
+
+			require.Error(t, r.Err)
+			assert.ErrorIs(t, r.Err, ErrRefused)
+			assert.Equal(t, "worker w-00000001: connection 1 is older than its current connection 2", r.Err.Error())
+			assert.Empty(t, r.WorkerFrames, "not even a cancel: it names no job it may know")
+			assert.False(t, e.Idle)
+			assert.False(t, e.Left)
+			assert.False(t, e.Draining)
+			assert.Equal(t, id, e.Job)
+			rec := wqRecord(t, m, id)
+			assert.Equal(t, sched.Running, rec.State)
+			assert.Equal(t, "w-00000001", rec.Worker)
+			assert.NoFileExists(t, filepath.Join(m.queue.jobDir(id), sched.LogFile), "no output is taken from it")
+			assert.NoFileExists(t, filepath.Join(m.queue.jobDir(id), sched.ExitFile))
+		})
+	}
+}
+
+func TestWorkerReport_LeavingTakesTheWorkerOutOfThePool(t *testing.T) {
+	m, repo := dispatchModel(t)
+	idleWorker(t, m, "w-00000001")
+	e := m.workers["w-00000001"]
+
+	r, _ := reportFrom(t, m, "w-00000001", wire.Frame{Type: wire.TypeLeaving, Leaving: &wire.Reason{Reason: "idle for 15m"}})
+
+	require.NoError(t, r.Err)
+	assert.True(t, e.Left)
+	assert.False(t, e.Idle)
+	id := submitRemote(t, m, repo, nil)
+	assert.Empty(t, wqRecord(t, m, id).Worker, "no job is offered to a worker that left")
+}
+
+func chunkFrame(job sched.JobID, attempt int, offset int64, data string) wire.Frame {
+	return wire.Frame{Type: wire.TypeChunk, Chunk: &wire.Chunk{Job: int64(job), Attempt: attempt, Offset: offset, Data: []byte(data)}}
+}
+
+func exitFrame(job sched.JobID, attempt, code int) wire.Frame {
+	return wire.Frame{Type: wire.TypeExit, Exit: &wire.Exit{Job: int64(job), Attempt: attempt, Code: code, MaxRSSKB: 2048, CPUSeconds: 1.5, WallSeconds: 3}}
+}
