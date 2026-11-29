@@ -311,6 +311,15 @@ func seedIndex(ctx context.Context, checkout, commit, indexPath string, env []st
 		return fmt.Errorf("open %s: %w", realIndex, err)
 	}
 	defer src.Close()
+	// Git trusts an entry whose stat data matches unless the entry is as new
+	// as the index file ("racily clean"), so the copy keeps the original's
+	// modification time, read before the copy: a later one would make an edit
+	// of the same size in the same clock tick as the index's write look
+	// unchanged to git add, and leave it out of the patch.
+	srcInfo, err := src.Stat()
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", realIndex, err)
+	}
 	dst, err := os.OpenFile(indexPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", indexPath, err)
@@ -321,6 +330,9 @@ func seedIndex(ctx context.Context, checkout, commit, indexPath string, env []st
 	}
 	if err := dst.Close(); err != nil {
 		return fmt.Errorf("write %s: %w", indexPath, err)
+	}
+	if err := os.Chtimes(indexPath, srcInfo.ModTime(), srcInfo.ModTime()); err != nil {
+		return fmt.Errorf("date %s: %w", indexPath, err)
 	}
 	return nil
 }
@@ -500,7 +512,7 @@ func ApplySnapshot(ctx context.Context, checkout string, s Snapshot, prep func(*
 		if err != nil {
 			return fmt.Errorf("resolve the bundle: %w", err)
 		}
-		steps = append(steps, []string{"fetch", "--quiet", bundle, "HEAD"})
+		steps = append(steps, []string{"-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--quiet", bundle, "HEAD"})
 	}
 	steps = append(steps,
 		[]string{"checkout", "--quiet", "--force", "--detach", s.Commit},

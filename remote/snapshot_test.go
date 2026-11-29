@@ -218,6 +218,23 @@ func TestTakeSnapshot_PatchHoldsEveryUncommittedChange(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(clone, "target", "out"), "an ignored file is not shipped")
 }
 
+// Git trusts an index entry whose stat data matches unless the entry is as
+// new as the index file, so an edit of the same size in the clock tick of the
+// index's write is told apart only by the index's time: the copy keeps it.
+func TestSeedIndex_KeepsTheRealIndexsModTime(t *testing.T) {
+	ctx := context.Background()
+	src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+	real := filepath.Join(src, ".git", "index")
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	require.NoError(t, os.Chtimes(real, old, old))
+
+	idx := filepath.Join(t.TempDir(), "index")
+	require.NoError(t, seedIndex(ctx, src, snapGit(t, src, "rev-parse", "HEAD"), idx, nil))
+	fi, err := os.Stat(idx)
+	require.NoError(t, err)
+	assert.True(t, fi.ModTime().Equal(old), "the copy is dated %s, the index %s", fi.ModTime(), old)
+}
+
 func TestTakeSnapshot_LeavesTheRealIndexAlone(t *testing.T) {
 	src := snapRepo(t, map[string]string{"a.txt": "one\n", "b.txt": "bee\n"})
 	// a modified file, a staged one and an untracked one
