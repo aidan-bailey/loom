@@ -427,6 +427,8 @@ func init() {
 	// migrate writes state.json itself, holding the lock.
 	cli.Join = joinCLI
 	cli.OlderDaemon = olderDaemon
+	// A worker sends the build string the daemon's model holds (serve.go).
+	cli.Build = version + " " + rpc.Build()
 	cli.WorkspaceCmd.AddCommand(cmd2.MigrateCmd)
 	cmd2.StateWriteGuard = holdForStateWrite
 	rootCmd.AddCommand(cli.WorkspaceCmd)

@@ -595,3 +595,7 @@ func TestRootCmd_RegistersLoomWorker(t *testing.T) {
 	assert.Equal(t, "enroll", found.Name())
 	assert.Empty(t, rest)
 }
+
+func TestRootCmd_GivesTheWorkerTheBuildTheDaemonNamesItself(t *testing.T) {
+	assert.Equal(t, version+" "+rpc.Build(), cli.Build, "the daemon drains a worker whose build is not exactly its own, which serve.go gives the model")
+}
