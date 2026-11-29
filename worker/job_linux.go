@@ -286,6 +286,7 @@ func (j *jobRun) failed(err error) *jobRun {
 // finish spooling, and then publishes the exit.
 func (j *jobRun) wait() {
 	waitUntilExited(j.pid)
+	ended := time.Now() // the job's runtime ends with its leader, not with the settling below
 	reason := j.settle()
 
 	waitErr := j.cmd.Wait()
@@ -303,7 +304,7 @@ func (j *jobRun) wait() {
 		Signal:      ex.Signal,
 		MaxRSSKB:    ex.MaxRSSKB,
 		CPUSeconds:  ex.CPUSeconds,
-		WallSeconds: time.Since(j.started).Seconds(),
+		WallSeconds: ended.Sub(j.started).Seconds(),
 		Error:       ex.Error,
 	}
 	if reason != "" {

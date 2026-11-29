@@ -487,6 +487,27 @@ func TestJobRun_AJobThatIgnoresTermIsKilledAfterTheEscalation(t *testing.T) {
 	assert.Equal(t, []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL}, sent())
 }
 
+func TestJobRun_WallTimeEndsWithTheLeaderNotTheEscalationWait(t *testing.T) {
+	setEscalation(t, 2*time.Second)
+	run := launchHelper(t, helperOffer(t, "grouptrap", ""))
+	t.Cleanup(run.kill)
+	out := waitForOutput(t, run, "child ")
+	var pid int
+	_, err := fmt.Sscanf(out, "child %d", &pid)
+	require.NoError(t, err, out)
+	t.Cleanup(func() {
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill()
+		}
+	})
+
+	run.Cancel()
+	exit := waitDone(t, run)
+
+	assert.Equal(t, "SIGTERM", exit.Signal, "the leader died of the first signal")
+	assert.Less(t, exit.WallSeconds, 1.0, "the job ended at the leader's exit; the wait for the escalation's SIGKILL is not its runtime")
+}
+
 func TestJobRun_ASecondCancelSignalsOnce(t *testing.T) {
 	sent := recordSignals(t)
 	setEscalation(t, time.Hour)
