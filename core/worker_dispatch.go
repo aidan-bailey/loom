@@ -281,8 +281,9 @@ func (m *Model) WorkerConnected(worker string, conn uint64, hello wire.Hello, re
 
 // WorkerReport handles a frame a worker sent after its hello, on connection
 // conn (Core.WorkerReport), and answers with the frames to send back. A frame
-// from a connection older than the worker's current one changes nothing and is
-// refused, which ends that connection. A frame that names a job is fenced
+// from any connection but the worker's current one (an older one a newer
+// replaced, or one the model has no hello of) changes nothing and is refused,
+// which ends that connection. A frame that names a job is fenced
 // (fenced): a stale one is answered with a cancel and changes nothing. Refused
 // for a worker that said no hello, a frame that is invalid or is no report (a
 // hello, or one of the daemon's own types), and an unknown state. A chunk is
@@ -294,8 +295,8 @@ func (m *Model) WorkerReport(worker string, conn uint64, frame wire.Frame, req R
 		m.refuse(req, 0, fmt.Errorf("worker %s has said no hello", worker))
 		return
 	}
-	if conn < e.Conn {
-		m.refuse(req, 0, fmt.Errorf("worker %s: connection %d is older than its current connection %d", worker, conn, e.Conn))
+	if conn != e.Conn {
+		m.refuse(req, 0, fmt.Errorf("worker %s: connection %d is not its current connection %d", worker, conn, e.Conn))
 		return
 	}
 	if err := frame.Validate(); err != nil {
@@ -346,13 +347,15 @@ func (m *Model) fenced(worker string, job int64, attempt int) (int, []wire.Frame
 }
 
 // reportState applies a worker's state frame: idle takes it into the pool
-// (when it holds no job and has neither left nor started draining) and runs
-// an admission pass, since a queued job may be waiting for it; bootstrapping
-// takes no offer; draining takes none until the worker reconnects.
+// (when it is connected and holds no job and has neither left nor started
+// draining: a late frame of a connection that ended makes it no candidate) and
+// runs an admission pass, since a queued job may be waiting for it;
+// bootstrapping takes no offer; draining takes none until the worker
+// reconnects.
 func (m *Model) reportState(e *workerEntry, s wire.State, now time.Time) error {
 	switch s.State {
 	case wire.StateIdle:
-		if e.Job == 0 && !e.Left && !e.Draining {
+		if e.Job == 0 && e.Connected && !e.Left && !e.Draining {
 			if !e.Idle {
 				e.IdleSince = now
 			}

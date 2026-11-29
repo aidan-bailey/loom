@@ -1157,7 +1157,7 @@ func TestWorkerReport_AReportFromAnOlderConnectionChangesNothing(t *testing.T) {
 
 			require.Error(t, r.Err)
 			assert.ErrorIs(t, r.Err, ErrRefused)
-			assert.Equal(t, "worker w-00000001: connection 1 is older than its current connection 2", r.Err.Error())
+			assert.Equal(t, "worker w-00000001: connection 1 is not its current connection 2", r.Err.Error())
 			assert.Empty(t, r.WorkerFrames, "not even a cancel: it names no job it may know")
 			assert.False(t, e.Idle)
 			assert.False(t, e.Left)
@@ -1242,6 +1242,44 @@ func TestWorkerReport_AChunkStartsTheLogWhenStartedWasNotSeen(t *testing.T) {
 	require.NoError(t, r.Err)
 	assert.Equal(t, []wire.Frame{ackFor(id, 0, 5, false)}, r.WorkerFrames)
 	b, err := os.ReadFile(filepath.Join(m.queue.jobDir(id), sched.LogFile))
+func TestWorkerReport_AReportFromAConnectionTheModelHasNoHelloOfChangesNothing(t *testing.T) {
+	m, _ := dispatchModel(t)
+	idleWorker(t, m, "w-00000001") // current connection 1
+	e := m.workers["w-00000001"]
+	e.Idle = false
+
+	r, _ := reportOn(t, m, "w-00000001", 2, stateFrame(wire.StateIdle))
+
+	require.Error(t, r.Err, "a newer connection than the one the model knows is no live one yet")
+	assert.ErrorIs(t, r.Err, ErrRefused)
+	assert.Equal(t, "worker w-00000001: connection 2 is not its current connection 1", r.Err.Error())
+	assert.False(t, e.Idle)
+
+	r, _ = reportOn(t, m, "w-00000001", 1, stateFrame(wire.StateIdle))
+	require.NoError(t, r.Err, "the current connection's own report is taken")
+	assert.True(t, e.Idle)
+}
+
+func TestWorkerReport_ALateIdleOnAConnectionThatEndedDoesNotMakeTheWorkerACandidate(t *testing.T) {
+	m, repo := dispatchModel(t)
+	idleWorker(t, m, "w-00000001")
+	e := m.workers["w-00000001"]
+	m.WorkerDisconnected("w-00000001", e.Conn)
+	require.False(t, e.Connected)
+	require.False(t, e.Idle)
+
+	r, _ := reportOn(t, m, "w-00000001", e.Conn, stateFrame(wire.StateIdle))
+
+	require.NoError(t, r.Err)
+	assert.False(t, e.Idle, "a worker that is not connected is not idle")
+	id := submitRemote(t, m, repo, nil)
+	assert.Empty(t, wqRecord(t, m, id).Worker, "so no job is handed to it")
+
+	connectWorker(t, m, "w-00000001", e.Conn+1, helloOf(m))
+	reportFrom(t, m, "w-00000001", stateFrame(wire.StateIdle))
+	assert.True(t, e.Idle, "connected again, the same report is taken")
+}
+
 	require.NoError(t, err)
 	assert.Equal(t, "early", string(b))
 	info, err := os.Stat(filepath.Join(m.queue.jobDir(id), sched.LogFile))
