@@ -117,10 +117,12 @@ func (m *Model) retireWorker(id string, why string) {
 // tendWorkers is the timers of the jobs workers hold, on the queue's tick
 // (remote job workers spec, "Failures"). Each remote job is looked at once,
 // found by ID so a settle that trims the store can't move one still to be
-// visited. Loop goroutine only.
+// visited. A queue whose jobs.json failed to load is left alone: its store is
+// empty though the file holds jobs, so no worker would look busy and every one
+// would be retired. Loop goroutine only.
 func (m *Model) tendWorkers(now time.Time) {
 	q := m.queue
-	if !q.ready() {
+	if !q.ready() || q.loadErr != nil {
 		return
 	}
 	var ids []sched.JobID

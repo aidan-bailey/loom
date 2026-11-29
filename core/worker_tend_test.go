@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -557,6 +558,21 @@ func TestTendWorkers_ADisconnectedWorkerWithNoJobIsRetiredAfterTheGrace(t *testi
 	assert.NotContains(t, m.workers, "w-00000001")
 	assert.NotNil(t, m.remote.worker("w-00000002"), "a connected worker is not")
 	assert.Contains(t, m.workers, "w-00000002")
+}
+
+func TestTendWorkers_AFailedQueueLoadRetiresNoWorker(t *testing.T) {
+	m, repo := tendModel(t)
+	workerJob(t, m, repo, "w-00000001", true)
+	m.WorkerDisconnected("w-00000001", 1)
+	// A jobs.json that failed to load leaves the store empty, though the file
+	// still holds the job the worker is running.
+	m.queue.store.Jobs = nil
+	m.queue.loadErr = errors.New("disk on fire")
+
+	m.tendWorkers(workerT0.Add(WorkerGrace))
+
+	assert.NotNil(t, m.remote.worker("w-00000001"), "its credential stays: the file's job may still run on it")
+	assert.Contains(t, m.workers, "w-00000001")
 }
 
 func TestTendWorkers_AnExpiredCredentialIsRetiredOnlyWhenNoJobRunsOnIt(t *testing.T) {
