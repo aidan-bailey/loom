@@ -968,7 +968,13 @@ func TestStartJob_DirenvRunsOnlyWhenThereIsOneAndAnEnvrc(t *testing.T) {
 			if tc.blocks {
 				require.NoError(t, os.WriteFile(filepath.Join(f.user.Home, "direnv.blocked"), nil, 0o644))
 			}
-			o := f.offer("env", "", "sub")
+			var env []string
+			if !tc.direnv {
+				// The job user's PATH is its own profile alone, so a direnv
+				// the machine itself has cannot run in this case.
+				env = append(env, "PATH="+filepath.Join(f.user.Home, ".nix-profile", "bin"))
+			}
+			o := f.offer("env", "", "sub", env...)
 
 			run, err := f.start(o, time.Hour)
 
