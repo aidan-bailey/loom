@@ -15,7 +15,7 @@ A remote worker is a `loom worker` on another Linux machine. It dials out to the
 
 - `sched/remote.go` (`PickRemote`) and `sched/job.go` (the fields).
 - `remote/wire` (the frames), `remote/env.go`, `remote/snapshot.go`.
-- `core/remote_store.go` (`remote.json`), `core/worker_enroll.go` (tokens, credentials, the `WebHost` methods), `core/remote_placement.go` (`placeJob`), `core/worker_dispatch.go` (the registry, `dispatchRemote`, `WorkerReport`, `WorkerSource`), `core/worker_tend.go` (`tendWorkers`, `loseRemote`, `retireWorker`).
+- `core/remote_store.go` (`remote.json`), `core/worker_enroll.go` (tokens, credentials, the `WebHost` methods), `core/remote_placement.go` (`placeJob`), `core/worker_registry.go` (the registry, `WorkerConnected`), `core/worker_dispatch.go` (`dispatchRemote`, the snapshot, `WorkerSource`), `core/worker_report.go` (`WorkerReport`), `core/worker_tend.go` (`tendWorkers`, `loseRemote`, `retireWorker`).
 - `internal/web/worker_routes.go`, `internal/web/worker_conn.go`, `internal/web/workers.go`.
 - `worker/` and `internal/cli/worker.go`.
 
