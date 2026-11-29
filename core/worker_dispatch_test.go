@@ -1431,3 +1431,114 @@ func TestWorkerReport_AnExitFromAnotherWorkerSettlesNothing(t *testing.T) {
 	assert.Equal(t, sched.Running, wqRecord(t, m, id).State)
 	assert.NoFileExists(t, filepath.Join(m.queue.jobDir(id), sched.ExitFile))
 }
+
+// sourceFor writes a snapshot's two files under job id's directory for attempt
+// and returns the directory.
+func sourceFor(t *testing.T, m *Model, id sched.JobID, attempt int) string {
+	t.Helper()
+	dir := filepath.Join(m.queue.jobDir(id), "source", fmt.Sprint(attempt))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "head.bundle"), []byte("bundle"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "changes.patch"), []byte("patch"), 0o600))
+	return dir
+}
+
+func TestWorkerSource_ServesTheCurrentAttemptsPartsToItsOwnWorker(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := seedRemote(t, m, repo, "w-00000001", func(r *sched.Record) {
+		r.RemoteCommit, r.RemoteBundle, r.Attempt = "abc", true, 2
+	})
+	dir := sourceFor(t, m, id, 2)
+
+	bundle, err := m.WorkerSource("w-00000001", id, 2, "bundle")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "head.bundle"), bundle)
+	patch, err := m.WorkerSource("w-00000001", id, 2, "patch")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "changes.patch"), patch)
+}
+
+func TestWorkerSource_RefusesWhatThisWorkerMayNotHave(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		edit    func(*sched.Record)
+		worker  string
+		attempt int
+		part    string
+		remove  string // a file to remove first
+	}{
+		{"another worker", nil, "w-00000002", 1, "patch", ""},
+		{"another attempt", nil, "w-00000001", 0, "patch", ""},
+		{"a job that has ended", func(r *sched.Record) { r.State = sched.Done }, "w-00000001", 1, "patch", ""},
+		{"a snapshot that is not done", func(r *sched.Record) { r.RemoteCommit = "" }, "w-00000001", 1, "patch", ""},
+		{"no bundle for a worker that held the commit", func(r *sched.Record) { r.RemoteBundle = false }, "w-00000001", 1, "bundle", ""},
+		{"a part that is none", nil, "w-00000001", 1, "index", ""},
+		{"a part that is gone", nil, "w-00000001", 1, "patch", "changes.patch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, repo := dispatchModel(t)
+			id := seedRemote(t, m, repo, "w-00000001", func(r *sched.Record) {
+				r.RemoteCommit, r.RemoteBundle, r.Attempt = "abc", true, 1
+				if tc.edit != nil {
+					tc.edit(r)
+				}
+			})
+			dir := sourceFor(t, m, id, 1)
+			if tc.remove != "" {
+				require.NoError(t, os.Remove(filepath.Join(dir, tc.remove)))
+			}
+
+			path, err := m.WorkerSource(tc.worker, id, tc.attempt, tc.part)
+
+			assert.ErrorIs(t, err, ErrWorkerSource)
+			assert.Equal(t, "no such source for this worker", err.Error())
+			assert.Empty(t, path)
+		})
+	}
+}
+
+func TestWorkerSource_ARegularFileOnly(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := seedRemote(t, m, repo, "w-00000001", func(r *sched.Record) { r.RemoteCommit = "abc" })
+	dir := sourceFor(t, m, id, 0)
+	require.NoError(t, os.Remove(filepath.Join(dir, "changes.patch")))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "changes.patch"), 0o700))
+
+	_, err := m.WorkerSource("w-00000001", id, 0, "patch")
+
+	assert.ErrorIs(t, err, ErrWorkerSource)
+}
+
+func TestWorkerSource_ServesWhatTheSnapshotWrote(t *testing.T) {
+	m, repo := dispatchModel(t)
+	idleWorker(t, m, "w-00000001")
+	id := submitRemote(t, m, repo, nil)
+	_, err := m.WorkerSource("w-00000001", id, 0, "patch")
+	assert.ErrorIs(t, err, ErrWorkerSource, "before the snapshot is done there is nothing to serve")
+
+	runJobsOnce(t, m, m.Drain())
+
+	for _, part := range []string{"bundle", "patch"} {
+		path, err := m.WorkerSource("w-00000001", id, 0, part)
+		require.NoError(t, err, part)
+		assert.FileExists(t, path, "the names the model serves are the names the snapshot writes")
+	}
+}
+
+func TestLoopWebHost_WorkerSourceRunsOnTheModelAndAStoppedLoopServesNothing(t *testing.T) {
+	m, repo := dispatchModel(t)
+	id := seedRemote(t, m, repo, "w-00000001", func(r *sched.Record) { r.RemoteCommit = "abc" })
+	dir := sourceFor(t, m, id, 0)
+	l := StartForTest(m)
+
+	path, err := l.WorkerSource("w-00000001", id, 0, "patch")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "changes.patch"), path)
+	_, err = l.WorkerSource("w-00000002", id, 0, "patch")
+	assert.ErrorIs(t, err, ErrWorkerSource)
+
+	l.Stop()
+	path, err = l.WorkerSource("w-00000001", id, 0, "patch")
+	assert.ErrorIs(t, err, ErrUnavailable, "the loop runs nothing, and a nil error would read as a path")
+	assert.Empty(t, path)
+}

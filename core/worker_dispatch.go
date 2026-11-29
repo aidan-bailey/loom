@@ -815,3 +815,35 @@ func (m *Model) reportExit(e *workerEntry, x wire.Exit, now time.Time) ([]wire.F
 	m.afterSettle()
 	return []wire.Frame{{Type: wire.TypeAck, Ack: &wire.Ack{Job: x.Job, Attempt: x.Attempt, Offset: offset, Exit: true}}}, nil
 }
+
+// WorkerSource is the file of part ("bundle" or "patch") of the snapshot of
+// job at attempt that the web layer serves to worker (WebHost.WorkerSource):
+// <job dir>/source/<attempt>/<name>. It is ErrWorkerSource unless the job is
+// running on that worker at that attempt (currentAttempt), its snapshot is
+// done (RemoteCommit is set), the part is one the job has (a job whose worker
+// already held the commit has no bundle) and the file is a regular file. The
+// path is built from the job's own directory, never from anything the worker
+// sent. Loop goroutine only.
+func (m *Model) WorkerSource(worker string, job sched.JobID, attempt int, part string) (string, error) {
+	i, ok := m.currentAttempt(worker, int64(job), attempt)
+	if !ok {
+		return "", ErrWorkerSource
+	}
+	rec := m.queue.store.Jobs[i]
+	var name string
+	switch {
+	case rec.RemoteCommit == "":
+		return "", ErrWorkerSource
+	case part == "bundle" && rec.RemoteBundle:
+		name = remoteBundleName
+	case part == "patch":
+		name = remotePatchName
+	default:
+		return "", ErrWorkerSource
+	}
+	path := filepath.Join(m.queue.jobDir(rec.ID), remoteSourceDir, strconv.Itoa(rec.Attempt), name)
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return "", ErrWorkerSource
+	}
+	return path, nil
+}

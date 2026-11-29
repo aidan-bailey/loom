@@ -1,5 +1,7 @@
 package core
 
+import "github.com/aidan-bailey/loom/sched"
+
 // The WebHost methods of Loop: each runs its namesake on the model, on the
 // loop's goroutine. They are not Core methods: only the daemon's web layer
 // calls them, in process, and nothing about them crosses the wire. A call
@@ -109,6 +111,14 @@ func (l *Loop) WorkerByCredential(hash [32]byte) (worker string, ok bool) {
 // EnrollmentPending runs Model.EnrollmentPending on the loop.
 func (l *Loop) EnrollmentPending(hash [32]byte) bool {
 	return get(l, func(m *Model) bool { return m.EnrollmentPending(hash) })
+}
+
+// WorkerSource runs Model.WorkerSource on the loop. After Stop it answers
+// ErrUnavailable: the loop runs nothing, and a nil error would read as a path.
+func (l *Loop) WorkerSource(worker string, job sched.JobID, attempt int, part string) (path string, err error) {
+	err = ErrUnavailable
+	l.do(func(m *Model) { path, err = m.WorkerSource(worker, job, attempt, part) })
+	return path, err
 }
 
 // webCall runs f on the loop and wakes the client when f says it changed the

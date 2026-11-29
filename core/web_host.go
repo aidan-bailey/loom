@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/log"
+	"github.com/aidan-bailey/loom/sched"
 )
 
 // WebHost is the model as the web layer (internal/web) reaches it, beside the
@@ -80,6 +81,12 @@ type WebHost interface {
 	// EnrollmentPending reports whether an unexpired enrollment token hashes to
 	// hash. It spends nothing.
 	EnrollmentPending(hash [32]byte) bool
+	// WorkerSource is the path of part ("bundle" or "patch") of the snapshot
+	// the model took for job at attempt, which only the worker the job runs
+	// on may have: ErrWorkerSource for any other worker or attempt, a job
+	// whose snapshot is not done, a part the job does not have and a file that
+	// is gone. After Stop it answers ErrUnavailable.
+	WorkerSource(worker string, job sched.JobID, attempt int, part string) (path string, err error)
 }
 
 // NotifyChange changes a device's notification settings; a nil field is left
