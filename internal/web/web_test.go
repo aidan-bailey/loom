@@ -426,8 +426,19 @@ func newWebStack(t *testing.T) *webStack { return newWebStackIn(t, t.TempDir()) 
 // newWebStackIn boots a model over dir, which a test may seed first.
 func newWebStackIn(t *testing.T, dir string) *webStack {
 	t.Helper()
+	return newWebStackWith(t, dir, core.Options{CmdExec: deadMachine()}, nil)
+}
+
+// newWebStackWith is newWebStackIn with the model's options o, and a tune
+// that reaches the model between New and Boot (a runner for its jobs, say);
+// nil tunes nothing.
+func newWebStackWith(t *testing.T, dir string, o core.Options, tune func(*core.Model)) *webStack {
+	t.Helper()
 	t.Setenv(config.EnvGlobalDir, dir)
-	model := core.New(core.Options{CmdExec: deadMachine()})
+	model := core.New(o)
+	if tune != nil {
+		tune(model)
+	}
 	model.Boot()
 	s := &webStack{loop: core.Start(model)}
 	s.srv = rpc.NewServer(s.loop)
