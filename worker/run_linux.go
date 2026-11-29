@@ -1166,7 +1166,9 @@ func (s *session) refuse(ref wire.JobRef, reason string) error {
 // running or preparing is refused. While the held one has finished, the offer
 // means the daemon has settled that job's exit (it offers only to a worker it
 // has freed, and its ack may still be on the way): the worker drops the
-// finished job and its spool, and takes the offer.
+// finished job and its spool, and takes the offer. A draining worker takes no
+// new job: it refuses the offer with the drain's reason, and leaves once it
+// holds nothing.
 func (s *session) offered(o wire.Offer) error {
 	r := s.r
 	ref := wire.JobRef{Job: o.Job, Attempt: o.Attempt}
@@ -1181,9 +1183,19 @@ func (s *session) offered(o wire.Offer) error {
 			return nil
 		}
 		if !j.ended() {
-			return s.send(refusedFrame(ref, fmt.Sprintf("the worker still holds job %d", j.ref.Job)))
+			reason := fmt.Sprintf("the worker still holds job %d", j.ref.Job)
+			if r.draining != "" {
+				reason = r.draining
+			}
+			return s.send(refusedFrame(ref, reason))
 		}
 		s.forget()
+	}
+	if r.draining != "" {
+		if err := s.send(refusedFrame(ref, r.draining)); err != nil {
+			return err
+		}
+		return s.leaveIfDrained()
 	}
 	if !r.haveUser {
 		return s.refuse(ref, "the worker is still bootstrapping")

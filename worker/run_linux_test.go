@@ -1078,6 +1078,47 @@ func TestOffer_AWorkerRunningAJobRefusesAnotherAndAnswersTheSameOfferAgain(t *te
 	assert.Equal(t, "SIGTERM", g.p.expect(wire.TypeExit).Exit.Signal)
 }
 
+func TestOffer_ADrainingWorkerRefusesANewJobWithTheDrainReasonAndAnswersTheHeldOfferAgain(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.p.send(offerFrame(g.offer("sleep", "")))
+	g.expectStarted()
+	g.p.send(drainFrame("the daemon was upgraded"))
+
+	other := g.offer("sleep", "")
+	other.Job, other.Attempt = 13, 1
+	g.p.send(offerFrame(other))
+
+	refused := g.p.expect(wire.TypeRefused).Refused
+	assert.Equal(t, int64(13), refused.Job)
+	assert.Equal(t, "the daemon was upgraded", refused.Reason, "a draining worker takes no new job, and says why")
+
+	g.p.send(offerFrame(g.offer("sleep", "")))
+
+	g.expectStarted()
+	assert.Len(t, g.d.sourceRequests(), 2, "a repeat of the held offer is answered, and starts nothing")
+	g.p.send(cancelFrame(12, 3))
+	g.p.expect(wire.TypeExit)
+	g.p.send(ackFrame(12, 3, 0, true))
+	assert.Equal(t, "the daemon was upgraded", g.p.expect(wire.TypeLeaving).Leaving.Reason)
+}
+
+func TestOffer_ADrainingWorkerThatHoldsNothingRefusesAndLeaves(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.p.send(offerFrame(g.offer("exit", "0")))
+	g.expectStarted()
+	g.p.expect(wire.TypeExit)
+	g.p.send(drainFrame("the daemon was upgraded"))
+	g.p.expectNone(100 * time.Millisecond)
+
+	next := g.offer("exit", "0")
+	next.Job, next.Attempt = 13, 1
+	g.p.send(offerFrame(next))
+
+	assert.Equal(t, "the daemon was upgraded", g.p.expect(wire.TypeRefused).Refused.Reason)
+	assert.Equal(t, "the daemon was upgraded", g.p.expect(wire.TypeLeaving).Leaving.Reason)
+	assert.Empty(t, g.d.sourceRequests()[2:], "the refused job was not downloaded")
+}
+
 func TestOffer_AFinishedJobIsDroppedWithItsSpoolForAnOfferOfAnotherJob(t *testing.T) {
 	g := newRig(t, map[string]string{"a.txt": "one\n"})
 	g.p.send(offerFrame(g.offer("exit", "0")))
