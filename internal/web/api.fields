@@ -481,3 +481,9 @@ Snapshot.terminal: boolean
 TerminalState.enabled: boolean
 event terminal data=TerminalState
 GET /api/v1/sessions/{id}/terminal ok=101 page
+JoinRequest.arch?: string
+JoinRequest.build?: string
+JoinRequest.token?: string
+JoinResponse.credential: string
+JoinResponse.worker: string
+POST /api/v1/worker/join body=JoinRequest resp=JoinResponse ok=200 open

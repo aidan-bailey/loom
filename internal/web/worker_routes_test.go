@@ -2,10 +2,14 @@ package web
 
 import (
 	"crypto/sha256"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/aidan-bailey/loom/core"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -180,4 +184,132 @@ func TestMountRoutes_EachKindIsWrappedInItsOwnAuthentication(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, do("/worker", "", device).Code, "a device's cookie does not")
 	assert.Equal(t, http.StatusOK, do("/open", "", nil).Code, "an open route needs nothing")
 	assert.Equal(t, []string{"iPhone", "w-1", ""}, served, "each handler ran as the caller its kind names")
+}
+
+// workerLog is one action the layer recorded, as onAction sees it.
+type workerLog struct {
+	a      actionLog
+	result string
+}
+
+// recordActions makes l keep each action it records, in order.
+func recordActions(l *Layer) *[]workerLog {
+	got := &[]workerLog{}
+	l.onAction = func(a actionLog, result string) { *got = append(*got, workerLog{a, result}) }
+	return got
+}
+
+// serveWorker sends req through the table's routes on l, without guard.
+func serveWorker(l *Layer, req *http.Request) *httptest.ResponseRecorder {
+	m := http.NewServeMux()
+	l.registerRoutes(m)
+	rec := httptest.NewRecorder()
+	m.ServeHTTP(rec, req)
+	return rec
+}
+
+// joinRequest is POST /api/v1/worker/join with body.
+func joinRequest(body string) *http.Request {
+	return httptest.NewRequest(http.MethodPost, "/api/v1/worker/join", strings.NewReader(body))
+}
+
+func TestJoin_AnswersWhatTheHostSays(t *testing.T) {
+	const token = "enrollment-token-text"
+	body := `{"token":"` + token + `","build":"v1.2.3","arch":"linux/amd64"}`
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		text   string // the whole error text, "" for a success
+		hidden string // text the answer must not carry
+		worker string // the worker the log line names
+	}{
+		{"a token that enrolls", nil, http.StatusOK, "", "", "w-1"},
+		{"a wrong token is a 401", core.ErrEnrollmentInvalid, http.StatusUnauthorized, core.ErrEnrollmentInvalid.Error(), "", ""},
+		{"the sentinel's text, not what the host wrapped round it", fmt.Errorf("redeem /home/alice/.loom/remote.json: %w", core.ErrEnrollmentInvalid), http.StatusUnauthorized, core.ErrEnrollmentInvalid.Error(), "alice", ""},
+		{"the worker cap is a 409", core.ErrTooManyWorkers, http.StatusConflict, core.ErrTooManyWorkers.Error(), "", ""},
+		{"a platform the daemon has no binary for is a 400 with the daemon's platform", core.ErrWorkerArch, http.StatusBadRequest, core.ErrWorkerArch.Error(), "", ""},
+		{"a store left alone is a 503 with why", errors.New("remote.json is left alone: a value this build would never write"), http.StatusServiceUnavailable, "remote.json is left alone: a value this build would never write", "", ""},
+		{"a stopped daemon is a 503", core.ErrUnavailable, http.StatusServiceUnavailable, core.ErrUnavailable.Error(), "", ""},
+		{"any other failure is a fixed 500", errors.New("enrollment: read /dev/urandom: boom"), http.StatusInternalServerError, "joining failed; the daemon's log says why", "urandom", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := &scriptedHost{redeemWorker: "w-1", redeemCredential: "cred-1", redeemErr: tc.err}
+			l := &Layer{host: host}
+			logged := recordActions(l)
+
+			rec := serveWorker(l, joinRequest(body))
+
+			assert.Equal(t, tc.status, rec.Code, rec.Body.String())
+			assert.Equal(t, []redeemCall{{token, "v1.2.3", "linux/amd64"}}, host.redeemCalls, "the host is asked once, with the body's three fields")
+			if tc.err == nil {
+				assert.JSONEq(t, `{"worker":"w-1","credential":"cred-1"}`, rec.Body.String())
+			} else {
+				assert.Equal(t, tc.text, apiErrorOf(t, rec.Body.Bytes()))
+			}
+			if tc.hidden != "" {
+				assert.NotContains(t, rec.Body.String(), tc.hidden)
+			}
+			require.Len(t, *logged, 1)
+			assert.Equal(t, "worker_join", (*logged)[0].a.name)
+			assert.Equal(t, tc.worker, (*logged)[0].a.worker, "only a join that worked names a worker")
+			assert.Equal(t, fmt.Sprintf("%d", tc.status), strings.Fields((*logged)[0].result)[0])
+			assert.NotContains(t, (*logged)[0].result, token, "a token is never logged")
+			assert.NotContains(t, (*logged)[0].result, "cred-1", "nor a credential")
+		})
+	}
+}
+
+func TestJoin_RefusesWhatTheHostIsNeverAsked(t *testing.T) {
+	long := strings.Repeat("a", maxJoinField+1)
+	exact := strings.Repeat("a", maxJoinField)
+	for _, tc := range []struct {
+		name   string
+		body   string
+		status int
+		asked  bool
+	}{
+		{"a token over the bound", `{"token":"` + long + `","build":"b","arch":"a"}`, http.StatusBadRequest, false},
+		{"a build over the bound", `{"token":"t","build":"` + long + `","arch":"a"}`, http.StatusBadRequest, false},
+		{"an arch over the bound", `{"token":"t","build":"b","arch":"` + long + `"}`, http.StatusBadRequest, false},
+		{"a field the route does not take", `{"token":"t","build":"b","arch":"a","extra":1}`, http.StatusBadRequest, false},
+		{"an empty body", ``, http.StatusBadRequest, false},
+		{"fields of exactly the bound", `{"token":"` + exact + `","build":"` + exact + `","arch":"` + exact + `"}`, http.StatusOK, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := &scriptedHost{redeemWorker: "w-1", redeemCredential: "c"}
+
+			rec := serveWorker(&Layer{host: host}, joinRequest(tc.body))
+
+			assert.Equal(t, tc.status, rec.Code, rec.Body.String())
+			assert.Equal(t, tc.asked, len(host.redeemCalls) == 1, "whether the host was asked")
+		})
+	}
+}
+
+func TestJoin_IsServedWithNoCookieAndNoOriginThroughGuardWhilePairStillNeedsItsOrigin(t *testing.T) {
+	host := &scriptedHost{redeemWorker: "w-1", redeemCredential: "cred-1"}
+	l := &Layer{host: host}
+	rule, err := parseOrigin(guardOrigin)
+	require.NoError(t, err)
+	origins := originsFor(rule, "")
+	l.rule.Store(&origins)
+	m := http.NewServeMux()
+	l.registerRoutes(m)
+	h := l.guard(m)
+
+	rec := sendGuardedAt(h, http.MethodPost, "/api/v1/worker/join", "loom.example.com", nil, strings.NewReader(`{"token":"t","build":"b","arch":"a"}`))
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"worker":"w-1","credential":"cred-1"}`, rec.Body.String())
+
+	rec = sendGuardedAt(h, http.MethodPost, "/api/v1/pair", "loom.example.com", nil, strings.NewReader(`{"code":"x"}`))
+	assert.Equal(t, http.StatusForbidden, rec.Code, "the browser's open route keeps its Origin check")
+}
+
+func TestActionLog_AttrsNameTheWorkerOnlyWhenOneIsSet(t *testing.T) {
+	plain := actionLog{device: "phone", name: "kill", sessionID: 3}.attrs("200 ok")
+	assert.Equal(t, []any{"device", "phone", "action", "kill", "session", uint64(3), "result", "200 ok"}, plain, "a browser action's line is what it was")
+
+	worker := actionLog{device: "w-1", worker: "w-1", name: "worker_source"}.attrs("200 ok")
+	assert.Equal(t, []any{"device", "w-1", "action", "worker_source", "session", uint64(0), "result", "200 ok", "worker", "w-1"}, worker)
 }

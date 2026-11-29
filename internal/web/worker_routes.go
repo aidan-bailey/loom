@@ -1,8 +1,13 @@
 package web
 
 import (
+	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/log"
+	"github.com/aidan-bailey/loom/remote/wire"
 )
 
 // The worker routes live under /api/v1/worker/ and are called by a loom
@@ -81,4 +86,59 @@ func (l *Layer) workerAuthed(h deviceHandler) http.Handler {
 		}
 		h(w, r, worker)
 	})
+}
+
+// maxJoinField bounds each field of a join request: a token is 43
+// characters, a build and a platform a few more.
+const maxJoinField = 256
+
+// leftAlonePrefix starts the store's refusal while remote.json is left alone
+// ("remote.json is left alone: <why>"), which is no sentinel.
+const leftAlonePrefix = "remote.json is left alone: "
+
+// joinRefusals are the host's refusals of a join with the status each earns,
+// tried in order with errors.Is. A refusal answers its sentinel's own text,
+// since the model's errors can carry paths, except one with hostText, whose
+// error names the daemon's own platform and nothing else.
+var joinRefusals = []struct {
+	err      error
+	status   int
+	hostText bool
+}{
+	{core.ErrEnrollmentInvalid, http.StatusUnauthorized, false},
+	{core.ErrTooManyWorkers, http.StatusConflict, false},
+	{core.ErrWorkerArch, http.StatusBadRequest, true},
+	{core.ErrUnavailable, http.StatusServiceUnavailable, false},
+}
+
+// joinWorker answers POST /api/v1/worker/join: a worker's single-use
+// enrollment token for its ID and its credential. The model decides whether
+// the token is right (it spends it and makes the worker);
+// this bounds the fields and maps the answer, and no refusal text carries the
+// token. An error in joinRefusals answers as that row says, the store's
+// left-alone refusal answers 503 with its own text, and any other error is a
+// fixed 500 whose cause is in the log.
+func (l *Layer) joinWorker(c *call, in wire.JoinRequest) (wire.JoinResponse, error) {
+	if len(in.Token) > maxJoinField || len(in.Build) > maxJoinField || len(in.Arch) > maxJoinField {
+		return wire.JoinResponse{}, &statusError{http.StatusBadRequest, "the join request is too long"}
+	}
+	worker, credential, err := l.host.RedeemEnrollment(in.Token, in.Build, in.Arch)
+	if err == nil {
+		c.a.worker = worker
+		return wire.JoinResponse{Worker: worker, Credential: credential}, nil
+	}
+	if strings.HasPrefix(err.Error(), leftAlonePrefix) {
+		return wire.JoinResponse{}, &statusError{http.StatusServiceUnavailable, err.Error()}
+	}
+	for _, refusal := range joinRefusals {
+		if errors.Is(err, refusal.err) {
+			msg := refusal.err.Error()
+			if refusal.hostText {
+				msg = err.Error()
+			}
+			return wire.JoinResponse{}, &statusError{refusal.status, msg}
+		}
+	}
+	log.For("web").Error("web.worker_join_failed", "err", err)
+	return wire.JoinResponse{}, &statusError{http.StatusInternalServerError, "joining failed; the daemon's log says why"}
 }

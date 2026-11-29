@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/remote/wire"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -547,11 +548,21 @@ func concretePath(path string) string {
 func TestRoutes_OnlyPairIsOpen(t *testing.T) {
 	var open []string
 	for _, rt := range (&Layer{}).routes() {
-		if rt.spec.open {
+		if rt.spec.open && !strings.HasPrefix(rt.spec.path, workerPathPrefix) {
 			open = append(open, rt.spec.method+" "+rt.spec.path)
 		}
 	}
-	assert.Equal(t, []string{"POST /api/v1/pair"}, open, "an open route is served to anyone: the pairing route, and only it, must be")
+	assert.Equal(t, []string{"POST /api/v1/pair"}, open, "an open browser route is served to anyone: the pairing route, and only it, must be (the worker's own open routes are TestRoutes_TheWorkersOpenRoutesAreJoinAndBinary's)")
+}
+
+func TestRoutes_TheWorkersOpenRoutesAreJoinAndBinary(t *testing.T) {
+	var open []string
+	for _, rt := range (&Layer{}).routes() {
+		if rt.spec.open && strings.HasPrefix(rt.spec.path, workerPathPrefix) {
+			open = append(open, rt.spec.method+" "+rt.spec.path)
+		}
+	}
+	assert.Equal(t, []string{"POST /api/v1/worker/join"}, open, "a worker has no credential when it joins, and the binary's handler checks its own bearer: no other worker route is open")
 }
 
 func TestRoutes_EveryClosedRouteRefusesAnUnpairedDevice(t *testing.T) {
@@ -878,6 +889,7 @@ func TestRoutes_TheTableHoldsExactlyTheRoutesOfTheAPI(t *testing.T) {
 		"POST /api/v1/device/push postPush",
 		"DELETE /api/v1/device/push deletePush",
 		"DELETE /api/v1/device deleteDevice",
+		"POST /api/v1/worker/join joinWorker",
 	}
 	var got []string
 	for _, rt := range (&Layer{}).routes() {
@@ -931,4 +943,14 @@ func TestRoutes_TheOpenEntryIsServedToARequestWithNoCookie(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, []string{"k7qm-2xpa"}, host.redeemed, "the pair handler ran, with no cookie and so no device")
 	assert.JSONEq(t, `{"device":"iPhone"}`, rec.Body.String())
+}
+
+func TestRoutes_TheWorkerJoinIsAnOpenTypedRoute(t *testing.T) {
+	requireRows(t, []tableRow{
+		{http.MethodPost, "/api/v1/worker/join", "joinWorker", http.StatusOK, nil, reflect.TypeFor[wire.JoinRequest](), reflect.TypeFor[wire.JoinResponse]()},
+	})
+	rt := routeOf(t, &Layer{}, http.MethodPost, "/api/v1/worker/join")
+	assert.True(t, rt.spec.open, "a worker has no credential until it joins")
+	assert.False(t, rt.spec.worker, "and open wins over the worker kind")
+	assert.Equal(t, "worker_join", rt.spec.log)
 }

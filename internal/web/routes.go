@@ -374,6 +374,10 @@ func (l *Layer) routes() []route {
 			method: http.MethodGet, path: "/api/v1/sessions/{id}/terminal", log: "terminal", client: "terminal", ok: http.StatusSwitchingProtocols,
 			doc: "A WebSocket upgrade, not a page, to the session's worktree shell, which the model starts when it is not there: binary frames carry terminal bytes, and the app's first text frame `{\"resize\":{\"cols\":n,\"rows\":n}}` opens the attach. Refused before the upgrade, as JSON: 426 not a WebSocket upgrade, 400 for a handshake without version 13 and one 16-byte key, 403 without one accepted `Origin` or while the terminal is off, 404 no such session, 429 past 4 a device or 16 in all, 503 stopping or device unread, 409 with the model's words, 504 no answer, 500 no shell. An ending is a close frame, 4001 to 4007 or 1001.",
 		}, l.terminal),
+		typed(l, spec{
+			method: http.MethodPost, path: "/api/v1/worker/join", open: true, log: "worker_join", client: "joinWorker", ok: http.StatusOK,
+			doc: "`{token, build, arch}`: a worker trades its single-use enrollment token for its ID and credential, `{worker, credential}`; every later worker route takes the credential as `Authorization: Bearer`. Served with no cookie and no Origin check. A wrong, used or expired token is 401 `the enrollment token is not valid` (any number of wrong tokens, since a wrong token locks nothing), a platform the daemon has no binary for (`arch`, GOOS/GOARCH) 400 with the daemon's own, 8 workers already enrolled 409, a store left alone or a stopping daemon 503, a field over 256 bytes 400, and any other failure a fixed 500.",
+		}, l.joinWorker),
 	}
 }
 

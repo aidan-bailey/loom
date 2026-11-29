@@ -245,6 +245,16 @@ A WebSocket upgrade, not a page, to the session's worktree shell, which the mode
 - Auth: the device cookie
 - Page: HTML for the app's iframe; the generated client builds its URL as `terminalURL`.
 
+### `POST /api/v1/worker/join`
+
+`{token, build, arch}`: a worker trades its single-use enrollment token for its ID and credential, `{worker, credential}`; every later worker route takes the credential as `Authorization: Bearer`. Served with no cookie and no Origin check. A wrong, used or expired token is 401 `the enrollment token is not valid` (any number of wrong tokens, since a wrong token locks nothing), a platform the daemon has no binary for (`arch`, GOOS/GOARCH) 400 with the daemon's own, 8 workers already enrolled 409, a store left alone or a stopping daemon 503, a field over 256 bytes 400, and any other failure a fixed 500.
+
+- Auth: none (open)
+- Success: 200
+- Client: `joinWorker`
+- Body: `JoinRequest`
+- Response: `JoinResponse`
+
 ## Stream events
 
 `GET /api/v1/stream` sends these server-sent events; the first is always `snapshot`.
@@ -548,6 +558,17 @@ A WebSocket upgrade, not a page, to the session's worktree shell, which the mode
 ### `JobLogParams`
 
 - `after`: `string`
+
+### `JoinRequest`
+
+- `token?`: `string`
+- `build?`: `string`
+- `arch?`: `string`
+
+### `JoinResponse`
+
+- `worker`: `string`
+- `credential`: `string`
 
 ### `LaunchDefaults`
 

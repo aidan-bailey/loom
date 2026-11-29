@@ -328,6 +328,17 @@ export interface JobLogParams {
   after: string;
 }
 
+export interface JoinRequest {
+  token?: string;
+  build?: string;
+  arch?: string;
+}
+
+export interface JoinResponse {
+  worker: string;
+  credential: string;
+}
+
 export interface LaunchDefaults {
   account: string;
   accounts: string[] | null;
@@ -650,6 +661,7 @@ export interface Client {
   pushKey(): Promise<Outcome<PushKey>>;
   mockupURL(id: number): string;
   terminalURL(id: number): string;
+  joinWorker(body: JoinRequest): Promise<Outcome<JoinResponse>>;
 }
 
 function queryOf(query: object | undefined): Record<string, string> | undefined {
@@ -693,5 +705,6 @@ export function createClient(t: Transport): Client {
     pushKey: () => t.send<PushKey>("GET", "/api/v1/push-key", undefined, undefined),
     mockupURL: (id) => `/api/v1/sessions/${id}/mockup`,
     terminalURL: (id) => `/api/v1/sessions/${id}/terminal`,
+    joinWorker: (body) => t.send<JoinResponse>("POST", "/api/v1/worker/join", undefined, body),
   };
 }
