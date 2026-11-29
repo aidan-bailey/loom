@@ -69,9 +69,15 @@ func tokenHash(value string) ([32]byte, bool) {
 // authed is h for a paired device only: a request whose cookie names no
 // device is a 401, on which the app clears its snapshot and shows pairing.
 // A cookie that is not a device token is refused without asking the host.
-// The device is touched (last seen) before h runs.
+// The device is touched (last seen) before h runs. A request carrying a
+// bearer header is a 400 before the cookie is read: a worker's credential
+// opens no browser route.
 func (l *Layer) authed(h deviceHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hasBearerHeader(r) {
+			writeError(w, http.StatusBadRequest, "a browser route takes no bearer token")
+			return
+		}
 		device, ok := l.deviceByCookie(r)
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "this phone is not paired")

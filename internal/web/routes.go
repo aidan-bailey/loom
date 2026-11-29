@@ -24,7 +24,8 @@ import (
 type spec struct {
 	method string // "GET", "POST", "PUT" or "DELETE"
 	path   string // the ServeMux pattern's path
-	open   bool   // served without authed: only POST /api/v1/pair
+	open   bool   // served without authed: the pair route and the worker's join and binary, which authenticate themselves
+	worker bool   // served behind workerAuthed, not authed: a worker's bearer credential, never the cookie
 	log    string // the action its log line names, "" when the handler logs for itself
 	client string // the generated TS function's name, lowerCamelCase, unique in the table
 	ok     int    // the success status: 200, 201 or 204, or 101 for a WebSocket upgrade (a page entry)
@@ -376,15 +377,25 @@ func (l *Layer) routes() []route {
 	}
 }
 
-// registerRoutes mounts every entry of the table on m at its method and
-// path, wrapped in authed unless the entry is open, which is served with no
-// device.
+// registerRoutes mounts every entry of the table on m (mountRoutes).
 func (l *Layer) registerRoutes(m *http.ServeMux) {
-	for _, rt := range l.routes() {
+	l.mountRoutes(m, l.routes())
+}
+
+// mountRoutes mounts routes on m at their method and path, each wrapped in
+// the authentication its kind names: workerAuthed for a worker route, no
+// wrapper for an open one (served with no device, which authenticates itself
+// or needs nothing), and authed for every other, so a route declared without
+// either flag is a browser's.
+func (l *Layer) mountRoutes(m *http.ServeMux, routes []route) {
+	for _, rt := range routes {
 		var h http.Handler
-		if rt.spec.open {
+		switch {
+		case rt.spec.open:
 			h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { rt.serve(w, r, "") })
-		} else {
+		case rt.spec.worker:
+			h = l.workerAuthed(rt.serve)
+		default:
 			h = l.authed(rt.serve)
 		}
 		m.Handle(rt.spec.method+" "+rt.spec.path, h)
