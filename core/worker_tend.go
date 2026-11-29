@@ -1,7 +1,9 @@
 package core
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
 	"time"
@@ -243,10 +245,14 @@ func (m *Model) adoptRemote(now time.Time) {
 		if i < 0 || !q.store.Jobs[i].Remote() {
 			continue
 		}
-		if exit, err := sched.ReadExit(q.jobDir(id)); err == nil {
+		exit, err := sched.ReadExit(q.jobDir(id))
+		if err == nil {
 			m.settleGone(i, jobObs{id: id, gone: true, exit: &exit}, now)
 			m.afterSettle()
 			continue
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			log.For("remote").Warn("worker.exit_unreadable", "job", int64(id), "err", err)
 		}
 		if q.store.Jobs[i].RemoteCommit == "" {
 			m.returnLocal(i, "the daemon restarted before its snapshot was finished", now)
