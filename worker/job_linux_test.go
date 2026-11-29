@@ -873,11 +873,20 @@ func TestStartJob_PreparingIsCappedAndACancelIsNotTheCap(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.txt": "one\n"})
 	f.snapshot("")
 	o := f.offer("echo", "x", "")
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	stuck := func(part, dst string) error { <-release; return nil }
+	// Each case has its own spool, and releases its fetch before the next: an
+	// abandoned fetch keeps its download directory until it returns.
+	stuckFetch := func(t *testing.T) func(part, dst string) error {
+		release := make(chan struct{})
+		t.Cleanup(func() {
+			close(release)
+			require.Eventually(t, func() bool { _, err := os.Stat(f.spool + ".src"); return err != nil }, 5*time.Second, 10*time.Millisecond)
+		})
+		return func(part, dst string) error { <-release; return nil }
+	}
 
 	t.Run("the cap", func(t *testing.T) {
+		stuck := stuckFetch(t)
+		f.spool = filepath.Join(t.TempDir(), "spool")
 		orig := prepareLimit
 		prepareLimit = 200 * time.Millisecond
 		t.Cleanup(func() { prepareLimit = orig })
@@ -889,6 +898,8 @@ func TestStartJob_PreparingIsCappedAndACancelIsNotTheCap(t *testing.T) {
 		assert.Contains(t, err.Error(), "preparing took longer than 200ms")
 	})
 	t.Run("a cancel", func(t *testing.T) {
+		stuck := stuckFetch(t)
+		f.spool = filepath.Join(t.TempDir(), "spool")
 		ctx, cancel := context.WithCancel(context.Background())
 		time.AfterFunc(100*time.Millisecond, cancel)
 
@@ -899,6 +910,32 @@ func TestStartJob_PreparingIsCappedAndACancelIsNotTheCap(t *testing.T) {
 		assert.Contains(t, err.Error(), "preparing was cancelled")
 		assert.NotContains(t, err.Error(), "took longer")
 	})
+}
+
+func TestStartJob_AFetchThePreparingCapAbandonedIsWaitedForBeforeTheDownloadDirectoryGoes(t *testing.T) {
+	f := newFixture(t, map[string]string{"a.txt": "one\n"})
+	f.snapshot("")
+	orig := prepareLimit
+	prepareLimit = 100 * time.Millisecond
+	t.Cleanup(func() { prepareLimit = orig })
+	release := make(chan struct{})
+	late := func(part, dst string) error {
+		<-release
+		return f.fetch(part, dst) // writes its part after the cap
+	}
+
+	begin := time.Now()
+	run, err := startJob(context.Background(), f.user, f.workDir, f.spool, f.offer("echo", "x", ""), time.Hour, late)
+
+	require.Error(t, err)
+	assert.Nil(t, run)
+	assert.Less(t, time.Since(begin), 2*time.Second, "startJob returns at the cap, not when the fetch does")
+	assert.DirExists(t, f.spool+".src", "the fetch may still write into it")
+	close(release)
+	require.Eventually(t, func() bool { _, err := os.Stat(f.spool + ".src"); return err != nil }, 5*time.Second, 10*time.Millisecond,
+		"the directory goes once the fetch has returned")
+	assert.NoFileExists(t, filepath.Join(f.spool+".src", bundleName), "and no part is left")
+	assert.Equal(t, []string{"bundle"}, f.parts(), "the abandoned fetch wrote its part, and nothing fetched after it")
 }
 
 // fakeDirenv stands in for direnv: it logs each call and, for exec, runs the

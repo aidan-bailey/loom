@@ -505,7 +505,8 @@ func validateOffer(o wire.Offer) error {
 // Cancel, by jobCap, whose clock starts at this call, or by the spool's limit.
 //
 // fetch is given no context, so it must bound its own time: when the cap or
-// ctx ends preparing, startJob stops waiting for it.
+// ctx ends preparing, startJob stops waiting for it, and removes the download
+// directory once it has returned.
 func startJob(ctx context.Context, u jobUser, workDir string, spoolDir string, o wire.Offer, jobCap time.Duration, fetch func(part string, dst string) error) (*jobRun, error) {
 	begin := time.Now()
 	if err := validateOffer(o); err != nil {
@@ -599,11 +600,26 @@ func fetchAndApply(ctx context.Context, u jobUser, workDir, srcDir, checkout str
 		parts = append(parts, part{"bundle", snap.Bundle})
 	}
 	parts = append(parts, part{"patch", snap.Patch})
+	// A fetch that preparing stopped waiting for may still be writing its part:
+	// the removal waits for it, on a goroutine, so startJob still returns at
+	// the cap and the part is not left behind, or recreated into a directory
+	// that is gone.
+	var abandoned <-chan struct{}
 	defer func() {
-		for _, p := range parts {
-			_ = os.Remove(p.dst)
+		remove := func() {
+			for _, p := range parts {
+				_ = os.Remove(p.dst)
+			}
+			_ = os.Remove(srcDir)
 		}
-		_ = os.Remove(srcDir)
+		if abandoned == nil {
+			remove()
+			return
+		}
+		go func() {
+			<-abandoned
+			remove()
+		}()
 	}()
 	if !u.isCurrent() {
 		// The job user's git reads the parts by path: it needs to pass
@@ -613,7 +629,9 @@ func fetchAndApply(ctx context.Context, u jobUser, workDir, srcDir, checkout str
 		}
 	}
 	for _, p := range parts {
-		if err := fetchWithin(ctx, fetch, p.name, p.dst); err != nil {
+		returned, err := fetchWithin(ctx, fetch, p.name, p.dst)
+		if err != nil {
+			abandoned = returned
 			return fmt.Errorf("fetch the %s: %w", p.name, err)
 		}
 		if err := shareFile(p.dst); err != nil {
@@ -689,15 +707,20 @@ func openToTraverse(dir string) error {
 }
 
 // fetchWithin runs fetch and stops waiting for it when ctx ends. The fetch
-// itself is not interrupted.
-func fetchWithin(ctx context.Context, fetch func(part string, dst string) error, part, dst string) error {
+// itself is not interrupted: when ctx ends first, the channel it returns is
+// closed once the fetch has returned, and is nil when the fetch has.
+func fetchWithin(ctx context.Context, fetch func(part string, dst string) error, part, dst string) (<-chan struct{}, error) {
 	res := make(chan error, 1)
-	go func() { res <- fetch(part, dst) }()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		res <- fetch(part, dst)
+	}()
 	select {
 	case err := <-res:
-		return err
+		return nil, err
 	case <-ctx.Done():
-		return ctx.Err()
+		return returned, ctx.Err()
 	}
 }
 
