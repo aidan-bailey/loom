@@ -171,11 +171,11 @@ func remoteSecretHash(text string) ([32]byte, bool) {
 // RedeemEnrollment trades an enrollment token for a worker and its credential
 // (WebHost). A token that matches no unexpired enrollment, a malformed one
 // included, is refused with ErrEnrollmentInvalid and logged; it voids nothing,
-// and no number of them locks redeeming. A match is checked against the daemon's platform (ErrWorkerArch)
-// and the worker cap (ErrTooManyWorkers) before it is spent, so a refusal
-// there costs nothing; a failed write puts the enrollment back and enrolls
-// nobody. The matching compares each pending hash in constant time. Loop
-// goroutine only.
+// and no number of them locks redeeming. A match is checked against the
+// daemon's platform (ErrWorkerArch) and the worker cap (ErrTooManyWorkers)
+// before it is spent, so a refusal there costs nothing; a failed write puts
+// the enrollment back and enrolls nobody. The matching compares each pending
+// hash in constant time. Loop goroutine only.
 func (m *Model) RedeemEnrollment(token, build, arch string) (worker, credential string, err error) {
 	r := &m.remote
 	if r.loadErr != "" {
