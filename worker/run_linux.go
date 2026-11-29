@@ -202,6 +202,9 @@ type heldJob struct {
 	cancelled bool
 	// acked is how much of the output the daemon has acknowledged.
 	acked int64
+	// spoolErr is why the spool could not be read, once it failed: the job
+	// was stopped for it, and its exit says so.
+	spoolErr string
 }
 
 // startResult is what the goroutine that prepares a job answers: the job, or
@@ -1328,8 +1331,18 @@ func (s *session) pump() error {
 	ended := finished(j.run)
 	out, err := j.run.Output(j.acked, wire.MaxChunk)
 	if err != nil {
-		log.For("worker").Warn("worker.spool_unreadable", "err", err)
-		return nil
+		// The output can't be read, so it can't be reported: log it once, stop
+		// the job, and send its exit (whose error says why) once it has ended,
+		// so the daemon settles the job rather than waiting on it for ever.
+		if j.spoolErr == "" {
+			j.spoolErr = "reading the job's output failed: " + err.Error()
+			log.For("worker").Warn("worker.spool_unreadable", "job", j.ref.Job, "attempt", j.ref.Attempt, "err", err)
+			j.run.stop(j.spoolErr)
+		}
+		if !ended || s.exitSent {
+			return nil
+		}
+		out = nil
 	}
 	switch {
 	case len(out) > 0:
@@ -1338,6 +1351,9 @@ func (s *session) pump() error {
 	case ended && !s.exitSent:
 		s.exitSent = true
 		exit := j.run.Exit()
+		if j.spoolErr != "" && exit.Error == "" {
+			exit.Error = j.spoolErr
+		}
 		return s.send(wire.Frame{Type: wire.TypeExit, Exit: &exit})
 	}
 	return nil

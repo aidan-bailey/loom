@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/log"
 	"github.com/aidan-bailey/loom/remote"
 	"github.com/aidan-bailey/loom/remote/wire"
 )
@@ -1288,6 +1290,42 @@ func TestPump_AChunkIsAtMostMaxChunkAndTheOutputIsContiguous(t *testing.T) {
 	g.p.send(ackFrame(12, 3, got, false))
 
 	assert.Equal(t, 0, g.p.expect(wire.TypeExit).Exit.Code)
+}
+
+// lockedBuf is a log sink the test can read while the worker writes to it.
+type lockedBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func TestPump_ASpoolThatCannotBeReadIsLoggedOnceAndTheJobStoppedWithItsExitSent(t *testing.T) {
+	var logs lockedBuf
+	swap(t, &log.Structured, slog.New(slog.NewTextHandler(&logs, nil)))
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.p.send(offerFrame(g.offer("pid", "")))
+	g.expectStarted()
+	g.p.expect(wire.TypeChunk)
+	require.NoError(t, os.Remove(filepath.Join(g.spoolDir(12, 3), spoolFile)))
+
+	g.p.send(ackFrame(12, 3, 0, false)) // the next read of the spool fails
+
+	exit := g.p.expect(wire.TypeExit).Exit
+	assert.Contains(t, exit.Error, "reading the job's output failed")
+	assert.Equal(t, "SIGTERM", exit.Signal, "the job was stopped, as a cancel would")
+	g.p.expectNone(200 * time.Millisecond)
+	assert.Equal(t, 1, strings.Count(logs.String(), "worker.spool_unreadable"), "once, not every tick: %s", logs.String())
 }
 
 func TestReconnect_ResumesFromTheOffsetTheDaemonHolds(t *testing.T) {
