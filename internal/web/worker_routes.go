@@ -101,7 +101,7 @@ const maxJoinField = 256
 // msgRemoteLeftAlone answers a join refused while remote.json is left alone.
 // The store's own text names the file's absolute path and the route is open,
 // so a caller gets this and the log gets the cause.
-const msgRemoteLeftAlone = "workers are unavailable: remote.json is left alone; the daemon's log says why"
+const msgRemoteLeftAlone = "remote.json is left alone; the daemon's log says why"
 
 // joinRefusals are the host's refusals of a join with the status each earns,
 // tried in order with errors.Is. A refusal answers its sentinel's own text,
