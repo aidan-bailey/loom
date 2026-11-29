@@ -334,3 +334,99 @@ func TestTendWorkersForTest_RunsTheTendOnTheLoop(t *testing.T) {
 
 	assert.False(t, wqRecord(t, l.ModelForTest(), id).Remote())
 }
+
+// restartedOver seeds a remote job on worker w-00000001 in a model over a
+// fresh global dir, lets beforeRestart touch it (write an exit, say), and
+// returns a second model over the same dir: a restarted daemon, its remote
+// store's clock and its queue's boot fixed at workerT0, the worker still
+// enrolled.
+func restartedOver(t *testing.T, edit func(*sched.Record), beforeRestart func(old *Model, id sched.JobID)) (*Model, sched.JobID) {
+	t.Helper()
+	dir := t.TempDir()
+	old := wqModelAt(t, dir)
+	id := seedRemote(t, old, t.TempDir(), "w-00000001", edit)
+	if beforeRestart != nil {
+		beforeRestart(old, id)
+	}
+	require.NoError(t, old.saveQueue())
+
+	m := wqModelAt(t, dir)
+	m.initRemote()
+	m.build = workerBuild
+	m.remote.now = func() time.Time { return workerT0 }
+	m.queue.bootAt = workerT0
+	enrollWorker(m, "w-00000001", workerT0, WorkerMaxAge)
+	return m, id
+}
+
+func TestLoadQueue_StartsTheRestartGraceFromBoot(t *testing.T) {
+	m := wqModel(t)
+
+	assert.WithinDuration(t, time.Now(), m.queue.bootAt, time.Minute)
+}
+
+func TestAdoptRemote_AJobWhoseExitWasWrittenSettlesFromIt(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		code  int
+		state sched.State
+	}{
+		{"exit 0", 0, sched.Done},
+		{"a failure", 3, sched.Failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, id := restartedOver(t, func(r *sched.Record) { r.RemoteCommit, r.RemoteStarted = "abc", workerT0 },
+				func(old *Model, id sched.JobID) {
+					require.NoError(t, sched.WriteExit(old.queue.jobDir(id), sched.Exit{Code: tc.code, Ended: workerT0}))
+				})
+
+			rec := wqRecord(t, m, id)
+			assert.Equal(t, tc.state, rec.State)
+			require.NotNil(t, rec.Exit)
+			assert.Equal(t, tc.code, rec.Exit.Code)
+			assert.Equal(t, "w-00000001", rec.Worker, "the worker that ran it stays on its record")
+		})
+	}
+}
+
+func TestAdoptRemote_AJobWithNoFinishedSnapshotGoesBackToLocal(t *testing.T) {
+	m, id := restartedOver(t, nil, nil) // no RemoteCommit
+
+	rec := wqRecord(t, m, id)
+	assert.False(t, rec.Remote())
+	assert.Empty(t, rec.Placement)
+	assert.Empty(t, rec.Worker)
+	assert.Equal(t, "the daemon restarted before its snapshot was finished", rec.RemoteNote)
+	assert.Equal(t, 0, rec.Attempt, "it never ran, so no attempt is counted")
+	assert.Equal(t, 0, rec.Requeues)
+}
+
+func TestAdoptRemote_AStartedJobWithNoExitStaysOnItsWorker(t *testing.T) {
+	m, id := restartedOver(t, func(r *sched.Record) { r.RemoteCommit, r.RemoteStarted = "abc", workerT0 }, nil)
+
+	assert.True(t, wqRecord(t, m, id).Remote(), "its worker may still be running it")
+}
+
+func TestTendWorkers_ARestartGivesAWorkerTheGraceFromBootToReconnect(t *testing.T) {
+	m, id := restartedOver(t, func(r *sched.Record) { r.RemoteCommit, r.RemoteStarted = "abc", workerT0 }, nil)
+
+	m.tendWorkers(workerT0.Add(WorkerGrace - time.Second))
+	assert.True(t, wqRecord(t, m, id).Remote(), "no hello yet, but the grace period isn't over")
+
+	m.tendWorkers(workerT0.Add(WorkerGrace))
+	rec := wqRecord(t, m, id)
+	assert.False(t, rec.Remote())
+	assert.Equal(t, "worker w-00000001 was lost", rec.RemoteNote)
+	assert.Nil(t, m.remote.worker("w-00000001"), "a worker that never came back is retired, though the registry never held it")
+}
+
+func TestTendWorkers_AWorkerThatReconnectsAfterARestartKeepsItsJob(t *testing.T) {
+	m, id := restartedOver(t, func(r *sched.Record) { r.RemoteCommit, r.RemoteStarted = "abc", workerT0 }, nil)
+	hello := helloOf(m)
+	hello.Held = &wire.Held{Job: int64(id), Attempt: 0}
+	connectWorker(t, m, "w-00000001", 1, hello)
+
+	m.tendWorkers(workerT0.Add(WorkerGrace + time.Hour))
+
+	assert.True(t, wqRecord(t, m, id).Remote(), "a worker that is back is not lost for the time it was away")
+}

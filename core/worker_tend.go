@@ -210,3 +210,36 @@ func (m *Model) tendJob(id sched.JobID, now time.Time) {
 		m.dropRemote(i, workerStartNote(worker), now)
 	}
 }
+
+// adoptRemote settles, at boot, what a dead daemon left of the jobs workers
+// held (remote job workers spec, "Failures"), in the two cases the daemon can
+// prove from its own files. A remote record whose exit.json is in its folder
+// (written through sched.WriteExit before the daemon died, and not yet
+// settled) settles from it as a local end does. One with no RemoteCommit, whose
+// snapshot never finished, goes back to local, since no offer for it can be
+// rebuilt and its source may be half written. Every other remote record waits
+// for its worker to reconnect, or for tendWorkers to lose it. It runs by ID,
+// since a settle may trim the store.
+func (m *Model) adoptRemote(now time.Time) {
+	q := m.queue
+	var ids []sched.JobID
+	for _, r := range q.store.Jobs {
+		if r.Remote() {
+			ids = append(ids, r.ID)
+		}
+	}
+	for _, id := range ids {
+		i := q.index(id)
+		if i < 0 || !q.store.Jobs[i].Remote() {
+			continue
+		}
+		if exit, err := sched.ReadExit(q.jobDir(id)); err == nil {
+			m.settleGone(i, jobObs{id: id, gone: true, exit: &exit}, now)
+			m.afterSettle()
+			continue
+		}
+		if q.store.Jobs[i].RemoteCommit == "" {
+			m.returnLocal(i, "the daemon restarted before its snapshot was finished", now)
+		}
+	}
+}

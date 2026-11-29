@@ -313,6 +313,7 @@ func (m *Model) loadQueue(cfgDir string, host sched.Host) {
 	m.probeConfinerAtBoot()
 	m.adoptJobs()
 	q.bootAt = time.Now()
+	m.adoptRemote(q.bootAt)
 	m.admitJobs()
 	m.resumeAsks()
 }
