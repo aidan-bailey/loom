@@ -178,8 +178,9 @@ const remoteNewerWarning = "remote.json is from a newer loom; running locally"
 // placeJob is the placement a submission gets, the environment names its
 // offer will pass on, and the warning to tell its submitter. Only a build job
 // is eligible: an agent or run job, and a job asking for PlaceLocal, are
-// "". With remote.json from a newer loom no setting is known, so every other
-// build job is "" with remoteNewerWarning. Otherwise a job is PlaceRemote
+// "". While remote.json is left alone no setting is known, so every other
+// build job is "" with a warning: remoteNewerWarning for a newer loom's file,
+// else "remote.json is left alone: <why>; running locally". Otherwise a job is PlaceRemote
 // when it asks for it or its workspace (the one holding its folder, or its
 // repository's main worktree: workspaceRemoteFor) has remote
 // jobs on. The names are the workspace's, then the submission's, once each.
@@ -187,8 +188,11 @@ func (m *Model) placeJob(s sched.Submit) (placement string, env []string, warnin
 	if s.Kind != "" || s.Placement == sched.PlaceLocal {
 		return "", nil, ""
 	}
-	if m.remote.newer {
-		return "", nil, remoteNewerWarning
+	if m.remote.loadErr != "" {
+		if m.remote.newer {
+			return "", nil, remoteNewerWarning
+		}
+		return "", nil, fmt.Sprintf("remote.json is left alone: %s; running locally", m.remote.loadErr)
 	}
 	ws, known := m.workspaceRemoteFor(s.Cwd)
 	if s.Placement != sched.PlaceRemote && !(known && ws.On) {

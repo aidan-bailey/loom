@@ -339,7 +339,7 @@ func TestPlaceJob_TheEnvNamesAreTheWorkspacesThenTheSubmissionsWithoutRepeats(t 
 func TestPlaceJob_ANewerRemoteFileRunsEveryBuildJobLocallyAndSaysSo(t *testing.T) {
 	m, repo, key := placementModel(t)
 	m.remote.setWorkspace(key, WorkspaceRemote{On: true})
-	m.remote.newer = true
+	m.remote.loadErr, m.remote.newer = "remote.json is from a newer loom: version 2", true // as the store sets both
 	const warning = "remote.json is from a newer loom; running locally"
 	for _, tc := range []struct {
 		name, kind, placement, warning string
@@ -357,6 +357,39 @@ func TestPlaceJob_ANewerRemoteFileRunsEveryBuildJobLocallyAndSaysSo(t *testing.T
 			assert.Equal(t, tc.warning, w)
 		})
 	}
+}
+
+func TestPlaceJob_ARemoteFileLeftAloneForAnyReasonRunsEveryBuildJobLocallyAndSaysSo(t *testing.T) {
+	const reason = "remote.json holds an invalid value: env name \"A=B\""
+	m, repo, key := placementModel(t)
+	m.remote.setWorkspace(key, WorkspaceRemote{On: true})
+	m.remote.loadErr = reason // left alone, but not for being newer
+	want := "remote.json is left alone: " + reason + "; running locally"
+	for _, tc := range []struct {
+		name, kind, placement, warning string
+	}{
+		{"a build job in an opted-in workspace", "", "", want},
+		{"--remote", "", sched.PlaceRemote, want},
+		{"--local", "", sched.PlaceLocal, ""},
+		{"an agent job", sched.KindAgent, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, env, w := m.placeJob(sched.Submit{Cwd: repo, Kind: tc.kind, Placement: tc.placement, RemoteEnv: []string{"A"}})
+
+			assert.Empty(t, got)
+			assert.Empty(t, env)
+			assert.Equal(t, tc.warning, w)
+		})
+	}
+
+	m.remote.newer = true
+	_, _, w := m.placeJob(sched.Submit{Cwd: repo})
+	assert.Equal(t, remoteNewerWarning, w, "a newer file keeps its own warning")
+
+	m.remote.loadErr, m.remote.newer = "", false
+	got, _, w := m.placeJob(sched.Submit{Cwd: repo})
+	assert.Equal(t, sched.PlaceRemote, got, "a clean store still places remote")
+	assert.Empty(t, w)
 }
 
 func TestSubmitJob_RecordsThePlacementAndTheEnvNamesAndSavesThem(t *testing.T) {
@@ -392,7 +425,7 @@ func TestSubmitJob_RecordsThePlacementAndTheEnvNamesAndSavesThem(t *testing.T) {
 
 func TestSubmitJob_ANewerRemoteFileWarnsBesideTheUnknownLaunchWarning(t *testing.T) {
 	m, repo, _ := placementModel(t)
-	m.remote.newer = true
+	m.remote.loadErr, m.remote.newer = "remote.json is from a newer loom: version 2", true // as the store sets both
 	sub := wqJob(t, "true")
 	sub.Cwd = repo
 
