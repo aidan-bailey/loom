@@ -454,9 +454,9 @@ func TestWebAPI_AWorkerRouteNamesItsCredentialNotTheCookie(t *testing.T) {
 	require.NoError(t, err)
 	md := string(out)
 
-	assert.Contains(t, md, "### `GET /api/v1/w/{job}/part`\n\nA worker's part.\n\n- Auth: the worker's credential (`Authorization: Bearer`), never the cookie\n")
-	assert.Contains(t, md, "### `GET /api/v1/b/{id}/view`\n\nA browser's page.\n\n- Auth: the device cookie\n", "a browser route still says the cookie")
-	assert.Contains(t, md, "### `GET /api/v1/o/binary`\n\nAn open download.\n\n- Auth: none (open)\n", "an open route still says none")
+	assert.Contains(t, md, "### `GET /api/v1/w/{job}/part`\n\nA worker's part.\n\n- Auth: the worker's credential (`Authorization: Bearer`), never the cookie\n- Download: a file, not a page; the generated client builds its URL as `partURL`.\n")
+	assert.Contains(t, md, "### `GET /api/v1/b/{id}/view`\n\nA browser's page.\n\n- Auth: the device cookie\n- Page: HTML for the app's iframe; the generated client builds its URL as `viewURL`.\n", "a browser route still says the cookie and is a page")
+	assert.Contains(t, md, "### `GET /api/v1/o/binary`\n\nAn open download.\n\n- Auth: none (open)\n- Download: a file, not a page; the generated client builds its URL as `binaryURL`.\n", "an open route still says none")
 }
 
 func TestGenerate_AWorkerRouteCarriesAWorkerFlag(t *testing.T) {

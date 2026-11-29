@@ -764,9 +764,12 @@ func (m *model) webAPI() ([]byte, error) {
 			auth = "the worker's credential (`Authorization: Bearer`), never the cookie"
 		}
 		fmt.Fprintf(&b, "- Auth: %s\n", auth)
-		if r.Page {
+		switch {
+		case r.Page && (r.Worker || r.Open):
+			fmt.Fprintf(&b, "- Download: a file, not a page; the generated client builds its URL as `%sURL`.\n", r.Client)
+		case r.Page:
 			fmt.Fprintf(&b, "- Page: HTML for the app's iframe; the generated client builds its URL as `%sURL`.\n", r.Client)
-		} else {
+		default:
 			fmt.Fprintf(&b, "- Success: %d\n- Client: `%s`\n", r.OK, r.Client)
 		}
 		for _, ref := range refs(r) {
