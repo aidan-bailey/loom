@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -449,4 +451,180 @@ func TestOutputTail(t *testing.T) {
 	assert.True(t, strings.HasPrefix(long, "..."))
 	assert.True(t, strings.HasSuffix(long, "xxx end"), "it keeps the end, where the reason is")
 	assert.LessOrEqual(t, len(long), 303)
+}
+
+// syncBuffer is the output of a step the test reads while the step runs.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.buf.Bytes()...)
+}
+
+func (b *syncBuffer) String() string { return string(b.Bytes()) }
+
+// childPID is the pid on the "child <pid>" line the "group" helper printed,
+// and whether the whole line is there yet.
+func childPID(out string) (int, bool) {
+	lines := strings.Split(out, "\n")
+	for _, line := range lines[:len(lines)-1] {
+		if rest, ok := strings.CutPrefix(line, "child "); ok {
+			pid, err := strconv.Atoi(strings.TrimSpace(rest))
+			return pid, err == nil
+		}
+	}
+	return 0, false
+}
+
+// hangInGroup replaces a step's command with the test binary in its "group"
+// helper mode: a process that starts a child in its own process group, says
+// the child's pid, and sleeps. It writes to out. The command keeps what the
+// bootstrap set on it (the group and the cancel), less the credential only
+// root may use and the working directory the fake machine does not have.
+// Once the helper has named its child, hangInGroup calls started, which is
+// where a test ends the step (a cancel), and then waits for the command to
+// end: nothing a test does is on a timer that the helper's start-up could
+// lose. A cap that fires first ends the step without a child, and the test
+// reports that.
+func hangInGroup(out *syncBuffer, started func()) func(c *exec.Cmd) ([]byte, error) {
+	return func(c *exec.Cmd) ([]byte, error) {
+		exe, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		c.Path, c.Args, c.Env, c.Dir = exe, []string{exe}, []string{helperEnv + "=group"}, ""
+		c.SysProcAttr.Credential = nil
+		c.Stdout, c.Stderr = out, out
+		if err := c.Start(); err != nil {
+			return nil, err
+		}
+		waited := make(chan error, 1)
+		go func() { waited <- c.Wait() }()
+		giveUp := time.After(20 * time.Second)
+		for {
+			if _, ok := childPID(out.String()); ok {
+				break
+			}
+			select {
+			case err := <-waited:
+				return out.Bytes(), err
+			case <-giveUp:
+				_ = c.Cancel()
+				return out.Bytes(), errors.New("the helper never named its child")
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		if started != nil {
+			started()
+		}
+		return out.Bytes(), <-waited
+	}
+}
+
+// finishes runs bootstrapOn and fails the test when it has not returned in
+// 30 s, so a cap that does not work is a failure and not an hour's wait.
+func finishes(t *testing.T, ctx context.Context, f *fakeBoot) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		_, err := bootstrapOn(ctx, f.host(), nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(30 * time.Second):
+		t.Fatal("the bootstrap did not return within 30s")
+		return nil
+	}
+}
+
+func TestBootstrap_TheCapIsTwentyMinutes(t *testing.T) {
+	assert.Equal(t, 20*time.Minute, bootstrapLimit)
+}
+
+func TestBootstrap_TheCapEndsAStepAndItsWholeGroup(t *testing.T) {
+	// The cap runs from the start of the bootstrap, so 3 s leaves the helper
+	// time to start its child on a loaded machine.
+	swap(t, &bootstrapLimit, 3*time.Second)
+	f := doneBoot(t)
+	f.set("direnv", false)
+	var out syncBuffer
+	f.hook["direnv"] = hangInGroup(&out, nil)
+
+	err := finishes(t, context.Background(), f)
+
+	assert.EqualError(t, err, "bootstrap failed: passed the 3s cap while installing direnv")
+	pid, ok := childPID(out.String())
+	require.True(t, ok, "the cap ended the step before the helper started its child: %q", out.String())
+	assert.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond,
+		"the step's child outlived the cap: only the group's leader was killed")
+}
+
+func TestBootstrap_AStopFromOutsideIsNotTheCap(t *testing.T) {
+	f := doneBoot(t)
+	f.set("direnv", false)
+	var out syncBuffer
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.hook["direnv"] = hangInGroup(&out, cancel)
+
+	err := finishes(t, ctx, f)
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, "bootstrap failed: stopped while installing direnv: context canceled", err.Error())
+	pid, ok := childPID(out.String())
+	require.True(t, ok, "the step ended before the helper started its child: %q", out.String())
+	assert.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond,
+		"the step's child outlived the stop: only the group's leader was killed")
+}
+
+func TestBootstrap_ACancelAfterTheStepEndedIsNotAnError(t *testing.T) {
+	f := doneBoot(t)
+	f.set("direnv", false)
+	var cancelErr error
+	f.hook["direnv"] = func(c *exec.Cmd) ([]byte, error) {
+		exe, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		c.Path, c.Args, c.Env, c.Dir = exe, []string{exe}, []string{helperEnv + "=exit", helperArg + "=0"}, ""
+		c.SysProcAttr.Credential = nil
+		err = c.Run()
+		// exec can call Cancel after it has reaped the leader, when the group
+		// is gone: that is the step's end, and not a failure of the cancel.
+		cancelErr = c.Cancel()
+		return nil, err
+	}
+
+	_, _, err := bootstrapped(t, f)
+
+	require.NoError(t, err)
+	assert.ErrorIs(t, cancelErr, os.ErrProcessDone)
+}
+
+func TestBootstrap_EveryCommandLeadsItsOwnGroupAndHasAWaitDelay(t *testing.T) {
+	f := newFakeBoot(t)
+
+	_, _, err := bootstrapped(t, f)
+
+	require.NoError(t, err)
+	require.Len(t, f.calls, 5)
+	for i, c := range f.calls {
+		assert.True(t, c.Pgid, "call %d leads its own process group, so the cap can kill what it spawned", i)
+		assert.Equal(t, stepWaitDelay, c.WaitDelay, "call %d: a grandchild holding the output open must not hold the step", i)
+	}
+	assert.Nil(t, f.calls[0].Cred, "the root commands still run as root")
+	assert.NotNil(t, f.calls[2].Cred, "and the user's still as the user")
 }

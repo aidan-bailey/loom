@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
 	"github.com/aidan-bailey/loom/sched"
@@ -95,6 +96,12 @@ func flakesEnabled(conf string) bool {
 }
 
 const (
+	// bootstrapCap is the whole bootstrap's time, and stepWaitDelay how long a
+	// step may hold the bootstrap after it was killed: an installer's
+	// grandchild that keeps the output pipe open would otherwise hold it for
+	// good.
+	bootstrapCap  = 20 * time.Minute
+	stepWaitDelay = 10 * time.Second
 	// jobAccount is the user jobs run as, and nixRoot is where Nix keeps its
 	// store: the single-user install needs the whole directory to be the
 	// job user's.
@@ -134,6 +141,9 @@ func rootEnv() []string {
 	}
 }
 
+// bootstrapLimit is the cap the bootstrap runs under; the tests lower it.
+var bootstrapLimit = bootstrapCap
+
 // bootstrapper runs the steps against a host. doing says what the running
 // step is, for the failure text of a cap.
 type bootstrapper struct {
@@ -156,11 +166,22 @@ func bootstrapOn(ctx context.Context, h bootHost, progress func(string)) (jobUse
 	if progress == nil {
 		progress = func(string) {}
 	}
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, bootstrapLimit)
+	defer cancel()
 	b := &bootstrapper{h: h, say: progress}
-	if err := b.steps(ctx); err != nil {
-		return jobUser{}, fmt.Errorf("bootstrap failed: %w", err)
+	err := b.steps(ctx)
+	switch {
+	case err == nil:
+		return b.u, nil
+	case parent.Err() != nil:
+		// Stopped from outside (the worker was told to quit), which is not the
+		// cap; the wrapped error lets the caller tell.
+		return jobUser{}, fmt.Errorf("bootstrap failed: stopped while %s: %w", b.doing, parent.Err())
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return jobUser{}, fmt.Errorf("bootstrap failed: passed the %s cap while %s", capText(bootstrapLimit), b.doing)
 	}
-	return b.u, nil
+	return jobUser{}, fmt.Errorf("bootstrap failed: %w", err)
 }
 
 // steps runs each step that is not already done, in order, and stops at the
@@ -291,9 +312,30 @@ func (b *bootstrapper) run(ctx context.Context, asUser bool, argv ...string) err
 	c := exec.CommandContext(ctx, path, argv[1:]...)
 	c.Args[0] = argv[0]
 	c.Env, c.Dir = env, dir
+	// Each command leads its own process group, and the cap kills the group:
+	// an installer starts curl, tar and a shell, and killing only the leader
+	// leaves them running under a worker that has reported a failure. The
+	// group's ID is the leader's pid. exec does not promise that the leader is
+	// unreaped when it calls Cancel (Wait can reap it just before it hears of
+	// the context), so the group may be gone already: ESRCH is then the step's
+	// end, which exec ignores as os.ErrProcessDone. A group keeps its ID while
+	// any member lives, and a reused pid would have to lead a group of its own
+	// within that gap, so no other group is signalled in practice.
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if asUser {
-		c.SysProcAttr = &syscall.SysProcAttr{Credential: b.u.credential()}
+		c.SysProcAttr.Credential = b.u.credential()
 	}
+	c.Cancel = func() error {
+		if c.Process == nil {
+			return nil
+		}
+		err := sched.SignalGroup(c.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	c.WaitDelay = stepWaitDelay
 	out, err := b.h.exec.CombinedOutput(c)
 	if err != nil {
 		if tail := outputTail(out); tail != "" {
