@@ -629,3 +629,88 @@ func TestTendWorkers_AWorkerThatLeftIsRetiredOnceItHoldsNoJob(t *testing.T) {
 	m.tendWorkers(workerT0.Add(2 * time.Minute))
 	assert.Nil(t, m.remote.worker(busy), "retired once the job is done")
 }
+
+// helloAs connects worker as connection conn with hello and returns the one
+// reply's frames and the order events the request produced.
+func helloAs(t *testing.T, m *Model, worker string, conn uint64, hello wire.Hello) ([]wire.Frame, []WorkerOrder) {
+	t.Helper()
+	m.WorkerConnected(worker, conn, hello, 11)
+	out := m.Drain()
+	rs := replies(out)
+	require.Len(t, rs, 1)
+	require.NoError(t, rs[0].Err)
+	return rs[0].WorkerFrames, ordersIn(out.Events)
+}
+
+func TestWorkerConnected_AStartedJobTheHelloDoesNotHoldIsLostAtOnce(t *testing.T) {
+	m, repo := tendModel(t)
+	enrollWorker(m, "w-00000001", workerT0, WorkerMaxAge)
+	id := seedRemote(t, m, repo, "w-00000001", func(r *sched.Record) { r.RemoteCommit, r.RemoteStarted = "abc", workerT0 })
+
+	frames, orders := helloAs(t, m, "w-00000001", 1, helloOf(m))
+
+	require.Len(t, frames, 1, "only the welcome: it holds nothing to cancel, and the job is not offered again")
+	assert.Empty(t, orders)
+	rec := wqRecord(t, m, id)
+	assert.False(t, rec.Remote())
+	assert.Equal(t, "worker w-00000001 was lost", rec.RemoteNote)
+	assert.Equal(t, 1, rec.Attempt, "the next attempt, so its output never splices with the old one's")
+	assert.NotNil(t, m.remote.worker("w-00000001"), "the worker is not revoked: it is back")
+	assert.False(t, m.workers["w-00000001"].Idle, "and is idle only when it says so")
+}
+
+func TestWorkerConnected_AStartedJobTheHelloHoldsIsKept(t *testing.T) {
+	m, repo := tendModel(t)
+	enrollWorker(m, "w-00000001", workerT0, WorkerMaxAge)
+	id := seedRemote(t, m, repo, "w-00000001", func(r *sched.Record) { r.RemoteCommit, r.RemoteStarted = "abc", workerT0 })
+	hello := helloOf(m)
+	hello.Held = &wire.Held{Job: int64(id), Attempt: 0}
+
+	frames, _ := helloAs(t, m, "w-00000001", 1, hello)
+
+	require.Len(t, frames, 2, "the welcome and the ack Story 7 sends")
+	assert.True(t, wqRecord(t, m, id).Remote())
+}
+
+func TestWorkerConnected_AJobThatHasNotStartedIsOfferedAgainNotLost(t *testing.T) {
+	m, repo := tendModel(t)
+	enrollWorker(m, "w-00000001", workerT0, WorkerMaxAge)
+	id := seedRemote(t, m, repo, "w-00000001", func(r *sched.Record) { r.RemoteCommit = "abc" })
+
+	frames, _ := helloAs(t, m, "w-00000001", 1, helloOf(m))
+
+	require.Len(t, frames, 2, "the welcome, then the offer")
+	assert.Equal(t, wire.TypeOffer, frames[1].Type)
+	assert.True(t, wqRecord(t, m, id).Remote(), "a job that never ran has nothing to splice")
+}
+
+func TestWorkerConnected_AWorkerHoldingAJobWithAPendingCancelIsToldAgain(t *testing.T) {
+	m, repo := tendModel(t)
+	id := workerJob(t, m, repo, "w-00000001", true)
+	require.NoError(t, m.cancelJob(id, "with loom job cancel"))
+	m.Drain() // the cancel order the request itself sent, while the worker was still connected
+	m.WorkerDisconnected("w-00000001", 1)
+	hello := helloOf(m)
+	hello.Held = &wire.Held{Job: int64(id), Attempt: 0}
+
+	frames, orders := helloAs(t, m, "w-00000001", 2, hello)
+
+	require.Len(t, frames, 3, "the welcome, Story 7's ack, then the cancel the worker may have missed")
+	assert.Equal(t, cancelFrame(id, 0), frames[2])
+	assert.Empty(t, orders, "in the reply, so it can't reach the worker ahead of its welcome")
+	assert.True(t, wqRecord(t, m, id).Remote(), "it still ends with the worker's exit")
+}
+
+func TestWorkerConnected_ACancelledStartedJobTheHelloDoesNotHoldEndsCancelled(t *testing.T) {
+	m, repo := tendModel(t)
+	enrollWorker(m, "w-00000001", workerT0, WorkerMaxAge)
+	id := seedRemote(t, m, repo, "w-00000001", func(r *sched.Record) {
+		r.RemoteCommit, r.RemoteStarted, r.CancelReason = "abc", workerT0, "with loom job cancel"
+	})
+
+	helloAs(t, m, "w-00000001", 1, helloOf(m))
+
+	rec := wqRecord(t, m, id)
+	assert.Equal(t, sched.Cancelled, rec.State, "the owner asked for it to stop: it is not run again")
+	assert.Equal(t, 0, rec.Attempt)
+}

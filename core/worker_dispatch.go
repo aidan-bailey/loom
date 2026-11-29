@@ -275,6 +275,7 @@ func (m *Model) WorkerConnected(worker string, conn uint64, hello wire.Hello, re
 		frames = append(frames, wire.Frame{Type: wire.TypeDrain, Drain: &wire.Reason{Reason: "the daemon was upgraded"}})
 	}
 	frames = append(frames, m.assignmentFrames(e, hello.Held, now)...)
+	frames = append(frames, m.reconnectFrames(e, hello.Held)...)
 	log.For("remote").Info("worker.connected", "worker", worker, "conn", conn, "build", hello.Build, "frames", len(frames))
 	m.reply(req, Reply{WorkerFrames: frames})
 }

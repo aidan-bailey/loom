@@ -348,3 +348,28 @@ func (m *Model) tendPool(now time.Time) {
 		}
 	}
 }
+
+// reconnectFrames is what Story 8 adds to the answer to a worker's hello, for
+// the job running on it, after Story 7's assignmentFrames. A job that has
+// started and that the hello's Held doesn't name is lost at once: it can't be
+// offered again, since a second run at the same attempt would splice two runs
+// in one output.log, and the worker holds nothing to cancel, so no order goes
+// out (the reply is the worker's next frame, and an order event could pass
+// it). A job with a cancel pending that the hello does hold gets the cancel
+// again in the reply, since the order may have been lost while the worker was
+// disconnected. A job that has not started is Story 7's: offered again.
+func (m *Model) reconnectFrames(e *workerEntry, held *wire.Held) []wire.Frame {
+	i := m.remoteJobOf(e.ID)
+	if i < 0 {
+		return nil
+	}
+	rec := m.queue.store.Jobs[i]
+	holds := held != nil && held.Job == int64(rec.ID) && held.Attempt == rec.Attempt
+	switch {
+	case holds && rec.CancelReason != "":
+		return []wire.Frame{cancelOrder(rec.ID, rec.Attempt)}
+	case !holds && !rec.RemoteStarted.IsZero():
+		m.loseRemoteFor(i, workerLostNote(e.ID), false)
+	}
+	return nil
+}
