@@ -7,6 +7,7 @@
 - `worker.go` — the package doc, the limits, `Options`, `ErrUnsupported` and the daemon-address helpers every platform builds.
 - `job_linux.go` — the job user, and one job: preparing it, running it, spooling its output and cancelling it. Linux only.
 - `run_other.go` — `Run` off Linux: it returns `ErrUnsupported`.
+- `run_linux.go` — `Run`, the worker's life: joining the daemon, the stored credential, the connection loop and the job it holds. Linux only.
 
 ## Limits
 
@@ -48,3 +49,9 @@ The tests run the test binary itself as the job: `TestMain` runs a helper (`runH
 ## Options
 
 `loom worker` gives `Run` an `Options`: the daemon's address (`Daemon`), the single-use token (`Token`), `NoBootstrap`, the state directory and the work directory, and the build string (`Build`), which the worker sends when it joins and in its hello so that the daemon can drain a worker of another build. An empty `StateDir` is `/var/lib/loom-worker` as root, otherwise `$XDG_STATE_HOME/loom-worker`; an empty `WorkDir` is `~/loom-work` of the job user. `daemonURL` takes the address as an http or https URL, and the WebSocket is dialled at `ws` for `http` and `wss` for `https` (`connectURL`).
+
+## Joining and the state directory
+
+`Run` first makes the state directory (mode 0700) and takes an exclusive lock on `worker.lock` in it, held until `Run` returns: a second worker on the same directory is refused, since the next step would clear the first one's spools. It then removes the spools an earlier worker left, since a restarted worker holds no job. It then looks for the credential there, in `credential-<hash of the daemon's address>.json`: the worker's ID and credential for this daemon, with the daemon's address, so a worker that joins one daemon leaves another's credential as it was. A file that can't be parsed, or that names another daemon, is an error that leaves it alone. Without a stored credential, `Run` needs the token: it posts it with the build and the architecture to `POST /api/v1/worker/join`, and keeps the answer at mode 0600. A job's output spools to `spool/<job>-<attempt>/output.log` under the state directory until the daemon has settled the job. The snapshot's parts are downloaded by the worker, as root when it bootstraps, into a directory `startJob` made that the job user can't write; each is created there anew (`O_CREATE|O_EXCL|O_NOFOLLOW`) and left owned by the worker, which `startJob` makes readable to the job user.
+
+The hello carries the machine's facts (build, architecture, CPUs, memory, free disk), the commit held for each checkout in the work directory (`refs/loom/last`, read as the job user, which the daemon bundles against; none while no job user is known, and the scan is cut off after 5 s, well inside the 10 s the daemon waits for a hello), and `Held`, the job the worker still has: its output offset and, once it has ended, its exit.
