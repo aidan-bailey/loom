@@ -4,8 +4,9 @@
 
 ## Files
 
-- `worker.go` — the package doc and the limits every platform builds.
+- `worker.go` — the package doc, the limits, `Options`, `ErrUnsupported` and the daemon-address helpers every platform builds.
 - `job_linux.go` — the job user, and one job: preparing it, running it, spooling its output and cancelling it. Linux only.
+- `run_other.go` — `Run` off Linux: it returns `ErrUnsupported`.
 
 ## Limits
 
@@ -15,6 +16,7 @@
 | `spoolCap` | 1 GiB | the most output a job may spool, then it is killed with `the log spool is full` |
 | `cancelEscalation` | 10 s | a cancelled job has this long between SIGTERM and SIGKILL |
 | `lowDisk` | 5 GiB | free space on the work directory's filesystem under which an idle worker drains and leaves |
+| `reconnectGrace` | 3 min | the daemon retires a worker gone that long (`core.WorkerGrace`) and requeues its job; the worker's own limit before it kills its job and leaves is shorter by the time it needs to notice a lost connection (`graceLimit`) |
 
 ## The spool
 
@@ -42,3 +44,7 @@ The environment a job runs in is built explicitly (`jobEnv`), never from the wor
 ## Tests
 
 The tests run the test binary itself as the job: `TestMain` runs a helper (`runHelper`) when `WORKER_TEST_HELPER` names a mode, and the offer's `Env` carries it into the job, so no test depends on `sleep`, `cat` or the machine's `PATH`. A fake `direnv` in the job user's Nix profile stands in for the real one, and the tests lower the limits (`prepareLimit`, `spoolLimit`, `escalateAfter`) through their variables; a test that cancels a job and waits for its end lowers `escalateAfter`, since a stopped job's exit comes that long after the stop. Running as another user needs root, so only the credential and the environment built for it are tested. The `allowTraverse` tests that act for another user's IDs skip (`skipIfClosedAbove`) when a directory above the temp dir is closed to others, as `/run/user/<uid>` is and the Nix sandbox's `/build` probably is: `allowTraverse` walks to `/` and refuses such a directory, so no such user could reach the temp dir.
+
+## Options
+
+`loom worker` gives `Run` an `Options`: the daemon's address (`Daemon`), the single-use token (`Token`), `NoBootstrap`, the state directory and the work directory, and the build string (`Build`), which the worker sends when it joins and in its hello so that the daemon can drain a worker of another build. An empty `StateDir` is `/var/lib/loom-worker` as root, otherwise `$XDG_STATE_HOME/loom-worker`; an empty `WorkDir` is `~/loom-work` of the job user. `daemonURL` takes the address as an http or https URL, and the WebSocket is dialled at `ws` for `http` and `wss` for `https` (`connectURL`).
