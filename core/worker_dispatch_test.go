@@ -569,6 +569,34 @@ func TestDispatchRemote_AWorkerThatHoldsTheCommitGetsNoBundle(t *testing.T) {
 	assert.FileExists(t, filepath.Join(dir, "changes.patch"), "the patch is always there, empty when nothing changed")
 }
 
+func TestDispatchRemote_ASecondJobOfTheRepoOnTheSameConnectionShipsNoBundleOnceTheFirstStarted(t *testing.T) {
+	m, repo := dispatchModel(t)
+	head := headOf(t, repo)
+	idleWorker(t, m, "w-00000001")
+	first := submitRemote(t, m, repo, nil)
+	next := runJobsOnce(t, m, m.Drain())
+	require.True(t, wqRecord(t, m, first).RemoteBundle, "the worker holds nothing yet")
+	require.Len(t, ordersIn(next.Events), 1)
+	e := m.workers["w-00000001"]
+	assert.Empty(t, e.Heads, "nothing is held before it started")
+
+	reportFrom(t, m, "w-00000001", startedFrame(first, 0))
+	assert.Equal(t, map[string]string{repoKeyOf(t, repo): head}, e.Heads, "the started job's commit is what the worker holds")
+	reportFrom(t, m, "w-00000001", exitFrame(first, 0, 0))
+	require.True(t, e.Idle, "the exit frees the worker on the same connection")
+
+	second := submitRemote(t, m, repo, nil)
+	next = runJobsOnce(t, m, m.Drain())
+
+	assert.Equal(t, "w-00000001", wqRecord(t, m, second).Worker)
+	assert.False(t, wqRecord(t, m, second).RemoteBundle, "bundled against the commit the worker holds, not the whole history")
+	orders := ordersIn(next.Events)
+	require.Len(t, orders, 1)
+	require.NotNil(t, orders[0].Frame.Offer)
+	assert.False(t, orders[0].Frame.Offer.Bundle)
+	assert.NoFileExists(t, filepath.Join(m.queue.jobDir(second), "source", "0", "head.bundle"))
+}
+
 func TestDispatchRemote_WithNoIdleWorkerTheJobGoesLocalAtOnce(t *testing.T) {
 	m, repo := dispatchModel(t)
 

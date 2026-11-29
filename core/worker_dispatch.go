@@ -387,7 +387,8 @@ func (m *Model) reportAccepted(e *workerEntry, ref wire.JobRef) []wire.Frame {
 
 // reportStarted notes that the job's process started on the worker: when, in
 // the record, which is saved, and the job's own output.log is made empty, as a
-// shim makes its own, so a follower finds it. A second started moves nothing.
+// shim makes its own, so a follower finds it, and the worker's head for the
+// job's repo becomes the job's commit. A second started moves nothing.
 func (m *Model) reportStarted(e *workerEntry, ref wire.JobRef, now time.Time) []wire.Frame {
 	i, stale := m.fenced(e.ID, ref.Job, ref.Attempt)
 	if stale != nil {
@@ -400,6 +401,17 @@ func (m *Model) reportStarted(e *workerEntry, ref wire.JobRef, now time.Time) []
 		return nil
 	}
 	rec.RemoteStarted = now
+	// The worker has the job's commit checked out now: the next job of this
+	// repo is snapshotted against it, so it ships what changed since rather
+	// than the whole history.
+	if t, err := remoteTargetOf(*rec, q.jobDir(rec.ID)); err != nil {
+		log.For("remote").Warn("worker.head_unknown", "worker", e.ID, "job", int64(rec.ID), "err", err)
+	} else if rec.RemoteCommit != "" {
+		if e.Heads == nil {
+			e.Heads = map[string]string{}
+		}
+		e.Heads[t.repo] = rec.RemoteCommit
+	}
 	path := filepath.Join(q.jobDir(rec.ID), sched.LogFile)
 	if f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600); err != nil {
 		log.For("remote").Warn("worker.log_create_failed", "job", int64(rec.ID), "err", err)
