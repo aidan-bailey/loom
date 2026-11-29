@@ -494,7 +494,8 @@ func validateOffer(o wire.Offer) error {
 	return nil
 }
 
-// startJob prepares o and starts it: under prepareLimit it makes workDir,
+// startJob prepares o and starts it (stateDir is the worker's state directory,
+// where allowTraverse stops changing modes): under prepareLimit it makes workDir,
 // fetches the snapshot's parts through fetch into a fresh directory beside
 // the spool (sourceDir) that the job user can enter but not write, applies
 // them to the checkout <workDir>/<o.Repo> as the job user and runs direnv
@@ -507,7 +508,7 @@ func validateOffer(o wire.Offer) error {
 // fetch is given no context, so it must bound its own time: when the cap or
 // ctx ends preparing, startJob stops waiting for it, and removes the download
 // directory once it has returned.
-func startJob(ctx context.Context, u jobUser, workDir string, spoolDir string, o wire.Offer, jobCap time.Duration, fetch func(part string, dst string) error) (*jobRun, error) {
+func startJob(ctx context.Context, u jobUser, stateDir string, workDir string, spoolDir string, o wire.Offer, jobCap time.Duration, fetch func(part string, dst string) error) (*jobRun, error) {
 	begin := time.Now()
 	if err := validateOffer(o); err != nil {
 		return nil, err
@@ -521,7 +522,7 @@ func startJob(ctx context.Context, u jobUser, workDir string, spoolDir string, o
 
 	pctx, cancel := context.WithTimeout(ctx, prepareLimit)
 	defer cancel()
-	if err := prepareCheckout(pctx, u, workDir, sourceDir(spoolDir), checkout, dir, o, fetch); err != nil {
+	if err := prepareCheckout(pctx, u, stateDir, workDir, sourceDir(spoolDir), checkout, dir, o, fetch); err != nil {
 		return nil, preparingErr(ctx, pctx, err)
 	}
 	env := jobEnv(u, o, runtime.NumCPU())
@@ -560,11 +561,11 @@ func preparingErr(parent, pctx context.Context, err error) error {
 
 // prepareCheckout makes the work directory, brings the checkout to o's
 // snapshot and checks that the offer's folder is in it.
-func prepareCheckout(ctx context.Context, u jobUser, workDir, srcDir, checkout, dir string, o wire.Offer, fetch func(part string, dst string) error) error {
+func prepareCheckout(ctx context.Context, u jobUser, stateDir, workDir, srcDir, checkout, dir string, o wire.Offer, fetch func(part string, dst string) error) error {
 	if err := u.ensureWorkDir(workDir); err != nil {
 		return fmt.Errorf("make the work directory: %w", err)
 	}
-	if err := fetchAndApply(ctx, u, workDir, srcDir, checkout, o, fetch); err != nil {
+	if err := fetchAndApply(ctx, u, stateDir, workDir, srcDir, checkout, o, fetch); err != nil {
 		return err
 	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
@@ -585,7 +586,7 @@ func sourceDir(spoolDir string) string { return spoolDir + ".src" }
 // every part itself, and the job user can enter the directory and read a part
 // by name but not list or write it. It removes only the files and the
 // directory it made, by name, and never a tree.
-func fetchAndApply(ctx context.Context, u jobUser, workDir, srcDir, checkout string, o wire.Offer, fetch func(part string, dst string) error) error {
+func fetchAndApply(ctx context.Context, u jobUser, stateDir, workDir, srcDir, checkout string, o wire.Offer, fetch func(part string, dst string) error) error {
 	if err := os.MkdirAll(filepath.Dir(srcDir), 0o700); err != nil {
 		return fmt.Errorf("make the download directory: %w", err)
 	}
@@ -624,7 +625,7 @@ func fetchAndApply(ctx context.Context, u jobUser, workDir, srcDir, checkout str
 	if !u.isCurrent() {
 		// The job user's git reads the parts by path: it needs to pass
 		// through every directory above them, and no more.
-		if err := allowTraverse(srcDir); err != nil {
+		if err := allowTraverse(u, srcDir, stateDir); err != nil {
 			return fmt.Errorf("let the job user reach the downloads: %w", err)
 		}
 	}
@@ -662,19 +663,31 @@ func shareFile(path string) error {
 	return unix.Fchmod(fd, 0o644)
 }
 
-// allowTraverse gives other users the execute bit on dir and on each
-// directory above it that lacks it, so the job user can reach a part by path.
-// The bit lets a user pass through a directory, not list or write it. dir is
-// resolved first, and each directory is opened without following a link and
-// changed through the open descriptor. A directory that lacks the bit and is
-// not this process's own is an error: nothing below it is reachable.
-func allowTraverse(dir string) error {
+// allowTraverse lets the job user u reach a part by path: it walks up from dir
+// to the root, and each directory must be one u can pass through (the execute
+// bit for its owner when u owns it, else for its group when u's group does,
+// else for others). The bit lets a user pass through a directory, not list or
+// write it. A directory at or below stop that lacks the bit for others and is
+// this process's own gets it; nothing above stop is ever changed, and a
+// directory u cannot pass through, there or below stop, refuses the job with
+// its name. When u is this process's own user (--no-bootstrap) no mode is
+// changed and nothing is refused. dir and stop are resolved first, and each
+// directory is opened without following a link and changed through the open
+// descriptor.
+func allowTraverse(u jobUser, dir, stop string) error {
+	if int(u.UID) == os.Geteuid() {
+		return nil
+	}
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return err
 	}
+	stop, err = filepath.EvalSymlinks(stop)
+	if err != nil {
+		return err
+	}
 	for {
-		if err := openToTraverse(dir); err != nil {
+		if err := openToTraverse(u, dir, within(dir, stop)); err != nil {
 			return err
 		}
 		parent := filepath.Dir(dir)
@@ -685,9 +698,16 @@ func allowTraverse(dir string) error {
 	}
 }
 
-// openToTraverse adds the execute bit for others to the directory dir, when it
-// lacks it.
-func openToTraverse(dir string) error {
+// within reports whether dir is stop or below it.
+func within(dir, stop string) bool {
+	rel, err := filepath.Rel(stop, dir)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+// openToTraverse checks that u can pass through the directory dir, and when it
+// cannot and mayChange is set and the directory is this process's own, adds the
+// execute bit for others.
+func openToTraverse(u jobUser, dir string, mayChange bool) error {
 	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
@@ -697,13 +717,23 @@ func openToTraverse(dir string) error {
 	if err := unix.Fstat(fd, &st); err != nil {
 		return err
 	}
-	if st.Mode&0o001 != 0 {
+	if mayChange && st.Mode&0o001 == 0 && int(st.Uid) == os.Geteuid() {
+		return unix.Fchmod(fd, st.Mode&0o7777|0o001)
+	}
+	bit := uint32(0o001)
+	switch {
+	case st.Uid == u.UID:
+		bit = 0o100
+	case st.Gid == u.GID:
+		bit = 0o010
+	}
+	if st.Mode&bit != 0 {
 		return nil
 	}
-	if int(st.Uid) != os.Geteuid() {
+	if mayChange {
 		return fmt.Errorf("%s is not the worker's and others cannot enter it", dir)
 	}
-	return unix.Fchmod(fd, st.Mode&0o7777|0o001)
+	return fmt.Errorf("%s is above the worker's state directory and the job user cannot enter it", dir)
 }
 
 // fetchWithin runs fetch and stops waiting for it when ctx ends. The fetch

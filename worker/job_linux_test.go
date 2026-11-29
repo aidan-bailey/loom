@@ -675,12 +675,13 @@ func runGit(t *testing.T, dir string, args ...string) string {
 // jobFixture is a submitter's repo and a worker's directories: what a
 // startJob call needs.
 type jobFixture struct {
-	t       *testing.T
-	src     string
-	user    jobUser
-	workDir string
-	spool   string
-	snap    remote.Snapshot
+	t        *testing.T
+	src      string
+	user     jobUser
+	stateDir string
+	workDir  string
+	spool    string
+	snap     remote.Snapshot
 
 	mu      sync.Mutex
 	fetched []string
@@ -701,12 +702,14 @@ func newFixture(t *testing.T, files map[string]string) *jobFixture {
 	writeFiles(t, src, files)
 	runGit(t, src, "add", "-A")
 	runGit(t, src, "commit", "-q", "-m", "first")
+	stateDir := t.TempDir()
 	return &jobFixture{
-		t:       t,
-		src:     src,
-		user:    testUser(t),
-		workDir: filepath.Join(t.TempDir(), "work"),
-		spool:   filepath.Join(t.TempDir(), "spool"),
+		t:        t,
+		src:      src,
+		user:     testUser(t),
+		stateDir: stateDir,
+		workDir:  filepath.Join(t.TempDir(), "work"),
+		spool:    filepath.Join(stateDir, "spool"),
 	}
 }
 
@@ -760,7 +763,7 @@ func (f *jobFixture) parts() []string {
 }
 
 func (f *jobFixture) start(o wire.Offer, jobCap time.Duration) (*jobRun, error) {
-	return startJob(context.Background(), f.user, f.workDir, f.spool, o, jobCap, f.fetch)
+	return startJob(context.Background(), f.user, f.stateDir, f.workDir, f.spool, o, jobCap, f.fetch)
 }
 
 func (f *jobFixture) checkout(o wire.Offer) string { return filepath.Join(f.workDir, o.Repo) }
@@ -860,7 +863,7 @@ func TestStartJob_AFailedFetchIsTheRefusalAndLeavesNothingBehind(t *testing.T) {
 	o := f.offer("echo", "x", "")
 	down := func(part, dst string) error { return errors.New("tunnel down") }
 
-	run, err := startJob(context.Background(), f.user, f.workDir, f.spool, o, time.Hour, down)
+	run, err := startJob(context.Background(), f.user, f.stateDir, f.workDir, f.spool, o, time.Hour, down)
 
 	require.Error(t, err)
 	assert.Nil(t, run)
@@ -891,7 +894,7 @@ func TestStartJob_PreparingIsCappedAndACancelIsNotTheCap(t *testing.T) {
 		prepareLimit = 200 * time.Millisecond
 		t.Cleanup(func() { prepareLimit = orig })
 
-		_, err := startJob(context.Background(), f.user, f.workDir, f.spool, o, time.Hour, stuck)
+		_, err := startJob(context.Background(), f.user, f.stateDir, f.workDir, f.spool, o, time.Hour, stuck)
 
 		require.Error(t, err)
 		assert.ErrorIs(t, err, context.DeadlineExceeded)
@@ -903,7 +906,7 @@ func TestStartJob_PreparingIsCappedAndACancelIsNotTheCap(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		time.AfterFunc(100*time.Millisecond, cancel)
 
-		_, err := startJob(ctx, f.user, f.workDir, f.spool, o, time.Hour, stuck)
+		_, err := startJob(ctx, f.user, f.stateDir, f.workDir, f.spool, o, time.Hour, stuck)
 
 		require.Error(t, err)
 		assert.ErrorIs(t, err, context.Canceled)
@@ -925,7 +928,7 @@ func TestStartJob_AFetchThePreparingCapAbandonedIsWaitedForBeforeTheDownloadDire
 	}
 
 	begin := time.Now()
-	run, err := startJob(context.Background(), f.user, f.workDir, f.spool, f.offer("echo", "x", ""), time.Hour, late)
+	run, err := startJob(context.Background(), f.user, f.stateDir, f.workDir, f.spool, f.offer("echo", "x", ""), time.Hour, late)
 
 	require.Error(t, err)
 	assert.Nil(t, run)
@@ -1038,7 +1041,7 @@ func TestStartJob_TheCapsClockStartsAtTheCall(t *testing.T) {
 	}
 	o := f.offer("nap", "50", "")
 
-	run, err := startJob(context.Background(), f.user, f.workDir, f.spool, o, 100*time.Millisecond, slow)
+	run, err := startJob(context.Background(), f.user, f.stateDir, f.workDir, f.spool, o, 100*time.Millisecond, slow)
 
 	require.NoError(t, err)
 	exit := waitDone(t, run)
@@ -1088,7 +1091,7 @@ func TestStartJob_DownloadsGoToAFreshDirectoryBesideTheSpoolThatNobodyElseCanWri
 		return f.fetch(part, dst)
 	}
 
-	run, err := startJob(context.Background(), f.user, f.workDir, f.spool, f.offer("exit", "0", ""), time.Hour, look)
+	run, err := startJob(context.Background(), f.user, f.stateDir, f.workDir, f.spool, f.offer("exit", "0", ""), time.Hour, look)
 
 	require.NoError(t, err)
 	waitDone(t, run)
@@ -1145,7 +1148,7 @@ func TestStartJob_APartThatTurnsOutToBeALinkIsRefusedAndItsTargetIsLeftAlone(t *
 	require.NoError(t, os.WriteFile(secret, []byte("keep\n"), 0o600))
 	plant := func(part, dst string) error { return os.Symlink(secret, dst) }
 
-	run, err := startJob(context.Background(), f.user, f.workDir, f.spool, f.offer("echo", "x", ""), time.Hour, plant)
+	run, err := startJob(context.Background(), f.user, f.stateDir, f.workDir, f.spool, f.offer("echo", "x", ""), time.Hour, plant)
 
 	require.Error(t, err)
 	assert.Nil(t, run)
@@ -1183,34 +1186,118 @@ func TestShareFile_MakesAWorkerFileReadableAndRefusesWhatIsNotOne(t *testing.T) 
 	assert.Error(t, shareFile(filepath.Join(dir, "absent")))
 }
 
-func TestAllowTraverse_OpensEachDirectoryOnTheWayUpThatOthersCannotEnter(t *testing.T) {
+// openTop is a temp directory that every user can enter, and its parent, which
+// the testing package makes 0700, too: the walk goes up to the root.
+func openTop(t *testing.T) string {
+	t.Helper()
 	top := t.TempDir()
 	require.NoError(t, os.Chmod(top, 0o755))
-	outer := filepath.Join(top, "outer")
-	open := filepath.Join(outer, "open")
+	require.NoError(t, os.Chmod(filepath.Dir(top), 0o755))
+	return top
+}
+
+// otherUser is a job user that is not this process's own, by IDs alone.
+func otherUser(t *testing.T) jobUser {
+	t.Helper()
+	u := testUser(t)
+	u.UID, u.GID = u.UID+1, u.GID+1
+	return u
+}
+
+func modeOf(t *testing.T, p string) os.FileMode {
+	t.Helper()
+	fi, err := os.Stat(p)
+	require.NoError(t, err)
+	return fi.Mode().Perm()
+}
+
+func TestAllowTraverse_OpensEachWorkerDirectoryAtOrBelowTheStateDirThatOthersCannotEnter(t *testing.T) {
+	top := openTop(t)
+	open := filepath.Join(top, "open")
 	state := filepath.Join(open, "state")
+	mid := filepath.Join(state, "mid")
+	leaf := filepath.Join(mid, "spool")
+	require.NoError(t, os.MkdirAll(leaf, 0o700))
+	require.NoError(t, os.Chmod(open, 0o755))
+	require.NoError(t, os.Chmod(state, 0o750))
+	require.NoError(t, os.Chmod(mid, 0o755))
+	require.NoError(t, os.Chmod(leaf, 0o770))
+	u := otherUser(t)
+
+	require.NoError(t, allowTraverse(u, leaf, state))
+
+	assert.Equal(t, os.FileMode(0o771), modeOf(t, leaf), "only the execute bit for others is added")
+	assert.Equal(t, os.FileMode(0o751), modeOf(t, state), "the state directory itself is the walk's last change")
+	assert.Equal(t, os.FileMode(0o755), modeOf(t, mid), "a directory others can already enter is left as it is")
+	assert.Equal(t, os.FileMode(0o755), modeOf(t, open))
+	assert.Equal(t, os.FileMode(0o755), modeOf(t, top))
+
+	require.NoError(t, allowTraverse(u, leaf, state), "a chain already open is not an error")
+	assert.Equal(t, os.FileMode(0o771), modeOf(t, leaf))
+}
+
+func TestAllowTraverse_RefusesAnAncestorAboveTheStateDirThatTheJobUserCannotEnterAndNeverChangesIt(t *testing.T) {
+	top := openTop(t)
+	outer := filepath.Join(top, "outer")
+	state := filepath.Join(outer, "state")
 	leaf := filepath.Join(state, "spool")
 	require.NoError(t, os.MkdirAll(leaf, 0o700))
 	require.NoError(t, os.Chmod(outer, 0o700))
-	require.NoError(t, os.Chmod(open, 0o755))
 	require.NoError(t, os.Chmod(state, 0o750))
-	require.NoError(t, os.Chmod(leaf, 0o770))
 
-	require.NoError(t, allowTraverse(leaf))
+	err := allowTraverse(otherUser(t), leaf, state)
 
-	mode := func(p string) os.FileMode {
-		fi, err := os.Stat(p)
-		require.NoError(t, err)
-		return fi.Mode().Perm()
-	}
-	assert.Equal(t, os.FileMode(0o771), mode(leaf), "only the execute bit for others is added")
-	assert.Equal(t, os.FileMode(0o751), mode(state))
-	assert.Equal(t, os.FileMode(0o755), mode(open), "a directory others can already enter is left as it is")
-	assert.Equal(t, os.FileMode(0o701), mode(outer), "and the walk goes on above it, to every directory on the way")
-	assert.Equal(t, os.FileMode(0o755), mode(top))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), outer, "the refusal names the directory")
+	assert.Equal(t, os.FileMode(0o700), modeOf(t, outer), "an ancestor above the state directory is never changed")
+}
 
-	require.NoError(t, allowTraverse(leaf), "a chain already open is not an error")
-	assert.Equal(t, os.FileMode(0o771), mode(leaf))
+func TestAllowTraverse_AnAncestorTheJobUserCanEnterByGroupOrByBeingTheWorkersOwnUserIsLeftAlone(t *testing.T) {
+	top := openTop(t)
+	outer := filepath.Join(top, "outer")
+	state := filepath.Join(outer, "state")
+	leaf := filepath.Join(state, "spool")
+	require.NoError(t, os.MkdirAll(leaf, 0o700))
+	require.NoError(t, os.Chmod(state, 0o755))
+	self, err := currentUser()
+	require.NoError(t, err)
+
+	t.Run("the group bit for the job user's group", func(t *testing.T) {
+		require.NoError(t, os.Chmod(outer, 0o710))
+		u := self
+		u.UID = self.UID + 1 // another user, in this directory's group
+		require.NoError(t, allowTraverse(u, leaf, state))
+		assert.Equal(t, os.FileMode(0o710), modeOf(t, outer), "it passes by its group's bit and is left alone")
+	})
+	t.Run("the worker's own user as job user (--no-bootstrap)", func(t *testing.T) {
+		require.NoError(t, os.Chmod(outer, 0o700))
+		require.NoError(t, os.Chmod(state, 0o700))
+		require.NoError(t, os.Chmod(leaf, 0o700))
+
+		require.NoError(t, allowTraverse(self, leaf, state))
+
+		assert.Equal(t, os.FileMode(0o700), modeOf(t, outer), "no mode is changed anywhere")
+		assert.Equal(t, os.FileMode(0o700), modeOf(t, state), "not even below the state directory")
+		assert.Equal(t, os.FileMode(0o700), modeOf(t, leaf))
+	})
+}
+
+func TestStartJob_ARunAsTheWorkersOwnUserRunsBelowA0700DirectoryAndChangesNoMode(t *testing.T) {
+	f := newFixture(t, map[string]string{"a.txt": "one\n"})
+	f.snapshot("")
+	outer := t.TempDir()
+	require.NoError(t, os.Chmod(outer, 0o700))
+	f.stateDir = filepath.Join(outer, "state")
+	f.spool = filepath.Join(f.stateDir, "spool")
+	require.NoError(t, os.Mkdir(f.stateDir, 0o700))
+
+	run, err := f.start(f.offer("exit", "0", ""), time.Hour)
+
+	require.NoError(t, err)
+	exit := waitDone(t, run)
+	assert.Equal(t, 0, exit.Code, exit.Error)
+	assert.Equal(t, os.FileMode(0o700), modeOf(t, outer))
+	assert.Equal(t, os.FileMode(0o700), modeOf(t, f.stateDir))
 }
 
 func TestAsJobUser_GitRunsWithTheJobUsersEnvironmentAndKeepsItsLocalePins(t *testing.T) {
