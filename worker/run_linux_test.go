@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -650,4 +651,271 @@ func TestRemoveSpool_RemovesTheFilesAndTheDirectoryOnly(t *testing.T) {
 	removeSpool(other)
 	assert.FileExists(t, filepath.Join(nested, "inner"), "a tree the worker did not make is never removed")
 	assert.NotPanics(t, func() { removeSpool(filepath.Join(root, "absent")) })
+}
+
+// plentyOfDisk is the free space the tests give a worker unless they test the
+// disk.
+const plentyOfDisk int64 = 1 << 40
+
+// fastTimings shrinks the worker's timings for a test (escalateAfter too, so a
+// stopped job's exit is held for 200 ms, well inside peerWait, not for its 10 s),
+// gives it a job user and a roomy disk. A test may swap any of them again afterwards.
+func fastTimings(t *testing.T) {
+	t.Helper()
+	u := testUser(t)
+	swap(t, &pollEvery, 10*time.Millisecond)
+	swap(t, &welcomeUnit, 10*time.Millisecond)
+	swap(t, &resumeWait, 500*time.Millisecond)
+	swap(t, &killWait, 5*time.Second)
+	swap(t, &escalateAfter, 200*time.Millisecond)
+	swap(t, &diskFree, func(string) (int64, error) { return plentyOfDisk, nil })
+	swap(t, &resolve, func(context.Context, Options, func(string)) (jobUser, error) { return u, nil })
+}
+
+// testOptions are the options of a worker that joins d.
+func testOptions(t *testing.T, d *fakeDaemon) Options {
+	t.Helper()
+	return Options{
+		Daemon:      d.srv.URL,
+		Token:       goodToken,
+		NoBootstrap: true,
+		StateDir:    t.TempDir(),
+		WorkDir:     filepath.Join(t.TempDir(), "work"),
+		Build:       "test-build",
+	}
+}
+
+// runHandle is a Run in the background.
+type runHandle struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	err    error
+}
+
+// startRun runs Run in the background and stops it when the test ends.
+func startRun(t *testing.T, o Options) *runHandle {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	h := &runHandle{cancel: cancel, done: make(chan struct{})}
+	go func() {
+		h.err = Run(ctx, o)
+		close(h.done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-h.done:
+		case <-time.After(30 * time.Second):
+			t.Error("Run did not return after its context was cancelled")
+		}
+	})
+	return h
+}
+
+// wait is what Run returned.
+func (h *runHandle) wait(t *testing.T) error {
+	t.Helper()
+	select {
+	case <-h.done:
+		return h.err
+	case <-time.After(15 * time.Second):
+		t.Fatal("Run did not return within 15s")
+	}
+	return nil
+}
+
+// bringUp starts a worker against d, reads its hello and its two states, and
+// sends it a welcome with no limits.
+func bringUp(t *testing.T, d *fakeDaemon, o Options) (*runHandle, *peer) {
+	t.Helper()
+	h := startRun(t, o)
+	p := d.accept()
+	p.expect(wire.TypeHello)
+	assert.Equal(t, wire.StateBootstrapping, p.expect(wire.TypeState).State.State)
+	assert.Equal(t, wire.StateIdle, p.expect(wire.TypeState).State.State)
+	p.send(welcomeFrame(wire.Welcome{Worker: goodWorker}))
+	return h, p
+}
+
+func welcomeFrame(w wire.Welcome) wire.Frame {
+	return wire.Frame{Type: wire.TypeWelcome, Welcome: &w}
+}
+
+func drainFrame(reason string) wire.Frame {
+	return wire.Frame{Type: wire.TypeDrain, Drain: &wire.Reason{Reason: reason}}
+}
+
+func TestRun_SaysHelloThenBootstrappingThenIdle(t *testing.T) {
+	fastTimings(t)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	u := testUser(t)
+	swap(t, &resolve, func(context.Context, Options, func(string)) (jobUser, error) {
+		<-release
+		return u, nil
+	})
+	d := newFakeDaemon(t)
+	startRun(t, testOptions(t, d))
+	p := d.accept()
+
+	hello := p.expect(wire.TypeHello).Hello
+
+	assert.Equal(t, "test-build", hello.Build)
+	assert.Equal(t, runtime.GOOS+"/"+runtime.GOARCH, hello.Arch)
+	assert.Equal(t, runtime.NumCPU(), hello.CPUs)
+	assert.Positive(t, hello.MemBytes)
+	assert.Equal(t, plentyOfDisk, hello.DiskFreeBytes)
+	assert.Empty(t, hello.Heads)
+	assert.Nil(t, hello.Held)
+	assert.Equal(t, wire.StateBootstrapping, p.expect(wire.TypeState).State.State)
+	p.expectNone(100 * time.Millisecond)
+	unblock()
+	assert.Equal(t, wire.StateIdle, p.expect(wire.TypeState).State.State, "idle once the job user is known")
+	assert.Equal(t, []string{"Bearer " + goodCred}, d.connectAuths(), "the credential is the bearer")
+	assert.Len(t, d.joinRequests(), 1)
+}
+
+func TestRun_ProgressOfTheBootstrapIsSentAsTheBootstrappingState(t *testing.T) {
+	fastTimings(t)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	u := testUser(t)
+	swap(t, &resolve, func(_ context.Context, _ Options, progress func(string)) (jobUser, error) {
+		progress("installing nix")
+		<-release
+		return u, nil
+	})
+	d := newFakeDaemon(t)
+	startRun(t, testOptions(t, d))
+	p := d.accept()
+	p.expect(wire.TypeHello)
+	assert.Equal(t, wire.State{State: wire.StateBootstrapping}, *p.expect(wire.TypeState).State)
+
+	step := p.expect(wire.TypeState).State
+
+	assert.Equal(t, wire.State{State: wire.StateBootstrapping, Reason: "installing nix"}, *step)
+	unblock()
+	assert.Equal(t, wire.StateIdle, p.expect(wire.TypeState).State.State)
+}
+
+func TestRun_AUserItCannotGetEndsItAndTheDaemonHearsWhy(t *testing.T) {
+	fastTimings(t)
+	swap(t, &resolve, func(context.Context, Options, func(string)) (jobUser, error) {
+		return jobUser{}, errors.New("bootstrap failed: no network")
+	})
+	d := newFakeDaemon(t)
+	o := testOptions(t, d)
+	h := startRun(t, o)
+	p := d.accept()
+	p.expect(wire.TypeHello)
+	p.expect(wire.TypeState)
+
+	left := p.expect(wire.TypeLeaving).Leaving
+
+	assert.Equal(t, "bootstrap failed: no network", left.Reason)
+	assert.EqualError(t, h.wait(t), "bootstrap failed: no network")
+	assert.NoFileExists(t, credentialPathFor(o.StateDir, d.srv.URL), "a worker that leaves forgets its credential")
+}
+
+func TestRun_ACancelledContextSendsNothingAndKeepsTheCredential(t *testing.T) {
+	fastTimings(t)
+	d := newFakeDaemon(t)
+	o := testOptions(t, d)
+	h, p := bringUp(t, d, o)
+
+	h.cancel()
+
+	assert.ErrorIs(t, h.wait(t), context.Canceled)
+	require.Error(t, p.closed(), "the connection was closed")
+	assert.Empty(t, p.pending(), "and nothing was said: the daemon sees a lost worker")
+	assert.FileExists(t, credentialPathFor(o.StateDir, d.srv.URL))
+}
+
+func TestRun_ACancelledContextWinsOverAnErrorThatLandsWithIt(t *testing.T) {
+	fastTimings(t)
+	d := newFakeDaemon(t)
+	o := testOptions(t, d)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, err := newRunner(ctx, o)
+	require.NoError(t, err)
+	t.Cleanup(r.release)
+	require.NoError(t, r.start(ctx))
+	conn, err := r.dial(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	p := d.accept()
+	s := &session{r: r, conn: conn, ctx: ctx}
+	cancel()
+
+	err = s.userReady(userResult{err: errors.New("bootstrap failed: no network")})
+
+	assert.ErrorIs(t, err, context.Canceled, "the cancelled context is what ends Run, not the error that landed with it")
+	var st *stopRun
+	assert.False(t, errors.As(err, &st))
+	p.expectNone(100 * time.Millisecond)
+	assert.FileExists(t, credentialPathFor(o.StateDir, d.srv.URL), "nothing was said, so the daemon sees a lost worker and the credential stays")
+}
+
+func TestRun_ACredentialTheDaemonRefusesEndsItAndIsForgotten(t *testing.T) {
+	fastTimings(t)
+	d := newFakeDaemon(t)
+	o := testOptions(t, d)
+	path := credentialPathFor(o.StateDir, d.srv.URL)
+	require.NoError(t, saveCredential(path, storedCredential{Daemon: d.srv.URL, Worker: goodWorker, Credential: "stale"}))
+	h := startRun(t, o)
+
+	err := h.wait(t)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no longer accepts")
+	assert.NoFileExists(t, path, "a credential the daemon refuses is no use again")
+	assert.Empty(t, d.joinRequests(), "and the token of this run is not tried in its place")
+}
+
+func TestRun_ARevokedConnectionEndsItAndIsForgotten(t *testing.T) {
+	fastTimings(t)
+	d := newFakeDaemon(t)
+	o := testOptions(t, d)
+	h, p := bringUp(t, d, o)
+
+	_ = p.conn.Close(4104, "the worker's credential was revoked")
+
+	err := h.wait(t)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no longer accepts")
+	assert.NoFileExists(t, credentialPathFor(o.StateDir, d.srv.URL))
+}
+
+func TestRun_AReplacedWorkerLeavesTheCredentialToItsReplacement(t *testing.T) {
+	fastTimings(t)
+	d := newFakeDaemon(t)
+	o := testOptions(t, d)
+	h, p := bringUp(t, d, o)
+
+	_ = p.conn.Close(4102, "replaced by a newer connection")
+
+	err := h.wait(t)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "another worker process")
+	assert.FileExists(t, credentialPathFor(o.StateDir, d.srv.URL), "the process that replaced it uses the same one")
+}
+
+func TestRun_AFrameItDoesNotKnowDoesNotEndTheConnection(t *testing.T) {
+	fastTimings(t)
+	d := newFakeDaemon(t)
+	o := testOptions(t, d)
+	h, p := bringUp(t, d, o)
+
+	p.sendRaw([]byte(`{"type":"hologram","hologram":{}}`))
+	p.send(drainFrame("the daemon was upgraded"))
+
+	left := p.expect(wire.TypeLeaving).Leaving
+	assert.Equal(t, "the daemon was upgraded", left.Reason, "an idle worker told to drain leaves at once, with the daemon's reason")
+	assert.NoError(t, h.wait(t))
+	assert.NoFileExists(t, credentialPathFor(o.StateDir, d.srv.URL))
 }

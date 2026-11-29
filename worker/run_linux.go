@@ -17,8 +17,11 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/log"
@@ -562,4 +565,471 @@ func (r *runner) hello(ctx context.Context) wire.Hello {
 		h.Held = j.held()
 	}
 	return h
+}
+
+// The connection's timings. Tests lower them.
+var (
+	dialWait   = 15 * time.Second
+	writeWait  = 10 * time.Second
+	pingEvery  = 20 * time.Second
+	pongWait   = 10 * time.Second
+	pollEvery  = 200 * time.Millisecond
+	resumeWait = 2 * time.Second
+	killWait   = 15 * time.Second
+)
+
+// welcomeUnit is what the seconds of a welcome count in; a test shrinks it.
+var welcomeUnit = time.Second
+
+// frameBuffer is how many decoded frames wait for the loop.
+const frameBuffer = 64
+
+// The close codes the daemon ends a worker's connection with.
+const (
+	closeReplaced websocket.StatusCode = 4102
+	closeBadFrame websocket.StatusCode = 4103
+	closeRevoked  websocket.StatusCode = 4104
+)
+
+var (
+	// errRefused is the daemon answering the connect request with 401 or 403.
+	errRefused = errors.New("the daemon refused the credential")
+
+	// errRevoked is what Run returns when the daemon stops honouring the
+	// credential.
+	errRevoked = errors.New("the daemon no longer accepts this worker's credential (it was revoked or has expired): its stored copy is removed; run loom worker enroll for a new token")
+
+	// errReplaced is what Run returns for a connection the daemon replaced.
+	errReplaced = errors.New("another worker process joined with this credential, so this one left")
+
+	// errBadFrame is what Run returns when the daemon closes the connection
+	// for a frame it did not understand.
+	errBadFrame = errors.New("the daemon did not understand a frame this worker sent")
+)
+
+// stopRun is the error that ends Run: err is what Run returns, nil for a
+// worker that left on purpose. Any other error from a session is a lost
+// connection.
+type stopRun struct{ err error }
+
+func (s *stopRun) Error() string {
+	if s.err == nil {
+		return "the worker left"
+	}
+	return s.err.Error()
+}
+
+func (s *stopRun) Unwrap() error { return s.err }
+
+// Run is the worker's life. It joins the daemon with o.Token unless the state
+// directory holds a credential for it, connects, sends its hello and its
+// state, gets its job user, and serves the daemon's orders until it leaves:
+// it returns nil for a worker that left on purpose (the idle timeout, its
+// maximum age, low disk, a drain), the error that ended it otherwise, and
+// ctx's error once ctx is cancelled, having sent nothing. Whatever ends it, a
+// job it holds is killed first: the job leads its own session, so nothing else
+// would end it.
+func Run(ctx context.Context, o Options) error {
+	r, err := newRunner(ctx, o)
+	if err != nil {
+		return err
+	}
+	defer r.release()
+	defer close(r.quit)
+	defer r.killJob()
+	if err := r.start(ctx); err != nil {
+		return err
+	}
+	return r.loop(ctx)
+}
+
+// loop connects and serves. A lost connection ends it for now; Task 12.5
+// makes it reconnect. A cancelled ctx is checked first, so it wins over
+// whatever error landed with it.
+func (r *runner) loop(ctx context.Context) error {
+	conn, err := r.dial(ctx)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, errRefused):
+		r.forgetCredential()
+		return errRevoked
+	case err != nil:
+		return fmt.Errorf("connect to the daemon: %w", err)
+	}
+	stop, serr := r.serve(ctx, conn)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if stop {
+		return serr
+	}
+	return errors.New("the connection to the daemon ended")
+}
+
+// dial opens the worker's WebSocket with the credential as its bearer. A 401
+// or 403 is errRefused.
+func (r *runner) dial(ctx context.Context) (*websocket.Conn, error) {
+	dctx, cancel := context.WithTimeout(ctx, dialWait)
+	defer cancel()
+	conn, resp, err := websocket.Dial(dctx, connectURL(r.base), &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + r.cred.Credential}},
+	})
+	if err != nil {
+		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+			return nil, errRefused
+		}
+		return nil, err
+	}
+	return conn, nil
+}
+
+// killJob kills the job the worker holds, and waits (up to killWait) for it to
+// end. A job still preparing is cancelled, and one it had just started is
+// killed too. Run defers it, so every way out of Run goes through it.
+func (r *runner) killJob() {
+	j := r.held
+	if j == nil {
+		return
+	}
+	if j.cancel != nil {
+		j.cancel()
+	}
+	if j.run == nil {
+		select {
+		case res := <-r.starts:
+			j.run = res.run
+		case <-time.After(killWait):
+		}
+	}
+	if j.run != nil {
+		j.run.kill()
+		select {
+		case <-j.run.Done():
+		case <-time.After(killWait):
+		}
+	}
+}
+
+// startResolve gets the job user on a goroutine, so the connection goes on
+// answering pings through a bootstrap. Its progress and its answer reach the
+// loop on r.progress and r.users.
+func (r *runner) startResolve() {
+	if r.resolving {
+		return
+	}
+	r.resolving = true
+	go func() {
+		u, err := resolve(r.ctx, r.o, func(msg string) {
+			select {
+			case r.progress <- msg:
+			default:
+			}
+		})
+		select {
+		case r.users <- userResult{user: u, err: err}:
+		case <-r.quit:
+		}
+	}()
+}
+
+// session is one connection: the loop that serves it and the goroutines that
+// read and ping it.
+type session struct {
+	r    *runner
+	conn *websocket.Conn
+	ctx  context.Context
+
+	// frames carries what the daemon sent, decoded, until the read loop ends
+	// and closes it; readErr says why.
+	frames  chan wire.Frame
+	readErr error
+
+	// inflight says a chunk waits for its ack, exitSent that the exit has
+	// gone, synced that the daemon has said what it holds of the held job,
+	// and doneSeen that the loop has seen the job end. resumeBy is when a
+	// reconnected worker stops waiting for that.
+	inflight bool
+	exitSent bool
+	synced   bool
+	doneSeen bool
+	resumeBy time.Time
+}
+
+// serve runs one connection until it ends. It reports whether Run is over,
+// and what Run then returns; a connection that was only lost is (false, nil).
+func (r *runner) serve(ctx context.Context, conn *websocket.Conn) (bool, error) {
+	cctx, cancel := context.WithCancel(ctx)
+	s := &session{
+		r:        r,
+		conn:     conn,
+		ctx:      cctx,
+		frames:   make(chan wire.Frame, frameBuffer),
+		synced:   r.held == nil,
+		resumeBy: time.Now().Add(resumeWait),
+	}
+	conn.SetReadLimit(wire.MaxFrame)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		s.read()
+	}()
+	go func() {
+		defer wg.Done()
+		s.ping()
+	}()
+	err := s.run()
+	cancel()
+	_ = conn.CloseNow()
+	wg.Wait()
+	var st *stopRun
+	if errors.As(err, &st) {
+		return true, st.err
+	}
+	return false, nil
+}
+
+// read decodes the daemon's frames into s.frames, and closes it when the
+// connection ends. A frame it can't decode (one of a newer build) is skipped:
+// the connection goes on.
+func (s *session) read() {
+	defer close(s.frames)
+	for {
+		typ, data, err := s.conn.Read(s.ctx)
+		if err != nil {
+			s.readErr = err
+			return
+		}
+		if typ != websocket.MessageText {
+			log.For("worker").Warn("worker.frame_skipped", "why", "not a text message")
+			continue
+		}
+		f, err := wire.Decode(data)
+		if err != nil {
+			log.For("worker").Warn("worker.frame_skipped", "err", err)
+			continue
+		}
+		select {
+		case s.frames <- f:
+		case <-s.ctx.Done():
+			s.readErr = s.ctx.Err()
+			return
+		}
+	}
+}
+
+// ping pings the daemon every pingEvery and ends the connection when it
+// doesn't answer in pongWait: a connection the network dropped silently.
+func (s *session) ping() {
+	t := time.NewTicker(pingEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-t.C:
+		}
+		pctx, cancel := context.WithTimeout(s.ctx, pongWait)
+		err := s.conn.Ping(pctx)
+		cancel()
+		if err != nil {
+			_ = s.conn.CloseNow()
+			return
+		}
+	}
+}
+
+// run is the loop: it sends the opening frames, then handles one event at a
+// time. It returns a *stopRun to end Run, ctx's error for a cancelled ctx,
+// and any other error for a connection that failed.
+func (s *session) run() error {
+	r := s.r
+	if err := s.open(); err != nil {
+		return err
+	}
+	tick := time.NewTicker(pollEvery)
+	defer tick.Stop()
+	for {
+		if err := s.ctx.Err(); err != nil {
+			return err
+		}
+		var err error
+		select {
+		case <-s.ctx.Done():
+			return s.ctx.Err()
+		case f, ok := <-s.frames:
+			if !ok {
+				return s.closed()
+			}
+			err = s.handle(f)
+		case res := <-r.users:
+			err = s.userReady(res)
+		case msg := <-r.progress:
+			err = s.sendState(wire.StateBootstrapping, msg)
+		case <-tick.C:
+			err = s.tick()
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// closed is the error for a connection whose read loop has ended: a daemon's
+// close that Run must not retry through, or a lost connection.
+func (s *session) closed() error {
+	switch websocket.CloseStatus(s.readErr) {
+	case closeRevoked:
+		s.r.forgetCredential()
+		return &stopRun{err: errRevoked}
+	case closeReplaced:
+		return &stopRun{err: errReplaced}
+	case closeBadFrame:
+		return &stopRun{err: errBadFrame}
+	}
+	return s.readErr
+}
+
+// send writes one frame under writeWait.
+func (s *session) send(f wire.Frame) error {
+	b, err := wire.Encode(f)
+	if err != nil {
+		return &stopRun{err: fmt.Errorf("the worker built a frame it can't send: %w", err)}
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, writeWait)
+	defer cancel()
+	return s.conn.Write(ctx, websocket.MessageText, b)
+}
+
+// clip cuts a reason to a size a frame can carry.
+func clip(s string) string {
+	if len(s) > 1024 {
+		s = strings.ToValidUTF8(s[:1024], "")
+	}
+	return s
+}
+
+func (s *session) sendState(state, reason string) error {
+	return s.send(wire.Frame{Type: wire.TypeState, State: &wire.State{State: state, Reason: clip(reason)}})
+}
+
+// announce says what the worker is now: bootstrapping, draining, or idle.
+// A worker with a job says nothing: the daemon knows its assignment.
+func (s *session) announce() error {
+	r := s.r
+	switch {
+	case !r.haveUser:
+		return s.sendState(wire.StateBootstrapping, "")
+	case r.draining != "":
+		return s.sendState(wire.StateDraining, r.draining)
+	case r.held == nil:
+		return s.sendState(wire.StateIdle, "")
+	}
+	return nil
+}
+
+// open sends the hello and the state a connection opens with, and starts
+// getting the job user when the worker doesn't have one.
+func (s *session) open() error {
+	r := s.r
+	hello := r.hello(s.ctx)
+	if err := s.send(wire.Frame{Type: wire.TypeHello, Hello: &hello}); err != nil {
+		return err
+	}
+	if r.userErr != nil {
+		return s.leave(r.userErr.Error(), r.userErr)
+	}
+	r.startResolve()
+	return s.announce()
+}
+
+// leave tells the daemon the worker is leaving, closes the connection and
+// forgets the credential. It returns the *stopRun that ends Run with cause.
+// When Run's context is cancelled it says nothing and returns the context's
+// error: that is not a worker leaving on purpose.
+func (s *session) leave(reason string, cause error) error {
+	if err := s.r.ctx.Err(); err != nil {
+		return err
+	}
+	_ = s.send(wire.Frame{Type: wire.TypeLeaving, Leaving: &wire.Reason{Reason: clip(reason)}})
+	_ = s.conn.Close(websocket.StatusNormalClosure, "leaving")
+	s.r.forgetCredential()
+	return &stopRun{err: cause}
+}
+
+// leaveIfDrained leaves when the worker is draining and holds no job.
+func (s *session) leaveIfDrained() error {
+	r := s.r
+	if r.draining != "" && r.held == nil {
+		return s.leave(r.draining, nil)
+	}
+	return nil
+}
+
+// drain makes the worker stop taking jobs, for reason. It tells the daemon
+// when the worker decided so itself (announce), and leaves at once when it
+// holds no job.
+func (s *session) drain(reason string, announce bool) error {
+	r := s.r
+	if r.draining == "" {
+		r.draining = reason
+		if announce {
+			if err := s.sendState(wire.StateDraining, reason); err != nil {
+				return err
+			}
+		}
+	}
+	return s.leaveIfDrained()
+}
+
+// userReady is the job user arriving: the worker is idle, or leaves with why
+// it can't be.
+func (s *session) userReady(res userResult) error {
+	r := s.r
+	if res.err != nil {
+		r.userErr = res.err
+		return s.leave(res.err.Error(), res.err)
+	}
+	for {
+		select {
+		case <-r.progress:
+			continue
+		default:
+		}
+		break
+	}
+	r.user, r.haveUser = res.user, true
+	r.idleAt = time.Now()
+	if r.draining != "" {
+		return s.leaveIfDrained()
+	}
+	return s.sendState(wire.StateIdle, "")
+}
+
+// handle is one frame of the daemon's.
+func (s *session) handle(f wire.Frame) error {
+	r := s.r
+	switch f.Type {
+	case wire.TypeWelcome:
+		r.welcome = *f.Welcome
+		r.ageAt = time.Time{}
+		if secs := r.welcome.MaxAgeSecs; secs > 0 {
+			r.ageAt = time.Now().Add(time.Duration(secs) * welcomeUnit)
+		}
+		return nil
+	case wire.TypeDrain:
+		reason := "the daemon asked the worker to leave"
+		if f.Drain.Reason != "" {
+			reason = f.Drain.Reason
+		}
+		return s.drain(reason, false)
+	default:
+		return nil
+	}
+}
+
+// tick is the loop's clock.
+func (s *session) tick() error {
+	return s.leaveIfDrained()
 }
