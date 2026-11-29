@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"encoding/json"
 	"errors"
 	"net"
 	"reflect"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/remote/wire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -228,4 +230,68 @@ func TestServe_AConnectionClosingAfterAModelPanicIsNoCrash(t *testing.T) {
 
 	within(t, 5*time.Second, "the client's Close", c.Close)
 	within(t, 5*time.Second, "the server's Close", srv.Close)
+}
+
+// workerOrdersSeen reads frames from conn until the marker Notice and counts
+// the WorkerOrder events before it.
+func workerOrdersSeen(t *testing.T, dec *json.Decoder, conn net.Conn) int {
+	t.Helper()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	seen := 0
+	for {
+		var f Frame
+		require.NoError(t, dec.Decode(&f))
+		switch f.Event {
+		case "WorkerOrder":
+			seen++
+		case "Notice":
+			ev, err := decodeEvent(f)
+			require.NoError(t, err)
+			if ev.(core.Notice).Info == "marker" {
+				return seen
+			}
+		}
+	}
+}
+
+// An offer names a job's argv and environment, so a WorkerOrder goes to the
+// daemon's web layer, which holds the workers' connections, and to no TUI, no
+// CLI command and no peer naming a role this build does not know. The marker
+// Notice follows it on every connection, so a connection that was sent the
+// order has it before the marker.
+func TestServe_AWorkerOrderReachesOnlyTheWebConnection(t *testing.T) {
+	loop := core.StartForTest(core.NewForTest(core.Options{}))
+	t.Cleanup(loop.Stop)
+	srv := NewServer(loop)
+	t.Cleanup(srv.Close)
+	roles := []struct {
+		role string
+		want int
+	}{{RoleWeb, 1}, {"", 0}, {RoleCLI, 0}, {"tui", 0}}
+	type conn struct {
+		dec *json.Decoder
+		nc  net.Conn
+	}
+	conns := make([]conn, len(roles))
+	for i, r := range roles {
+		dec, nc := rawConn(t, srv, r.role)
+		conns[i] = conn{dec, nc}
+	}
+	// rawConn returns once the server has read a hello; the connection joins
+	// s.conns only after a round trip to the loop, so wait for all four, or a
+	// late one would miss the order and the marker alike.
+	require.Eventually(t, func() bool {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return len(srv.conns) == len(roles)
+	}, 5*time.Second, time.Millisecond, "every connection has joined")
+	order := core.WorkerOrder{Worker: "w-00000001", Frame: wire.Frame{Type: wire.TypeCancel, Cancel: &wire.JobRef{Job: 7, Attempt: 1}}}
+
+	srv.mu.Lock()
+	srv.sendLocked([]core.Event{order, core.Notice{Info: "marker"}})
+	srv.mu.Unlock()
+
+	for i, r := range roles {
+		assert.Equal(t, r.want, workerOrdersSeen(t, conns[i].dec, conns[i].nc), "role %q", r.role)
+	}
 }
