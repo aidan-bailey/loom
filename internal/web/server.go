@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -132,8 +133,9 @@ func (s originSet) allowsOrigin(header string) bool {
 // guard is the door every route stands behind. It sets the security headers
 // on every answer, refuses a Host that is not a member of the origin set's
 // (421: DNS rebinding), refuses any request but a GET or HEAD without exactly
-// one Origin header that is a member (403: a cross-site post), and caps the
-// body at maxBody. With no origin set (no listener runs) it refuses
+// one Origin header that is a member (403: a cross-site post; a path under
+// /api/v1/worker/ is exempt, a worker being no browser: isWorkerPath), and
+// caps the body at maxBody. With no origin set (no listener runs) it refuses
 // everything. It hands next the ResponseWriter it was given, unwrapped, so a
 // stream flushes through http.NewResponseController.
 func (l *Layer) guard(next http.Handler) http.Handler {
@@ -147,7 +149,7 @@ func (l *Layer) guard(next http.Handler) http.Handler {
 			writeError(w, http.StatusMisdirectedRequest, "this is not the host loom serves")
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !isWorkerPath(r.URL.EscapedPath()) {
 			if origins := r.Header.Values("Origin"); len(origins) != 1 || !rule.allowsOrigin(origins[0]) {
 				writeError(w, http.StatusForbidden, "the request does not come from loom's origin")
 				return
@@ -156,6 +158,21 @@ func (l *Layer) guard(next http.Handler) http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 		next.ServeHTTP(w, r)
 	})
+}
+
+// workerPathPrefix is the path every worker route lives under. A worker sends
+// no cookie and no Origin, and its routes authenticate by bearer token
+// (workerAuthed, or the join and binary handlers themselves), which a
+// cross-site page cannot set and a cross-site form cannot carry.
+const workerPathPrefix = "/api/v1/worker/"
+
+// isWorkerPath reports whether p, a request's escaped path, is under
+// workerPathPrefix once cleaned, as the mux cleans the escaped path before it
+// routes: "/api/v1/worker/../pair" is the pair route and keeps its Origin
+// check, and so does an encoded climb ("/api/v1/sessions/..%2Fworker%2Fx"),
+// which the mux does not clean and routes as the route it names.
+func isWorkerPath(p string) bool {
+	return strings.HasPrefix(path.Clean(p), workerPathPrefix)
 }
 
 const (
