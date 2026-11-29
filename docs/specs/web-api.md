@@ -255,6 +255,13 @@ A WebSocket upgrade, not a page, to the session's worktree shell, which the mode
 - Body: `JoinRequest`
 - Response: `JoinResponse`
 
+### `GET /api/v1/worker/binary`
+
+A download, not a page: the daemon's own running binary as `application/octet-stream`, for a worker to install before or after it joins. Served with no cookie; the handler takes `Authorization: Bearer` with an enrolled worker's credential or a pending enrollment token. A request with the device cookie is 400, one with no such bearer 401, and a daemon that does not run on Linux answers 501 `workers need a Linux daemon`.
+
+- Auth: none (open)
+- Page: HTML for the app's iframe; the generated client builds its URL as `workerBinaryURL`.
+
 ## Stream events
 
 `GET /api/v1/stream` sends these server-sent events; the first is always `snapshot`.

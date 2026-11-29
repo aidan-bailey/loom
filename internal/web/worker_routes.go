@@ -3,7 +3,10 @@ package web
 import (
 	"errors"
 	"net/http"
+	"os"
+	"runtime"
 	"strings"
+	"time"
 
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/log"
@@ -141,4 +144,85 @@ func (l *Layer) joinWorker(c *call, in wire.JoinRequest) (wire.JoinResponse, err
 	}
 	log.For("web").Error("web.worker_join_failed", "err", err)
 	return wire.JoinResponse{}, &statusError{http.StatusInternalServerError, "joining failed; the daemon's log says why"}
+}
+
+// workerExe is the file the binary route serves: the running build, even
+// when the file on disk has been replaced, since Linux's /proc/self/exe names
+// the inode the process runs. workerGOOS is the platform the daemon runs on.
+// Both are package variables only as the tests' seams.
+var (
+	workerExe  = "/proc/self/exe"
+	workerGOOS = runtime.GOOS
+)
+
+// statusCapture remembers the status a handler wrote, which ServeContent
+// chooses (200, 206 for a range, 416 for one it cannot satisfy).
+type statusCapture struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusCapture) WriteHeader(code int) {
+	if s.status == 0 {
+		s.status = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusCapture) Write(b []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+// serveFile streams f as a download named name with http.ServeContent, which
+// sets the length and answers ranges, and then records the action with the
+// status ServeContent wrote: a Range it cannot satisfy is a 416, not a 200.
+func (l *Layer) serveFile(w http.ResponseWriter, r *http.Request, a actionLog, name string, f *os.File) {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	sc := &statusCapture{ResponseWriter: w}
+	http.ServeContent(sc, r, name, time.Time{}, f)
+	if sc.status == 0 {
+		sc.status = http.StatusOK
+	}
+	l.record(a, sc.status, strings.ToLower(http.StatusText(sc.status)))
+}
+
+// workerBinary answers GET /api/v1/worker/binary: the daemon's own binary,
+// for a worker to install. The route is open, since a worker fetches it
+// before it has a credential, so this authenticates itself as workerAuthed
+// does (no cookie, one usable bearer) and then accepts a credential an
+// enrolled worker holds or an enrollment token still pending (which spends
+// nothing: join takes it next). Authentication comes before
+// the platform check, so a stranger learns nothing. A binary that cannot be
+// opened is a fixed 500, logged with its cause.
+func (l *Layer) workerBinary(w http.ResponseWriter, r *http.Request, _ string) {
+	a := actionLog{name: "worker_binary"}
+	hash, status, msg := workerCaller(r)
+	if status != 0 {
+		l.refuse(w, a, status, msg)
+		return
+	}
+	if worker, ok := l.host.WorkerByCredential(hash); ok {
+		a.device, a.worker = worker, worker
+	} else if l.host.EnrollmentPending(hash) {
+		a.device = "enrolling"
+	} else {
+		l.refuse(w, a, http.StatusUnauthorized, msgWorkerNotEnrolled)
+		return
+	}
+	if workerGOOS != "linux" {
+		l.refuse(w, a, http.StatusNotImplemented, "workers need a Linux daemon")
+		return
+	}
+	f, err := os.Open(workerExe)
+	if err != nil {
+		log.For("web").Error("web.worker_binary_failed", "err", err)
+		l.refuse(w, a, http.StatusInternalServerError, "the daemon's binary could not be read")
+		return
+	}
+	defer f.Close()
+	l.serveFile(w, r, a, "loom", f)
 }

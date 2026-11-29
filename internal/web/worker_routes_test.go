@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -312,4 +314,145 @@ func TestActionLog_AttrsNameTheWorkerOnlyWhenOneIsSet(t *testing.T) {
 
 	worker := actionLog{device: "w-1", worker: "w-1", name: "worker_source"}.attrs("200 ok")
 	assert.Equal(t, []any{"device", "w-1", "action", "worker_source", "session", uint64(0), "result", "200 ok", "worker", "w-1"}, worker)
+}
+
+// useBinary makes the binary route serve a file holding content, as the
+// daemon's own binary, on a platform called goos for the test.
+func useBinary(t *testing.T, content, goos string) string {
+	t.Helper()
+	exe := filepath.Join(t.TempDir(), "loom")
+	require.NoError(t, os.WriteFile(exe, []byte(content), 0o755))
+	oldExe, oldGOOS := workerExe, workerGOOS
+	workerExe, workerGOOS = exe, goos
+	t.Cleanup(func() { workerExe, workerGOOS = oldExe, oldGOOS })
+	return exe
+}
+
+// binaryRequest is GET /api/v1/worker/binary with the given Authorization
+// value (none when "") and cookie (none when nil).
+func binaryRequest(authorization string, cookie *http.Cookie) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/worker/binary", nil)
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	return req
+}
+
+func TestWorkerBinary_ServesTheRunningBuildToACredentialOrAPendingToken(t *testing.T) {
+	useBinary(t, "ELF-the-running-build", "linux")
+
+	host := &scriptedHost{}
+	host.holdWorker("w-1", 5)
+	host.holdEnrollment(6)
+	l := &Layer{host: host}
+	logged := recordActions(l)
+
+	rec := serveWorker(l, binaryRequest("Bearer "+deviceToken(5), nil))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "ELF-the-running-build", rec.Body.String())
+	assert.Equal(t, "application/octet-stream", rec.Header().Get("Content-Type"))
+	assert.Equal(t, [][32]byte{deviceTokenHash(5)}, host.askedCredentials)
+	assert.Empty(t, host.askedEnrollments, "a credential is asked about first, and the token only when it names no worker")
+
+	rec = serveWorker(l, binaryRequest("Bearer "+deviceToken(6), nil))
+	assert.Equal(t, http.StatusOK, rec.Code, "a pending enrollment token fetches the binary before it has joined")
+	assert.Equal(t, "ELF-the-running-build", rec.Body.String())
+	assert.Equal(t, [][32]byte{deviceTokenHash(6)}, host.askedEnrollments)
+
+	require.Len(t, *logged, 2)
+	assert.Equal(t, "worker_binary", (*logged)[0].a.name)
+	assert.Equal(t, "w-1", (*logged)[0].a.worker, "a credential's fetch names its worker")
+	assert.Empty(t, (*logged)[1].a.worker, "a token's fetch names none")
+	assert.Equal(t, "enrolling", (*logged)[1].a.device)
+	for _, entry := range *logged {
+		assert.NotContains(t, entry.result, deviceToken(5), "a credential is never logged")
+		assert.NotContains(t, entry.result, deviceToken(6), "nor a token")
+	}
+}
+
+func TestWorkerBinary_RefusesWhoIsNeitherAWorkerNorAPendingEnrollment(t *testing.T) {
+	useBinary(t, "ELF-the-running-build", "linux")
+	cookie := &http.Cookie{Name: cookieName, Value: deviceToken(7)}
+	for _, tc := range []struct {
+		name          string
+		authorization string
+		cookie        *http.Cookie
+		status        int
+		askedHost     bool
+	}{
+		{"no credential", "", nil, http.StatusUnauthorized, false},
+		{"text that is no token", "Bearer !!!!", nil, http.StatusUnauthorized, false},
+		{"a token neither a worker nor an enrollment holds", "Bearer " + deviceToken(9), nil, http.StatusUnauthorized, true},
+		{"a device token, which is no worker's", "Bearer " + deviceToken(7), nil, http.StatusUnauthorized, true},
+		{"the cookie alone", "", cookie, http.StatusBadRequest, false},
+		{"the cookie beside a good credential", "Bearer " + deviceToken(5), cookie, http.StatusBadRequest, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := &scriptedHost{}
+			host.holdWorker("w-1", 5)
+			host.holdEnrollment(6)
+			host.hold("iPhone", 7)
+
+			rec := serveWorker(&Layer{host: host}, binaryRequest(tc.authorization, tc.cookie))
+
+			assert.Equal(t, tc.status, rec.Code)
+			assert.NotContains(t, rec.Body.String(), "ELF", "the binary goes to no one else")
+			assert.Equal(t, tc.askedHost, len(host.askedCredentials) == 1 && len(host.askedEnrollments) == 1, "a well-formed token is asked about as a credential and then as an enrollment")
+			assert.Empty(t, host.asked, "a device is never looked up")
+		})
+	}
+}
+
+func TestWorkerBinary_AnotherPlatformIs501AfterAuthentication(t *testing.T) {
+	useBinary(t, "not-linux", "darwin")
+	host := &scriptedHost{}
+	host.holdWorker("w-1", 5)
+	l := &Layer{host: host}
+
+	rec := serveWorker(l, binaryRequest("Bearer "+deviceToken(5), nil))
+	assert.Equal(t, http.StatusNotImplemented, rec.Code)
+	assert.Equal(t, "workers need a Linux daemon", apiErrorOf(t, rec.Body.Bytes()))
+	assert.NotContains(t, rec.Body.String(), "not-linux")
+
+	rec = serveWorker(l, binaryRequest("Bearer "+deviceToken(9), nil))
+	assert.Equal(t, http.StatusUnauthorized, rec.Code, "a stranger is refused first: it learns nothing of the platform")
+}
+
+func TestWorkerBinary_AFileThatCannotBeOpenedIsAFixed500(t *testing.T) {
+	exe := useBinary(t, "x", "linux")
+	require.NoError(t, os.Remove(exe))
+	host := &scriptedHost{}
+	host.holdWorker("w-1", 5)
+
+	rec := serveWorker(&Layer{host: host}, binaryRequest("Bearer "+deviceToken(5), nil))
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, "the daemon's binary could not be read", apiErrorOf(t, rec.Body.Bytes()))
+	assert.NotContains(t, rec.Body.String(), exe, "the answer names no path")
+}
+
+func TestWorkerBinary_TheLogRecordsTheStatusServeContentWrote(t *testing.T) {
+	useBinary(t, "ELF-the-running-build", "linux")
+	host := &scriptedHost{}
+	host.holdWorker("w-1", 5)
+	l := &Layer{host: host}
+	logged := recordActions(l)
+
+	req := binaryRequest("Bearer "+deviceToken(5), nil)
+	req.Header.Set("Range", "bytes=0-3")
+	rec := serveWorker(l, req)
+	assert.Equal(t, http.StatusPartialContent, rec.Code)
+	assert.Equal(t, "ELF-", rec.Body.String())
+
+	req = binaryRequest("Bearer "+deviceToken(5), nil)
+	req.Header.Set("Range", "bytes=100-")
+	rec = serveWorker(l, req)
+	assert.Equal(t, http.StatusRequestedRangeNotSatisfiable, rec.Code)
+
+	require.Len(t, *logged, 2)
+	assert.Equal(t, "206 partial content", (*logged)[0].result)
+	assert.Equal(t, "416 requested range not satisfiable", (*logged)[1].result, "the log says what the worker was answered, not 200")
 }

@@ -562,7 +562,7 @@ func TestRoutes_TheWorkersOpenRoutesAreJoinAndBinary(t *testing.T) {
 			open = append(open, rt.spec.method+" "+rt.spec.path)
 		}
 	}
-	assert.Equal(t, []string{"POST /api/v1/worker/join"}, open, "a worker has no credential when it joins, and the binary's handler checks its own bearer: no other worker route is open")
+	assert.Equal(t, []string{"POST /api/v1/worker/join", "GET /api/v1/worker/binary"}, open, "a worker has no credential when it joins, and the binary's handler checks its own bearer: no other worker route is open")
 }
 
 func TestRoutes_EveryClosedRouteRefusesAnUnpairedDevice(t *testing.T) {
@@ -890,6 +890,7 @@ func TestRoutes_TheTableHoldsExactlyTheRoutesOfTheAPI(t *testing.T) {
 		"DELETE /api/v1/device/push deletePush",
 		"DELETE /api/v1/device deleteDevice",
 		"POST /api/v1/worker/join joinWorker",
+		"GET /api/v1/worker/binary workerBinary",
 	}
 	var got []string
 	for _, rt := range (&Layer{}).routes() {
@@ -953,4 +954,21 @@ func TestRoutes_TheWorkerJoinIsAnOpenTypedRoute(t *testing.T) {
 	assert.True(t, rt.spec.open, "a worker has no credential until it joins")
 	assert.False(t, rt.spec.worker, "and open wins over the worker kind")
 	assert.Equal(t, "worker_join", rt.spec.log)
+}
+
+func TestRoutes_TheWorkerBinaryIsAnOpenPageEntryForADownload(t *testing.T) {
+	rt := routeOf(t, &Layer{}, http.MethodGet, "/api/v1/worker/binary")
+	assert.True(t, rt.page, "the generated client builds its URL and no more")
+	assert.True(t, rt.spec.open, "a worker fetches it before it has a credential: the handler authenticates the bearer itself")
+	assert.False(t, rt.spec.worker, "workerAuthed takes no pending enrollment token")
+	assert.Equal(t, "workerBinary", rt.spec.client)
+	assert.Equal(t, "worker_binary", rt.spec.log)
+	assert.Equal(t, http.StatusOK, rt.spec.ok)
+	assert.Contains(t, rt.spec.doc, "A download, not a page", "the generated reference prints every page entry as an iframe's HTML: the doc must say what this one is")
+	for _, status := range []string{"400", "401", "501"} {
+		assert.Contains(t, rt.spec.doc, status, "the doc lists every refusal")
+	}
+	assert.Nil(t, rt.resp)
+	assert.Nil(t, rt.query)
+	assert.Nil(t, rt.body)
 }

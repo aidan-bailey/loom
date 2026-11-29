@@ -28,7 +28,7 @@ func TestContract_ReadsTheTablesAndUnions(t *testing.T) {
 		assert.NotEmpty(t, r.Client, r.Method+" "+r.Path)
 		assert.NotEmpty(t, r.Doc, r.Method+" "+r.Path)
 	}
-	assert.Equal(t, []string{"POST /api/v1/pair", "POST /api/v1/worker/join"}, open, "the table's open set")
+	assert.Equal(t, []string{"POST /api/v1/pair", "POST /api/v1/worker/join", "GET /api/v1/worker/binary"}, open, "the table's open set")
 
 	var events []string
 	for _, e := range c.Events {
