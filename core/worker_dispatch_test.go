@@ -848,7 +848,7 @@ func TestDeliverWorkerSnapshot_AFailedSnapshotSendsTheJobLocalWithItsReason(t *t
 	rec := wqRecord(t, m, id)
 	assert.Empty(t, rec.Worker)
 	assert.Empty(t, rec.Placement)
-	assert.Equal(t, "an untracked file looks like a secret: .env", rec.RemoteNote)
+	assert.Equal(t, "a file looks like a secret: .env", rec.RemoteNote)
 	assert.Zero(t, rec.Requeues, "a return to local is no requeue")
 	assert.Zero(t, rec.Attempt)
 	assert.Empty(t, rec.RemoteCommit)
@@ -922,7 +922,7 @@ func TestSnapshotNote(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"a secret file", &remote.SecretFileError{Path: ".env"}, "an untracked file looks like a secret: .env"},
+		{"a secret file", &remote.SecretFileError{Path: ".env"}, "a file looks like a secret: .env"},
 		{"too big", fmt.Errorf("%w: the bundle is %d bytes", remote.ErrTooBig, int64(3)<<30), "the snapshot is too big to ship: the bundle is 3221225472 bytes"},
 		{"a timeout", fmt.Errorf("git bundle: %w", context.DeadlineExceeded), "the snapshot took longer than 5m0s"},
 		{"anything else", errors.New("boom"), "boom"},

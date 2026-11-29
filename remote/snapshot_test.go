@@ -277,7 +277,7 @@ func TestTakeSnapshot_ASecretFileRefusesTheJobBeforeAnythingIsWritten(t *testing
 	var sfe *SecretFileError
 	require.ErrorAs(t, err, &sfe)
 	assert.Equal(t, ".env", sfe.Path)
-	assert.EqualError(t, err, "an untracked file looks like a secret: .env")
+	assert.EqualError(t, err, "a file looks like a secret: .env")
 	assert.NoDirExists(t, out, "nothing is written for a refused job")
 	assert.Equal(t, loose, snapLoose(t, src), "nothing is hashed for a refused job")
 	assert.Equal(t, index, snapIndex(t, src))
@@ -324,6 +324,44 @@ func TestTakeSnapshot_AStagedSecretFileRefusesTheJob(t *testing.T) {
 	patch, err := os.ReadFile(s.Patch)
 	require.NoError(t, err)
 	assert.Contains(t, string(patch), "ok.txt")
+}
+
+func TestTakeSnapshot_ANestedRepositoryRefusesTheJob(t *testing.T) {
+	src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+	nested := filepath.Join(src, "vendored")
+	snapGit(t, "", "init", "-q", "-b", "main", nested)
+	snapWrite(t, nested, "x.txt", "x\n")
+	snapGit(t, nested, "add", "x.txt")
+	snapGit(t, nested, "commit", "-q", "-m", "x")
+	out := filepath.Join(t.TempDir(), "source", "1")
+
+	_, err := TakeSnapshot(context.Background(), src, "", nil, out)
+	require.ErrorIs(t, err, ErrNestedRepo)
+	assert.ErrorContains(t, err, "vendored")
+	assert.NoDirExists(t, out, "nothing is left behind for a refused job")
+}
+
+func TestTakeSnapshot_ASplitIndexWritesNothingIntoTheCheckout(t *testing.T) {
+	src := snapRepo(t, map[string]string{"a.txt": "one\n"})
+	snapGit(t, src, "update-index", "--split-index")
+	snapWrite(t, src, "staged.txt", "s\n")
+	snapGit(t, src, "add", "staged.txt")
+	snapWrite(t, src, "new.txt", "n\n")
+	shared := func() string {
+		m, err := filepath.Glob(filepath.Join(src, ".git", "sharedindex.*"))
+		require.NoError(t, err)
+		return strings.Join(m, "\n")
+	}
+	before := shared()
+	require.NotEmpty(t, before, "the checkout's index is split")
+
+	s, err := TakeSnapshot(context.Background(), src, "", nil, filepath.Join(t.TempDir(), "source", "1"))
+	require.NoError(t, err)
+	patch, err := os.ReadFile(s.Patch)
+	require.NoError(t, err)
+	assert.Contains(t, string(patch), "new.txt")
+	assert.Contains(t, string(patch), "staged.txt")
+	assert.Equal(t, before, shared(), "no shared index file is added to the checkout's .git")
 }
 
 func TestSeedIndex(t *testing.T) {
@@ -436,6 +474,7 @@ func TestTakeSnapshot_Caps(t *testing.T) {
 		_, err := TakeSnapshot(ctx, src, "", nil, filepath.Join(t.TempDir(), "source", "1"))
 		require.NoError(t, err)
 		require.Contains(t, ran(), "bundle create")
+		assert.Contains(t, ran(), "bundle list-heads", "the bundle's HEAD is checked")
 		require.NoError(t, os.Remove(trace))
 
 		setCaps(t, 1, MaxPatchBytes)

@@ -56,15 +56,21 @@ type Snapshot struct {
 	Patch  string
 }
 
-// SecretFileError is TakeSnapshot's refusal of a checkout with an untracked
-// file whose name looks like a secret (SecretFile).
+// SecretFileError is TakeSnapshot's refusal of a checkout with a file the
+// snapshot would carry (an untracked one, or one the patch adds) whose name
+// looks like a secret (SecretFile).
 type SecretFileError struct {
 	Path string
 }
 
 func (e *SecretFileError) Error() string {
-	return "an untracked file looks like a secret: " + e.Path
+	return "a file looks like a secret: " + e.Path
 }
+
+// ErrNestedRepo is wrapped, with the path, by the error TakeSnapshot returns
+// for a checkout with an untracked nested repository: a patch records it as a
+// gitlink, which the worker applies as an empty directory.
+var ErrNestedRepo = errors.New("an untracked nested repository would ship as an empty directory")
 
 // ErrTooBig is wrapped, with which part and how large, by the error
 // TakeSnapshot returns for a snapshot over its bounds.
@@ -247,18 +253,25 @@ func TakeSnapshot(ctx context.Context, checkout string, have string, patterns []
 	if err := seedIndex(ctx, checkout, commit, indexPath, idxEnv); err != nil {
 		return Snapshot{}, err
 	}
-	if _, err := runGit(ctx, checkout, nil, idxEnv, "add", "-A"); err != nil {
+	// core.splitIndex=false: a copy of a split index still reads its shared
+	// part from the checkout's .git, and a plain add would write a new
+	// sharedindex.<sha> there.
+	if _, err := runGit(ctx, checkout, nil, idxEnv, "-c", "core.splitIndex=false", "add", "-A"); err != nil {
 		return Snapshot{}, err
 	}
 	// The patch holds more than the untracked listing covered: a file staged
 	// in the checkout's index, and one created since the listing. Check what
 	// the patch adds before it is written.
-	added, err := runGit(ctx, checkout, nil, idxEnv, "diff", "--cached", "--name-only", "--diff-filter=A", "-z", "--no-renames", commit, "--")
+	added, err := runGit(ctx, checkout, nil, idxEnv, "diff", "--cached", "--raw", "--diff-filter=A", "-z", "--no-renames", commit, "--")
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if path, found := SecretFile(splitNUL(added), patterns); found {
+	paths, nested := addedPaths(added)
+	if path, found := SecretFile(paths, patterns); found {
 		return Snapshot{}, &SecretFileError{Path: path}
+	}
+	if nested != "" {
+		return Snapshot{}, fmt.Errorf("%w: %s", ErrNestedRepo, nested)
 	}
 	f, err := os.OpenFile(patchPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -286,13 +299,30 @@ func TakeSnapshot(ctx context.Context, checkout string, have string, patterns []
 	return snap, nil
 }
 
+// addedPaths reads the -z --raw output of a diff of added files: each entry
+// is ":oldmode newmode oldsha newsha status", a NUL, then the path and a NUL.
+// It returns the paths, and the first one added as a gitlink (mode 160000),
+// "" when there is none.
+func addedPaths(raw string) (paths []string, gitlink string) {
+	f := splitNUL(raw)
+	for i := 0; i+1 < len(f); i += 2 {
+		paths = append(paths, f[i+1])
+		if gitlink == "" {
+			if m := strings.Fields(f[i]); len(m) > 1 && m[1] == "160000" {
+				gitlink = f[i+1]
+			}
+		}
+	}
+	return paths, gitlink
+}
+
 // seedIndex makes the temporary index at indexPath: a copy of the
 // checkout's own index, which keeps its stat data so that git add -A hashes
 // only what changed, or HEAD's tree (commit) when the checkout has no index.
-// The checkout's index is only read. A split index keeps its shared part
-// beside the checkout's index, so its copy cannot be read and the snapshot
-// fails, which sends the job local. env is the environment of the git
-// command that reads the tree.
+// The checkout's index is only read. A split index's copy is read fine (git
+// takes its shared part from the checkout's .git), but writing it would add a
+// sharedindex.<sha> file there, so the caller's add turns core.splitIndex
+// off. env is the environment of the git command that reads the tree.
 func seedIndex(ctx context.Context, checkout, commit, indexPath string, env []string) error {
 	out, err := runGit(ctx, checkout, nil, noLocks, "rev-parse", "--git-path", "index")
 	if err != nil {
