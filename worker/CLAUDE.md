@@ -5,6 +5,7 @@
 ## Rules when modifying this package
 
 - **Keep everything that touches users, processes or signals in `_linux.go` files; `worker.go` builds on every platform.** The release builds Windows and CI does not, so a Linux-only call in `worker.go` breaks only the release. **Convention** — `GOOS=windows CGO_ENABLED=0 go build ./...` fails at release time.
+- **Keep the spool's cap and keep draining past it (`spool.Write`): it takes every byte it is given, keeps the first `limit`, and stops the job once.** A job that writes without end fills the worker's disk; a spool that returned an error at the cap would stop the pipe's copier, leaving the job blocked on a full pipe until its SIGKILL, with nothing in the output to say why. **Enforced** by `TestSpool_TheCapKeepsTheFirstBytesAndStopsOnce`, `TestSpool_AWriteThatStraddlesTheCapKeepsWhatFits` and `TestSpool_AWriteErrorStopsTheJobAndKeepsDraining`.
 
 ## Pointers
 

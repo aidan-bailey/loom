@@ -15,3 +15,7 @@
 | `spoolCap` | 1 GiB | the most output a job may spool, then it is killed with `the log spool is full` |
 | `cancelEscalation` | 10 s | a cancelled job has this long between SIGTERM and SIGKILL |
 | `lowDisk` | 5 GiB | free space on the work directory's filesystem under which an idle worker drains and leaves |
+
+## The spool
+
+A job's output is copied into `<spool dir>/output.log` (mode 0600, in a 0700 directory), which the connection loop reads back at any byte offset with `Output` until the daemon has acknowledged it. The spool stops taking bytes at its limit (`spoolCap`): the first bytes are kept, the rest are dropped while the pipe keeps draining, and the job is stopped with the reason `the log spool is full` (`the log spool failed: <error>` when a write fails). A spool that already exists is refused rather than appended to or truncated.
