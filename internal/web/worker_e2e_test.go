@@ -355,3 +355,51 @@ func TestWorkerE2E_ADependentGoesToTheWorkerItsPrerequisiteRanOn(t *testing.T) {
 	assert.NotEqual(t, second, dependent.Worker, "and not to the one that had been idle longest")
 	assert.Equal(t, "two\n", r.logOf(two))
 }
+
+// A worker that dies mid-job says nothing. Past the grace period the daemon
+// loses the job and, under the queue's own rule, requeues it as the next
+// attempt to run here; until then a connected worker is never lost for
+// silence.
+func TestWorkerE2E_AWorkerLostMidJobRequeuesItsJobLocally(t *testing.T) {
+	r := newWorkerRig(t)
+	gate := filepath.Join(t.TempDir(), "gate")
+	w := r.startWorker()
+	lost := r.awaitIdle(1)[0]
+	id := r.submit("lost mid-job", 0, gateArgv(t, gate, "")...)
+	r.awaitLog(id, "up\n")
+	remote, ok := r.record(id)
+	require.True(t, ok)
+	require.Equal(t, lost, remote.Worker)
+	require.Equal(t, sched.Running, remote.State)
+	late := func() time.Time { return time.Now().Add(core.WorkerGrace + time.Second) }
+
+	// The other side of the rule: the worker is connected, so a clock far past
+	// the grace period loses nothing.
+	r.s.loop.TendWorkersForTest(late())
+	still, ok := r.record(id)
+	require.True(t, ok)
+	assert.Equal(t, sched.Running, still.State, "a connected worker is never lost for silence")
+	assert.Equal(t, lost, still.Worker)
+
+	// The worker dies; the job may end if it runs again.
+	require.ErrorIs(t, w.stop(t), context.Canceled)
+	require.NoError(t, os.WriteFile(gate, nil, 0o644))
+
+	// The daemon hears the disconnect on its own time: run the timers until it
+	// has, and the first run after it loses the job.
+	var rec sched.Record
+	require.Eventually(t, func() bool {
+		r.s.loop.TendWorkersForTest(late())
+		var found bool
+		rec, found = r.record(id)
+		return found && rec.State.Finished()
+	}, 30*time.Second, 50*time.Millisecond, "the lost worker's job never ended")
+
+	assert.Equal(t, sched.Done, rec.State, "the job ran again, here: %q", r.logOf(id))
+	assert.Equal(t, "worker "+lost+" was lost", rec.RemoteNote, "the note says why it ran here")
+	assert.Empty(t, rec.Placement, "the next attempt is local")
+	assert.Empty(t, rec.Worker)
+	assert.Equal(t, 1, rec.Requeues, "the queue's own requeue rule applied")
+	assert.Greater(t, rec.Attempt, remote.Attempt, "it is the next attempt")
+	assert.Equal(t, "up\n", r.logOf(id), "this attempt's log is the local run's")
+}
