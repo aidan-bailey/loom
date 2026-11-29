@@ -1205,7 +1205,9 @@ func openTop(t *testing.T) string {
 // under /tmp runs every case. Nothing above top's parent is ever changed.
 func skipIfClosedAbove(t *testing.T, top string) {
 	t.Helper()
-	for dir := filepath.Dir(filepath.Dir(top)); ; dir = filepath.Dir(dir) {
+	real, err := filepath.EvalSymlinks(top)
+	require.NoError(t, err)
+	for dir := filepath.Dir(filepath.Dir(real)); ; dir = filepath.Dir(dir) {
 		fi, err := os.Stat(dir)
 		require.NoError(t, err)
 		if fi.Mode().Perm()&0o001 == 0 {
