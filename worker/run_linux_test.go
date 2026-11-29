@@ -575,6 +575,7 @@ func TestHello_SaysWhatTheWorkerIsWhatItHoldsAndWhatItStillRuns(t *testing.T) {
 	require.NoError(t, remote.ApplySnapshot(context.Background(), checkout, f.snap, nil))
 	require.NoError(t, os.MkdirAll(filepath.Join(f.workDir, "not-a-repo"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(f.workDir, ".source"), 0o755))
+	require.NoError(t, remote.ApplySnapshot(context.Background(), filepath.Join(f.workDir, ".hidden-1234abcd"), f.snap, nil))
 	d := newFakeDaemon(t)
 	r, _ := newTestRunner(t, d, func(o *Options) { o.WorkDir = f.workDir })
 	r.user, r.haveUser = f.user, true
@@ -586,7 +587,10 @@ func TestHello_SaysWhatTheWorkerIsWhatItHoldsAndWhatItStillRuns(t *testing.T) {
 	assert.Equal(t, runtime.NumCPU(), h.CPUs)
 	assert.Positive(t, h.MemBytes)
 	assert.Equal(t, int64(123456), h.DiskFreeBytes)
-	assert.Equal(t, []wire.RepoHead{{Repo: "repo-1234abcd", Commit: f.snap.Commit}}, h.Heads, "a checkout and its commit, not the other directories")
+	assert.ElementsMatch(t, []wire.RepoHead{
+		{Repo: ".hidden-1234abcd", Commit: f.snap.Commit},
+		{Repo: "repo-1234abcd", Commit: f.snap.Commit},
+	}, h.Heads, "each checkout and its commit, a hidden name too, not the other directories")
 	assert.Nil(t, h.Held)
 
 	ref := wire.JobRef{Job: 12, Attempt: 3}

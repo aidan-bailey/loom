@@ -531,8 +531,8 @@ func (r *runner) diskDir() string {
 // heads is the commit the worker holds for each checkout in its work
 // directory, read as the job user, and none while no job user is known: a git
 // run as root over a tree the job user owns would run that user's repository
-// config as root. A directory that isn't a checkout, a hidden one or one git
-// can't read is left out, and so is whatever headsLimit cuts off.
+// config as root. A directory that isn't a checkout or one git can't read is
+// left out (a hidden name is no reason: a repo key can be one), and so is whatever headsLimit cuts off.
 func (r *runner) heads(ctx context.Context) []wire.RepoHead {
 	dir := r.workDir()
 	if dir == "" {
@@ -551,7 +551,7 @@ func (r *runner) heads(ctx context.Context) []wire.RepoHead {
 	defer cancel()
 	var heads []wire.RepoHead
 	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+		if !e.IsDir() {
 			continue
 		}
 		commit, err := remote.HeldCommit(ctx, filepath.Join(dir, e.Name()), prep)
