@@ -47,7 +47,8 @@ const gateArg = "loom-test-gate"
 
 // runGate is the gate command's main: args are the gate file and, optionally,
 // a file to write the process's pid to (before it says "up", so a test that has
-// seen "up" can read it). It returns once the gate file exists.
+// seen "up" can read it). It returns once the gate file exists, or exits 1 after two minutes so a
+// job whose test failed first cannot run on forever.
 func runGate(args []string) int {
 	if len(args) >= 2 {
 		if err := os.WriteFile(args[1], []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
@@ -56,10 +57,13 @@ func runGate(args []string) int {
 		}
 	}
 	fmt.Println("up")
-	for {
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
 		if _, err := os.Stat(args[0]); err == nil {
 			return 0
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	fmt.Fprintln(os.Stderr, "gate: the gate file never appeared")
+	return 1
 }
