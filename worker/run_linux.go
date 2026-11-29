@@ -581,6 +581,20 @@ var (
 // welcomeUnit is what the seconds of a welcome count in; a test shrinks it.
 var welcomeUnit = time.Second
 
+// The reconnecting worker's timings: its backoff between attempts, how long
+// the daemon may stay away before the worker gives up, and how often it reads
+// the disk. The daemon retires a worker after reconnectGrace from when it
+// noticed the loss, and the worker's own clock starts later: a ping that goes
+// unanswered takes pingEvery plus pongWait to notice, and a dial dialWait to
+// fail. So graceLimit is shorter by those, and the worker has killed its job
+// by the time the daemon requeues it. Tests lower them.
+var (
+	backoffStart = time.Second
+	backoffMax   = 30 * time.Second
+	graceLimit   = reconnectGrace - (pingEvery + pongWait + dialWait)
+	diskEvery    = 5 * time.Second
+)
+
 // frameBuffer is how many decoded frames wait for the loop.
 const frameBuffer = 64
 
@@ -643,28 +657,56 @@ func Run(ctx context.Context, o Options) error {
 	return r.loop(ctx)
 }
 
-// loop connects and serves. A lost connection ends it for now; Task 12.5
-// makes it reconnect. A cancelled ctx is checked first, so it wins over
-// whatever error landed with it.
+// loop connects and serves, and connects again when the connection is lost,
+// after a backoff that doubles from backoffStart to backoffMax. It ends for
+// a worker that left, a credential the daemon refuses, a cancelled ctx (which
+// wins), and a daemon that has been away for graceLimit: past that the daemon
+// has retired the worker. The clock and the backoff restart only when a
+// connection got its welcome, so a daemon that closes every connection at
+// once, or a tunnel that drops each one, does not keep the worker redialling
+// for ever. Run kills the job on its way out, whatever ended it.
 func (r *runner) loop(ctx context.Context) error {
-	conn, err := r.dial(ctx)
-	switch {
-	case ctx.Err() != nil:
-		return ctx.Err()
-	case errors.Is(err, errRefused):
-		r.forgetCredential()
-		return errRevoked
-	case err != nil:
-		return fmt.Errorf("connect to the daemon: %w", err)
+	lostAt := time.Now()
+	delay := backoffStart
+	for {
+		conn, err := r.dial(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case errors.Is(err, errRefused):
+			r.forgetCredential()
+			return errRevoked
+		case err == nil:
+			stop, welcomed, serr := r.serve(ctx, conn)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if stop {
+				return serr
+			}
+			if welcomed {
+				lostAt, delay = time.Now(), backoffStart
+			}
+		default:
+			log.For("worker").Warn("worker.dial_failed", "err", err)
+		}
+		wait := min(delay, graceLimit-time.Since(lostAt))
+		if wait <= 0 {
+			return r.lost()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		delay = min(delay*2, backoffMax)
 	}
-	stop, serr := r.serve(ctx, conn)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if stop {
-		return serr
-	}
-	return errors.New("the connection to the daemon ended")
+}
+
+// lost is the end of Run for a daemon that stayed away for graceLimit. The
+// credential is kept, since a daemon that comes back may still honour it.
+func (r *runner) lost() error {
+	return fmt.Errorf("the daemon has been unreachable for %s: the worker left", graceLimit)
 }
 
 // dial opens the worker's WebSocket with the credential as its bearer. A 401
@@ -754,11 +796,14 @@ type session struct {
 	synced   bool
 	doneSeen bool
 	resumeBy time.Time
+	// welcomed says the daemon has sent its welcome on this connection.
+	welcomed bool
 }
 
 // serve runs one connection until it ends. It reports whether Run is over,
-// and what Run then returns; a connection that was only lost is (false, nil).
-func (r *runner) serve(ctx context.Context, conn *websocket.Conn) (bool, error) {
+// whether the daemon said welcome on the connection, and what Run then returns
+// (a connection that was only lost has a nil error).
+func (r *runner) serve(ctx context.Context, conn *websocket.Conn) (bool, bool, error) {
 	cctx, cancel := context.WithCancel(ctx)
 	s := &session{
 		r:        r,
@@ -785,9 +830,9 @@ func (r *runner) serve(ctx context.Context, conn *websocket.Conn) (bool, error) 
 	wg.Wait()
 	var st *stopRun
 	if errors.As(err, &st) {
-		return true, st.err
+		return true, s.welcomed, st.err
 	}
-	return false, nil
+	return false, s.welcomed, nil
 }
 
 // read decodes the daemon's frames into s.frames, and closes it when the
@@ -950,7 +995,13 @@ func (s *session) open() error {
 		return s.leave(r.userErr.Error(), r.userErr)
 	}
 	r.startResolve()
-	return s.announce()
+	if err := s.announce(); err != nil {
+		return err
+	}
+	if j := r.held; j != nil && j.running() {
+		return s.send(startedFrame(j.ref))
+	}
+	return nil
 }
 
 // leave tells the daemon the worker is leaving, closes the connection and
@@ -1021,6 +1072,7 @@ func (s *session) handle(f wire.Frame) error {
 	r := s.r
 	switch f.Type {
 	case wire.TypeWelcome:
+		s.welcomed = true
 		r.welcome = *f.Welcome
 		r.ageAt = time.Time{}
 		if secs := r.welcome.MaxAgeSecs; secs > 0 {
@@ -1047,13 +1099,44 @@ func (s *session) handle(f wire.Frame) error {
 	}
 }
 
-// tick is the loop's clock: it sends what output the job has made, and leaves
-// when the worker is drained.
+// tick is the loop's clock: it sends what output the job has made, and takes
+// the worker out of the pool when it is time: at its maximum age or on low
+// disk it drains (a job it holds is finished first), and on the idle timeout
+// it leaves.
 func (s *session) tick() error {
 	if err := s.pump(); err != nil {
 		return err
 	}
+	r := s.r
+	if r.haveUser && r.draining == "" {
+		now := time.Now()
+		switch {
+		case !r.ageAt.IsZero() && !now.Before(r.ageAt):
+			return s.drain("the worker reached its maximum age", true)
+		case r.diskLow(now):
+			return s.drain("the work directory is low on disk", true)
+		case r.held == nil && r.idleLimit() > 0 && !r.idleAt.IsZero() && now.Sub(r.idleAt) >= r.idleLimit():
+			return s.leave("the worker was idle for too long", nil)
+		}
+	}
 	return s.leaveIfDrained()
+}
+
+// idleLimit is how long the worker may go without a job, from the welcome;
+// zero is no limit.
+func (r *runner) idleLimit() time.Duration {
+	return time.Duration(r.welcome.IdleTimeoutSecs) * welcomeUnit
+}
+
+// diskLow reads the free space of the work directory's filesystem, at most
+// once in diskEvery, and says whether it is under lowDisk.
+func (r *runner) diskLow(now time.Time) bool {
+	if now.Sub(r.diskAt) < diskEvery {
+		return false
+	}
+	r.diskAt = now
+	free, err := diskFree(r.diskDir())
+	return err == nil && free < lowDisk
 }
 
 func acceptedFrame(ref wire.JobRef) wire.Frame {

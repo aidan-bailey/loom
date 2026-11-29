@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -669,6 +670,10 @@ func fastTimings(t *testing.T) {
 	swap(t, &welcomeUnit, 10*time.Millisecond)
 	swap(t, &resumeWait, 500*time.Millisecond)
 	swap(t, &killWait, 5*time.Second)
+	swap(t, &backoffStart, 10*time.Millisecond)
+	swap(t, &backoffMax, 40*time.Millisecond)
+	swap(t, &graceLimit, 10*time.Second)
+	swap(t, &diskEvery, time.Duration(0))
 	swap(t, &escalateAfter, 200*time.Millisecond)
 	swap(t, &diskFree, func(string) (int64, error) { return plentyOfDisk, nil })
 	swap(t, &resolve, func(context.Context, Options, func(string)) (jobUser, error) { return u, nil })
@@ -1241,4 +1246,280 @@ func TestPump_AChunkIsAtMostMaxChunkAndTheOutputIsContiguous(t *testing.T) {
 	g.p.send(ackFrame(12, 3, got, false))
 
 	assert.Equal(t, 0, g.p.expect(wire.TypeExit).Exit.Code)
+}
+
+func TestReconnect_ResumesFromTheOffsetTheDaemonHolds(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.p.send(offerFrame(g.offer("emit", "built ok\n")))
+	g.expectStarted()
+	g.p.expect(wire.TypeChunk)
+	g.p.send(ackFrame(12, 3, 9, false))
+	g.p.expect(wire.TypeExit) // the job has ended, however slowly its process exits
+	require.NoError(t, g.p.conn.CloseNow())
+
+	p2 := g.d.accept()
+
+	hello := p2.expect(wire.TypeHello).Hello
+	require.NotNil(t, hello.Held)
+	assert.Equal(t, int64(12), hello.Held.Job)
+	assert.Equal(t, 3, hello.Held.Attempt)
+	assert.Equal(t, int64(9), hello.Held.Offset, "the bytes it has spooled")
+	require.NotNil(t, hello.Held.Done, "and, the job having ended, how")
+	assert.Equal(t, 0, hello.Held.Done.Code)
+	assert.Equal(t, []wire.RepoHead{{Repo: "repo-1234abcd", Commit: g.f.snap.Commit}}, hello.Heads, "and the commit it holds, which the first job left")
+	p2.send(welcomeFrame(wire.Welcome{Worker: goodWorker}))
+	p2.expectNone(150 * time.Millisecond)
+
+	p2.send(ackFrame(12, 3, 4, false))
+
+	chunk := p2.expect(wire.TypeChunk).Chunk
+	assert.Equal(t, int64(4), chunk.Offset, "it resumes where the daemon says it is, not where the worker had got to")
+	assert.Equal(t, "t ok\n", string(chunk.Data))
+	p2.send(ackFrame(12, 3, 9, false))
+	assert.Equal(t, 0, p2.expect(wire.TypeExit).Exit.Code, "the exit is sent again on the new connection")
+	p2.send(ackFrame(12, 3, 9, true))
+	assert.Equal(t, wire.StateIdle, p2.expect(wire.TypeState).State.State)
+}
+
+func TestReconnect_ARunningJobKeepsRunningAndSaysItStartedAgain(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.p.send(offerFrame(g.offer("sleep", "")))
+	g.expectStarted()
+	require.NoError(t, g.p.conn.CloseNow())
+
+	p2 := g.d.accept()
+
+	hello := p2.expect(wire.TypeHello).Hello
+	require.NotNil(t, hello.Held)
+	assert.Equal(t, int64(12), hello.Held.Job)
+	assert.Nil(t, hello.Held.Done)
+	assert.Equal(t, wire.JobRef{Job: 12, Attempt: 3}, *p2.expect(wire.TypeStarted).Started, "a started the daemon may have missed is said again")
+	p2.send(cancelFrame(12, 3))
+	assert.Equal(t, "SIGTERM", p2.expect(wire.TypeExit).Exit.Signal, "the job survived the lost connection")
+}
+
+func TestGrace_TheJobIsKilledAndTheWorkerLeavesWhenTheDaemonStaysAway(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"}, func() { swap(t, &graceLimit, 500*time.Millisecond) })
+	pid := g.startPidJob()
+	require.NoError(t, g.p.conn.CloseNow())
+	g.d.srv.Close()
+	started := time.Now()
+
+	err := g.h.wait(t)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unreachable")
+	assert.GreaterOrEqual(t, time.Since(started), 400*time.Millisecond, "it waited out the grace rather than giving up at the first failed attempt")
+	assert.True(t, processGone(pid), "and killed the job before it left")
+	assert.FileExists(t, credentialPathFor(g.o.StateDir, g.d.srv.URL), "a daemon that comes back may still honour the credential")
+}
+
+func TestGrace_ADaemonThatNeverAnswersEndsItAfterTheGrace(t *testing.T) {
+	fastTimings(t)
+	swap(t, &graceLimit, 300*time.Millisecond)
+	d := newFakeDaemon(t)
+	o := testOptions(t, d)
+	require.NoError(t, os.MkdirAll(o.StateDir, 0o700))
+	require.NoError(t, saveCredential(credentialPathFor(o.StateDir, d.srv.URL), storedCredential{Daemon: d.srv.URL, Worker: goodWorker, Credential: goodCred}))
+	d.srv.Close()
+	started := time.Now()
+
+	err := startRun(t, o).wait(t)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unreachable")
+	assert.GreaterOrEqual(t, time.Since(started), 250*time.Millisecond)
+}
+
+func TestGrace_ADaemonThatClosesBeforeItsWelcomeDoesNotRestartTheClock(t *testing.T) {
+	fastTimings(t)
+	swap(t, &graceLimit, 400*time.Millisecond)
+	d := newFakeDaemon(t)
+	o := testOptions(t, d)
+	require.NoError(t, os.MkdirAll(o.StateDir, 0o700))
+	require.NoError(t, saveCredential(credentialPathFor(o.StateDir, d.srv.URL), storedCredential{Daemon: d.srv.URL, Worker: goodWorker, Credential: goodCred}))
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for {
+			select {
+			case p := <-d.conns:
+				_ = p.conn.Close(websocket.StatusCode(4101), "no hello")
+			case <-stop:
+				return
+			}
+		}
+	}()
+	started := time.Now()
+
+	err := startRun(t, o).wait(t)
+
+	require.Error(t, err, "a daemon that closes every connection at once is one the worker gives up on, not one it redials for ever")
+	assert.Contains(t, err.Error(), "unreachable")
+	assert.GreaterOrEqual(t, time.Since(started), 350*time.Millisecond)
+}
+
+func TestGrace_IsCountedFromTheLossOfAConnectionThatWasWelcomed(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"}, func() { swap(t, &graceLimit, 500*time.Millisecond) })
+	time.Sleep(700 * time.Millisecond)
+	require.NoError(t, g.p.conn.CloseNow())
+
+	p2 := g.d.accept()
+
+	p2.expect(wire.TypeHello)
+	select {
+	case <-g.h.done:
+		t.Fatalf("Run returned after a connection that outlasted the grace was lost: %v", g.h.err)
+	default:
+	}
+}
+
+func TestGraceLimit_EndsBeforeTheDaemonRetiresTheWorker(t *testing.T) {
+	assert.Equal(t, reconnectGrace-(pingEvery+pongWait+dialWait), graceLimit, "the daemon's clock starts first: the worker needs up to a ping and a pong to notice a loss, and a dial to fail")
+	assert.Less(t, graceLimit, reconnectGrace)
+}
+
+func TestRun_EveryWayOutKillsTheJobItHolds(t *testing.T) {
+	files := map[string]string{"a.txt": "one\n"}
+	for _, tc := range []struct {
+		name string
+		code websocket.StatusCode
+		err  string
+	}{
+		{"the credential was revoked", 4104, "no longer accepts"},
+		{"the connection was replaced", 4102, "another worker process"},
+		{"the daemon did not understand a frame", 4103, "did not understand"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, files)
+			pid := g.startPidJob()
+
+			_ = g.p.conn.Close(tc.code, tc.name)
+
+			err := g.h.wait(t)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.err)
+			assert.True(t, processGone(pid), "the job leads its own session, so only Run's own kill ends it")
+		})
+	}
+
+	t.Run("the redial is refused", func(t *testing.T) {
+		g := newRig(t, files)
+		pid := g.startPidJob()
+		g.d.revoke()
+
+		require.NoError(t, g.p.conn.CloseNow())
+
+		err := g.h.wait(t)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "no longer accepts")
+		assert.True(t, processGone(pid))
+	})
+
+	t.Run("the credential was revoked while the job was preparing", func(t *testing.T) {
+		g := newRig(t, files)
+		g.d.holdSources()
+		g.p.send(offerFrame(g.offer("pid", "")))
+		g.p.expect(wire.TypeAccepted)
+		select {
+		case <-g.d.asked:
+		case <-time.After(peerWait):
+			t.Fatal("the worker never asked for the snapshot")
+		}
+		revoked := time.Now()
+
+		_ = g.p.conn.Close(4104, "the worker's credential was revoked")
+
+		err := g.h.wait(t)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "no longer accepts")
+		assert.Less(t, time.Since(revoked), 2*time.Second, "Run cancelled the preparation rather than waiting out killWait")
+		assert.NoDirExists(t, g.spoolDir(12, 3), "and no job was made of the offer")
+	})
+}
+
+func TestLeave_AnIdleWorkerLeavesAtTheIdleTimeout(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+
+	g.p.send(welcomeFrame(wire.Welcome{Worker: goodWorker, IdleTimeoutSecs: 5}))
+
+	left := g.p.expect(wire.TypeLeaving).Leaving
+	assert.Contains(t, left.Reason, "idle")
+	assert.NoError(t, g.h.wait(t))
+	assert.NoFileExists(t, credentialPathFor(g.o.StateDir, g.d.srv.URL))
+}
+
+func TestLeave_AWorkerWithAJobIsNotIdle(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.p.send(offerFrame(g.offer("sleep", "")))
+	g.expectStarted()
+
+	g.p.send(welcomeFrame(wire.Welcome{Worker: goodWorker, IdleTimeoutSecs: 5}))
+
+	g.p.expectNone(300 * time.Millisecond)
+	g.p.send(cancelFrame(12, 3))
+	g.p.expect(wire.TypeExit)
+	g.p.send(ackFrame(12, 3, 0, true))
+	assert.Equal(t, wire.StateIdle, g.p.expect(wire.TypeState).State.State)
+	assert.Contains(t, g.p.expect(wire.TypeLeaving).Leaving.Reason, "idle", "the clock starts when the job is settled")
+}
+
+func TestLeave_AtItsMaximumAgeItDrainsThenLeavesOnceTheJobIsSettled(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.p.send(offerFrame(g.offer("sleep", "")))
+	g.expectStarted()
+
+	g.p.send(welcomeFrame(wire.Welcome{Worker: goodWorker, MaxAgeSecs: 5}))
+
+	state := g.p.expect(wire.TypeState).State
+	assert.Equal(t, wire.StateDraining, state.State)
+	assert.Contains(t, state.Reason, "maximum age")
+	g.p.expectNone(150 * time.Millisecond)
+	g.p.send(cancelFrame(12, 3))
+	g.p.expect(wire.TypeExit)
+	g.p.send(ackFrame(12, 3, 0, true))
+	assert.Contains(t, g.p.expect(wire.TypeLeaving).Leaving.Reason, "maximum age")
+	assert.NoError(t, g.h.wait(t))
+}
+
+func TestLeave_OnLowDiskItDrainsAndLeaves(t *testing.T) {
+	// The disk is roomy until the worker is up, so that it cannot drain and
+	// leave before newRig has read its opening frames; the swap itself is
+	// before the worker starts, since it reads diskFree on its own goroutine.
+	var free atomic.Int64
+	free.Store(plentyOfDisk)
+	g := newRig(t, map[string]string{"a.txt": "one\n"}, func() {
+		swap(t, &diskFree, func(string) (int64, error) { return free.Load(), nil })
+	})
+	free.Store(lowDisk - 1)
+
+	state := g.p.expect(wire.TypeState).State
+
+	assert.Equal(t, wire.StateDraining, state.State)
+	assert.Contains(t, state.Reason, "low on disk")
+	assert.Contains(t, g.p.expect(wire.TypeLeaving).Leaving.Reason, "low on disk")
+	assert.NoError(t, g.h.wait(t))
+}
+
+func TestLeave_WithEnoughDiskItStays(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"}, func() {
+		swap(t, &diskFree, func(string) (int64, error) { return lowDisk, nil })
+	})
+
+	g.p.expectNone(200 * time.Millisecond)
+}
+
+func TestDrain_FromTheDaemonWaitsForTheJobToBeSettled(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.p.send(offerFrame(g.offer("sleep", "")))
+	g.expectStarted()
+
+	g.p.send(drainFrame("the daemon was upgraded"))
+
+	g.p.expectNone(150 * time.Millisecond)
+	g.p.send(cancelFrame(12, 3))
+	g.p.expect(wire.TypeExit)
+	g.p.send(ackFrame(12, 3, 0, true))
+	assert.Equal(t, "the daemon was upgraded", g.p.expect(wire.TypeLeaving).Leaving.Reason)
+	assert.NoError(t, g.h.wait(t))
 }
