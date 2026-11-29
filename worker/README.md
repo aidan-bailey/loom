@@ -5,7 +5,9 @@
 ## Files
 
 - `worker.go` — the package doc, the limits, `Options`, `ErrUnsupported` and the daemon-address helpers every platform builds.
-- `job_linux.go` — the job user, and one job: preparing it, running it, spooling its output and cancelling it. Linux only.
+- `job_linux.go` — the job user and one running job: its environment, launch, cancel, settle and cap. Linux only.
+- `spool_linux.go` — the capped output spool a job's pipe is copied into and the daemon's chunks are read back from. Linux only.
+- `prepare_linux.go` — `startJob` and preparing a job: the offer's check, the snapshot's download and apply, direnv, and the job user's git. Linux only.
 - `run_other.go` — `Run` off Linux: it returns `ErrUnsupported`.
 - `run_linux.go` — `Run`, the worker's life: joining the daemon, the stored credential, the connection loop and the job it holds. Linux only.
 - `bootstrap_linux.go` — `bootstrap`: the user `loomjob`, `/nix`, Nix and direnv. Linux only.
