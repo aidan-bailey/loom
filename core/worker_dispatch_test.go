@@ -760,6 +760,20 @@ func TestSubmitJob_OnlyAForcedSubmissionIsRecordedAsRemoteForced(t *testing.T) {
 	assert.True(t, wqRecord(t, m, forced).RemoteForced, "--remote asked for it")
 }
 
+func TestSubmitJob_AForcedSubmissionPlacedLocalIsNotRecordedAsRemoteForced(t *testing.T) {
+	m, repo := dispatchModel(t)
+	m.remote.loadErr = "remote.json is unreadable"
+	sub := wqJob(t, "sh", "-c", "exit 0")
+	sub.Cwd, sub.Placement = repo, sched.PlaceRemote
+	id, warning, err := m.submitJob(sub)
+	require.NoError(t, err)
+	assert.Contains(t, warning, "running locally")
+
+	rec := wqRecord(t, m, id)
+	assert.NotEqual(t, sched.PlaceRemote, rec.Placement, "an unreadable remote.json runs it here")
+	assert.False(t, rec.RemoteForced, "it was forced but not placed remote")
+}
+
 // TestDispatchRemote_ReJudgesTheWorkspacesOptInAtDispatch: a job its
 // workspace's opt-in placed runs locally, with a note, when the workspace no
 // longer has remote jobs on (switched off, or unregistered) at dispatch; a job
