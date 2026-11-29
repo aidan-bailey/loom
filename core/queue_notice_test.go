@@ -84,6 +84,11 @@ func TestJobQueue_ANoticeNamesItsJobsOutcome(t *testing.T) {
 			r.Started, r.Ended = time.Time{}, r.Submitted.Add(2*time.Minute)
 		}),
 			prefix + `was cancelled with loom job cancel after 2m0s in the queue.`},
+		{"cancelled locally with an exit error", with(func(r *sched.Record) {
+			r.State, r.CancelReason, r.Exit = sched.Cancelled, "with loom job cancel", &sched.Exit{Code: 127, Error: "exec: not found"}
+			r.Failure = "exec: not found"
+		}),
+			prefix + `was cancelled with loom job cancel (exec: not found) after 3m10s (1m42s in the queue).`},
 		{"cancelled on a worker that was unreachable", with(func(r *sched.Record) {
 			r.State, r.CancelReason, r.Exit = sched.Cancelled, "with loom job cancel", nil
 			r.Failure = "worker w-00000001 was unreachable when the job was cancelled"
