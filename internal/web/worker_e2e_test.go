@@ -413,7 +413,10 @@ func processAlive(pid int) bool {
 }
 
 // A cancel of a job on a worker reaches the worker, ends the job's process,
-// and settles the job Cancelled with the exit the worker reported.
+// and settles the job Cancelled with the exit the worker reported. It takes
+// about 10 s by design: the worker keeps the leader unreaped until its
+// cancelEscalation SIGKILL has gone to the group, so the exit is published that
+// long after the cancel. That is not a hang.
 func TestWorkerE2E_ACancelEndsTheRemoteProcess(t *testing.T) {
 	r := newWorkerRig(t)
 	dir := t.TempDir()
