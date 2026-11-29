@@ -33,3 +33,4 @@
 
 - [`README.md`](README.md) — the files, the limits and how a job runs.
 - [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) — where this package sits.
+- [`../docs/claude/remote-workers.md`](../docs/claude/remote-workers.md) — enrolling and running a worker by hand, and the traps.
