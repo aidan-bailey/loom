@@ -399,7 +399,8 @@ func (m *Model) queueView() QueueView {
 		if r.State.Waiting() {
 			jv.StartsAt = starts[r.ID]
 		}
-		if r.State == sched.Running {
+		if r.State == sched.Running && !r.Remote() {
+			// A job a worker holds claims nothing of this host's.
 			v.Claimed.CPUs += jv.Need.CPUs
 			v.Claimed.MemoryGB += jv.Need.MemoryGB
 			v.Claimed.IOSlots += jv.Need.IOSlots

@@ -515,7 +515,7 @@ func (m *Model) reprobeHeld() {
 func (m *Model) adoptJobs() {
 	q := m.queue
 	for i := range q.store.Jobs {
-		if q.store.Jobs[i].State == sched.Running {
+		if q.store.Jobs[i].State == sched.Running && !q.store.Jobs[i].Remote() {
 			q.store.Jobs[i].PeakRSSKB = 0
 			q.store.Jobs[i].Adopted = true
 		}

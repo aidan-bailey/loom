@@ -145,3 +145,36 @@ func TestControlJob_AJobOnAWorkerCantBePaused(t *testing.T) {
 	assert.Contains(t, err.Error(), "runs uncontained", "a local job gets the ordinary refusal, not the worker's")
 	assert.NotContains(t, err.Error(), "on a worker")
 }
+
+func TestAdoptJobs_MarksNoJobAWorkerHoldsAdopted(t *testing.T) {
+	m := wqModel(t)
+	local := wqRunningOn(t, m, "")
+	remote := wqRunningOn(t, m, "w-1")
+	m.queue.store.Jobs[m.queue.index(remote)].PeakRSSKB = 4 << 20
+
+	m.adoptJobs()
+
+	assert.True(t, wqRecord(t, m, local).Adopted, "a local running job is adopted at boot")
+	rec := wqRecord(t, m, remote)
+	assert.False(t, rec.Adopted, "a job a worker holds is not this host's to adopt")
+	assert.Equal(t, int64(4<<20), rec.PeakRSSKB, "and its peak is not reset")
+	assert.Equal(t, sched.Running, rec.State, "the adoption pass leaves it running")
+}
+
+func TestQueueView_TotalsLeaveOutAJobAWorkerHolds(t *testing.T) {
+	m := wqModel(t)
+	local := wqRunningOn(t, m, "")
+	remote := wqRunningOn(t, m, "w-1")
+	m.queue.usage[local] = jobUsage{RSSKB: 1 << 20, CPU: 1.5}
+	m.queue.usage[remote] = jobUsage{RSSKB: 8 << 20, CPU: 3}
+
+	v := m.queueView()
+
+	l, r := jobOf(t, v, local), jobOf(t, v, remote)
+	require.NotZero(t, l.Need.CPUs, "fixture: a running job's claim is not nothing")
+	assert.Equal(t, l.Need, r.Need, "fixture: both claim the same")
+	assert.Equal(t, l.Need, v.Claimed, "what the job this host runs claims, and no more")
+	assert.Equal(t, l.Need, v.Held)
+	assert.InDelta(t, 1.5, v.UsedCPU, 0.001, "its cores, not the worker's")
+	assert.Equal(t, sched.Running, r.State, "the worker's job is still listed")
+}
