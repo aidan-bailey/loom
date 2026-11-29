@@ -544,6 +544,8 @@ func (m *Model) Deliver(msg any) {
 		m.deliverQueuePass(msg)
 	case jobStarted:
 		m.deliverJobStarted(msg)
+	case workerSnapshot:
+		m.deliverWorkerSnapshot(msg)
 	case confinerProbed:
 		m.deliverConfinerProbed(msg)
 	case ladderDone:

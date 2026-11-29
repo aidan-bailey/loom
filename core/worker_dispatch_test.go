@@ -1,10 +1,15 @@
 package core
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -450,4 +455,415 @@ func TestCurrentAttempt_NamesTheJobRunningOnThatWorkerAtThatAttempt(t *testing.T
 		_, ok := m.currentAttempt(c.worker, int64(c.job), c.attempt)
 		assert.False(t, ok, c.name)
 	}
+}
+
+// headOf is the commit HEAD names in the repository at repo.
+func headOf(t *testing.T, repo string) string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+	require.NoError(t, err)
+	return strings.TrimSpace(string(out))
+}
+
+// submitRemote submits a `sh -c "exit 0"` job from folder cwd, an environment
+// holding one name of each kind the offer's allowlist treats alike (passed by
+// default, passed on request, never passed) and the one name FOO asked for;
+// edit changes the submission first. Its workspace's remote jobs are on, so it
+// is remote-eligible unless cwd is outside the workspace.
+func submitRemote(t *testing.T, m *Model, cwd string, edit func(*sched.Submit)) sched.JobID {
+	t.Helper()
+	sub := wqJob(t, "sh", "-c", "exit 0")
+	sub.Cwd = cwd
+	sub.Env = []string{"PATH=" + os.Getenv("PATH"), "CARGO_TERM_COLOR=always", "SECRET=x", "FOO=bar"}
+	sub.RemoteEnv = []string{"FOO"}
+	if edit != nil {
+		edit(&sub)
+	}
+	id, warning, err := m.submitJob(sub)
+	require.NoError(t, err)
+	require.Empty(t, warning)
+	return id
+}
+
+// runJobsOnce runs the jobs out holds and delivers their results, as the loop
+// would, and returns what the deliveries produced: the events, and the jobs
+// they queued (a local start's shim among them), which it does not run.
+func runJobsOnce(t *testing.T, m *Model, out Out) Out {
+	t.Helper()
+	for _, j := range out.Jobs {
+		m.Deliver(j())
+	}
+	return m.Drain()
+}
+
+func TestDispatchRemote_AnIdleWorkerTakesAnEligibleJobAndIsOfferedItAfterItsSnapshot(t *testing.T) {
+	m, repo := dispatchModel(t)
+	idleWorker(t, m, "w-00000001")
+	sub := filepath.Join(repo, "crates", "x")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+
+	id := submitRemote(t, m, sub, nil)
+
+	rec := wqRecord(t, m, id)
+	assert.Equal(t, sched.Running, rec.State)
+	assert.Equal(t, "w-00000001", rec.Worker)
+	assert.Equal(t, sched.PlaceRemote, rec.Placement)
+	assert.False(t, rec.Started.IsZero())
+	assert.Zero(t, rec.Attempt, "its attempt is unchanged")
+	assert.Empty(t, rec.RemoteCommit, "the snapshot is not taken yet")
+	e := m.workers["w-00000001"]
+	assert.False(t, e.Idle)
+	assert.Equal(t, id, e.Job)
+	assert.Contains(t, m.snapshots, id, "its snapshot is in flight")
+	saved, err := sched.LoadStore(m.queue.dir)
+	require.NoError(t, err)
+	require.Len(t, saved.Jobs, 1)
+	assert.Equal(t, "w-00000001", saved.Jobs[0].Worker, "written to jobs.json")
+	out := m.Drain()
+	require.Len(t, out.Jobs, 1, "the snapshot is the one job queued: no shim starts")
+	assert.Empty(t, ordersIn(out.Events), "and no offer goes out before it is done")
+
+	next := runJobsOnce(t, m, out)
+
+	head := headOf(t, repo)
+	rec = wqRecord(t, m, id)
+	assert.Equal(t, head, rec.RemoteCommit)
+	assert.True(t, rec.RemoteBundle, "the worker holds nothing")
+	orders := ordersIn(next.Events)
+	require.Len(t, orders, 1)
+	assert.Equal(t, "w-00000001", orders[0].Worker)
+	want := wire.Offer{
+		Job: int64(id), Repo: repoKeyOf(t, repo), Commit: head, Folder: "crates/x",
+		Argv: []string{"sh", "-c", "exit 0"}, Env: []string{"CARGO_TERM_COLOR=always", "FOO=bar"}, Bundle: true,
+	}
+	assert.Equal(t, wire.Frame{Type: wire.TypeOffer, Offer: &want}, orders[0].Frame)
+	dir := filepath.Join(m.queue.jobDir(id), "source", "0")
+	assert.FileExists(t, filepath.Join(dir, "head.bundle"))
+	assert.FileExists(t, filepath.Join(dir, "changes.patch"))
+	assert.False(t, e.OfferedAt.IsZero())
+	assert.Empty(t, m.snapshots, "the snapshot's cancel is let go")
+	saved, err = sched.LoadStore(m.queue.dir)
+	require.NoError(t, err)
+	assert.Equal(t, head, saved.Jobs[0].RemoteCommit, "saved before the offer went out")
+}
+
+func TestDispatchRemote_AWorkerThatHoldsTheCommitGetsNoBundle(t *testing.T) {
+	m, repo := dispatchModel(t)
+	head := headOf(t, repo)
+	idleWorker(t, m, "w-00000001", wire.RepoHead{Repo: repoKeyOf(t, repo), Commit: head})
+	id := submitRemote(t, m, repo, nil)
+
+	next := runJobsOnce(t, m, m.Drain())
+
+	assert.False(t, wqRecord(t, m, id).RemoteBundle)
+	orders := ordersIn(next.Events)
+	require.Len(t, orders, 1)
+	offer := orders[0].Frame.Offer
+	require.NotNil(t, offer)
+	assert.False(t, offer.Bundle)
+	assert.Equal(t, head, offer.Commit)
+	assert.Empty(t, offer.Folder, "the checkout's top")
+	dir := filepath.Join(m.queue.jobDir(id), "source", "0")
+	assert.NoFileExists(t, filepath.Join(dir, "head.bundle"))
+	assert.FileExists(t, filepath.Join(dir, "changes.patch"), "the patch is always there, empty when nothing changed")
+}
+
+func TestDispatchRemote_WithNoIdleWorkerTheJobGoesLocalAtOnce(t *testing.T) {
+	m, repo := dispatchModel(t)
+
+	id := submitRemote(t, m, repo, nil)
+
+	rec := wqRecord(t, m, id)
+	assert.Empty(t, rec.Placement)
+	assert.Equal(t, "no worker was idle", rec.RemoteNote)
+	assert.Empty(t, rec.Worker)
+	assert.Equal(t, sched.Running, rec.State, "local admission took it in the same pass")
+	assert.True(t, m.queue.starting[id], "through its start job")
+	assert.Empty(t, m.snapshots)
+}
+
+func TestDispatchRemote_ADependentOfAJobThatRanLocallyGoesLocalAndSaysSo(t *testing.T) {
+	m, repo := dispatchModel(t)
+	idleWorker(t, m, "w-00000001")
+	waiting := func(r *sched.Record) { r.State, r.Started = sched.Queued, time.Time{} }
+	ranHere := seedRemote(t, m, repo, "", func(r *sched.Record) { r.State, r.Placement = sched.Done, "" })
+	ranThere := seedRemote(t, m, repo, "w-00000009", func(r *sched.Record) { r.State = sched.Done })
+	afterLocal := seedRemote(t, m, repo, "", func(r *sched.Record) { waiting(r); r.After = ranHere })
+	afterRemote := seedRemote(t, m, repo, "", func(r *sched.Record) { waiting(r); r.After = ranThere })
+
+	m.dispatchRemote(time.Now())
+
+	rec := wqRecord(t, m, afterLocal)
+	assert.Empty(t, rec.Placement, "a worker is idle, and it still goes local")
+	assert.Equal(t, "its prerequisite ran locally", rec.RemoteNote)
+	assert.Empty(t, rec.Worker)
+	assert.Equal(t, "w-00000001", wqRecord(t, m, afterRemote).Worker, "a dependent of a job that ran on a worker is picked like any other")
+}
+
+func TestDispatchRemote_ADependentOfARemoteJobWithNoIdleWorkerIsNotBlamedOnItsPrerequisite(t *testing.T) {
+	m, repo := dispatchModel(t)
+	ranThere := seedRemote(t, m, repo, "w-00000009", func(r *sched.Record) { r.State = sched.Done })
+	id := seedRemote(t, m, repo, "", func(r *sched.Record) { r.State, r.Started, r.After = sched.Queued, time.Time{}, ranThere })
+
+	m.dispatchRemote(time.Now())
+
+	rec := wqRecord(t, m, id)
+	assert.Empty(t, rec.Placement)
+	assert.Equal(t, "no worker was idle", rec.RemoteNote)
+}
+
+func TestDispatchRemote_OnlyAnIdleConnectedWorkerOfTheDaemonsBuildWithLifeLeftTakesAJob(t *testing.T) {
+	base := workerT0
+	// The whole path of a job: its snapshot, the wait for its acceptance, the
+	// worker's own preparing, the job's cap and the grace after it.
+	enough := snapshotTimeout + OfferAcceptWait + RemotePrepareCap + RemoteJobCap + WorkerGrace
+	for _, tc := range []struct {
+		name   string
+		edit   func(m *Model, e *workerEntry)
+		life   time.Duration
+		picked bool
+	}{
+		{"an idle worker", nil, enough, true},
+		{"not connected", func(_ *Model, e *workerEntry) { e.Connected = false }, enough, false},
+		{"not idle", func(_ *Model, e *workerEntry) { e.Idle = false }, enough, false},
+		{"left", func(_ *Model, e *workerEntry) { e.Left = true }, enough, false},
+		{"draining", func(_ *Model, e *workerEntry) { e.Draining = true }, enough, false},
+		{"another build", func(_ *Model, e *workerEntry) { e.Build = "v1.2.2 0000000" }, enough, false},
+		{"no longer enrolled", func(m *Model, _ *workerEntry) { m.remote.workers = nil }, enough, false},
+		{"a credential with exactly the whole path left", nil, enough, true},
+		{"a credential a nanosecond short of it", nil, enough - time.Nanosecond, false},
+		{"a credential with only the cap and the grace left", nil, RemoteJobCap + WorkerGrace, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, repo := dispatchModel(t)
+			m.remote.now = func() time.Time { return workerT0 }
+			enrollWorker(m, "w-00000001", base, tc.life)
+			readyWorker(t, m, "w-00000001")
+			if tc.edit != nil {
+				tc.edit(m, m.workers["w-00000001"])
+			}
+			id := seedRemote(t, m, repo, "", func(r *sched.Record) { r.State, r.Started = sched.Queued, time.Time{} })
+
+			m.dispatchRemote(base)
+
+			rec := wqRecord(t, m, id)
+			if tc.picked {
+				assert.Equal(t, sched.Running, rec.State)
+				assert.Equal(t, "w-00000001", rec.Worker)
+				return
+			}
+			assert.Equal(t, sched.Queued, rec.State)
+			assert.Empty(t, rec.Worker)
+			assert.Empty(t, rec.Placement, "with no worker to take it the job is local")
+			assert.Equal(t, "no worker was idle", rec.RemoteNote)
+		})
+	}
+}
+
+func TestDispatchRemote_TheLongestIdleWorkerGoesFirstThenTheLowerID(t *testing.T) {
+	m, repo := dispatchModel(t)
+	base := workerT0
+	m.remote.now = func() time.Time { return workerT0 }
+	for _, id := range []string{"w-00000003", "w-00000001", "w-00000002"} {
+		enrollWorker(m, id, base, WorkerMaxAge)
+		readyWorker(t, m, id)
+	}
+	m.workers["w-00000003"].IdleSince = base
+	m.workers["w-00000001"].IdleSince = base.Add(time.Minute)
+	m.workers["w-00000002"].IdleSince = base.Add(time.Minute)
+	var jobs []sched.JobID
+	for range 3 {
+		jobs = append(jobs, seedRemote(t, m, repo, "", func(r *sched.Record) { r.State, r.Started = sched.Queued, time.Time{} }))
+	}
+
+	m.dispatchRemote(base.Add(time.Hour))
+
+	assert.Equal(t, "w-00000003", wqRecord(t, m, jobs[0]).Worker, "idle the longest")
+	assert.Equal(t, "w-00000001", wqRecord(t, m, jobs[1]).Worker, "then the tie goes to the lower ID")
+	assert.Equal(t, "w-00000002", wqRecord(t, m, jobs[2]).Worker)
+}
+
+func TestDispatchRemote_AWorkerTakesOneJobAtATime(t *testing.T) {
+	m, repo := dispatchModel(t)
+	m.remote.now = func() time.Time { return workerT0 }
+	enrollWorker(m, "w-00000001", workerT0, WorkerMaxAge)
+	readyWorker(t, m, "w-00000001")
+	first := seedRemote(t, m, repo, "", func(r *sched.Record) { r.State, r.Started = sched.Queued, time.Time{} })
+	second := seedRemote(t, m, repo, "", func(r *sched.Record) { r.State, r.Started = sched.Queued, time.Time{} })
+
+	m.dispatchRemote(workerT0)
+
+	assert.Equal(t, "w-00000001", wqRecord(t, m, first).Worker)
+	rec := wqRecord(t, m, second)
+	assert.Empty(t, rec.Worker, "the worker holds the first")
+	assert.Empty(t, rec.Placement, "so the second goes local")
+	assert.Equal(t, "no worker was idle", rec.RemoteNote)
+}
+
+func TestDispatchRemote_LeavesARecordWhoseLockCouldNotBeTestedAlone(t *testing.T) {
+	m, repo := dispatchModel(t)
+	m.remote.now = func() time.Time { return workerT0 }
+	enrollWorker(m, "w-00000001", workerT0, WorkerMaxAge)
+	readyWorker(t, m, "w-00000001")
+	id := seedRemote(t, m, repo, "", func(r *sched.Record) { r.State, r.Started = sched.Queued, time.Time{} })
+	m.queue.unprobed[id] = errors.New("its lock could not be tested")
+
+	m.dispatchRemote(workerT0)
+
+	rec := wqRecord(t, m, id)
+	assert.Equal(t, sched.Queued, rec.State, "a shim may be behind it")
+	assert.Equal(t, sched.PlaceRemote, rec.Placement, "and it is not sent local either")
+	assert.Empty(t, rec.RemoteNote)
+	assert.True(t, m.workers["w-00000001"].Idle)
+
+	delete(m.queue.unprobed, id)
+	m.dispatchRemote(workerT0)
+
+	assert.Equal(t, "w-00000001", wqRecord(t, m, id).Worker, "tested, it is picked like any other")
+}
+
+func TestDispatchRemote_WaitsWhileAdmissionIsPaused(t *testing.T) {
+	m, repo := dispatchModel(t)
+	enrollWorker(m, "w-00000001", time.Now(), WorkerMaxAge)
+	readyWorker(t, m, "w-00000001")
+	id := seedRemote(t, m, repo, "", func(r *sched.Record) { r.State, r.Started = sched.Queued, time.Time{} })
+	wqConfig(t, m, `{"cpus": 5000}`)
+
+	m.admitJobs()
+
+	rec := wqRecord(t, m, id)
+	assert.Equal(t, sched.Queued, rec.State, "a paused queue starts nothing, here or on a worker")
+	assert.Equal(t, sched.PlaceRemote, rec.Placement)
+	assert.Empty(t, rec.Worker)
+
+	wqConfig(t, m, `{"cpus": 8}`)
+	m.admitJobs()
+
+	assert.Equal(t, "w-00000001", wqRecord(t, m, id).Worker, "the fixed block hands out what waited")
+}
+
+func TestDeliverWorkerSnapshot_AFailedSnapshotSendsTheJobLocalWithItsReason(t *testing.T) {
+	m, repo := dispatchModel(t)
+	idleWorker(t, m, "w-00000001")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".env"), []byte("TOKEN=x\n"), 0o600))
+	id := submitRemote(t, m, repo, nil)
+	require.Equal(t, "w-00000001", wqRecord(t, m, id).Worker, "fixture: picked first")
+
+	next := runJobsOnce(t, m, m.Drain())
+
+	rec := wqRecord(t, m, id)
+	assert.Empty(t, rec.Worker)
+	assert.Empty(t, rec.Placement)
+	assert.Equal(t, "an untracked file looks like a secret: .env", rec.RemoteNote)
+	assert.Zero(t, rec.Requeues, "a return to local is no requeue")
+	assert.Zero(t, rec.Attempt)
+	assert.Empty(t, rec.RemoteCommit)
+	assert.Equal(t, sched.Running, rec.State, "local admission took it in the same breath")
+	assert.True(t, m.queue.starting[id])
+	assert.Empty(t, ordersIn(next.Events), "no offer for source that was refused")
+	e := m.workers["w-00000001"]
+	assert.True(t, e.Idle, "the worker is free again")
+	assert.Zero(t, e.Job)
+	assert.Empty(t, m.snapshots)
+	assert.NoDirExists(t, filepath.Join(m.queue.jobDir(id), "source", "0"), "nothing was written for a refused job")
+}
+
+func TestDeliverWorkerSnapshot_ASnapshotWhoseRecordCannotBeSavedIsNotOffered(t *testing.T) {
+	m, repo := dispatchModel(t)
+	idleWorker(t, m, "w-00000001")
+	id := submitRemote(t, m, repo, nil)
+	require.Equal(t, "w-00000001", wqRecord(t, m, id).Worker, "fixture: picked first")
+	out := m.Drain()
+	unblock := wqBlockJobsJSON(t, m)
+	t.Cleanup(unblock)
+
+	next := runJobsOnce(t, m, out)
+
+	rec := wqRecord(t, m, id)
+	assert.Empty(t, ordersIn(next.Events), "no offer for a commit jobs.json does not hold")
+	assert.Empty(t, rec.Worker, "the job goes back to local")
+	assert.Empty(t, rec.Placement)
+	assert.Contains(t, rec.RemoteNote, "write jobs.json", "with the save's error as its note")
+	assert.Empty(t, rec.RemoteCommit)
+	assert.Zero(t, rec.Requeues, "no requeue is counted")
+	e := m.workers["w-00000001"]
+	assert.True(t, e.Idle, "and the worker, which was never offered it, is free")
+	assert.Zero(t, e.Job)
+	assert.Empty(t, m.snapshots)
+}
+
+func TestDeliverWorkerSnapshot_ARepositoryGitCannotReadSendsTheJobLocal(t *testing.T) {
+	m, _ := dispatchModel(t)
+	idleWorker(t, m, "w-00000001")
+	id := submitRemote(t, m, t.TempDir(), func(s *sched.Submit) { s.Placement = sched.PlaceRemote })
+	require.Equal(t, "w-00000001", wqRecord(t, m, id).Worker, "fixture: --remote outside a workspace is picked")
+
+	runJobsOnce(t, m, m.Drain())
+
+	rec := wqRecord(t, m, id)
+	assert.Empty(t, rec.Worker)
+	assert.Empty(t, rec.Placement)
+	assert.NotEmpty(t, rec.RemoteNote, "the reason is kept")
+	assert.True(t, m.workers["w-00000001"].Idle)
+}
+
+func TestDeliverWorkerSnapshot_ATimedOutSnapshotSaysSo(t *testing.T) {
+	was := snapshotTimeout
+	snapshotTimeout = time.Nanosecond
+	t.Cleanup(func() { snapshotTimeout = was })
+	m, repo := dispatchModel(t)
+	idleWorker(t, m, "w-00000001")
+	id := submitRemote(t, m, repo, nil)
+
+	runJobsOnce(t, m, m.Drain())
+
+	rec := wqRecord(t, m, id)
+	assert.Empty(t, rec.Worker)
+	assert.Equal(t, "the snapshot took longer than 1ns", rec.RemoteNote)
+}
+
+func TestSnapshotNote(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"a secret file", &remote.SecretFileError{Path: ".env"}, "an untracked file looks like a secret: .env"},
+		{"too big", fmt.Errorf("%w: the bundle is %d bytes", remote.ErrTooBig, int64(3)<<30), "the snapshot is too big to ship: the bundle is 3221225472 bytes"},
+		{"a timeout", fmt.Errorf("git bundle: %w", context.DeadlineExceeded), "the snapshot took longer than 5m0s"},
+		{"anything else", errors.New("boom"), "boom"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, snapshotNote(tc.err))
+		})
+	}
+}
+
+func TestDeliverWorkerSnapshot_AResultForAJobThatMovedOnChangesNothing(t *testing.T) {
+	m, repo := dispatchModel(t)
+	idleWorker(t, m, "w-00000001")
+	id := submitRemote(t, m, repo, nil)
+	out := m.Drain()
+	m.queue.store.Jobs[m.queue.index(id)].Worker = "w-00000002" // the job was given to another worker meanwhile
+
+	next := runJobsOnce(t, m, out)
+
+	rec := wqRecord(t, m, id)
+	assert.Empty(t, rec.RemoteCommit, "the stale snapshot is not recorded")
+	assert.Empty(t, ordersIn(next.Events), "and no offer goes out for it")
+	assert.Empty(t, m.snapshots, "its cancel is let go all the same")
+}
+
+func TestStopSnapshot_CancelsTheSnapshotAndForgetsIt(t *testing.T) {
+	m, _ := dispatchModel(t)
+	called := 0
+	m.snapshots = map[sched.JobID]snapshotRun{4: {attempt: 1, cancel: func() { called++ }}}
+
+	m.stopSnapshot(5)
+	assert.Zero(t, called, "another job's snapshot is left")
+	assert.Len(t, m.snapshots, 1)
+
+	m.stopSnapshot(4)
+	assert.Equal(t, 1, called)
+	assert.Empty(t, m.snapshots)
 }
