@@ -276,7 +276,10 @@ func (m *Model) WorkerConnected(worker string, conn uint64, hello wire.Hello, re
 	}
 	frames = append(frames, m.assignmentFrames(e, hello.Held, now)...)
 	frames = append(frames, m.reconnectFrames(e, hello.Held)...)
-	log.For("remote").Info("worker.connected", "worker", worker, "conn", conn, "build", hello.Build, "frames", len(frames))
+	// The hello's host facts are logged, not acted on: admission by a worker's
+	// size is part 3's, and until then they are only evidence for a log reader.
+	log.For("remote").Info("worker.connected", "worker", worker, "conn", conn, "build", hello.Build, "arch", hello.Arch,
+		"cpus", hello.CPUs, "mem_bytes", hello.MemBytes, "disk_free_bytes", hello.DiskFreeBytes, "frames", len(frames))
 	m.reply(req, Reply{WorkerFrames: frames})
 }
 
@@ -847,6 +850,8 @@ func (m *Model) reportExit(e *workerEntry, x wire.Exit, now time.Time) ([]wire.F
 	if err := sched.WriteExit(q.jobDir(id), exit); err != nil {
 		return nil, fmt.Errorf("record job %d's exit: %w", id, err)
 	}
+	// The wall time is logged, not kept: the record's own start and end give it.
+	log.For("remote").Info("worker.exit", "worker", e.ID, "job", int64(id), "code", x.Code, "signal", x.Signal, "wall_seconds", x.WallSeconds)
 	offset := m.outputLen(id)
 	m.freeWorker(e.ID, id, now)
 	m.stopSnapshot(id)
