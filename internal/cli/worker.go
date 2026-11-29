@@ -93,7 +93,7 @@ func serveWorker(c *cobra.Command, o worker.Options) error {
 	}()
 	err := workerRun(ctx, o)
 	if errors.Is(err, context.Canceled) {
-		fmt.Fprintln(c.ErrOrStderr(), "loom worker: stopped; a job it was running was killed")
+		fmt.Fprintln(c.ErrOrStderr(), "loom worker: stopped; any job it held was killed")
 		return nil
 	}
 	return err
