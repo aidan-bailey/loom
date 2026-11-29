@@ -50,7 +50,7 @@ func Borrow(jobs []Record, dec Decision, p Policy, now time.Time, g Greedy) Borr
 	f := &greedyFit{p: p, g: g, now: now}
 	for _, r := range jobs {
 		byID[r.ID] = r
-		if r.State == Running && !Unclaimed(r.Kind) {
+		if r.State == Running && !claimsNothing(r) {
 			f.count(r)
 		}
 	}
@@ -105,7 +105,7 @@ func BorrowFits(jobs []Record, g Greedy, id JobID, now time.Time) bool {
 // measured, and a borrower, lent or not, at its prediction.
 func borrowLoad(jobs []Record, g Greedy) (firmKB int64, preds []Prediction) {
 	for _, r := range jobs {
-		if r.State != Running || Unclaimed(r.Kind) {
+		if r.State != Running || claimsNothing(r) {
 			continue
 		}
 		if used, ok := g.Used[r.ID]; ok && used > 0 && !r.Borrower {
@@ -117,12 +117,13 @@ func borrowLoad(jobs []Record, g Greedy) (firmKB int64, preds []Prediction) {
 	return firmKB, preds
 }
 
-// runningPreds is every running job's prediction but agent and run jobs', as
-// AdmitGreedy counts them: the firm fit's terms (memory borrowing spec §5.3).
+// runningPreds is every running job's prediction but agent and run jobs' and
+// the jobs a worker holds', as AdmitGreedy counts them: the firm fit's terms
+// (memory borrowing spec §5.3).
 func runningPreds(jobs []Record, g Greedy) []Prediction {
 	var preds []Prediction
 	for _, r := range jobs {
-		if r.State == Running && !Unclaimed(r.Kind) {
+		if r.State == Running && !claimsNothing(r) {
 			preds = append(preds, runningPred(r, g))
 		}
 	}

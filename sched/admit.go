@@ -14,6 +14,11 @@ const waitOver = "over this host's caps"
 // WaitParked is why a parked job waits (job controls spec §5.2).
 const WaitParked = "parked by you"
 
+// claimsNothing reports whether running job r takes nothing from this host's
+// caps and forecast: an agent or run job (Unclaimed), or a job a worker holds
+// (Remote), which uses none of this host's memory or cores.
+func claimsNothing(r Record) bool { return Unclaimed(r.Kind) || r.Remote() }
+
 // Decision is the outcome of one admission pass.
 type Decision struct {
 	Start   []JobID          // in the order to start them; nil when none
@@ -181,6 +186,8 @@ func admitWith(jobs []Record, p Policy, now time.Time, f fitter, limits AccountL
 			running[r.AccountKey]++
 		case r.Kind == KindAgent && r.State == Queued:
 			agents = append(agents, r)
+		case r.Remote():
+			// A job a worker holds takes nothing from this host's caps.
 		case r.State == Running:
 			f.count(r)
 		case r.State == Queued:
