@@ -540,3 +540,92 @@ func TestTendWorkers_ACancelledJobIsNeverLostOrSentBackToLocal(t *testing.T) {
 	assert.True(t, rec.Remote(), "neither the cap nor the lost worker's loss requeues a job the owner cancelled")
 	assert.Equal(t, 0, rec.Attempt)
 }
+
+func TestTendWorkers_ADisconnectedWorkerWithNoJobIsRetiredAfterTheGrace(t *testing.T) {
+	m, _ := tendModel(t)
+	enrollWorker(m, "w-00000001", workerT0, WorkerMaxAge)
+	enrollWorker(m, "w-00000002", workerT0, WorkerMaxAge)
+	connectWorker(t, m, "w-00000001", 1, helloOf(m))
+	connectWorker(t, m, "w-00000002", 1, helloOf(m))
+	m.WorkerDisconnected("w-00000001", 1)
+
+	m.tendWorkers(workerT0.Add(WorkerGrace - time.Second))
+	assert.NotNil(t, m.remote.worker("w-00000001"), "inside the grace period it may come back")
+
+	m.tendWorkers(workerT0.Add(WorkerGrace))
+	assert.Nil(t, m.remote.worker("w-00000001"), "past it the worker has killed its job and gone: its slot is freed")
+	assert.NotContains(t, m.workers, "w-00000001")
+	assert.NotNil(t, m.remote.worker("w-00000002"), "a connected worker is not")
+	assert.Contains(t, m.workers, "w-00000002")
+}
+
+func TestTendWorkers_AnExpiredCredentialIsRetiredOnlyWhenNoJobRunsOnIt(t *testing.T) {
+	m, repo := tendModel(t)
+	enrollWorker(m, "w-00000001", workerT0, 10*time.Minute)
+	enrollWorker(m, "w-00000002", workerT0, 10*time.Minute)
+	connectWorker(t, m, "w-00000001", 1, helloOf(m))
+	id := seedRemote(t, m, repo, "w-00000002", func(r *sched.Record) { r.RemoteCommit, r.RemoteStarted = "abc", workerT0 })
+	hello := helloOf(m)
+	hello.Held = &wire.Held{Job: int64(id), Attempt: 0}
+	connectWorker(t, m, "w-00000002", 1, hello)
+
+	m.tendWorkers(workerT0.Add(10*time.Minute - time.Second))
+	assert.NotNil(t, m.remote.worker("w-00000001"), "not expired yet")
+
+	m.tendWorkers(workerT0.Add(10 * time.Minute))
+	assert.Nil(t, m.remote.worker("w-00000001"), "expired, and idle")
+	// Dispatch's margin (Story 7) keeps a job from outliving its worker's
+	// credential, so this is the model's guard alone: a worker with a job is
+	// never retired from under it.
+	assert.NotNil(t, m.remote.worker("w-00000002"), "expired, but its job is still running on it")
+	assert.True(t, wqRecord(t, m, id).Remote())
+	orders := ordersIn(m.Drain().Events)
+	require.Len(t, orders, 1, "only the retired worker is told")
+	assert.Equal(t, "w-00000001", orders[0].Worker)
+	assert.Equal(t, wire.Frame{Type: wire.TypeDrain, Drain: &wire.Reason{Reason: "its credential expired"}}, orders[0].Frame)
+}
+
+func TestTendWorkers_AStoredWorkerThatNeverConnectsIsRetiredOnceTheGraceHasPassedSinceItsEnrolmentOrTheBoot(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		enrolled, boot time.Time
+	}{
+		{"enrolled after the boot", workerT0, workerT0.Add(-time.Hour)},
+		{"booted after the enrolment", workerT0.Add(-time.Hour), workerT0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _ := tendModel(t)
+			m.queue.bootAt = tc.boot
+			enrollWorker(m, "w-00000001", tc.enrolled, WorkerMaxAge) // a join answer that never arrived: no hello has come
+			enrollWorker(m, "w-00000002", workerT0, WorkerMaxAge)
+			connectWorker(t, m, "w-00000002", 1, helloOf(m))
+
+			m.tendWorkers(workerT0.Add(WorkerGrace - time.Second))
+			assert.NotNil(t, m.remote.worker("w-00000001"), "the grace counts from the later of the two")
+
+			m.tendWorkers(workerT0.Add(WorkerGrace))
+			assert.Nil(t, m.remote.worker("w-00000001"), "past it the worker is not coming: its slot is freed")
+			assert.NotNil(t, m.remote.worker("w-00000002"), "a worker that connected is not")
+			assert.Empty(t, ordersIn(m.Drain().Events), "and nothing is sent to one with no connection")
+		})
+	}
+}
+
+func TestTendWorkers_AWorkerThatLeftIsRetiredOnceItHoldsNoJob(t *testing.T) {
+	m, repo := tendModel(t)
+	idle := "w-00000001"
+	enrollWorker(m, idle, workerT0, WorkerMaxAge)
+	connectWorker(t, m, idle, 1, helloOf(m))
+	reportFrom(t, m, idle, wire.Frame{Type: wire.TypeLeaving, Leaving: &wire.Reason{Reason: "idle timeout"}})
+	busy := "w-00000002"
+	id := workerJob(t, m, repo, busy, true)
+	reportFrom(t, m, busy, wire.Frame{Type: wire.TypeLeaving, Leaving: &wire.Reason{Reason: "max age"}})
+
+	m.tendWorkers(workerT0.Add(time.Minute))
+	assert.Nil(t, m.remote.worker(idle), "it left and holds nothing")
+	assert.NotNil(t, m.remote.worker(busy), "it left but is still running a job, which it finishes first")
+
+	reportFrom(t, m, busy, exitFrame(id, 0, 0))
+	m.tendWorkers(workerT0.Add(2 * time.Minute))
+	assert.Nil(t, m.remote.worker(busy), "retired once the job is done")
+}

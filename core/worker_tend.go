@@ -2,6 +2,8 @@ package core
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/aidan-bailey/loom/log"
@@ -130,6 +132,7 @@ func (m *Model) tendWorkers(now time.Time) {
 	for _, id := range ids {
 		m.tendJob(id, now)
 	}
+	m.tendPool(now)
 }
 
 // awayPast says the worker of a remote job, e, has been away from the daemon
@@ -305,4 +308,43 @@ func (m *Model) tendCancel(i int, now time.Time) {
 	rec.Failure = workerCancelNote(worker)
 	m.finishJob(i, sched.Cancelled, now)
 	m.afterSettle()
+}
+
+// tendPool retires the workers that hold no job and are gone: a registry
+// entry disconnected for WorkerGrace (the worker has killed its job and
+// exited by then, so its slot is freed rather than held until its credential's
+// maximum age), one that sent leaving, and a stored worker whose credential
+// has expired, or that has no entry at all (a join answer that was lost, or a
+// restart the worker did not come back from) once WorkerGrace has passed since
+// its enrolment or the daemon's boot, whichever is later. A worker with a job
+// running on it is left to the job's own end or loss. Loop goroutine only.
+func (m *Model) tendPool(now time.Time) {
+	for _, id := range slices.Sorted(maps.Keys(m.workers)) {
+		e := m.workers[id]
+		if e == nil || m.remoteJobOf(id) >= 0 {
+			continue
+		}
+		switch {
+		case !e.Connected && now.Sub(e.Since) >= WorkerGrace:
+			m.retireWorker(id, workerLostNote(id))
+		case e.Left:
+			m.retireWorker(id, "the worker left")
+		}
+	}
+	for _, w := range slices.Clone(m.remote.workers) {
+		if m.remoteJobOf(w.id) >= 0 {
+			continue
+		}
+		_, known := m.workers[w.id]
+		since := w.enrolled
+		if boot := m.queue.bootAt; boot.After(since) {
+			since = boot
+		}
+		switch {
+		case !now.Before(w.expires):
+			m.retireWorker(w.id, "its credential expired")
+		case !known && now.Sub(since) >= WorkerGrace:
+			m.retireWorker(w.id, "it never connected")
+		}
+	}
 }
