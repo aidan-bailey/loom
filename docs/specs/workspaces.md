@@ -101,6 +101,7 @@ All under `loom workspace`. Each is a client of the loom daemon (it joins the da
 | `workspace use <name>` | Set the default workspace (`LastUsed`) for future invocations. |
 | `workspace rename <old> <new>` | Rename a workspace. The daemon renames it in place, keeping its ID and sessions, and an open loom's tab shows the new name. Refused for a name already registered. |
 | `workspace status [name]` | Show instance counts for a workspace (defaults to cwd-matched workspace), as the daemon serves its sessions. |
+| `workspace remote <name> [on\|off] [--env NAME]... [--secret PATTERN]...` | Shows or sets the workspace's remote-jobs setting (see Design Decisions); a client of the daemon like the others. |
 | `workspace migrate` | Move global instances to their matching workspaces (see [Migration](#migration)). Refused while the loom daemon runs (`loom serve stop` first). Flags `--dry-run` (print the plan, change nothing) and `--backup` (default true: copy each `state.json` to `state.json.bak` before overwriting it). |
 
 The root command also accepts `--workspace <name>` (`-w`) to start on a workspace by name, and a directory argument (see [Startup Behavior](#startup-behavior)); the TUI never picks a workspace from the current directory.
@@ -261,6 +262,7 @@ The actual directories are moved on disk via `os.Rename()`.
 | `core/load.go` | The model's boot, the one load path (`loadWS`), first open (`open`, `ensureTerminal`), the orphan sweep |
 | `core/workspaces.go`, `core/workspace_requests.go` | `Workspaces`, `Open`, `Register`, `Unregister`, `RenameWorkspace`, `ReloadRegistry`, `PersistOpenList`, `SetLastUsed` |
 | `core/reset.go` | `ResetWorkspace`, the daemon's `Reset` request |
+| `core/remote_store.go`, `core/remote_placement.go` | Where the setting is kept and read: `remote.json`, `SetWorkspaceRemote`, `GetWorkspaceRemote`, `placeJob` |
 | `config/config.go` | `GetConfigDir()` — respects `LOOM_HOME` |
 | `config/state.go` | State loading from config directory |
 | `session/git/worktree.go` | `getWorktreeDirectory()` — uses config directory |
@@ -274,6 +276,8 @@ The actual directories are moved on disk via `os.Rename()`.
 **Every workspace served; the tabs are the client's.** Since daemon stage 3A the session model loads every registered workspace and the global one at startup and drops one only when it leaves the registry (`Unregister`), so session lifecycle (crash restarts, the health tick, the orphan sweep) covers every workspace whether or not it is open. Which workspaces a TUI shows, and the open list it persists, are its own state; a workspace's terminal and GitHub polling wait for its first open, so a workspace nobody looks at gets no terminal and no GitHub polling, but still costs its load and reconcile at startup, the health tick's probe and the roster queries and hook scans of its agents, and its save when the daemon stops. Since stage 3B the model runs in the daemon (`loom serve`), and several looms each keep their own tabs over it. See the [daemon spec](../superpowers/specs/2026-10-03-loom-daemon-design.md).
 
 **Registry always global.** The workspace registry must be accessible before any workspace is selected, so it lives at `~/.loom/workspaces.json` regardless of `LOOM_HOME`.
+
+**The remote-jobs setting is not in `workspaces.json`.** A workspace's `remote_jobs`, `remote_env` and `secret_patterns` live in `remote.json` in the global dir, keyed by the workspace's canonical path (the registry's `FindByPath` finds the workspace for a job's folder), so the setting outlives an unregister, and a different clone registered later at the same path is the same workspace and inherits it. The registry round-trips through typed structs with no catch-all (`config/workspace.go`), so an older build rewriting it would drop any field it doesn't know; `remote.json` has a version, and a newer one is left untouched while every job runs locally.
 
 **`.loom/` is gitignored.** Workspace data (worktrees, state, config) lives inside the repo but is excluded from version control via an automatic `.gitignore` entry.
 
