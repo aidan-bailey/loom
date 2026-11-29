@@ -130,22 +130,26 @@ func (m *Model) GetWorkspaceRemote(name string, req ReqID) {
 	m.reply(req, Reply{WorkspaceRemote: got})
 }
 
-// mainWorktreeTop is the top of the main worktree of the repository cwd is in
-// (the parent of sched.FindRepo's common dir), "" when cwd is in no repository
-// or its common dir is not a `.git` (a bare repository has no main worktree).
-func mainWorktreeTop(cwd string) string {
-	common, _, _, err := sched.FindRepo(cwd)
+// mainWorktreePath is where cwd's folder sits in the main worktree of its
+// repository: the main worktree's top (the parent of sched.FindRepo's common
+// dir) joined with cwd's folder relative to its own worktree's top. "" when
+// cwd is in no repository or its common dir is not a `.git` (a bare repository
+// has no main worktree). A job in a lane's crates/x so maps to the main
+// worktree's crates/x, which a workspace registered on that folder holds.
+func mainWorktreePath(cwd string) string {
+	common, folder, _, err := sched.FindRepo(cwd)
 	if err != nil || filepath.Base(common) != ".git" {
 		return ""
 	}
-	return filepath.Dir(common)
+	return filepath.Join(filepath.Dir(common), folder)
 }
 
 // workspaceRemoteFor is the setting of the workspace the registry finds
 // holding cwd (FindByPath, which compares canonical paths and takes the deepest
-// match), as a copy. When none holds cwd, it is the workspace holding the main
-// worktree's top of cwd's repository, so a linked worktree elsewhere (a flow
-// lane) belongs to its repository's workspace. False when there is no registry,
+// match), as a copy. When none holds cwd, it is the deepest workspace holding
+// cwd's folder in the main worktree of its repository (mainWorktreePath), so a
+// linked worktree elsewhere (a flow lane) belongs to the workspace its folder
+// would have belonged to in the main worktree. False when there is no registry,
 // no such workspace, or no setting kept for it. Placement at submit and Story
 // 7's snapshot read it.
 func (m *Model) workspaceRemoteFor(cwd string) (WorkspaceRemote, bool) {
@@ -154,10 +158,10 @@ func (m *Model) workspaceRemoteFor(cwd string) (WorkspaceRemote, bool) {
 	}
 	ws := m.registry.FindByPath(cwd)
 	if ws == nil {
-		// FindByPath("") would take the process's own directory: only a top
+		// FindByPath("") would take the process's own directory: only a path
 		// that was found is looked up.
-		if top := mainWorktreeTop(cwd); top != "" {
-			ws = m.registry.FindByPath(top)
+		if path := mainWorktreePath(cwd); path != "" {
+			ws = m.registry.FindByPath(path)
 		}
 	}
 	if ws == nil {

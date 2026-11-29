@@ -268,6 +268,32 @@ func TestWorkspaceRemoteFor_ALinkedWorktreeOutsideTheWorkspaceBelongsToItsReposW
 	assert.False(t, ok, "a repository no workspace holds")
 }
 
+func TestWorkspaceRemoteFor_ALaneFolderBelongsToTheDeepestWorkspaceOfItsMainWorktreePath(t *testing.T) {
+	m, repo, _ := placementModel(t)
+	inner := filepath.Join(repo, "crates", "x")
+	require.NoError(t, os.MkdirAll(inner, 0o755))
+	m.SetRegistryForTest(&config.WorkspaceRegistry{Workspaces: []config.Workspace{
+		{Name: "alpha", Path: repo}, {Name: "beta", Path: inner},
+	}})
+	gitdir := filepath.Join(repo, ".git", "worktrees", "lane")
+	require.NoError(t, os.MkdirAll(gitdir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(gitdir, "commondir"), []byte("../..\n"), 0o644))
+	lane := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(lane, ".git"), []byte("gitdir: "+gitdir+"\n"), 0o644))
+	laneInner := filepath.Join(lane, "crates", "x")
+	require.NoError(t, os.MkdirAll(laneInner, 0o755))
+	require.NoError(t, setRemote(t, m, "alpha", WorkspaceRemote{On: true, Env: []string{"A"}}).Err)
+	require.NoError(t, setRemote(t, m, "beta", WorkspaceRemote{On: true, Env: []string{"B"}}).Err)
+
+	got, ok := m.workspaceRemoteFor(laneInner)
+
+	require.True(t, ok)
+	assert.Equal(t, []string{"B"}, got.Env, "the lane's crates/x is the main worktree's crates/x: the deeper workspace's")
+	got, ok = m.workspaceRemoteFor(lane)
+	require.True(t, ok)
+	assert.Equal(t, []string{"A"}, got.Env, "the lane's top is the repository's own workspace")
+}
+
 func TestReply_TheWorkspaceRemoteCrossesTheWire(t *testing.T) {
 	in := Reply{Req: 4, WorkspaceRemote: WorkspaceRemote{On: true, Env: []string{"A"}, SecretPatterns: []string{"*.token"}}}
 
