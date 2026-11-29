@@ -261,9 +261,9 @@ Every name one story defines and another uses. A story may add names of its own;
 **The worker (Stories 11, 12 and 13)**, in `worker/`:
 
 - `type jobUser struct { Name string; UID uint32; GID uint32; Home string }` and `func currentUser() (jobUser, error)` (Story 11), in `worker/job_linux.go`; Story 13 fills a `jobUser` and never redefines it.
-- `type jobRun struct` (opaque) (Story 11), with `func startJob(ctx context.Context, u jobUser, workDir string, spoolDir string, o wire.Offer, jobCap time.Duration, fetch func(part string, dst string) error) (*jobRun, error)` (Story 11):
+- `type jobRun struct` (opaque) (Story 11), with `func startJob(ctx context.Context, u jobUser, stateDir string, workDir string, spoolDir string, o wire.Offer, jobCap time.Duration, fetch func(part string, dst string) error) (*jobRun, error)` (Story 11; `stateDir` added by its fix round, 2026-11-29):
   - It blocks through preparing (under `prepareCap`: the fetch, `remote.ApplySnapshot` as the job user in `<workDir>/<o.Repo>`, `direnv allow` as the job user) and returns once the process has started. An error means the job is refused, its text the reason. `ctx` bounds preparing only.
-  - `o.Repo` must be one path element; `workDir` is resolved, and made owned by the job user when absent. The parts are fetched as root into a fresh directory the job user can't write, beside the spool under the worker's state dir and never under `workDir`: made with `Mkdir` (an existing one is refused), each part created and written by Story 12's `fetch` with `O_CREATE|O_EXCL|O_NOFOLLOW` and left owned by the worker; `startJob` alone then checks each part is a regular file the worker wrote and makes it readable by fchmod on the open file, never by path. The execute bit for others goes only on directories the worker made, at or below its state dir; an ancestor above it that the job user can't traverse refuses the job, naming that directory, and is never changed.
+  - `o.Repo` must be one path element; `workDir` is resolved, and made owned by the job user when absent. The parts are fetched as root into a fresh directory the job user can't write, beside the spool under the worker's state dir and never under `workDir`: made with `Mkdir` (an existing one is refused), each part created and written by Story 12's `fetch` with `O_CREATE|O_EXCL|O_NOFOLLOW` and left owned by the worker; `startJob` alone then checks each part is a regular file the worker wrote and makes it readable by fchmod on the open file, never by path. The execute bit for others goes only on directories the worker made, at or below `stateDir` (the worker's state dir, where the walk up from the download directory stops changing modes); an ancestor above it that the job user can't traverse (by its owner, group or other bit for the job user's UID and GID) refuses the job, naming that directory, and is never changed. When the job user is the worker's own user (`--no-bootstrap`), no mode is changed anywhere.
   - It runs the argv as the job user, in its own process group, in the mapped folder: under `direnv exec <folder>` when `direnv` is on the job user's `PATH` and the checkout has an `.envrc`, otherwise unchanged. A missing `direnv` is skipped, and a failing `direnv allow` is one line in the job's output (`loom worker: direnv allow: <err>`) before the job runs unchanged.
   - The environment is built explicitly: the base the spec lists, then the offer's entries, then `sched.Hints` for the worker's CPUs, which keeps a value the offer carries, as locally.
   - `jobCap`'s clock starts at the call; past it the job is killed and `Exit().Error` is `the job passed the <cap> cap`.
@@ -25384,7 +25384,7 @@ func (s *session) accept(o wire.Offer) error {
 	jobCap := time.Duration(r.welcome.JobCapSecs) * welcomeUnit
 	fetch := r.fetcher(ctx, o)
 	go func() {
-		run, err := startJob(ctx, u, workDir, h.spoolDir, o, jobCap, fetch)
+		run, err := startJob(ctx, u, r.stateDir, workDir, h.spoolDir, o, jobCap, fetch)
 		select {
 		case r.starts <- startResult{h: h, run: run, err: err}:
 		case <-r.quit:
