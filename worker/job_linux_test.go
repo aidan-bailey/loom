@@ -1196,6 +1196,27 @@ func openTop(t *testing.T) string {
 	return top
 }
 
+// skipIfClosedAbove skips a test whose walk goes above top's parent when a
+// directory there is closed to others: allowTraverse walks to the root and
+// refuses such a directory (the refusal is its behaviour, tested elsewhere),
+// and the test's temp dir lies under it, so a job user who is not this
+// process's own could not reach the temp dir at all. /run/user/<uid> is closed
+// so, and the Nix sandbox's /build probably is. A runner whose temp dir is
+// under /tmp runs every case. Nothing above top's parent is ever changed.
+func skipIfClosedAbove(t *testing.T, top string) {
+	t.Helper()
+	for dir := filepath.Dir(filepath.Dir(top)); ; dir = filepath.Dir(dir) {
+		fi, err := os.Stat(dir)
+		require.NoError(t, err)
+		if fi.Mode().Perm()&0o001 == 0 {
+			t.Skipf("%s is closed to other users, so a job user who is not this process's own can't reach a temp dir under it", dir)
+		}
+		if dir == filepath.Dir(dir) {
+			return
+		}
+	}
+}
+
 // otherUser is a job user that is not this process's own, by IDs alone.
 func otherUser(t *testing.T) jobUser {
 	t.Helper()
@@ -1213,6 +1234,7 @@ func modeOf(t *testing.T, p string) os.FileMode {
 
 func TestAllowTraverse_OpensEachWorkerDirectoryAtOrBelowTheStateDirThatOthersCannotEnter(t *testing.T) {
 	top := openTop(t)
+	skipIfClosedAbove(t, top)
 	open := filepath.Join(top, "open")
 	state := filepath.Join(open, "state")
 	mid := filepath.Join(state, "mid")
@@ -1263,6 +1285,7 @@ func TestAllowTraverse_AnAncestorTheJobUserCanEnterByGroupOrByBeingTheWorkersOwn
 	require.NoError(t, err)
 
 	t.Run("the group bit for the job user's group", func(t *testing.T) {
+		skipIfClosedAbove(t, top) // the walk goes on above top; the own-user case below changes and checks nothing
 		require.NoError(t, os.Chmod(outer, 0o710))
 		u := self
 		u.UID = self.UID + 1 // another user, in this directory's group
