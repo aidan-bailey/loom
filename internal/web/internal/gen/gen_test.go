@@ -459,6 +459,26 @@ func TestWebAPI_AWorkerRouteNamesItsCredentialNotTheCookie(t *testing.T) {
 	assert.Contains(t, md, "### `GET /api/v1/o/binary`\n\nAn open download.\n\n- Auth: none (open)\n- Download: a file, not a page; the generated client builds its URL as `binaryURL`.\n", "an open route still says none")
 }
 
+func TestWebAPI_AWebSocketRouteIsNeitherADownloadNorAPage(t *testing.T) {
+	spec := web.ContractSpec{
+		Routes: []web.ContractRoute{
+			{Method: "GET", Path: "/api/v1/s/{id}/socket", Client: "socket", OK: 101, Doc: "An upgrade.", Page: true},
+			{Method: "GET", Path: "/api/v1/w/connect", Client: "connect", OK: 101, Doc: "A worker's upgrade.", Page: true, Worker: true},
+		},
+		Events: []web.ContractEvent{{Name: "notice", Data: reflect.TypeFor[noticeJSON]()}},
+	}
+	m, err := build(spec)
+	require.NoError(t, err)
+	out, err := m.webAPI()
+	require.NoError(t, err)
+	md := string(out)
+
+	assert.Contains(t, md, "- Auth: the device cookie\n- WebSocket: an upgrade with no response body; the generated client builds its URL as `socketURL`.\n")
+	assert.Contains(t, md, "- Auth: the worker's credential (`Authorization: Bearer`), never the cookie\n- WebSocket: an upgrade with no response body; the generated client builds its URL as `connectURL`.\n")
+	assert.NotContains(t, md, "Download:")
+	assert.NotContains(t, md, "Page:")
+}
+
 func TestGenerate_AWorkerRouteCarriesAWorkerFlag(t *testing.T) {
 	out, err := Generate(workerSample(), nil)
 	require.NoError(t, err)

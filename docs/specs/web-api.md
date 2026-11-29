@@ -243,7 +243,7 @@ The page the session's brainstorm companion serves now, as HTML under `mockupCSP
 A WebSocket upgrade, not a page, to the session's worktree shell, which the model starts when it is not there: binary frames carry terminal bytes, and the app's first text frame `{"resize":{"cols":n,"rows":n}}` opens the attach. Refused before the upgrade, as JSON: 426 not a WebSocket upgrade, 400 for a handshake without version 13 and one 16-byte key, 403 without one accepted `Origin` or while the terminal is off, 404 no such session, 429 past 4 a device or 16 in all, 503 stopping or device unread, 409 with the model's words, 504 no answer, 500 no shell. An ending is a close frame, 4001 to 4007 or 1001.
 
 - Auth: the device cookie
-- Page: HTML for the app's iframe; the generated client builds its URL as `terminalURL`.
+- WebSocket: an upgrade with no response body; the generated client builds its URL as `terminalURL`.
 
 ### `POST /api/v1/worker/join`
 
@@ -274,7 +274,7 @@ A download, not a page: one part of the source of a job the model offered this w
 A WebSocket upgrade, not a page: a worker's control channel of JSON text frames (`remote/wire`, at most 1 MiB). Takes the worker's `Authorization: Bearer` credential, never the cookie, and checks no `Origin`. The first frame is its `hello` within 10 s; each later frame is reported to the model, whose answer and orders (offer, cancel, drain) come back on the channel. Refused before the upgrade, as JSON: 426 not an upgrade, 400 a bad handshake or the cookie, 401 no enrolled credential, 429 past 8 workers, 503 stopping. A second connection of a worker replaces the first. Endings are close codes: 4101 no hello, 4102 replaced, 4103 bad frame, 4104 credential revoked, 4105 daemon stopping.
 
 - Auth: the worker's credential (`Authorization: Bearer`), never the cookie
-- Download: a file, not a page; the generated client builds its URL as `workerConnectURL`.
+- WebSocket: an upgrade with no response body; the generated client builds its URL as `workerConnectURL`.
 
 ## Stream events
 

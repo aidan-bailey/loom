@@ -765,6 +765,8 @@ func (m *model) webAPI() ([]byte, error) {
 		}
 		fmt.Fprintf(&b, "- Auth: %s\n", auth)
 		switch {
+		case r.Page && r.OK == 101:
+			fmt.Fprintf(&b, "- WebSocket: an upgrade with no response body; the generated client builds its URL as `%sURL`.\n", r.Client)
 		case r.Page && (r.Worker || r.Open):
 			fmt.Fprintf(&b, "- Download: a file, not a page; the generated client builds its URL as `%sURL`.\n", r.Client)
 		case r.Page:
