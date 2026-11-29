@@ -134,7 +134,8 @@ func (f *fakeBoot) set(step string, done bool) {
 		}
 	case "install":
 		if done {
-			f.paths[nixRoot] = pathState{Exists: true, UID: fakeUID, Empty: true}
+			// A real /nix is a directory, empty until Nix is installed in it.
+			f.paths[nixRoot] = pathState{Exists: true, UID: fakeUID, Dir: true, Empty: !f.nixInstalled()}
 		} else {
 			delete(f.paths, nixRoot)
 		}
@@ -143,6 +144,11 @@ func (f *fakeBoot) set(step string, done bool) {
 			f.paths[nixBin] = pathState{Exists: true, UID: fakeUID}
 		} else {
 			delete(f.paths, nixBin)
+		}
+		// Nix lives in /nix: installing it fills the directory.
+		if p, ok := f.paths[nixRoot]; ok && p.Dir {
+			p.Empty = !done
+			f.paths[nixRoot] = p
 		}
 	case "conf":
 		if done {
@@ -158,6 +164,9 @@ func (f *fakeBoot) set(step string, done bool) {
 		}
 	}
 }
+
+// nixInstalled says Nix is on the machine, which fills /nix.
+func (f *fakeBoot) nixInstalled() bool { return f.paths[nixBin].Exists }
 
 // stepOf names the step a command belongs to.
 func stepOf(c *exec.Cmd) string {
@@ -205,7 +214,7 @@ func (f *fakeBoot) CombinedOutput(c *exec.Cmd) ([]byte, error) {
 	case "install":
 		uid, err := strconv.Atoi(c.Args[3])
 		require.NoError(f.t, err)
-		f.paths[nixRoot] = pathState{Exists: true, UID: uint32(uid), Empty: true}
+		f.paths[nixRoot] = pathState{Exists: true, UID: uint32(uid), Dir: true, Empty: !f.nixInstalled()}
 	case "nix", "direnv":
 		f.set(step, true)
 	case "conf":
@@ -372,7 +381,7 @@ func TestBootstrap_AToolTheMachineLacksIsNamed(t *testing.T) {
 
 	_, _, err := bootstrapped(t, f)
 
-	assert.EqualError(t, err, "bootstrap failed: create the user loomjob: useradd is not installed")
+	assert.EqualError(t, err, "bootstrap failed: create the user loomjob: useradd is not installed: not found")
 	assert.Empty(t, f.calls)
 }
 
@@ -423,7 +432,7 @@ func TestBootstrap_AnAccountWhoseHomeIsMissingOrNotItsOwnIsNamed(t *testing.T) {
 func TestBootstrap_AnExistingNixDirectoryOfAnotherOwnerIsNotTaken(t *testing.T) {
 	t.Run("not empty", func(t *testing.T) {
 		f := doneBoot(t)
-		f.paths[nixRoot] = pathState{Exists: true, UID: 0, Empty: false}
+		f.paths[nixRoot] = pathState{Exists: true, UID: 0, Dir: true, Empty: false}
 
 		_, _, err := bootstrapped(t, f)
 
@@ -434,7 +443,7 @@ func TestBootstrap_AnExistingNixDirectoryOfAnotherOwnerIsNotTaken(t *testing.T) 
 	})
 	t.Run("empty", func(t *testing.T) {
 		f := doneBoot(t)
-		f.paths[nixRoot] = pathState{Exists: true, UID: 0, Empty: true}
+		f.paths[nixRoot] = pathState{Exists: true, UID: 0, Dir: true, Empty: true}
 
 		_, _, err := bootstrapped(t, f)
 

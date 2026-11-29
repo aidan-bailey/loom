@@ -311,7 +311,7 @@ func (b *bootstrapper) run(ctx context.Context, asUser bool, argv ...string) err
 	}
 	path, err := b.h.resolve(argv[0], env, dir)
 	if err != nil {
-		return fmt.Errorf("%s is not installed", argv[0])
+		return fmt.Errorf("%s is not installed: %w", argv[0], err)
 	}
 	c := exec.CommandContext(ctx, path, argv[1:]...)
 	c.Args[0] = argv[0]
