@@ -245,10 +245,17 @@ func (m *Model) forgetBelief(id sched.SignatureID) error {
 }
 
 // recordRun records what settled job rec teaches its belief (spec §5.2):
-// nothing for a job without a signature, while learning is off, or for a
-// run that taught nothing.
+// nothing for a job without a signature, while learning is off, for a run
+// that taught nothing, or for one a worker ran or held (Worker, which the
+// record keeps after it ends).
 func (m *Model) recordRun(rec sched.Record, trace *sched.Trace) {
 	q := m.queue
+	if rec.Worker != "" {
+		// Beliefs have no host key: a worker's run says nothing about this
+		// host's memory or cores, and would teach the next local job a
+		// claim another machine measured.
+		return
+	}
 	b := q.beliefOf(rec.Signature)
 	if b == nil {
 		return

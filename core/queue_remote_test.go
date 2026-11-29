@@ -102,3 +102,46 @@ func TestGreedyInputs_CountNoJobAWorkerHolds(t *testing.T) {
 	assert.Contains(t, g.Used, local)
 	assert.NotContains(t, g.Used, remote, "and its memory, which is not this host's, is no room either")
 }
+
+func TestRecordRun_LearnsNothingFromARunOnAWorker(t *testing.T) {
+	m := wqModel(t)
+	sub := wqJob(t, "cargo", "test")
+	sig := wqSigOf(t, sub.Argv, sub.Cwd)
+	m.queue.beliefs.Ensure(sig, time.Now())
+	runs := func() int { return len(m.queue.beliefs.Find(sig.ID()).Runs) }
+	now := time.Now()
+	ended := func(state sched.State, worker string) sched.Record {
+		rec := sched.Record{
+			ID: 1, Signature: sig.ID(), Argv: sub.Argv, Cwd: sub.Cwd, Claim: sched.Claim{CPUs: 4, MemoryGB: 6},
+			State: state, Worker: worker, Started: now.Add(-time.Minute), Ended: now, Exit: &sched.Exit{Code: 0, Ended: now},
+		}
+		if worker != "" {
+			rec.Placement = sched.PlaceRemote
+		}
+		return rec
+	}
+
+	m.recordRun(ended(sched.Done, "w-1"), nil)
+	assert.Zero(t, runs(), "a run that finished on a worker taught fresco's belief nothing")
+	m.recordRun(ended(sched.Cancelled, "w-1"), nil)
+	assert.Zero(t, runs(), "nor did the floor of an attempt a worker lost")
+
+	m.recordRun(ended(sched.Done, ""), nil)
+	assert.Equal(t, 1, runs(), "the same run on this host is recorded")
+}
+
+func TestControlJob_AJobOnAWorkerCantBePaused(t *testing.T) {
+	m := wqModel(t)
+	local := wqRunningOn(t, m, "")
+	remote := wqRunningOn(t, m, "w-1")
+
+	err := m.controlJob(JobControl{Job: remote, Action: JobPause})
+	require.Error(t, err)
+	assert.Equal(t, "job 2: a job on a worker can't be paused", err.Error())
+	assert.Empty(t, wqRecord(t, m, remote).Control, "no pause is left asked for")
+
+	err = m.controlJob(JobControl{Job: local, Action: JobPause})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "runs uncontained", "a local job gets the ordinary refusal, not the worker's")
+	assert.NotContains(t, err.Error(), "on a worker")
+}

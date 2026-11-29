@@ -160,6 +160,9 @@ func (m *Model) pauseJob(rec *sched.Record) error {
 	if err := unclaimedRefusal(rec); err != nil {
 		return err
 	}
+	if rec.Remote() {
+		return fmt.Errorf("job %d: a job on a worker can't be paused", rec.ID)
+	}
 	switch {
 	case rec.Cgroup == "":
 		return fmt.Errorf("job %d runs uncontained: there is no scope to freeze", rec.ID)
