@@ -153,6 +153,10 @@ type bootstrapper struct {
 	doing string
 }
 
+// bootstrapNow is the seam `resolveUser` calls, so a test of it never creates
+// a user on the machine it runs on.
+var bootstrapNow = bootstrap
+
 // bootstrap makes the machine ready to run jobs: the user loomjob, Nix and
 // direnv in its profile. It returns the job user. Each step is skipped when
 // its result is there, and reports progress when it starts. A failure's text

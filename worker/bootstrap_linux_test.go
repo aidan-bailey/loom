@@ -628,3 +628,38 @@ func TestBootstrap_EveryCommandLeadsItsOwnGroupAndHasAWaitDelay(t *testing.T) {
 	assert.Nil(t, f.calls[0].Cred, "the root commands still run as root")
 	assert.NotNil(t, f.calls[2].Cred, "and the user's still as the user")
 }
+
+func TestResolveUser_BootstrapsUnlessItIsToldNotTo(t *testing.T) {
+	want := jobUser{Name: "loomjob", UID: 7, GID: 7, Home: "/home/loomjob"}
+	calls := 0
+	swap(t, &bootstrapNow, func(ctx context.Context, progress func(string)) (jobUser, error) {
+		calls++
+		progress("installing Nix")
+		return want, nil
+	})
+	var said []string
+
+	u, err := resolveUser(context.Background(), Options{}, func(s string) { said = append(said, s) })
+
+	require.NoError(t, err)
+	assert.Equal(t, want, u)
+	assert.Equal(t, 1, calls)
+	assert.Equal(t, []string{"installing Nix"}, said, "the progress callback reaches the bootstrap")
+
+	current, err := currentUser()
+	require.NoError(t, err)
+	u, err = resolveUser(context.Background(), Options{NoBootstrap: true}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, current, u, "--no-bootstrap runs jobs as the invoking user")
+	assert.Equal(t, 1, calls, "and installs nothing")
+}
+
+func TestResolveUser_ABootstrapFailureIsReturnedAsItIs(t *testing.T) {
+	swap(t, &bootstrapNow, func(context.Context, func(string)) (jobUser, error) {
+		return jobUser{}, errors.New("bootstrap failed: install Nix: exit status 1")
+	})
+
+	_, err := resolveUser(context.Background(), Options{}, nil)
+
+	assert.EqualError(t, err, "bootstrap failed: install Nix: exit status 1", "Run sends this text as its leaving reason")
+}

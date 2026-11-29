@@ -8,6 +8,7 @@
 - `job_linux.go` — the job user, and one job: preparing it, running it, spooling its output and cancelling it. Linux only.
 - `run_other.go` — `Run` off Linux: it returns `ErrUnsupported`.
 - `run_linux.go` — `Run`, the worker's life: joining the daemon, the stored credential, the connection loop and the job it holds. Linux only.
+- `bootstrap_linux.go` — `bootstrap`: the user `loomjob`, `/nix`, Nix and direnv. Linux only.
 
 ## Limits
 
@@ -77,3 +78,17 @@ A lost connection is retried after 1 s, doubling to 30 s (`backoffStart`, `backo
 When the daemon has been away for `graceLimit`, 2 min 15 s (the daemon's `reconnectGrace` of 3 min less the 45 s the worker may need to notice a lost connection and fail a dial, so the worker's job is dead before the daemon requeues it), counted from the last connection that got its `welcome`, the worker returns an error (`the daemon has been unreachable for 2m15s`), keeping its credential. A daemon that closes every connection before its welcome therefore does not keep the worker redialling for ever. Whatever ends `Run`, the job's group is killed first (`killJob`, deferred). A 401 or 403 on the connect request, and the close code 4104, mean the daemon no longer honours the credential: `Run` removes it and returns.
 
 From `welcome` the worker takes its idle timeout, its maximum age (seconds left until its credential expires) and the job cap (which `startJob` enforces). An idle worker leaves when it has had no job for the idle timeout. At its maximum age, or when free disk on the work directory's filesystem falls under 5 GiB (checked every 5 s), it sends `state` draining, finishes the job it holds, and leaves once the daemon has settled it. A `drain` from the daemon does the same with the daemon's reason. Leaving is a `leaving` frame with the reason, a normal close, and the stored credential removed; `Run` returns nil.
+
+## Bootstrap
+
+`resolveUser` calls `bootstrap` when the worker runs as root without `--no-bootstrap`, once the worker is connected; with `--no-bootstrap` it takes `currentUser` and installs nothing. `bootstrap` runs five steps in order, each skipped when its result is already there, and sends each one's name through the progress callback (it reaches the daemon as a `state` bootstrapping reason):
+
+| Step | Does | Done when |
+|---|---|---|
+| user | `useradd --create-home --user-group --shell /bin/sh loomjob` | the account exists and its home is a directory it owns; an account without one is a failure that names the home, and `useradd` is not run over it |
+| `/nix` | `install -d -o <uid> -g <gid> -m 0755 /nix`; refuses a `/nix` that has contents and another owner | `/nix` is `loomjob`'s |
+| Nix | as `loomjob`, downloads `https://nixos.org/nix/install` and runs it with `--no-daemon --no-channel-add --no-modify-profile` | `~loomjob/.nix-profile/bin/nix` exists |
+| flakes | as `loomjob`, appends `experimental-features = nix-command flakes` to `~/.config/nix/nix.conf` | the file's last `experimental-features` line has both |
+| direnv | as `loomjob`, `nix profile install nixpkgs#direnv` | `~loomjob/.nix-profile/bin/direnv` exists |
+
+The whole bootstrap has a 20-minute cap (`bootstrapCap`); at it the running step's process group is killed and the error says which step. A failure's text is `bootstrap failed: <reason>`, with the failing step and the tail of its output; `Run` sends it as its `leaving` reason and returns it. Every command gets an explicit environment: `rootEnv` for `useradd` and `install`, and the job user's base environment for the rest. The tests run the steps against a fake `bootHost`, so they create no user and touch no `/nix`; the real thing is exercised only by running `loom worker` as root on a scratch machine.

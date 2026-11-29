@@ -57,14 +57,15 @@ var (
 	diskFree   = freeBytes
 )
 
-// resolveUser is the user the worker runs its jobs as. Only --no-bootstrap
-// has one until the bootstrap that makes loomjob is built (Story 13 replaces
-// the second return with a call to it).
-func resolveUser(_ context.Context, o Options, _ func(string)) (jobUser, error) {
+// resolveUser is the user the worker runs its jobs as: the invoking user
+// under --no-bootstrap, and otherwise loomjob, which bootstrap creates with
+// Nix and direnv. A bootstrap failure's text, `bootstrap failed: <reason>`,
+// is returned as it is: Run sends it as its leaving reason.
+func resolveUser(ctx context.Context, o Options, progress func(string)) (jobUser, error) {
 	if o.NoBootstrap {
 		return currentUser()
 	}
-	return jobUser{}, errors.New("bootstrap failed: not built yet")
+	return bootstrapNow(ctx, progress)
 }
 
 // lookupJobUser is the account loomjob when it exists, which says where the
