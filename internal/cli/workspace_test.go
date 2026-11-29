@@ -288,16 +288,21 @@ func TestWorkspaceRemote_PrintsTheDaemonsRefusalAndKeepsTheSetting(t *testing.T)
 
 func TestWorkspaceRemote_WritesTheDaemonsRemoteFileUnderTheRealPath(t *testing.T) {
 	isolateWorkspaces(t)
-	ws := registered(t, "ws-a", "")
+	repo, err := filepath.EvalSymlinks(gitRepo(t))
+	require.NoError(t, err)
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink(repo, link))
+	registeredAt(t, "ws-a", link, "") // registered through a symlinked spelling
 	serveDaemon(t, "true")
 
-	_, err := runWorkspaceRemote(t, "ws-a", "on")
+	_, err = runWorkspaceRemote(t, "ws-a", "on")
 	require.NoError(t, err)
 
 	dir, err := config.GetGlobalConfigDir()
 	require.NoError(t, err)
 	data, err := os.ReadFile(filepath.Join(dir, "remote.json"))
 	require.NoError(t, err)
-	assert.Contains(t, string(data), config.CanonicalPath(ws.Path), "kept by the workspace's canonical path")
+	assert.Contains(t, string(data), `"`+repo+`"`, "kept by the workspace's real path")
+	assert.NotContains(t, string(data), link, "not by the spelling it was registered under")
 	assert.Contains(t, string(data), `"remote_jobs": true`)
 }
