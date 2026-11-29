@@ -237,8 +237,8 @@ func (l *Layer) workerBinary(w http.ResponseWriter, r *http.Request, _ string) {
 // (400); the model alone decides whether this worker may have that part
 // (core.ErrWorkerSource, a 404 with the sentinel's text), and what it hands
 // back is a path of its own, never one the request names. A part that vanished
-// since is the same 404; any other failure is a fixed 500, logged with its
-// cause.
+// since is the same 404, a stopping daemon (core.ErrUnavailable) a 503 with
+// its text; any other failure is a fixed 500, logged with its cause.
 func (l *Layer) workerSource(w http.ResponseWriter, r *http.Request, worker string) {
 	a := actionLog{device: worker, worker: worker, name: "worker_source"}
 	job, err := strconv.ParseInt(r.PathValue("job"), 10, 64)
@@ -261,6 +261,10 @@ func (l *Layer) workerSource(w http.ResponseWriter, r *http.Request, worker stri
 	if err != nil {
 		if errors.Is(err, core.ErrWorkerSource) {
 			l.refuse(w, a, http.StatusNotFound, core.ErrWorkerSource.Error())
+			return
+		}
+		if errors.Is(err, core.ErrUnavailable) {
+			l.refuse(w, a, http.StatusServiceUnavailable, core.ErrUnavailable.Error())
 			return
 		}
 		log.For("web").Error("web.worker_source_failed", "worker", worker, "job", job, "err", err)

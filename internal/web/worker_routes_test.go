@@ -551,6 +551,7 @@ func TestWorkerSource_AnswersWhatTheHostSays(t *testing.T) {
 	}{
 		{"a part this worker may not have is a 404", core.ErrWorkerSource, http.StatusNotFound, core.ErrWorkerSource.Error(), ""},
 		{"the sentinel's text, not what the host wrapped round it", fmt.Errorf("job dir /home/alice/.loom/jobs/7: %w", core.ErrWorkerSource), http.StatusNotFound, core.ErrWorkerSource.Error(), "alice"},
+		{"a stopping daemon is a 503 with its text", core.ErrUnavailable, http.StatusServiceUnavailable, core.ErrUnavailable.Error(), ""},
 		{"any other failure is a fixed 500", errors.New("stat /home/alice/x: boom"), http.StatusInternalServerError, "the source could not be read", "alice"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

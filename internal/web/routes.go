@@ -384,7 +384,7 @@ func (l *Layer) routes() []route {
 		}, l.workerBinary),
 		page(l, spec{
 			method: http.MethodGet, path: "/api/v1/worker/jobs/{job}/source", worker: true, log: "worker_source", client: "workerSource", ok: http.StatusOK,
-			doc: "A download, not a page: one part of the source of a job the model offered this worker, `?attempt=<n>&part=bundle|patch`, as `application/octet-stream`. Takes the worker's `Authorization: Bearer` credential, never the cookie: a request with the cookie is 400 and one with no enrolled credential 401. A malformed `job`, `attempt` or `part` is 400, and a job not running on this worker at that attempt, a snapshot not yet done or a part that does not exist is 404.",
+			doc: "A download, not a page: one part of the source of a job the model offered this worker, `?attempt=<n>&part=bundle|patch`, as `application/octet-stream`. Takes the worker's `Authorization: Bearer` credential, never the cookie: a request with the cookie is 400 and one with no enrolled credential 401. A malformed `job`, `attempt` or `part` is 400, and a job not running on this worker at that attempt, a snapshot not yet done or a part that does not exist is 404, and a stopping daemon 503.",
 		}, l.workerSource),
 	}
 }
