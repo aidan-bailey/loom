@@ -4,6 +4,7 @@ import (
 	"github.com/aidan-bailey/loom/account"
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/feedback"
+	"github.com/aidan-bailey/loom/remote/wire"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/buildsweep"
@@ -247,6 +248,21 @@ func (l *Loop) SetWorkspaceRemote(name string, set WorkspaceRemote, req ReqID) {
 // GetWorkspaceRemote runs Model.GetWorkspaceRemote on the loop.
 func (l *Loop) GetWorkspaceRemote(name string, req ReqID) {
 	l.do(func(m *Model) { m.GetWorkspaceRemote(name, req) })
+}
+
+// WorkerConnected runs Model.WorkerConnected on the loop.
+func (l *Loop) WorkerConnected(worker string, conn uint64, hello wire.Hello, req ReqID) {
+	l.do(func(m *Model) { m.WorkerConnected(worker, conn, hello, req) })
+}
+
+// WorkerReport runs Model.WorkerReport on the loop.
+func (l *Loop) WorkerReport(worker string, conn uint64, frame wire.Frame, req ReqID) {
+	l.do(func(m *Model) { m.WorkerReport(worker, conn, frame, req) })
+}
+
+// WorkerDisconnected runs Model.WorkerDisconnected on the loop.
+func (l *Loop) WorkerDisconnected(worker string, conn uint64) {
+	l.do(func(m *Model) { m.WorkerDisconnected(worker, conn) })
 }
 
 // Queue runs Model.Queue on the loop.

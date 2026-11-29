@@ -9,6 +9,7 @@ import (
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/feedback"
+	"github.com/aidan-bailey/loom/remote/wire"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/buildsweep"
@@ -789,6 +790,40 @@ type GetWorkspaceRemoteParams struct {
 type GetWorkspaceRemoteResult struct {
 }
 
+// WorkerConnectedParams are WorkerConnected's parameters on the wire.
+type WorkerConnectedParams struct {
+	Worker string     `json:"worker"`
+	Conn   uint64     `json:"conn"`
+	Hello  wire.Hello `json:"hello"`
+	Req    core.ReqID `json:"req"`
+}
+
+// WorkerConnectedResult is WorkerConnected's result on the wire; an error travels in the reply.
+type WorkerConnectedResult struct {
+}
+
+// WorkerReportParams are WorkerReport's parameters on the wire.
+type WorkerReportParams struct {
+	Worker string     `json:"worker"`
+	Conn   uint64     `json:"conn"`
+	Frame  wire.Frame `json:"frame"`
+	Req    core.ReqID `json:"req"`
+}
+
+// WorkerReportResult is WorkerReport's result on the wire; an error travels in the reply.
+type WorkerReportResult struct {
+}
+
+// WorkerDisconnectedParams are WorkerDisconnected's parameters on the wire.
+type WorkerDisconnectedParams struct {
+	Worker string `json:"worker"`
+	Conn   uint64 `json:"conn"`
+}
+
+// WorkerDisconnectedResult is WorkerDisconnected's result on the wire; an error travels in the reply.
+type WorkerDisconnectedResult struct {
+}
+
 // QueueParams are Queue's parameters on the wire.
 type QueueParams struct {
 }
@@ -1057,6 +1092,9 @@ var methods = []methodInfo{
 	{Name: "EnrollWorker", Kind: kindRequest, Params: EnrollWorkerParams{}, Result: EnrollWorkerResult{}},
 	{Name: "SetWorkspaceRemote", Kind: kindRequest, Params: SetWorkspaceRemoteParams{}, Result: SetWorkspaceRemoteResult{}},
 	{Name: "GetWorkspaceRemote", Kind: kindRequest, Params: GetWorkspaceRemoteParams{}, Result: GetWorkspaceRemoteResult{}},
+	{Name: "WorkerConnected", Kind: kindRequest, Params: WorkerConnectedParams{}, Result: WorkerConnectedResult{}},
+	{Name: "WorkerReport", Kind: kindRequest, Params: WorkerReportParams{}, Result: WorkerReportResult{}},
+	{Name: "WorkerDisconnected", Kind: kindCast, Params: WorkerDisconnectedParams{}, Result: WorkerDisconnectedResult{}},
 	{Name: "Queue", Kind: kindLocal, Params: QueueParams{}, Result: QueueResult{}},
 	{Name: "SubmitJob", Kind: kindRequest, Params: SubmitJobParams{}, Result: SubmitJobResult{}},
 	{Name: "CancelJob", Kind: kindRequest, Params: CancelJobParams{}, Result: CancelJobResult{}},
@@ -1694,6 +1732,33 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		}
 		b.GetWorkspaceRemote(p.Name, p.Req)
 		return GetWorkspaceRemoteResult{}, nil, true
+	case "WorkerConnected":
+		var p WorkerConnectedParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.WorkerConnected(p.Worker, p.Conn, p.Hello, p.Req)
+		return WorkerConnectedResult{}, nil, true
+	case "WorkerReport":
+		var p WorkerReportParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.WorkerReport(p.Worker, p.Conn, p.Frame, p.Req)
+		return WorkerReportResult{}, nil, true
+	case "WorkerDisconnected":
+		var p WorkerDisconnectedParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		b.WorkerDisconnected(p.Worker, p.Conn)
+		return WorkerDisconnectedResult{}, nil, true
 	case "Queue":
 		var p QueueParams
 		if err := decodeParams(params, &p); err != nil {
@@ -2368,6 +2433,23 @@ func (c *Client) SetWorkspaceRemote(name string, set core.WorkspaceRemote, req c
 func (c *Client) GetWorkspaceRemote(name string, req core.ReqID) {
 	var r GetWorkspaceRemoteResult
 	c.noteRefused(c.requestNoErr("GetWorkspaceRemote", GetWorkspaceRemoteParams{Name: name, Req: req}, &r), req)
+}
+
+// WorkerConnected is core.Core's WorkerConnected (request).
+func (c *Client) WorkerConnected(worker string, conn uint64, hello wire.Hello, req core.ReqID) {
+	var r WorkerConnectedResult
+	c.noteRefused(c.requestNoErr("WorkerConnected", WorkerConnectedParams{Worker: worker, Conn: conn, Hello: hello, Req: req}, &r), req)
+}
+
+// WorkerReport is core.Core's WorkerReport (request).
+func (c *Client) WorkerReport(worker string, conn uint64, frame wire.Frame, req core.ReqID) {
+	var r WorkerReportResult
+	c.noteRefused(c.requestNoErr("WorkerReport", WorkerReportParams{Worker: worker, Conn: conn, Frame: frame, Req: req}, &r), req)
+}
+
+// WorkerDisconnected is core.Core's WorkerDisconnected (cast).
+func (c *Client) WorkerDisconnected(worker string, conn uint64) {
+	c.cast("WorkerDisconnected", WorkerDisconnectedParams{Worker: worker, Conn: conn})
 }
 
 // Queue is core.Core's Queue (local).
