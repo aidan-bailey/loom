@@ -51,6 +51,7 @@ type scriptedHost struct {
 	// fills it) and in enrollments (holdEnrollment fills it), and remember
 	// each hash they were asked.
 	workers          map[[32]byte]string
+	workerErr        error // WorkerByCredential's error, when set
 	enrollments      map[[32]byte]bool
 	askedCredentials [][32]byte
 	askedEnrollments [][32]byte
@@ -133,12 +134,15 @@ func (h *scriptedHost) holdEnrollment(seed byte) {
 	h.enrollments[deviceTokenHash(seed)] = true
 }
 
-func (h *scriptedHost) WorkerByCredential(hash [32]byte) (string, bool) {
+func (h *scriptedHost) WorkerByCredential(hash [32]byte) (string, bool, error) {
 	h.workerMu.Lock()
 	defer h.workerMu.Unlock()
 	h.askedCredentials = append(h.askedCredentials, hash)
+	if h.workerErr != nil {
+		return "", false, h.workerErr
+	}
 	worker, ok := h.workers[hash]
-	return worker, ok
+	return worker, ok, nil
 }
 
 func (h *scriptedHost) EnrollmentPending(hash [32]byte) bool {

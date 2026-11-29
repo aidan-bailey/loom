@@ -230,11 +230,16 @@ func (m *Model) RedeemEnrollment(token, build, arch string) (worker, credential 
 // WorkerByCredential finds the worker whose credential hashes to hash, the
 // SHA-256 of the credential's 32 raw bytes (WebHost). A credential is good
 // until its expiry, not at it; a revoked, expired or unknown one, and the zero
-// hash, find nobody. Every record is compared in constant time. Loop
-// goroutine only.
-func (m *Model) WorkerByCredential(hash [32]byte) (string, bool) {
+// hash, find nobody. While remote.json is left alone no record was read, so
+// the answer is ErrRemoteLeftAlone, never "nobody": a caller must not take a
+// store it could not read for a revocation. Every record is compared in
+// constant time. Loop goroutine only.
+func (m *Model) WorkerByCredential(hash [32]byte) (string, bool, error) {
+	if m.remote.loadErr != "" {
+		return "", false, m.remote.leftAlone()
+	}
 	if hash == ([32]byte{}) {
-		return "", false
+		return "", false, nil
 	}
 	now := m.remote.clock()
 	found := ""
@@ -243,7 +248,7 @@ func (m *Model) WorkerByCredential(hash [32]byte) (string, bool) {
 			found = w.id
 		}
 	}
-	return found, found != ""
+	return found, found != "", nil
 }
 
 // EnrollmentPending reports whether an unexpired enrollment hashes to hash

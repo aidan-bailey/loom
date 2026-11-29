@@ -100,7 +100,7 @@ type workerSet struct {
 	report       func(worker string, conn uint64, frame wire.Frame, req core.ReqID)
 	disconnected func(worker string, conn uint64)
 	ask          func(ctx context.Context, device string, send func(req core.ReqID)) (core.Reply, error)
-	lookup       func(hash [32]byte) (string, bool)
+	lookup       func(hash [32]byte) (string, bool, error)
 
 	// The bounds each connection starts with, copied so a test may shrink them
 	// before a connection opens; grace is how long close waits for the handlers.
@@ -133,7 +133,7 @@ func newWorkerSet(l *Layer) *workerSet {
 		grace:     termCloseGrace,
 		slots:     map[string]*workerSlot{},
 	}
-	w.lookup = func(hash [32]byte) (string, bool) { return l.host.WorkerByCredential(hash) }
+	w.lookup = func(hash [32]byte) (string, bool, error) { return l.host.WorkerByCredential(hash) }
 	if l.client != nil {
 		w.connected = l.client.WorkerConnected
 		w.report = l.client.WorkerReport
@@ -268,7 +268,13 @@ func (w *workerSet) newConn(slot *workerSlot, hash [32]byte, ws *websocket.Conn,
 	}
 	c.gone = func() { w.disconnected(worker, serial) }
 	c.revoked = func() bool {
-		who, ok := w.lookup(hash)
+		who, ok, err := w.lookup(hash)
+		if err != nil {
+			// The store could not be read (remote.json left alone): that is
+			// no revocation, and ending the connection would drop a job's
+			// worker for a state that passes.
+			return false
+		}
 		return !ok || who != worker
 	}
 	return c

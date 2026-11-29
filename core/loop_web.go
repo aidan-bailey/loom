@@ -102,10 +102,10 @@ func (l *Loop) RedeemEnrollment(token string, build string, arch string) (worker
 }
 
 // WorkerByCredential runs Model.WorkerByCredential on the loop. After Stop it
-// answers ("", false), so a caller treats a stopped loop like no worker.
-func (l *Loop) WorkerByCredential(hash [32]byte) (worker string, ok bool) {
-	l.do(func(m *Model) { worker, ok = m.WorkerByCredential(hash) })
-	return worker, ok
+// answers ("", false, nil), so a caller treats a stopped loop like no worker.
+func (l *Loop) WorkerByCredential(hash [32]byte) (worker string, ok bool, err error) {
+	l.do(func(m *Model) { worker, ok, err = m.WorkerByCredential(hash) })
+	return worker, ok, err
 }
 
 // EnrollmentPending runs Model.EnrollmentPending on the loop.

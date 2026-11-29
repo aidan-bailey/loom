@@ -393,28 +393,41 @@ func TestWorkerByCredential_FindsALiveWorkerOnly(t *testing.T) {
 	worker, credential := joinWorker(t, m, 1)
 	hash := secretHash(t, credential)
 
-	got, ok := m.WorkerByCredential(hash)
+	got, ok, _ := m.WorkerByCredential(hash)
 	assert.True(t, ok)
 	assert.Equal(t, worker, got)
-	_, ok = m.WorkerByCredential(sha256.Sum256([]byte("not a credential")))
+	_, ok, _ = m.WorkerByCredential(sha256.Sum256([]byte("not a credential")))
 	assert.False(t, ok, "an unknown hash")
 
 	seedWorkers(m, 1)
 	m.remote.workers[1].credHash = [32]byte{}
-	_, ok = m.WorkerByCredential([32]byte{})
+	_, ok, _ = m.WorkerByCredential([32]byte{})
 	assert.False(t, ok, "the zero hash is no credential, even for a record that holds it")
 
 	m.remote.now = func() time.Time { return webT0.Add(WorkerMaxAge - time.Nanosecond) }
-	_, ok = m.WorkerByCredential(hash)
+	_, ok, _ = m.WorkerByCredential(hash)
 	assert.True(t, ok, "good until its expiry")
 	m.remote.now = func() time.Time { return webT0.Add(WorkerMaxAge) }
-	_, ok = m.WorkerByCredential(hash)
+	_, ok, _ = m.WorkerByCredential(hash)
 	assert.False(t, ok, "and not at it")
 
 	m.remote.now = func() time.Time { return webT0 }
 	require.NoError(t, m.revokeWorker(worker))
-	_, ok = m.WorkerByCredential(hash)
+	_, ok, _ = m.WorkerByCredential(hash)
 	assert.False(t, ok, "a revoked credential stops at once")
+}
+
+func TestWorkerByCredential_AStoreLeftAloneIsNoRevocation(t *testing.T) {
+	m := enrollModel(t)
+	_, credential := joinWorker(t, m, 1)
+	hash := secretHash(t, credential)
+	m.remote.loadErr, m.remote.newer = "remote.json is from a newer loom: version 2", true
+
+	worker, ok, err := m.WorkerByCredential(hash)
+
+	assert.False(t, ok)
+	assert.Empty(t, worker)
+	assert.ErrorIs(t, err, ErrRemoteLeftAlone, "the store could not be read: the caller must not take that for a revoked credential")
 }
 
 func TestEnrollmentPending_SpendsNothing(t *testing.T) {
@@ -444,9 +457,9 @@ func TestRevokeWorker_DropsTheRecordAndSavesIt(t *testing.T) {
 
 	assert.Nil(t, m.remote.worker(a))
 	assert.NotNil(t, m.remote.worker(b), "the other worker is untouched")
-	_, ok := m.WorkerByCredential(secretHash(t, credA))
+	_, ok, _ := m.WorkerByCredential(secretHash(t, credA))
 	assert.False(t, ok)
-	_, ok = m.WorkerByCredential(secretHash(t, credB))
+	_, ok, _ = m.WorkerByCredential(secretHash(t, credB))
 	assert.True(t, ok)
 	data := string(remoteFileBytes(t, m))
 	assert.NotContains(t, data, a)
@@ -462,7 +475,7 @@ func TestRevokeWorker_AFailedWriteKeepsTheWorker(t *testing.T) {
 
 	require.Error(t, err)
 	assert.NotNil(t, m.remote.worker(worker), "put back, so the caller can try again")
-	_, ok := m.WorkerByCredential(secretHash(t, credential))
+	_, ok, _ := m.WorkerByCredential(secretHash(t, credential))
 	assert.True(t, ok)
 }
 
@@ -486,7 +499,7 @@ func TestLoopWebHost_EnrollmentCallsRunOnTheModel(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.False(t, l.EnrollmentPending(hash))
-	got, ok := l.WorkerByCredential(secretHash(t, credential))
+	got, ok, _ := l.WorkerByCredential(secretHash(t, credential))
 	assert.True(t, ok)
 	assert.Equal(t, worker, got)
 	_, _, err = l.RedeemEnrollment(e.Token, "v1.2.3", thisArch)
@@ -503,7 +516,7 @@ func TestLoopWebHost_AStoppedLoopEnrollsNobody(t *testing.T) {
 
 	assert.ErrorIs(t, err, ErrUnavailable, "a nil error would read as a worker")
 	assert.False(t, l.EnrollmentPending(secretHash(t, e.Token)))
-	_, ok := l.WorkerByCredential(secretHash(t, e.Token))
+	_, ok, _ := l.WorkerByCredential(secretHash(t, e.Token))
 	assert.False(t, ok)
 	assert.Len(t, m.remote.enrollments, 1, "the stopped loop ran nothing")
 }

@@ -248,6 +248,19 @@ func TestWorkerSet_CloseGivesUpOnAHandlerThatNeverReturnsAndIsSafeOnNil(t *testi
 	none.endAll(workerEndStopping)
 }
 
+func TestWorkerSet_AStoreLeftAloneDoesNotRevokeAConnection(t *testing.T) {
+	set := newTestWorkerSet(t)
+	var err error
+	set.lookup = func([32]byte) (string, bool, error) { return "", false, err }
+	slot, rerr := set.reserve("w-1")
+	require.NoError(t, rerr)
+	c := set.newConn(slot, deviceTokenHash(5), nil, nil)
+
+	assert.True(t, c.revoked(), "a store that names nobody revokes it")
+	err = core.ErrRemoteLeftAlone
+	assert.False(t, c.revoked(), "one that could not be read revokes nothing")
+}
+
 func TestWorkerSet_NewConnAsksTheModelAsItsWorkerAndSerial(t *testing.T) {
 	set := newTestWorkerSet(t)
 	m := &connModel{
@@ -256,9 +269,9 @@ func TestWorkerSet_NewConnAsksTheModelAsItsWorkerAndSerial(t *testing.T) {
 	}
 	m.install(set)
 	held := map[[32]byte]string{deviceTokenHash(5): "w-1"}
-	set.lookup = func(h [32]byte) (string, bool) {
+	set.lookup = func(h [32]byte) (string, bool, error) {
 		worker, ok := held[h]
-		return worker, ok
+		return worker, ok, nil
 	}
 	set.frameMax, set.helloWait, set.pingEvery, set.pongWait = 100, 3*time.Second, 7*time.Millisecond, 9*time.Millisecond
 	slot, err := set.reserve("w-1")

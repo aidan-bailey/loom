@@ -125,6 +125,28 @@ func TestWorkerAuthed_ACredentialNoWorkerHoldsIsRefused(t *testing.T) {
 	assert.Equal(t, [][32]byte{deviceTokenHash(8)}, host.askedCredentials, "a well-formed token is asked about, once")
 }
 
+func TestWorkerAuthed_AStoreLeftAloneIs503NotARevocation(t *testing.T) {
+	host := &scriptedHost{workerErr: fmt.Errorf("%w: it is from a newer loom", core.ErrRemoteLeftAlone)}
+	host.holdWorker("w-1", 5)
+
+	rec, served := serveWorkerAuthed(host, []string{"Bearer " + deviceToken(5)})
+
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, "a 401 would make the worker delete its valid credential")
+	assert.Equal(t, msgRemoteLeftAlone, apiErrorOf(t, rec.Body.Bytes()))
+	assert.Empty(t, served)
+}
+
+func TestWorkerBinary_AStoreLeftAloneIs503(t *testing.T) {
+	useBinary(t, "ELF-the-running-build", "linux")
+	host := &scriptedHost{workerErr: core.ErrRemoteLeftAlone}
+	host.holdWorker("w-1", 5)
+
+	rec := serveWorker(&Layer{host: host}, binaryRequest("Bearer "+deviceToken(5), nil))
+
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "ELF")
+}
+
 func TestWorkerAuthed_TheCookieIsRefusedEvenBesideAGoodCredential(t *testing.T) {
 	cookie := &http.Cookie{Name: cookieName, Value: deviceToken(7)}
 	bearer := []string{"Bearer " + deviceToken(5)}

@@ -76,8 +76,10 @@ type WebHost interface {
 	RedeemEnrollment(token string, build string, arch string) (worker string, credential string, err error)
 	// WorkerByCredential finds the worker whose credential hashes to hash,
 	// the SHA-256 of the 32 raw bytes the bearer's text decodes to; false for
-	// an unknown, revoked or expired credential.
-	WorkerByCredential(hash [32]byte) (worker string, ok bool)
+	// an unknown, revoked or expired credential. While remote.json is left
+	// alone it answers ErrRemoteLeftAlone: the store could not be read, which
+	// is no revocation.
+	WorkerByCredential(hash [32]byte) (worker string, ok bool, err error)
 	// EnrollmentPending reports whether an unexpired enrollment token hashes to
 	// hash. It spends nothing.
 	EnrollmentPending(hash [32]byte) bool

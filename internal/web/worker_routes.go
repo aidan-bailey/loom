@@ -85,7 +85,14 @@ func (l *Layer) workerAuthed(h deviceHandler) http.Handler {
 			writeError(w, status, msg)
 			return
 		}
-		worker, ok := l.host.WorkerByCredential(hash)
+		worker, ok, err := l.host.WorkerByCredential(hash)
+		if err != nil {
+			// remote.json is left alone: no credential could be checked, which
+			// a worker must not read as its revocation (it deletes its own).
+			log.For("web").Error("web.worker_auth_unavailable", "err", err)
+			writeError(w, http.StatusServiceUnavailable, msgRemoteLeftAlone)
+			return
+		}
 		if !ok {
 			writeError(w, http.StatusUnauthorized, msgWorkerNotEnrolled)
 			return
@@ -211,7 +218,13 @@ func (l *Layer) workerBinary(w http.ResponseWriter, r *http.Request, _ string) {
 		l.refuse(w, a, status, msg)
 		return
 	}
-	if worker, ok := l.host.WorkerByCredential(hash); ok {
+	worker, ok, err := l.host.WorkerByCredential(hash)
+	if err != nil {
+		log.For("web").Error("web.worker_auth_unavailable", "err", err)
+		l.refuse(w, a, http.StatusServiceUnavailable, msgRemoteLeftAlone)
+		return
+	}
+	if ok {
 		a.device, a.worker = worker, worker
 	} else if l.host.EnrollmentPending(hash) {
 		a.device = "enrolling"
