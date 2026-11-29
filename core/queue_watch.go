@@ -67,6 +67,7 @@ func (q *queueState) forgetRunning(id sched.JobID) {
 	delete(q.cgroupLogged, id)
 	delete(q.waiting, id)
 	delete(q.starting, id)
+	delete(q.remoteCancels, id)
 }
 
 // finishJob ends job i of the store in state and settles it.

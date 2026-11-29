@@ -241,6 +241,11 @@ func (m *Model) cancelJob(id sched.JobID, reason string) error {
 		m.afterSettle()
 		return nil
 	}
+	if rec.Remote() {
+		// No shim holds it for gateQueue to signal: the worker is told.
+		m.cancelRemote(i)
+		return nil
+	}
 	m.gate(gateQueue).request()
 	m.maybeQueue()
 	return nil

@@ -32,6 +32,10 @@ func workerOfferNote(id string) string {
 	return fmt.Sprintf("worker %s did not take it within %s", id, OfferAcceptWait)
 }
 
+func workerCancelNote(id string) string {
+	return "worker " + id + " was unreachable when the job was cancelled"
+}
+
 // workerLostNote is the note of a job whose worker was lost: its
 // RemoteNote when the job is requeued to run here, its Failure when it ends
 // Lost.
@@ -184,7 +188,8 @@ func (m *Model) tendJob(id sched.JobID, now time.Time) {
 	}
 	rec := q.store.Jobs[i]
 	if rec.CancelReason != "" {
-		return // a cancelled job is never lost or sent back: Task 8.4's tendCancel replaces this
+		m.tendCancel(i, now) // a cancelled job is never lost or sent back
+		return
 	}
 	worker := rec.Worker
 	e := m.workers[worker]
@@ -242,4 +247,62 @@ func (m *Model) adoptRemote(now time.Time) {
 			m.returnLocal(i, "the daemon restarted before its snapshot was finished", now)
 		}
 	}
+}
+
+// cancelRemote carries out the cancel of job i, which a worker holds and whose
+// CancelReason cancelJob has recorded and saved: the worker is ordered to
+// cancel it. A job whose process never started (RemoteStarted zero: its
+// snapshot is still being taken, or its offer is out) has nothing to wait for
+// and is cancelled at once, as a waiting job is (its worker idle again when no
+// offer went out, and otherwise when it says so): a later answer from the worker
+// fails the fence and is answered with a cancel. Otherwise the job ends with
+// the worker's exit (settleGone ends it Cancelled), or tendCancel gives up on
+// it after the grace period. Loop goroutine only.
+func (m *Model) cancelRemote(i int) {
+	q := m.queue
+	rec := q.store.Jobs[i]
+	now := m.remote.clock()
+	m.orderWorker(rec.Worker, cancelOrder(rec.ID, rec.Attempt))
+	if rec.RemoteStarted.IsZero() {
+		m.stopSnapshot(rec.ID)
+		if offerMayHaveGone(rec, m.workers[rec.Worker]) {
+			m.letGo(rec.Worker, rec.ID, now) // it may hold the job: idle when it says so
+		} else {
+			m.freeWorker(rec.Worker, rec.ID, now) // it never heard of it, so it never will
+		}
+		m.finishJob(i, sched.Cancelled, now)
+		m.afterSettle()
+		return
+	}
+	if q.remoteCancels == nil {
+		q.remoteCancels = map[sched.JobID]time.Time{}
+	}
+	q.remoteCancels[rec.ID] = now
+}
+
+// tendCancel marks cancelled job i, which a worker still holds, once WorkerGrace
+// has passed since its cancel was asked for and no exit has come: its worker is
+// unreachable or dead. A cancel with no recorded time (asked before a restart)
+// starts its clock now. Its worker's later reports fail the fence.
+func (m *Model) tendCancel(i int, now time.Time) {
+	q := m.queue
+	rec := &q.store.Jobs[i]
+	at, ok := q.remoteCancels[rec.ID]
+	if !ok {
+		if q.remoteCancels == nil {
+			q.remoteCancels = map[sched.JobID]time.Time{}
+		}
+		q.remoteCancels[rec.ID] = now
+		return
+	}
+	if now.Sub(at) < WorkerGrace {
+		return
+	}
+	worker := rec.Worker
+	log.For("remote").Warn("worker.cancel_unanswered", "job", int64(rec.ID), "worker", worker)
+	m.stopSnapshot(rec.ID)
+	m.letGo(worker, rec.ID, now)
+	rec.Failure = workerCancelNote(worker)
+	m.finishJob(i, sched.Cancelled, now)
+	m.afterSettle()
 }

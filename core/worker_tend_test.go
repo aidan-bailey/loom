@@ -430,3 +430,113 @@ func TestTendWorkers_AWorkerThatReconnectsAfterARestartKeepsItsJob(t *testing.T)
 
 	assert.True(t, wqRecord(t, m, id).Remote(), "a worker that is back is not lost for the time it was away")
 }
+
+func TestCancelJob_AStartedRemoteJobIsToldToStopAndSettlesOnItsExit(t *testing.T) {
+	m, repo := tendModel(t)
+	id := workerJob(t, m, repo, "w-00000001", true)
+
+	require.NoError(t, m.cancelJob(id, "with loom job cancel"))
+
+	rec := wqRecord(t, m, id)
+	assert.True(t, rec.Remote(), "the worker still has it: it ends with the worker's exit")
+	assert.Equal(t, "with loom job cancel", rec.CancelReason)
+	orders := ordersIn(m.Drain().Events)
+	require.Len(t, orders, 1)
+	assert.Equal(t, cancelFrame(id, 0), orders[0].Frame)
+
+	reportFrom(t, m, "w-00000001", exitFrame(id, 0, -1))
+
+	assert.Equal(t, sched.Cancelled, wqRecord(t, m, id).State)
+}
+
+func TestCancelJob_ARemoteJobThatHasNotStartedIsCancelledAtOnce(t *testing.T) {
+	m, repo := tendModel(t)
+	id := workerJob(t, m, repo, "w-00000001", false)
+
+	require.NoError(t, m.cancelJob(id, "with loom job cancel"))
+
+	rec := wqRecord(t, m, id)
+	assert.Equal(t, sched.Cancelled, rec.State)
+	orders := ordersIn(m.Drain().Events)
+	require.Len(t, orders, 1)
+	assert.Equal(t, cancelFrame(id, 0), orders[0].Frame, "the worker is told, in case it has the offer")
+	assert.Zero(t, m.workers["w-00000001"].Job)
+	assert.False(t, m.workers["w-00000001"].Idle, "and is not idle until it says so")
+
+	reply, _ := reportFrom(t, m, "w-00000001", refusedFrame(id, 0, "busy"))
+
+	assert.Equal(t, []wire.Frame{cancelFrame(id, 0)}, reply.WorkerFrames, "its late answer is fenced off, not taken as a return to local")
+	assert.Equal(t, sched.Cancelled, wqRecord(t, m, id).State)
+}
+
+func TestCancelJob_ARemoteJobWhoseSnapshotIsStillBeingTakenFreesItsWorkerAtOnce(t *testing.T) {
+	m, repo := tendModel(t)
+	enrollWorker(m, "w-00000001", workerT0, WorkerMaxAge)
+	id := seedRemote(t, m, repo, "w-00000001", nil) // no RemoteCommit: the snapshot is in flight, no offer has gone out
+	connectWorker(t, m, "w-00000001", 1, helloOf(m))
+
+	require.NoError(t, m.cancelJob(id, "with loom job cancel"))
+
+	assert.Equal(t, sched.Cancelled, wqRecord(t, m, id).State)
+	e := m.workers["w-00000001"]
+	assert.Zero(t, e.Job)
+	assert.True(t, e.Idle, "the worker never heard of the job, so it will never say state idle: it is free now")
+}
+
+func TestCancelJob_ALocalJobStillGoesThroughTheQueuesGate(t *testing.T) {
+	m := wqLiveModel(t)
+	id := wqLaunch(t, m, "sleep", "30")
+
+	require.NoError(t, m.cancelJob(id, "with loom job cancel"))
+
+	rec := wqRecord(t, m, id)
+	assert.Equal(t, "with loom job cancel", rec.CancelReason, "recorded as before")
+	assert.Equal(t, sched.Running, rec.State, "and it ends only when its shim's group is signalled and gone")
+	// Not m.Drain(): that would also take the queue pass cancelJob dispatched,
+	// and the test's cleanup would wait on it for good.
+	assert.Empty(t, ordersIn(m.out.Events), "and no worker is told anything")
+}
+
+func TestTendWorkers_ACancelWithNoExitWithinTheGraceIsMarkedCancelled(t *testing.T) {
+	m, repo := tendModel(t)
+	id := workerJob(t, m, repo, "w-00000001", true)
+	require.NoError(t, m.cancelJob(id, "with loom job cancel"))
+
+	m.tendWorkers(workerT0.Add(WorkerGrace - time.Second))
+	assert.True(t, wqRecord(t, m, id).Remote(), "inside the grace period it waits for the exit")
+
+	m.tendWorkers(workerT0.Add(WorkerGrace))
+	rec := wqRecord(t, m, id)
+	assert.Equal(t, sched.Cancelled, rec.State)
+	assert.Equal(t, "worker w-00000001 was unreachable when the job was cancelled", rec.Failure)
+	assert.Equal(t, 0, rec.Attempt, "a cancelled job is never requeued")
+
+	reply, _ := reportFrom(t, m, "w-00000001", chunkFrame(id, 0, 0, "late"))
+	assert.Equal(t, []wire.Frame{cancelFrame(id, 0)}, reply.WorkerFrames, "its later reports fail the fence and are answered with a cancel")
+}
+
+func TestTendWorkers_ACancelAskedBeforeARestartStartsItsGraceAtTheFirstTick(t *testing.T) {
+	m, id := restartedOver(t, func(r *sched.Record) {
+		r.RemoteCommit, r.RemoteStarted, r.CancelReason = "abc", workerT0, "with loom job cancel"
+	}, nil)
+
+	m.tendWorkers(workerT0.Add(time.Hour))
+	assert.True(t, wqRecord(t, m, id).Remote(), "the first tick that finds it starts the clock")
+
+	m.tendWorkers(workerT0.Add(time.Hour + WorkerGrace))
+	assert.Equal(t, sched.Cancelled, wqRecord(t, m, id).State)
+}
+
+func TestTendWorkers_ACancelledJobIsNeverLostOrSentBackToLocal(t *testing.T) {
+	m, repo := tendModel(t)
+	id := workerJob(t, m, repo, "w-00000001", true)
+	require.NoError(t, m.cancelJob(id, "with loom job cancel"))
+	m.WorkerDisconnected("w-00000001", 1)
+	m.queue.remoteCancels[id] = workerT0.Add(24 * time.Hour) // far in the future: only the other timers could act
+
+	m.tendWorkers(workerT0.Add(RemoteJobCap + WorkerGrace))
+
+	rec := wqRecord(t, m, id)
+	assert.True(t, rec.Remote(), "neither the cap nor the lost worker's loss requeues a job the owner cancelled")
+	assert.Equal(t, 0, rec.Attempt)
+}
