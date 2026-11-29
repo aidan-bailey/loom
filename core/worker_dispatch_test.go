@@ -997,7 +997,13 @@ func runningOn(t *testing.T, m *Model, repo, worker string, started bool) sched.
 			r.RemoteStarted = workerT0
 		}
 	})
-	connectWorker(t, m, worker, 1, helloOf(m))
+	hello := helloOf(m)
+	if started {
+		// A worker running a job says so: a started job its hello doesn't
+		// hold is lost at once.
+		hello.Held = &wire.Held{Job: int64(id), Attempt: 0}
+	}
+	connectWorker(t, m, worker, 1, hello)
 	return id
 }
 
