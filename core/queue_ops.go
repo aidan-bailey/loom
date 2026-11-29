@@ -104,6 +104,7 @@ func (m *Model) submitJob(s sched.Submit) (id sched.JobID, warning string, err e
 	}
 	placement, remoteEnv, remoteWarn := m.placeJob(s)
 	rec.Placement, rec.RemoteEnv = placement, remoteEnv
+	rec.RemoteForced = placement == sched.PlaceRemote && s.Placement == sched.PlaceRemote
 	if s.Kind == sched.KindAgent {
 		rec.AccountKey = envValue(s.Env, "CLAUDE_CONFIG_DIR")
 	}

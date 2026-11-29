@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/remote"
 	"github.com/aidan-bailey/loom/remote/wire"
 	"github.com/aidan-bailey/loom/sched"
@@ -722,6 +723,71 @@ func TestDispatchRemote_LeavesARecordWhoseLockCouldNotBeTestedAlone(t *testing.T
 	assert.Equal(t, "w-00000001", wqRecord(t, m, id).Worker, "tested, it is picked like any other")
 }
 
+func TestSubmitJob_OnlyAForcedSubmissionIsRecordedAsRemoteForced(t *testing.T) {
+	m, repo := dispatchModel(t) // its workspace has remote jobs on; no worker is idle
+	optedIn := submitRemote(t, m, repo, nil)
+	forced := submitRemote(t, m, repo, func(s *sched.Submit) { s.Placement = sched.PlaceRemote })
+
+	assert.False(t, wqRecord(t, m, optedIn).RemoteForced, "the workspace's opt-in placed it")
+	assert.True(t, wqRecord(t, m, forced).RemoteForced, "--remote asked for it")
+}
+
+// TestDispatchRemote_ReJudgesTheWorkspacesOptInAtDispatch: a job its
+// workspace's opt-in placed runs locally, with a note, when the workspace no
+// longer has remote jobs on (switched off, or unregistered) at dispatch; a job
+// a submission forced (--remote) still ships, and an opted-in one whose
+// workspace is still on does too.
+func TestDispatchRemote_ReJudgesTheWorkspacesOptInAtDispatch(t *testing.T) {
+	const note = "its workspace no longer has remote jobs on"
+	off := func(m *Model, key string) { m.remote.setWorkspace(key, WorkspaceRemote{On: false}) }
+	gone := func(m *Model, key string) { m.SetRegistryForTest(&config.WorkspaceRegistry{}) }
+	cases := []struct {
+		name   string
+		change func(m *Model, key string)
+		forced bool
+		ships  bool
+	}{
+		{"still on", func(m *Model, key string) {}, false, true},
+		{"switched off", off, false, false},
+		{"unregistered", gone, false, false},
+		{"forced, switched off", off, true, true},
+		{"forced, unregistered", gone, true, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m, repo := dispatchModel(t)
+			m.remote.now = func() time.Time { return workerT0 }
+			enrollWorker(m, "w-00000001", workerT0, WorkerMaxAge)
+			readyWorker(t, m, "w-00000001")
+			id := seedRemote(t, m, repo, "", func(r *sched.Record) {
+				r.State, r.Started, r.RemoteForced = sched.Queued, time.Time{}, c.forced
+			})
+			c.change(m, config.CanonicalPath(repo))
+
+			m.dispatchRemote(workerT0)
+
+			rec := wqRecord(t, m, id)
+			e := m.workers["w-00000001"]
+			if c.ships {
+				assert.Equal(t, sched.Running, rec.State)
+				assert.Equal(t, "w-00000001", rec.Worker)
+				assert.Contains(t, m.snapshots, id)
+				assert.False(t, e.Idle)
+				return
+			}
+			assert.Equal(t, sched.Queued, rec.State)
+			assert.Empty(t, rec.Placement)
+			assert.Empty(t, rec.Worker)
+			assert.Equal(t, note, rec.RemoteNote)
+			assert.Zero(t, rec.Requeues, "no requeue is counted")
+			assert.Zero(t, rec.Attempt)
+			assert.NotContains(t, m.snapshots, id, "nothing is snapshotted")
+			assert.True(t, e.Idle, "the worker stays idle")
+			assert.Zero(t, e.Job)
+		})
+	}
+}
+
 func TestDispatchRemote_WaitsWhileAdmissionIsPaused(t *testing.T) {
 	m, repo := dispatchModel(t)
 	enrollWorker(m, "w-00000001", time.Now(), WorkerMaxAge)
@@ -1176,6 +1242,44 @@ func TestWorkerReport_AReportFromAnOlderConnectionChangesNothing(t *testing.T) {
 	assert.Equal(t, sched.Done, wqRecord(t, m, id).State)
 }
 
+func TestWorkerReport_AReportFromAConnectionTheModelHasNoHelloOfChangesNothing(t *testing.T) {
+	m, _ := dispatchModel(t)
+	idleWorker(t, m, "w-00000001") // current connection 1
+	e := m.workers["w-00000001"]
+	e.Idle = false
+
+	r, _ := reportOn(t, m, "w-00000001", 2, stateFrame(wire.StateIdle))
+
+	require.Error(t, r.Err, "a newer connection than the one the model knows is no live one yet")
+	assert.ErrorIs(t, r.Err, ErrRefused)
+	assert.Equal(t, "worker w-00000001: connection 2 is not its current connection 1", r.Err.Error())
+	assert.False(t, e.Idle)
+
+	r, _ = reportOn(t, m, "w-00000001", 1, stateFrame(wire.StateIdle))
+	require.NoError(t, r.Err, "the current connection's own report is taken")
+	assert.True(t, e.Idle)
+}
+
+func TestWorkerReport_ALateIdleOnAConnectionThatEndedDoesNotMakeTheWorkerACandidate(t *testing.T) {
+	m, repo := dispatchModel(t)
+	idleWorker(t, m, "w-00000001")
+	e := m.workers["w-00000001"]
+	m.WorkerDisconnected("w-00000001", e.Conn)
+	require.False(t, e.Connected)
+	require.False(t, e.Idle)
+
+	r, _ := reportOn(t, m, "w-00000001", e.Conn, stateFrame(wire.StateIdle))
+
+	require.NoError(t, r.Err)
+	assert.False(t, e.Idle, "a worker that is not connected is not idle")
+	id := submitRemote(t, m, repo, nil)
+	assert.Empty(t, wqRecord(t, m, id).Worker, "so no job is handed to it")
+
+	connectWorker(t, m, "w-00000001", e.Conn+1, helloOf(m))
+	reportFrom(t, m, "w-00000001", stateFrame(wire.StateIdle))
+	assert.True(t, e.Idle, "connected again, the same report is taken")
+}
+
 func TestWorkerReport_LeavingTakesTheWorkerOutOfThePool(t *testing.T) {
 	m, repo := dispatchModel(t)
 	idleWorker(t, m, "w-00000001")
@@ -1242,44 +1346,6 @@ func TestWorkerReport_AChunkStartsTheLogWhenStartedWasNotSeen(t *testing.T) {
 	require.NoError(t, r.Err)
 	assert.Equal(t, []wire.Frame{ackFor(id, 0, 5, false)}, r.WorkerFrames)
 	b, err := os.ReadFile(filepath.Join(m.queue.jobDir(id), sched.LogFile))
-func TestWorkerReport_AReportFromAConnectionTheModelHasNoHelloOfChangesNothing(t *testing.T) {
-	m, _ := dispatchModel(t)
-	idleWorker(t, m, "w-00000001") // current connection 1
-	e := m.workers["w-00000001"]
-	e.Idle = false
-
-	r, _ := reportOn(t, m, "w-00000001", 2, stateFrame(wire.StateIdle))
-
-	require.Error(t, r.Err, "a newer connection than the one the model knows is no live one yet")
-	assert.ErrorIs(t, r.Err, ErrRefused)
-	assert.Equal(t, "worker w-00000001: connection 2 is not its current connection 1", r.Err.Error())
-	assert.False(t, e.Idle)
-
-	r, _ = reportOn(t, m, "w-00000001", 1, stateFrame(wire.StateIdle))
-	require.NoError(t, r.Err, "the current connection's own report is taken")
-	assert.True(t, e.Idle)
-}
-
-func TestWorkerReport_ALateIdleOnAConnectionThatEndedDoesNotMakeTheWorkerACandidate(t *testing.T) {
-	m, repo := dispatchModel(t)
-	idleWorker(t, m, "w-00000001")
-	e := m.workers["w-00000001"]
-	m.WorkerDisconnected("w-00000001", e.Conn)
-	require.False(t, e.Connected)
-	require.False(t, e.Idle)
-
-	r, _ := reportOn(t, m, "w-00000001", e.Conn, stateFrame(wire.StateIdle))
-
-	require.NoError(t, r.Err)
-	assert.False(t, e.Idle, "a worker that is not connected is not idle")
-	id := submitRemote(t, m, repo, nil)
-	assert.Empty(t, wqRecord(t, m, id).Worker, "so no job is handed to it")
-
-	connectWorker(t, m, "w-00000001", e.Conn+1, helloOf(m))
-	reportFrom(t, m, "w-00000001", stateFrame(wire.StateIdle))
-	assert.True(t, e.Idle, "connected again, the same report is taken")
-}
-
 	require.NoError(t, err)
 	assert.Equal(t, "early", string(b))
 	info, err := os.Stat(filepath.Join(m.queue.jobDir(id), sched.LogFile))

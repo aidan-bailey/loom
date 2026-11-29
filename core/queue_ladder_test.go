@@ -301,7 +301,7 @@ func TestQueueLadder_ARequeuedJobIsNoStarvingHeadAtOnce(t *testing.T) {
 var (
 	requeueKept = []string{"ID", "Order", "Owner", "Agent", "Description", "Argv", "Cwd", "Notify", "Tail", "Submitted",
 		"Asked", "Signature", "Checkout", "Unsized", "Sources", "Learned", "FamilyRuns", "AboveCap", "BelowKB", "AgentWhy",
-		"After", "Ready", "NoRequeue", "Kind", "AccountKey", "Run", "Locks", "Key", "Placement", "RemoteNote", "RemoteEnv"}
+		"After", "Ready", "NoRequeue", "Kind", "AccountKey", "Run", "Locks", "Key", "Placement", "RemoteNote", "RemoteEnv", "RemoteForced"}
 	requeueSet   = []string{"Claim", "State", "Attempt", "Requeues", "LastRequeue", "GaveBack", "NoBorrow", "Requeued"}
 	requeueReset = []string{"Started", "Ended", "PID", "Exit", "Failure", "PeakRSSKB", "CancelReason", "SignalledAt", "Notice",
 		"NoticeWhy", "Sizing", "Adopted", "Spare", "Explored", "HoldBroke", "Unit", "Cgroup", "Uncontained", "Rung", "RungAt",

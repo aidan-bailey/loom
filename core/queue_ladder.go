@@ -280,7 +280,7 @@ func killedForMemory(rec *sched.Record, why string, now time.Time) {
 // attempt (cgroup spec §8.4): its run is a floor, its files go to
 // attempt-<n>, and it keeps its ID, owner, order, place and what it is (its
 // kind, flow run and key, and where it may run: its placement, remote note
-// and env names; its worker and snapshot state are reset), while its
+// env names and whether the submission forced it; its worker and snapshot state are reset), while its
 // starvation wait starts again; its owner
 // is told. requeueKept, requeueSet and requeueReset (queue_ladder_test.go)
 // place every field of sched.Record.
@@ -317,7 +317,7 @@ func (m *Model) requeueJob(i int, why string, now time.Time) {
 		Attempt: rec.Attempt + 1, Requeues: requeues, LastRequeue: why, Requeued: now, NoRequeue: rec.NoRequeue,
 		GaveBack: gaveBack, NoBorrow: giveBack, Locks: rec.Locks,
 		Kind: rec.Kind, AccountKey: rec.AccountKey, Run: rec.Run, Key: rec.Key,
-		Placement: rec.Placement, RemoteNote: rec.RemoteNote, RemoteEnv: rec.RemoteEnv,
+		Placement: rec.Placement, RemoteNote: rec.RemoteNote, RemoteEnv: rec.RemoteEnv, RemoteForced: rec.RemoteForced,
 	}
 	log.For("core").Warn("queue.requeued", "job", int64(rec.ID), "attempt", rec.Attempt, "why", why, "give_back", giveBack)
 	q.moved()

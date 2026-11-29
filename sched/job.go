@@ -304,6 +304,12 @@ type Record struct {
 	RemoteBundle  bool      `json:"remote_bundle,omitempty"`
 	RemoteStarted time.Time `json:"remote_started,omitzero"`
 
+	// RemoteForced is set when the submission asked for a worker (--remote)
+	// rather than getting one from its workspace's opt-in: dispatch re-checks
+	// the opt-in of a job that is not forced, and ships a forced one whatever
+	// its workspace says now.
+	RemoteForced bool `json:"remote_forced,omitempty"`
+
 	// Job controls (spec 2026-11-16-job-controls §4): the owner started it
 	// past the queue (start now), parked it, or paused it. Unparked is its
 	// last unpark (QueuedSince); PausedAt is set while it is paused and

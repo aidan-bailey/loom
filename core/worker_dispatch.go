@@ -490,6 +490,9 @@ var snapshotTimeout = 5 * time.Minute
 const (
 	noWorkerIdle   = "no worker was idle"
 	afterLocalNote = "its prerequisite ran locally"
+	// workspaceOffNote is the note of a job sent local at dispatch because its
+	// workspace no longer has remote jobs on.
+	workspaceOffNote = "its workspace no longer has remote jobs on"
 )
 
 // afterLocalJob reports whether r has an After prerequisite among jobs that
@@ -594,14 +597,35 @@ func (m *Model) dispatchRemote(now time.Time) {
 		}
 	}
 	for _, p := range picks {
-		if i := q.index(p.Job); i >= 0 {
-			m.startRemote(i, p.Worker, now)
+		i := q.index(p.Job)
+		if i < 0 {
+			continue
 		}
+		if !m.stillShips(q.store.Jobs[i]) {
+			// Judged here, before the worker is touched or anything is
+			// snapshotted: the worker stays idle and the job runs locally.
+			q.store.Jobs[i].Placement, q.store.Jobs[i].RemoteNote = "", workspaceOffNote
+			log.For("remote").Info("worker.job_local", "job", int64(p.Job), "worker", "", "note", workspaceOffNote)
+			continue
+		}
+		m.startRemote(i, p.Worker, now)
 	}
 	if len(picks)+len(local) > 0 {
 		q.moved()
 		m.saveQueueQuiet("dispatch")
 	}
+}
+
+// stillShips reports whether a picked job may be shipped now: one a submission
+// forced (--remote) always may, and any other only while its workspace still
+// has remote jobs on (an unregistered or switched-off workspace no longer
+// does). Only opted-in workspaces' and forced jobs' files leave the host.
+func (m *Model) stillShips(rec sched.Record) bool {
+	if rec.RemoteForced {
+		return true
+	}
+	ws, ok := m.workspaceRemoteFor(rec.Cwd)
+	return ok && ws.On
 }
 
 // startRemote sets job i Running on worker and starts its snapshot: a
@@ -618,6 +642,8 @@ func (m *Model) startRemote(i int, worker string, now time.Time) {
 	e := m.workers[worker]
 	e.Idle, e.Job, e.Attempt = false, rec.ID, rec.Attempt
 	e.OfferedAt, e.Accepted, e.Started = time.Time{}, false, false
+	// A forced job's workspace may have no entry, or one that is off: its own
+	// patterns apply when an entry exists, the defaults otherwise.
 	setting, _ := m.workspaceRemoteFor(rec.Cwd)
 	ctx, cancel := context.WithTimeout(context.Background(), snapshotTimeout)
 	m.stopSnapshot(rec.ID)

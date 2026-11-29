@@ -197,7 +197,7 @@ func TestRecord_RemoteFieldsJSON(t *testing.T) {
 	started := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	remote := Record{
 		ID: 7, Placement: PlaceRemote, Worker: "w-1", RemoteNote: "no worker was idle",
-		RemoteEnv: []string{"RUST_LOG"}, RemoteCommit: "abc123", RemoteBundle: true, RemoteStarted: started,
+		RemoteEnv: []string{"RUST_LOG"}, RemoteCommit: "abc123", RemoteBundle: true, RemoteStarted: started, RemoteForced: true,
 	}
 	data, err := json.Marshal(remote)
 	require.NoError(t, err)
@@ -206,7 +206,7 @@ func TestRecord_RemoteFieldsJSON(t *testing.T) {
 	for key, want := range map[string]any{
 		"placement": "remote", "worker": "w-1", "remote_note": "no worker was idle",
 		"remote_env": []any{"RUST_LOG"}, "remote_commit": "abc123", "remote_bundle": true,
-		"remote_started": "2026-11-28T09:00:00Z",
+		"remote_started": "2026-11-28T09:00:00Z", "remote_forced": true,
 	} {
 		assert.Equal(t, want, keys[key], key)
 	}
@@ -218,7 +218,7 @@ func TestRecord_RemoteFieldsJSON(t *testing.T) {
 	require.NoError(t, err)
 	keys = nil
 	require.NoError(t, json.Unmarshal(data, &keys))
-	for _, key := range []string{"placement", "worker", "remote_note", "remote_env", "remote_commit", "remote_bundle", "remote_started"} {
+	for _, key := range []string{"placement", "worker", "remote_note", "remote_env", "remote_commit", "remote_bundle", "remote_started", "remote_forced"} {
 		assert.NotContains(t, keys, key, "a local record leaves %s out", key)
 	}
 }
