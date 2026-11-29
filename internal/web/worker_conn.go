@@ -129,6 +129,7 @@ func (c *workerConn) run(ctx context.Context) termEnd {
 	cctx := c.ioCtx
 	c.ws.SetReadLimit(-1)
 	hello := time.AfterFunc(c.helloWait, func() {
+		defer c.recoverPanic("worker hello timer")
 		if !c.helloSeen.Load() {
 			c.end(workerEndNoHello)
 		}
