@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -402,4 +403,43 @@ func TestWorkerE2E_AWorkerLostMidJobRequeuesItsJobLocally(t *testing.T) {
 	assert.Equal(t, 1, rec.Requeues, "the queue's own requeue rule applied")
 	assert.Greater(t, rec.Attempt, remote.Attempt, "it is the next attempt")
 	assert.Equal(t, "up\n", r.logOf(id), "this attempt's log is the local run's")
+}
+
+// processAlive reports whether pid names a running process: signal 0 is sent
+// to nothing and fails for one that has gone (and been waited for).
+func processAlive(pid int) bool {
+	p, err := os.FindProcess(pid)
+	return err == nil && p.Signal(syscall.Signal(0)) == nil
+}
+
+// A cancel of a job on a worker reaches the worker, ends the job's process,
+// and settles the job Cancelled with the exit the worker reported.
+func TestWorkerE2E_ACancelEndsTheRemoteProcess(t *testing.T) {
+	r := newWorkerRig(t)
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "pid")
+	r.startWorker()
+	idle := r.awaitIdle(1)
+	id := r.submit("cancel me", 0, gateArgv(t, filepath.Join(dir, "never"), pidFile)...)
+	r.awaitLog(id, "up\n")
+	raw, err := os.ReadFile(pidFile)
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	require.NoError(t, err)
+	require.True(t, processAlive(pid), "the job's process runs on the worker")
+
+	reply := r.call(func(req core.ReqID) { r.s.connect(t).CancelJob(id, core.CancelFromCLI, req) })
+	require.NoError(t, reply.Err)
+	rec := r.awaitRecord(id, "ended", func(rec sched.Record) bool { return rec.State.Finished() })
+
+	assert.Equal(t, sched.Cancelled, rec.State)
+	assert.Equal(t, idle[0], rec.Worker)
+	assert.Zero(t, rec.Requeues, "a cancelled job is never run again")
+	exit, err := sched.ReadExit(sched.JobDir(r.jobs, id))
+	require.NoError(t, err, "the worker reported the exit: the job was not marked cancelled for want of one")
+	assert.Equal(t, "SIGTERM", exit.Signal, "the worker sent SIGTERM to the job's group")
+	assert.Equal(t, -1, exit.Code)
+	require.Eventually(t, func() bool { return !processAlive(pid) }, 10*time.Second, 50*time.Millisecond,
+		"the job's process outlived its cancel")
+	assert.Equal(t, idle, r.awaitIdle(1), "the worker is idle again")
 }
