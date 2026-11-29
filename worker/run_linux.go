@@ -855,6 +855,10 @@ func (s *session) run() error {
 			return err
 		}
 		var err error
+		var runDone <-chan struct{}
+		if j := r.held; j != nil && j.run != nil && !s.doneSeen {
+			runDone = j.run.Done()
+		}
 		select {
 		case <-s.ctx.Done():
 			return s.ctx.Err()
@@ -867,6 +871,11 @@ func (s *session) run() error {
 			err = s.userReady(res)
 		case msg := <-r.progress:
 			err = s.sendState(wire.StateBootstrapping, msg)
+		case res := <-r.starts:
+			err = s.started(res)
+		case <-runDone:
+			s.doneSeen = true
+			err = s.pump()
 		case <-tick.C:
 			err = s.tick()
 		}
@@ -1024,12 +1033,217 @@ func (s *session) handle(f wire.Frame) error {
 			reason = f.Drain.Reason
 		}
 		return s.drain(reason, false)
+	case wire.TypeOffer:
+		return s.offered(*f.Offer)
+	case wire.TypeAck:
+		return s.acked(*f.Ack)
+	case wire.TypeCancel:
+		if j := r.held; j != nil && j.ref == *f.Cancel {
+			return s.cancelJob()
+		}
+		return nil
 	default:
 		return nil
 	}
 }
 
-// tick is the loop's clock.
+// tick is the loop's clock: it sends what output the job has made, and leaves
+// when the worker is drained.
 func (s *session) tick() error {
+	if err := s.pump(); err != nil {
+		return err
+	}
 	return s.leaveIfDrained()
+}
+
+func acceptedFrame(ref wire.JobRef) wire.Frame {
+	return wire.Frame{Type: wire.TypeAccepted, Accepted: &ref}
+}
+
+func startedFrame(ref wire.JobRef) wire.Frame {
+	return wire.Frame{Type: wire.TypeStarted, Started: &ref}
+}
+
+func refusedFrame(ref wire.JobRef, reason string) wire.Frame {
+	return wire.Frame{Type: wire.TypeRefused, Refused: &wire.Refused{Job: ref.Job, Attempt: ref.Attempt, Reason: clip(reason)}}
+}
+
+// refuse declines an offer when the worker holds no job for it, and says what
+// the worker is, so the daemon knows whether to offer again.
+func (s *session) refuse(ref wire.JobRef, reason string) error {
+	if err := s.send(refusedFrame(ref, reason)); err != nil {
+		return err
+	}
+	return s.announce()
+}
+
+// offered is an offer from the daemon. The worker runs one job at a time. An
+// offer it already holds is the daemon repeating itself: it is answered again
+// and starts nothing. An offer for another job while the held one is still
+// running or preparing is refused. While the held one has finished, the offer
+// means the daemon has settled that job's exit (it offers only to a worker it
+// has freed, and its ack may still be on the way): the worker drops the
+// finished job and its spool, and takes the offer.
+func (s *session) offered(o wire.Offer) error {
+	r := s.r
+	ref := wire.JobRef{Job: o.Job, Attempt: o.Attempt}
+	if j := r.held; j != nil {
+		if j.ref == ref {
+			if err := s.send(acceptedFrame(ref)); err != nil {
+				return err
+			}
+			if j.running() {
+				return s.send(startedFrame(ref))
+			}
+			return nil
+		}
+		if !j.ended() {
+			return s.send(refusedFrame(ref, fmt.Sprintf("the worker still holds job %d", j.ref.Job)))
+		}
+		s.forget()
+	}
+	if !r.haveUser {
+		return s.refuse(ref, "the worker is still bootstrapping")
+	}
+	return s.accept(o)
+}
+
+// accept takes an offer: the job is held from now on, and prepared and
+// started on a goroutine, whose answer reaches the loop on r.starts.
+func (s *session) accept(o wire.Offer) error {
+	r := s.r
+	ref := wire.JobRef{Job: o.Job, Attempt: o.Attempt}
+	ctx, cancel := context.WithCancel(r.ctx)
+	h := &heldJob{
+		ref:      ref,
+		spoolDir: filepath.Join(r.stateDir, spoolsDir, fmt.Sprintf("%d-%d", o.Job, o.Attempt)),
+		cancel:   cancel,
+	}
+	r.held, r.idleAt = h, time.Time{}
+	s.inflight, s.exitSent, s.synced, s.doneSeen = false, false, true, false
+	u, workDir := r.user, r.workDir()
+	jobCap := time.Duration(r.welcome.JobCapSecs) * welcomeUnit
+	fetch := r.fetcher(ctx, o)
+	go func() {
+		run, err := startJob(ctx, u, r.stateDir, workDir, h.spoolDir, o, jobCap, fetch)
+		select {
+		case r.starts <- startResult{h: h, run: run, err: err}:
+		case <-r.quit:
+			if run != nil {
+				run.kill()
+			}
+		}
+	}()
+	return s.send(acceptedFrame(ref))
+}
+
+// started is the answer of the goroutine that prepared a job: the job runs, or
+// it was refused (and a job cancelled while it prepared is dropped without a
+// word).
+func (s *session) started(res startResult) error {
+	j := s.r.held
+	if j != res.h {
+		if res.run != nil {
+			res.run.kill()
+		}
+		return nil
+	}
+	j.cancel()
+	j.cancel = nil
+	if res.err != nil {
+		ref, cancelled := j.ref, j.cancelled
+		s.forget()
+		if !cancelled {
+			if err := s.send(refusedFrame(ref, res.err.Error())); err != nil {
+				return err
+			}
+		}
+		return s.afterDrop()
+	}
+	j.run = res.run
+	if j.cancelled {
+		j.run.Cancel()
+	}
+	return s.send(startedFrame(j.ref))
+}
+
+// acked is an ack from the daemon: the output it holds up to an offset, which
+// is where the next chunk starts, or with Exit the job's exit as well, which
+// ends the job here. An ack for a job the worker doesn't hold is ignored.
+func (s *session) acked(a wire.Ack) error {
+	j := s.r.held
+	if j == nil || j.ref != (wire.JobRef{Job: a.Job, Attempt: a.Attempt}) {
+		return nil
+	}
+	if a.Exit {
+		return s.cancelJob()
+	}
+	j.acked, s.inflight, s.synced = a.Offset, false, true
+	return s.pump()
+}
+
+// cancelJob is the daemon saying the job is over: a finished job is dropped,
+// a running one is stopped (its exit is reported as usual), and one still
+// preparing has its preparation cancelled.
+func (s *session) cancelJob() error {
+	j := s.r.held
+	switch {
+	case j.run == nil:
+		j.cancelled = true
+		j.cancel()
+	case finished(j.run):
+		s.forget()
+		return s.afterDrop()
+	default:
+		j.run.Cancel()
+	}
+	return nil
+}
+
+// forget drops the held job and its spool, and the worker's idle clock starts.
+func (s *session) forget() {
+	r := s.r
+	removeSpool(r.held.spoolDir)
+	r.held, r.idleAt = nil, time.Now()
+	s.inflight, s.exitSent, s.doneSeen = false, false, false
+}
+
+// afterDrop says what the worker is once a job is gone: idle, or gone
+// itself when it was draining.
+func (s *session) afterDrop() error {
+	if s.r.draining != "" {
+		return s.leaveIfDrained()
+	}
+	return s.announce()
+}
+
+// pump sends the job's next chunk, or its exit. It sends one chunk at a time,
+// each waiting for its ack, so the daemon's last ack is always where to resume
+// from; the exit goes only once no output is left to acknowledge. A worker
+// that has just reconnected sends nothing until the daemon has said what it
+// holds, or resumeWait has passed.
+func (s *session) pump() error {
+	j := s.r.held
+	if j == nil || j.run == nil || s.inflight {
+		return nil
+	}
+	if !s.synced && time.Now().Before(s.resumeBy) {
+		return nil
+	}
+	ended := finished(j.run)
+	out, err := j.run.Output(j.acked, wire.MaxChunk)
+	if err != nil {
+		log.For("worker").Warn("worker.spool_unreadable", "err", err)
+		return nil
+	}
+	switch {
+	case len(out) > 0:
+		s.inflight = true
+		return s.send(wire.Frame{Type: wire.TypeChunk, Chunk: &wire.Chunk{Job: j.ref.Job, Attempt: j.ref.Attempt, Offset: j.acked, Data: out}})
+	case ended && !s.exitSent:
+		s.exitSent = true
+		exit := j.run.Exit()
+		return s.send(wire.Frame{Type: wire.TypeExit, Exit: &exit})
+	}
+	return nil
 }

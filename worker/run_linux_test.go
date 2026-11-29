@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -918,4 +920,325 @@ func TestRun_AFrameItDoesNotKnowDoesNotEndTheConnection(t *testing.T) {
 	assert.Equal(t, "the daemon was upgraded", left.Reason, "an idle worker told to drain leaves at once, with the daemon's reason")
 	assert.NoError(t, h.wait(t))
 	assert.NoFileExists(t, credentialPathFor(o.StateDir, d.srv.URL))
+}
+
+func offerFrame(o wire.Offer) wire.Frame {
+	return wire.Frame{Type: wire.TypeOffer, Offer: &o}
+}
+
+func ackFrame(job int64, attempt int, offset int64, exit bool) wire.Frame {
+	return wire.Frame{Type: wire.TypeAck, Ack: &wire.Ack{Job: job, Attempt: attempt, Offset: offset, Exit: exit}}
+}
+
+func cancelFrame(job int64, attempt int) wire.Frame {
+	return wire.Frame{Type: wire.TypeCancel, Cancel: &wire.JobRef{Job: job, Attempt: attempt}}
+}
+
+// rig is a worker running against the fake daemon, with a real repo to ship
+// and the daemon's snapshot of it.
+type rig struct {
+	t *testing.T
+	f *jobFixture
+	d *fakeDaemon
+	o Options
+	h *runHandle
+	p *peer
+}
+
+// newRig brings a worker up against a repo holding files. before runs after
+// the fast timings and before the worker starts.
+func newRig(t *testing.T, files map[string]string, before ...func()) *rig {
+	t.Helper()
+	fastTimings(t)
+	f := newFixture(t, files)
+	f.snapshot("")
+	swap(t, &resolve, func(context.Context, Options, func(string)) (jobUser, error) { return f.user, nil })
+	for _, b := range before {
+		b()
+	}
+	d := newFakeDaemon(t)
+	d.setSnapshot(f.snap)
+	o := testOptions(t, d)
+	o.WorkDir = f.workDir
+	h, p := bringUp(t, d, o)
+	return &rig{t: t, f: f, d: d, o: o, h: h, p: p}
+}
+
+// offer is an offer of job 12, attempt 3, for a helper job in the repo.
+func (g *rig) offer(mode, arg string) wire.Offer { return g.f.offer(mode, arg, "") }
+
+func (g *rig) spoolDir(job int64, attempt int) string {
+	return filepath.Join(g.o.StateDir, spoolsDir, fmt.Sprintf("%d-%d", job, attempt))
+}
+
+// expectStarted reads the accepted and started frames of job 12, attempt 3.
+func (g *rig) expectStarted() {
+	g.t.Helper()
+	ref := wire.JobRef{Job: 12, Attempt: 3}
+	assert.Equal(g.t, ref, *g.p.expect(wire.TypeAccepted).Accepted)
+	assert.Equal(g.t, ref, *g.p.expect(wire.TypeStarted).Started)
+}
+
+// startPidJob offers job 12, attempt 3 as the helper that prints its pid and
+// sleeps, waits for it to run, and returns the pid.
+func (g *rig) startPidJob() int {
+	g.t.Helper()
+	g.p.send(offerFrame(g.offer("pid", "")))
+	g.expectStarted()
+	chunk := g.p.expect(wire.TypeChunk).Chunk
+	pid, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(string(chunk.Data), "pid=")))
+	require.NoError(g.t, err, string(chunk.Data))
+	require.False(g.t, processGone(pid), "the job is running")
+	return pid
+}
+
+func TestOffer_RunsAndReportsItsOutputThenItsExit(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+
+	g.p.send(offerFrame(g.offer("emit", "built ok\n")))
+
+	g.expectStarted()
+	chunk := g.p.expect(wire.TypeChunk).Chunk
+	assert.Equal(t, wire.Chunk{Job: 12, Attempt: 3, Offset: 0, Data: []byte("built ok\n")}, *chunk)
+	g.p.expectNone(150 * time.Millisecond)
+	g.p.send(ackFrame(12, 3, 9, false))
+	exit := g.p.expect(wire.TypeExit).Exit
+	assert.Equal(t, int64(12), exit.Job)
+	assert.Equal(t, 3, exit.Attempt)
+	assert.Equal(t, 0, exit.Code)
+	assert.Equal(t, []string{"12/3/bundle", "12/3/patch"}, g.d.sourceRequests(), "the snapshot came from the daemon, with the worker's credential")
+	assert.DirExists(t, g.spoolDir(12, 3), "the spool stays until the exit is acknowledged")
+
+	g.p.send(ackFrame(12, 3, 9, true))
+
+	assert.Equal(t, wire.StateIdle, g.p.expect(wire.TypeState).State.State, "idle again once the job is settled")
+	assert.NoDirExists(t, g.spoolDir(12, 3))
+}
+
+func TestOffer_TheExitCarriesTheJobsCodeAndNeedsNoAckWhenThereIsNoOutput(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+
+	g.p.send(offerFrame(g.offer("exit", "3")))
+
+	g.expectStarted()
+	exit := g.p.expect(wire.TypeExit).Exit
+	assert.Equal(t, 3, exit.Code)
+}
+
+func TestOffer_ARefusedOfferIsReportedAndTheWorkerGoesOnIdle(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	bad := g.offer("echo", "x")
+	bad.Argv = nil
+
+	g.p.send(offerFrame(bad))
+
+	assert.Equal(t, wire.JobRef{Job: 12, Attempt: 3}, *g.p.expect(wire.TypeAccepted).Accepted)
+	refused := g.p.expect(wire.TypeRefused).Refused
+	assert.Equal(t, int64(12), refused.Job)
+	assert.Equal(t, 3, refused.Attempt)
+	assert.Contains(t, refused.Reason, "no command")
+	assert.Equal(t, wire.StateIdle, g.p.expect(wire.TypeState).State.State)
+	assert.Empty(t, g.d.sourceRequests(), "nothing was downloaded for an offer that can't run")
+
+	next := g.offer("exit", "0")
+	next.Attempt = 4
+	g.p.send(offerFrame(next))
+
+	assert.Equal(t, wire.JobRef{Job: 12, Attempt: 4}, *g.p.expect(wire.TypeAccepted).Accepted, "the refused job's slot is free")
+	g.p.expect(wire.TypeStarted)
+	assert.Equal(t, 4, g.p.expect(wire.TypeExit).Exit.Attempt)
+}
+
+func TestOffer_AWorkerRunningAJobRefusesAnotherAndAnswersTheSameOfferAgain(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.p.send(offerFrame(g.offer("sleep", "")))
+	g.expectStarted()
+
+	other := g.offer("sleep", "")
+	other.Job, other.Attempt = 13, 1
+	g.p.send(offerFrame(other))
+
+	refused := g.p.expect(wire.TypeRefused).Refused
+	assert.Equal(t, int64(13), refused.Job)
+	assert.Contains(t, refused.Reason, "still holds job 12")
+	g.p.expectNone(100 * time.Millisecond)
+
+	g.p.send(offerFrame(g.offer("sleep", "")))
+
+	g.expectStarted()
+	assert.Len(t, g.d.sourceRequests(), 2, "the same offer again is not a second job: one download of each part")
+
+	g.p.send(cancelFrame(12, 3))
+	assert.Equal(t, "SIGTERM", g.p.expect(wire.TypeExit).Exit.Signal)
+}
+
+func TestOffer_AFinishedJobIsDroppedWithItsSpoolForAnOfferOfAnotherJob(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.p.send(offerFrame(g.offer("exit", "0")))
+	g.expectStarted()
+	assert.Equal(t, int64(12), g.p.expect(wire.TypeExit).Exit.Job)
+	require.DirExists(t, g.spoolDir(12, 3), "the exit is not acknowledged yet, so the worker still holds the job")
+
+	next := g.offer("exit", "0")
+	next.Job, next.Attempt = 13, 1
+	g.p.send(offerFrame(next))
+
+	ref := wire.JobRef{Job: 13, Attempt: 1}
+	assert.Equal(t, ref, *g.p.expect(wire.TypeAccepted).Accepted, "the daemon has settled the finished job, so the offer is taken")
+	assert.Equal(t, ref, *g.p.expect(wire.TypeStarted).Started)
+	assert.Equal(t, int64(13), g.p.expect(wire.TypeExit).Exit.Job)
+	assert.NoDirExists(t, g.spoolDir(12, 3), "and the finished job's spool is gone")
+
+	g.p.send(ackFrame(12, 3, 0, true))
+	g.p.expectNone(100 * time.Millisecond)
+	assert.DirExists(t, g.spoolDir(13, 1), "a late ack for the dropped job does not touch the new one")
+}
+
+func TestOffer_ARefusalWhileBootstrappingSaysSoAndKeepsBootstrapping(t *testing.T) {
+	fastTimings(t)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	u := testUser(t)
+	swap(t, &resolve, func(context.Context, Options, func(string)) (jobUser, error) {
+		<-release
+		return u, nil
+	})
+	d := newFakeDaemon(t)
+	startRun(t, testOptions(t, d))
+	p := d.accept()
+	p.expect(wire.TypeHello)
+	p.expect(wire.TypeState)
+
+	p.send(offerFrame(helperOffer(t, "echo", "x")))
+
+	refused := p.expect(wire.TypeRefused).Refused
+	assert.Contains(t, refused.Reason, "bootstrapping")
+	assert.Equal(t, wire.StateBootstrapping, p.expect(wire.TypeState).State.State)
+	unblock()
+	assert.Equal(t, wire.StateIdle, p.expect(wire.TypeState).State.State)
+}
+
+func TestCancel_StopsARunningJobAndItsExitIsReported(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.p.send(offerFrame(g.offer("sleep", "")))
+	g.expectStarted()
+
+	g.p.send(cancelFrame(12, 3))
+
+	exit := g.p.expect(wire.TypeExit).Exit
+	assert.Equal(t, "SIGTERM", exit.Signal)
+	assert.Equal(t, int64(12), exit.Job)
+	g.p.send(ackFrame(12, 3, 0, true))
+	assert.Equal(t, wire.StateIdle, g.p.expect(wire.TypeState).State.State)
+}
+
+func TestCancel_ForAnotherAttemptChangesNothing(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.p.send(offerFrame(g.offer("sleep", "")))
+	g.expectStarted()
+
+	g.p.send(cancelFrame(12, 2))
+	g.p.expectNone(150 * time.Millisecond)
+
+	g.p.send(cancelFrame(12, 3))
+	assert.Equal(t, "SIGTERM", g.p.expect(wire.TypeExit).Exit.Signal)
+}
+
+func TestCancel_ADoneJobIsDroppedWithItsSpool(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.p.send(offerFrame(g.offer("exit", "0")))
+	g.expectStarted()
+	g.p.expect(wire.TypeExit)
+	require.DirExists(t, g.spoolDir(12, 3))
+
+	g.p.send(cancelFrame(12, 3))
+
+	assert.Equal(t, wire.StateIdle, g.p.expect(wire.TypeState).State.State)
+	assert.NoDirExists(t, g.spoolDir(12, 3))
+}
+
+func TestCancel_WhilePreparingEndsQuietlyWithoutARefusal(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.d.holdSources()
+	g.p.send(offerFrame(g.offer("sleep", "")))
+	assert.Equal(t, wire.JobRef{Job: 12, Attempt: 3}, *g.p.expect(wire.TypeAccepted).Accepted)
+	select {
+	case <-g.d.asked:
+	case <-time.After(peerWait):
+		t.Fatal("the worker never asked for the snapshot")
+	}
+
+	g.p.send(cancelFrame(12, 3))
+
+	assert.Equal(t, wire.StateIdle, g.p.expect(wire.TypeState).State.State, "no refusal: the daemon cancelled it")
+	assert.NoDirExists(t, g.spoolDir(12, 3))
+}
+
+func TestRun_ACancelledContextKillsARunningJobAndSendsNothing(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	pid := g.startPidJob()
+
+	g.h.cancel()
+
+	assert.ErrorIs(t, g.h.wait(t), context.Canceled)
+	assert.True(t, processGone(pid), "the job's group was killed before Run returned")
+	require.Error(t, g.p.closed())
+	assert.Empty(t, g.p.pending(), "and nothing was said: no exit, no leaving")
+}
+
+func TestRun_ACancelledContextEndsAJobStillPreparingAndSendsNothing(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.d.holdSources()
+	g.p.send(offerFrame(g.offer("pid", "")))
+	assert.Equal(t, wire.JobRef{Job: 12, Attempt: 3}, *g.p.expect(wire.TypeAccepted).Accepted)
+	select {
+	case <-g.d.asked:
+	case <-time.After(peerWait):
+		t.Fatal("the worker never asked for the snapshot")
+	}
+	cancelled := time.Now()
+
+	g.h.cancel()
+
+	assert.ErrorIs(t, g.h.wait(t), context.Canceled)
+	assert.Less(t, time.Since(cancelled), 2*time.Second, "Run did not wait out killWait for the held download")
+	require.Error(t, g.p.closed())
+	assert.Empty(t, g.p.pending(), "no refusal and no started: the daemon sees a lost worker")
+	assert.NoDirExists(t, g.spoolDir(12, 3), "and no job was made of the offer")
+}
+
+func TestAck_ForAnotherAttemptOrJobChangesNothing(t *testing.T) {
+	g := newRig(t, map[string]string{"a.txt": "one\n"})
+	g.p.send(offerFrame(g.offer("emit", "built ok\n")))
+	g.expectStarted()
+	g.p.expect(wire.TypeChunk)
+
+	g.p.send(ackFrame(12, 99, 9, false))
+	g.p.send(ackFrame(13, 3, 9, false))
+	g.p.expectNone(150 * time.Millisecond)
+
+	g.p.send(ackFrame(12, 3, 9, false))
+	g.p.expect(wire.TypeExit)
+}
+
+func TestPump_AChunkIsAtMostMaxChunkAndTheOutputIsContiguous(t *testing.T) {
+	const total = 300000
+	g := newRig(t, map[string]string{"a.txt": "one\n"}, func() { swap(t, &pollEvery, time.Hour) })
+	g.p.send(offerFrame(g.offer("bytes", fmt.Sprint(total))))
+	g.expectStarted()
+
+	first := g.p.expect(wire.TypeChunk).Chunk
+	assert.Equal(t, int64(0), first.Offset)
+	assert.Len(t, first.Data, wire.MaxChunk, "all the output was there, so the chunk is as big as one may be")
+	got := int64(len(first.Data))
+	g.p.send(ackFrame(12, 3, got, false))
+	second := g.p.expect(wire.TypeChunk).Chunk
+	assert.Equal(t, got, second.Offset, "the next chunk starts where the acknowledged output ends")
+	got += int64(len(second.Data))
+	assert.Equal(t, int64(total), got)
+	g.p.send(ackFrame(12, 3, got, false))
+
+	assert.Equal(t, 0, g.p.expect(wire.TypeExit).Exit.Code)
 }

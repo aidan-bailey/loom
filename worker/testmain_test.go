@@ -150,6 +150,18 @@ func runHelper(mode, arg string) int {
 			fmt.Println(name + "=" + strings.TrimSuffix(string(b), "\n"))
 		}
 		return 0
+	case "emit":
+		// One write, so a test sees the output as one chunk.
+		_, _ = os.Stdout.WriteString(arg)
+		return 0
+	case "bytes":
+		n, _ := strconv.Atoi(arg)
+		_, _ = os.Stdout.WriteString(strings.Repeat("x", n))
+		return 0
+	case "pid":
+		fmt.Println("pid=" + strconv.Itoa(os.Getpid()))
+		time.Sleep(time.Hour)
+		return 0
 	default:
 		fmt.Fprintln(os.Stderr, "unknown helper mode", mode)
 		return 2
