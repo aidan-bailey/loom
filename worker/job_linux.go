@@ -1,12 +1,20 @@
 package worker
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
+	"syscall"
+	"time"
+
+	"github.com/aidan-bailey/loom/remote/wire"
+	"github.com/aidan-bailey/loom/sched"
 )
 
 // jobUser is the account a job runs as: loomjob once the worker has
@@ -135,3 +143,153 @@ func (s *spool) close() error {
 	defer s.mu.Unlock()
 	return s.f.Close()
 }
+
+// isCurrent reports whether u is the user and the group this process runs
+// as, the case that needs no credential and no chown.
+func (u jobUser) isCurrent() bool {
+	return int(u.UID) == os.Geteuid() && int(u.GID) == os.Getegid()
+}
+
+// credential is what a child needs to run as u: nil for this process's own
+// user, since a non-root process that sets a credential fails at setgroups,
+// and otherwise u's IDs with no supplementary groups.
+func (u jobUser) credential() *syscall.Credential {
+	if u.isCurrent() {
+		return nil
+	}
+	return &syscall.Credential{Uid: u.UID, Gid: u.GID}
+}
+
+// baseEnv is the part of a job's environment that comes from the job user:
+// its home, name and shell (the passwd database's shell is not read; sh is
+// what the repo's scripts get), a PATH with the Nix profile first, a UTF-8
+// locale and a temp directory.
+func baseEnv(u jobUser) []string {
+	return []string{
+		"HOME=" + u.Home,
+		"USER=" + u.Name,
+		"LOGNAME=" + u.Name,
+		"SHELL=/bin/sh",
+		"PATH=" + jobPath(u),
+		"LANG=C.UTF-8",
+		"TMPDIR=/tmp",
+	}
+}
+
+// jobPath is the PATH of a job: the job user's Nix profile and the default
+// profile first, then the system's.
+func jobPath(u jobUser) string {
+	return strings.Join([]string{
+		filepath.Join(u.Home, ".nix-profile", "bin"),
+		"/nix/var/nix/profiles/default/bin",
+		"/usr/local/bin",
+		"/usr/bin",
+		"/bin",
+	}, ":")
+}
+
+// jobEnv is a job's whole environment: the job user's base, then the offer's
+// entries, then loom's parallelism hints for cpus, which sched.Hints adds only
+// where the environment lacks them, as for a local job: a RUST_TEST_THREADS=1
+// the submitter exported for a serial suite stays, and LOOM_JOB is the job's
+// own. Nothing comes from this process's own environment: the worker runs as
+// root, with a credential and tunnel settings the repo's build scripts must
+// never see.
+func jobEnv(u jobUser, o wire.Offer, cpus int) []string {
+	env := append(baseEnv(u), o.Env...)
+	return sched.Hints(env, cpus, sched.JobID(o.Job))
+}
+
+// outputDrain is how long after a job's process ends its output pipe may
+// stay open, held by a daemon the job started (sccache's), before the worker
+// stops reading it.
+const outputDrain = 2 * time.Second
+
+// jobRun is one job on the worker: its process, its spooled output and, once
+// it has ended, its exit. Its methods are safe to call from any goroutine;
+// Exit is valid once Done is closed.
+type jobRun struct {
+	offer wire.Offer
+	spool *spool
+	cmd   *exec.Cmd
+	done  chan struct{}
+	exit  wire.Exit // set before done is closed
+
+	started time.Time
+}
+
+// launch starts argv in dir as u, with env as its whole environment and its
+// output going to sp, and returns the running job. A command that cannot
+// start is a job that has already ended, with the shim's code 127 and the
+// reason in Exit's Error. The job leads its own session and process group.
+func launch(u jobUser, dir string, argv, env []string, sp *spool, o wire.Offer) *jobRun {
+	j := &jobRun{offer: o, spool: sp, done: make(chan struct{})}
+	path, err := sched.ResolveCommand(argv[0], env, dir)
+	if err != nil {
+		return j.failed(err)
+	}
+	j.cmd = &exec.Cmd{
+		Path:        path,
+		Args:        argv,
+		Dir:         dir,
+		Env:         env,
+		Stdout:      sp,
+		Stderr:      sp,
+		WaitDelay:   outputDrain,
+		SysProcAttr: &syscall.SysProcAttr{Setsid: true, Credential: u.credential()},
+	}
+	j.started = time.Now()
+	if err := j.cmd.Start(); err != nil {
+		return j.failed(err)
+	}
+	go j.wait()
+	return j
+}
+
+// failed ends a job that could not start.
+func (j *jobRun) failed(err error) *jobRun {
+	_ = j.spool.close()
+	j.exit = wire.Exit{Job: j.offer.Job, Attempt: j.offer.Attempt, Code: 127, Error: err.Error()}
+	close(j.done)
+	return j
+}
+
+// wait is the job's life after its start: it reaps the process, lets the
+// output finish spooling, and publishes the exit.
+func (j *jobRun) wait() {
+	waitErr := j.cmd.Wait()
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		// A process the job started kept the output pipe open; the job
+		// itself ended cleanly.
+		waitErr = nil
+	}
+	_ = j.spool.close()
+	ex := sched.ExitOf(j.cmd.ProcessState, waitErr)
+	j.exit = wire.Exit{
+		Job:         j.offer.Job,
+		Attempt:     j.offer.Attempt,
+		Code:        ex.Code,
+		Signal:      ex.Signal,
+		MaxRSSKB:    ex.MaxRSSKB,
+		CPUSeconds:  ex.CPUSeconds,
+		WallSeconds: time.Since(j.started).Seconds(),
+		Error:       ex.Error,
+	}
+	close(j.done)
+}
+
+// Output returns at most maxLen bytes of the job's output from offset: an
+// empty slice, and no error, at or past the end. It works after the job is
+// done.
+func (j *jobRun) Output(offset int64, maxLen int) ([]byte, error) {
+	return j.spool.Output(offset, maxLen)
+}
+
+// Size is the number of bytes of output spooled so far.
+func (j *jobRun) Size() int64 { return j.spool.Size() }
+
+// Done is closed once the job's process has ended and its output is spooled.
+func (j *jobRun) Done() <-chan struct{} { return j.done }
+
+// Exit is how the job ended: valid once Done is closed.
+func (j *jobRun) Exit() wire.Exit { return j.exit }

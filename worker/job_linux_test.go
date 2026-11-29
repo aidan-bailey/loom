@@ -1,14 +1,19 @@
 package worker
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aidan-bailey/loom/remote/wire"
+	"github.com/aidan-bailey/loom/sched"
 )
 
 func TestCurrentUser(t *testing.T) {
@@ -149,4 +154,226 @@ func TestSpool_RefusesAnExistingSpool(t *testing.T) {
 
 	_, err = newSpool(dir, 10)
 	assert.Error(t, err, "another run's output is neither appended to nor truncated")
+}
+
+// testUser is the current user with a temporary home, so a test never reads
+// or writes the developer's own.
+func testUser(t *testing.T) jobUser {
+	t.Helper()
+	u, err := currentUser()
+	require.NoError(t, err)
+	u.Home = t.TempDir()
+	return u
+}
+
+// helperOffer is an offer whose argv is this test binary, run in helper mode.
+func helperOffer(t *testing.T, mode, arg string, env ...string) wire.Offer {
+	t.Helper()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	return wire.Offer{
+		Job:     12,
+		Attempt: 3,
+		Repo:    "repo-1234abcd",
+		Argv:    []string{exe},
+		Env:     append([]string{helperEnv + "=" + mode, helperArg + "=" + arg}, env...),
+	}
+}
+
+// launchIn runs o in dir as u, through the production environment and spool.
+func launchIn(t *testing.T, u jobUser, dir string, o wire.Offer) *jobRun {
+	t.Helper()
+	sp := newTestSpool(t, 1<<20)
+	return launch(u, dir, o.Argv, jobEnv(u, o, runtime.NumCPU()), sp, o)
+}
+
+func launchHelper(t *testing.T, o wire.Offer) *jobRun {
+	t.Helper()
+	return launchIn(t, testUser(t), t.TempDir(), o)
+}
+
+func waitDone(t *testing.T, run *jobRun) wire.Exit {
+	t.Helper()
+	select {
+	case <-run.Done():
+	case <-time.After(30 * time.Second):
+		t.Fatal("the job did not end within 30s")
+	}
+	return run.Exit()
+}
+
+func outputOf(t *testing.T, run *jobRun) string {
+	t.Helper()
+	b, err := run.Output(0, 1<<20)
+	require.NoError(t, err)
+	return string(b)
+}
+
+func TestJobUser_CredentialOnlyForAnotherUser(t *testing.T) {
+	cur, err := currentUser()
+	require.NoError(t, err)
+	assert.True(t, cur.isCurrent())
+	assert.Nil(t, cur.credential(), "this very user needs none: a non-root process that sets one fails")
+
+	other := cur
+	other.UID, other.GID = cur.UID+1, cur.GID+1
+	assert.False(t, other.isCurrent())
+	cred := other.credential()
+	require.NotNil(t, cred)
+	assert.Equal(t, other.UID, cred.Uid)
+	assert.Equal(t, other.GID, cred.Gid)
+	assert.Empty(t, cred.Groups, "the job gets none of root's groups")
+
+	sameUser := cur
+	sameUser.GID = cur.GID + 1
+	assert.False(t, sameUser.isCurrent(), "the group counts too")
+	otherUser := cur
+	otherUser.UID = cur.UID + 1
+	assert.False(t, otherUser.isCurrent(), "and so does the user")
+}
+
+func TestJobEnv_TheBaseThenTheOffersThenTheWorkersHints(t *testing.T) {
+	u := jobUser{Name: "loomjob", UID: 1001, GID: 1001, Home: "/home/loomjob"}
+	o := wire.Offer{Job: 12, Env: []string{
+		"CARGO_TERM_COLOR=never", "CARGO_BUILD_JOBS=99", "RUST_TEST_THREADS=1", "LOOM_JOB=5", "LANG=en_GB.UTF-8",
+	}}
+
+	env := jobEnv(u, o, 4)
+
+	for _, want := range []string{
+		"HOME=/home/loomjob", "USER=loomjob", "LOGNAME=loomjob", "SHELL=/bin/sh", "LANG=C.UTF-8", "TMPDIR=/tmp",
+	} {
+		assert.Contains(t, env, want, "the base")
+	}
+	var path, lang string
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, "PATH="); ok {
+			path = v
+		}
+		if v, ok := strings.CutPrefix(e, "LANG="); ok {
+			lang = v
+		}
+	}
+	assert.True(t, strings.HasPrefix(path, "/home/loomjob/.nix-profile/bin:"), "the Nix profile comes first in %q", path)
+	assert.Equal(t, "en_GB.UTF-8", lang, "the offer's entries come after the base's")
+	assert.Contains(t, env, "CARGO_TERM_COLOR=never")
+	assert.Contains(t, env, "CARGO_BUILD_JOBS=99", "a hint the offer carries is kept, as it is locally")
+	assert.NotContains(t, env, "CARGO_BUILD_JOBS=4")
+	assert.Contains(t, env, "RUST_TEST_THREADS=1", "a submitter's serial suite stays serial")
+	assert.NotContains(t, env, "RUST_TEST_THREADS=4")
+	assert.Contains(t, env, "MAKEFLAGS=-j4", "a hint the offer lacks is this machine's")
+	assert.Contains(t, env, "NEXTEST_TEST_THREADS=4")
+	assert.Contains(t, env, "LOOM_JOB=12")
+	assert.NotContains(t, env, "LOOM_JOB=5", "the job's own ID replaces an inherited one")
+}
+
+func TestLaunch_RunsTheArgvAndSpoolsBothStreams(t *testing.T) {
+	run := launchHelper(t, helperOffer(t, "echo", "hello"))
+
+	exit := waitDone(t, run)
+
+	assert.Equal(t, 0, exit.Code)
+	const want = "hello\nerr:hello\n"
+	assert.Equal(t, want, outputOf(t, run))
+	assert.Equal(t, int64(len(want)), run.Size())
+}
+
+func TestLaunch_TheExitCarriesTheCodeAndTheUsage(t *testing.T) {
+	exit := waitDone(t, launchHelper(t, helperOffer(t, "exit", "7")))
+	assert.Equal(t, 7, exit.Code)
+	assert.Empty(t, exit.Signal)
+	assert.Empty(t, exit.Error)
+	assert.Equal(t, int64(12), exit.Job)
+	assert.Equal(t, 3, exit.Attempt)
+
+	exit = waitDone(t, launchHelper(t, helperOffer(t, "burn", "")))
+	assert.Equal(t, 0, exit.Code)
+	assert.Greater(t, exit.CPUSeconds, 0.0)
+	assert.Greater(t, exit.MaxRSSKB, int64(0))
+	assert.GreaterOrEqual(t, exit.WallSeconds, 0.19, "the helper runs for 200 ms")
+}
+
+func TestLaunch_AProcessThatKeepsTheOutputOpenDoesNotHoldTheJob(t *testing.T) {
+	// The helper's child leads a session of its own, outside the job's group
+	// (as sccache's server does), so only the pipe ties it to the job.
+	start := time.Now()
+	run := launchHelper(t, helperOffer(t, "daemon", ""))
+
+	exit := waitDone(t, run)
+
+	assert.Equal(t, 0, exit.Code)
+	assert.Empty(t, exit.Error, "the job ended cleanly: only its child kept the pipe")
+	assert.GreaterOrEqual(t, time.Since(start), outputDrain, "the pipe is given its drain time first")
+	var pid int
+	out := outputOf(t, run)
+	_, err := fmt.Sscanf(out, "child %d", &pid)
+	require.NoError(t, err, out)
+	t.Cleanup(func() {
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill()
+		}
+	})
+}
+
+func TestLaunch_ACommandThatCannotStartEndsAtOnceWithCode127(t *testing.T) {
+	o := helperOffer(t, "echo", "x")
+	o.Argv = []string{"no-such-tool-for-the-worker"}
+
+	run := launchHelper(t, o)
+
+	select {
+	case <-run.Done():
+	default:
+		t.Fatal("a job that could not start is done at once")
+	}
+	exit := run.Exit()
+	assert.Equal(t, 127, exit.Code)
+	assert.Contains(t, exit.Error, "no-such-tool-for-the-worker")
+	assert.Equal(t, int64(12), exit.Job)
+	assert.Empty(t, outputOf(t, run))
+}
+
+func TestLaunch_FindsTheCommandOnTheJobsPath(t *testing.T) {
+	u := testUser(t)
+	bin := filepath.Join(u.Home, ".nix-profile", "bin")
+	require.NoError(t, os.MkdirAll(bin, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "jobtool"), []byte("#!/bin/sh\necho ran\n"), 0o755))
+	t.Setenv("PATH", "") // the worker's own PATH finds nothing: only the job's counts
+	o := helperOffer(t, "echo", "x")
+	o.Argv = []string{"jobtool"}
+
+	run := launchIn(t, u, t.TempDir(), o)
+
+	exit := waitDone(t, run)
+	assert.Equal(t, 0, exit.Code, exit.Error)
+	assert.Equal(t, "ran\n", outputOf(t, run))
+}
+
+func TestLaunch_TheJobSeesOnlyTheBaseTheOfferAndTheHints(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "sk-secret")
+	t.Setenv("LOOM_TUNNEL_TOKEN", "bearer-secret")
+	t.Setenv("SSH_AUTH_SOCK", "/tmp/agent")
+	u := testUser(t)
+	o := helperOffer(t, "env", "", "CARGO_TERM_COLOR=never")
+	run := launchIn(t, u, t.TempDir(), o)
+
+	exit := waitDone(t, run)
+
+	require.Equal(t, 0, exit.Code, exit.Error)
+	out := outputOf(t, run)
+	for _, secret := range []string{"ANTHROPIC_API_KEY", "LOOM_TUNNEL_TOKEN", "SSH_AUTH_SOCK", "sk-secret", "bearer-secret"} {
+		assert.NotContains(t, out, secret)
+	}
+	allowed := map[string]bool{helperEnv: true, helperArg: true, "CARGO_TERM_COLOR": true}
+	for _, e := range append(baseEnv(u), sched.Hints(nil, 1, 1)...) {
+		name, _, _ := strings.Cut(e, "=")
+		allowed[name] = true
+	}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		name, _, _ := strings.Cut(line, "=")
+		assert.True(t, allowed[name], "the job saw %q", line)
+	}
+	assert.Contains(t, out, fmt.Sprintf("CARGO_BUILD_JOBS=%d\n", runtime.NumCPU()))
+	assert.Contains(t, out, "LOOM_JOB=12\n")
+	assert.Contains(t, out, "HOME="+u.Home+"\n")
 }
