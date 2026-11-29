@@ -16,6 +16,7 @@ func tendModel(t *testing.T) (*Model, string) {
 	t.Helper()
 	m, repo := dispatchModel(t)
 	m.remote.now = func() time.Time { return workerT0 }
+	m.queue.bootAt = workerT0
 	return m, repo
 }
 
@@ -145,4 +146,191 @@ func TestRetireWorker_ADisconnectedOrUnknownWorkerIsOrderedNothing(t *testing.T)
 	assert.Nil(t, m.remote.worker("w-00000001"), "a worker nobody can reach is still revoked")
 	assert.NotContains(t, m.workers, "w-00000001")
 	assert.Empty(t, ordersIn(m.Drain().Events), "and nothing is sent to a worker with no connection")
+}
+
+func TestTendWorkers_AWorkerAwayPastTheGraceLosesItsJobAndIsRetired(t *testing.T) {
+	m, repo := tendModel(t)
+	id := workerJob(t, m, repo, "w-00000001", true)
+	m.WorkerDisconnected("w-00000001", 1)
+
+	m.tendWorkers(workerT0.Add(WorkerGrace - time.Second))
+	assert.True(t, wqRecord(t, m, id).Remote(), "inside the grace period the job stays on its worker")
+	assert.NotNil(t, m.remote.worker("w-00000001"))
+
+	m.tendWorkers(workerT0.Add(WorkerGrace))
+	rec := wqRecord(t, m, id)
+	assert.False(t, rec.Remote())
+	assert.Equal(t, "worker w-00000001 was lost", rec.RemoteNote)
+	assert.Equal(t, 1, rec.Attempt, "requeued as the next attempt")
+	assert.Nil(t, m.remote.worker("w-00000001"), "a lost worker's credential is revoked")
+	assert.NotContains(t, m.workers, "w-00000001")
+}
+
+func TestTendWorkers_AConnectedWorkerIsNeverLostForSilence(t *testing.T) {
+	m, repo := tendModel(t)
+	id := workerJob(t, m, repo, "w-00000001", true)
+
+	m.tendWorkers(workerT0.Add(RemoteJobCap))
+
+	assert.True(t, wqRecord(t, m, id).Remote(), "nothing but its connection's loss counts: a quiet job is a long one")
+	assert.NotNil(t, m.remote.worker("w-00000001"))
+}
+
+func TestTendWorkers_AJobWhoseWorkerIsLostBeforeAnyOfferWentOutGoesBackToLocalForFree(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*sched.Record)
+	}{
+		{"a plain job", func(*sched.Record) {}},
+		{"--no-requeue", func(r *sched.Record) { r.NoRequeue = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, repo := tendModel(t)
+			enrollWorker(m, "w-00000001", workerT0, WorkerMaxAge)
+			id := seedRemote(t, m, repo, "w-00000001", tc.edit) // no RemoteCommit: the snapshot is in flight
+			connectWorker(t, m, "w-00000001", 1, helloOf(m))
+			m.WorkerDisconnected("w-00000001", 1)
+
+			m.tendWorkers(workerT0.Add(WorkerGrace))
+
+			rec := wqRecord(t, m, id)
+			assert.NotEqual(t, sched.Lost, rec.State, "it never ran: it is not lost, whatever --no-requeue says")
+			assert.False(t, rec.Remote())
+			assert.Empty(t, rec.Placement)
+			assert.Equal(t, "worker w-00000001 was lost", rec.RemoteNote)
+			assert.Equal(t, 0, rec.Attempt, "no attempt was run")
+			assert.Equal(t, 0, rec.Requeues, "and no requeue is counted")
+			assert.Nil(t, m.remote.worker("w-00000001"), "the worker is still retired")
+		})
+	}
+}
+
+func TestTendWorkers_AJobPastTheCapPlusTheGraceIsLostFromItsStart(t *testing.T) {
+	m, repo := tendModel(t)
+	id := workerJob(t, m, repo, "w-00000001", true)
+	started := workerT0.Add(20 * time.Minute)
+	m.queue.store.Jobs[m.queue.index(id)].RemoteStarted = started
+
+	m.tendWorkers(workerT0.Add(RemoteJobCap + WorkerGrace))
+	assert.True(t, wqRecord(t, m, id).Remote(), "the cap runs from started, not from the pick, so 20 minutes of prepare don't count")
+
+	m.tendWorkers(started.Add(RemoteJobCap + WorkerGrace - time.Second))
+	assert.True(t, wqRecord(t, m, id).Remote(), "and the grace period is added")
+
+	m.tendWorkers(started.Add(RemoteJobCap + WorkerGrace))
+	rec := wqRecord(t, m, id)
+	assert.False(t, rec.Remote())
+	assert.Equal(t, "worker w-00000001 passed the 90m cap", rec.RemoteNote)
+	assert.NotNil(t, m.remote.worker("w-00000001"), "a worker that ran long is told to stop, not revoked")
+	orders := ordersIn(m.Drain().Events)
+	require.Len(t, orders, 1)
+	assert.Equal(t, cancelFrame(id, 0), orders[0].Frame, "the worker is told to cancel it")
+}
+
+// startBy is how long after its pick a job a worker holds may go without a
+// started.
+var startBy = snapshotTimeout + OfferAcceptWait + RemotePrepareCap + WorkerGrace
+
+func TestTendWorkers_AnAcceptedJobThatNeverStartsIsLostPastItsPickPlusTheStartDeadline(t *testing.T) {
+	m, repo := tendModel(t)
+	id := workerJob(t, m, repo, "w-00000001", false) // picked at workerT0, as seedRemote does
+	reportFrom(t, m, "w-00000001", acceptedFrame(id, 0))
+
+	m.tendWorkers(workerT0.Add(OfferAcceptWait))
+	assert.True(t, wqRecord(t, m, id).Remote(), "accepted, so the acceptance wait is over")
+
+	m.tendWorkers(workerT0.Add(RemotePrepareCap + WorkerGrace))
+	assert.True(t, wqRecord(t, m, id).Remote(), "the worker's own cap and the grace are not the whole path: the snapshot and the acceptance wait come first")
+
+	m.tendWorkers(workerT0.Add(startBy - time.Second))
+	assert.True(t, wqRecord(t, m, id).Remote())
+
+	m.tendWorkers(workerT0.Add(startBy))
+	rec := wqRecord(t, m, id)
+	assert.False(t, rec.Remote())
+	assert.Equal(t, "worker w-00000001 did not start it in time", rec.RemoteNote)
+	assert.Equal(t, 1, rec.Attempt, "a lost attempt counts as one")
+}
+
+func TestTendWorkers_TheStartDeadlineSurvivesAReconnectThatHoldsTheAcceptedJob(t *testing.T) {
+	m, repo := tendModel(t)
+	id := workerJob(t, m, repo, "w-00000001", false)
+	reportFrom(t, m, "w-00000001", acceptedFrame(id, 0))
+	m.WorkerDisconnected("w-00000001", 1)
+	hello := helloOf(m)
+	hello.Held = &wire.Held{Job: int64(id), Attempt: 0}
+	connectWorker(t, m, "w-00000001", 2, hello)
+	e := m.workers["w-00000001"]
+	require.True(t, e.Accepted)
+	require.True(t, e.OfferedAt.IsZero(), "the hello that holds the job leaves no offer time: only the pick's is left")
+
+	m.tendWorkers(workerT0.Add(startBy - time.Second))
+	assert.True(t, wqRecord(t, m, id).Remote())
+
+	m.tendWorkers(workerT0.Add(startBy))
+	rec := wqRecord(t, m, id)
+	assert.False(t, rec.Remote(), "a worker that holds the job but never starts it is not trusted for ever")
+	assert.Equal(t, "worker w-00000001 did not start it in time", rec.RemoteNote)
+	orders := ordersIn(m.Drain().Events)
+	require.Len(t, orders, 1)
+	assert.Equal(t, cancelFrame(id, 0), orders[0].Frame)
+}
+
+func TestTendWorkers_AnOfferNotAcceptedInTimeGoesBackToLocalWithoutARequeue(t *testing.T) {
+	m, repo := tendModel(t)
+	id := workerJob(t, m, repo, "w-00000001", false)
+
+	m.tendWorkers(workerT0.Add(OfferAcceptWait - time.Second))
+	assert.True(t, wqRecord(t, m, id).Remote(), "the worker has 30 seconds")
+
+	m.tendWorkers(workerT0.Add(OfferAcceptWait))
+	rec := wqRecord(t, m, id)
+	assert.False(t, rec.Remote())
+	assert.Empty(t, rec.Placement)
+	assert.Equal(t, "worker w-00000001 did not take it within 30s", rec.RemoteNote)
+	assert.Equal(t, 0, rec.Attempt, "no requeue was counted: it never ran")
+	assert.Equal(t, 0, rec.Requeues)
+	assert.NotNil(t, m.remote.worker("w-00000001"), "and the worker keeps its credential")
+	e := m.workers["w-00000001"]
+	assert.Zero(t, e.Job, "it holds nothing")
+	assert.False(t, e.Idle, "and is not idle until it says so: its accepted may be in flight, and it may hold the job")
+	orders := ordersIn(m.Drain().Events)
+	require.Len(t, orders, 1)
+	assert.Equal(t, cancelFrame(id, 0), orders[0].Frame, "an offer it answers late is cancelled")
+}
+
+func TestTendWorkers_AnOfferWhoseSnapshotIsStillBeingTakenHasNoAcceptanceWait(t *testing.T) {
+	m, repo := tendModel(t)
+	enrollWorker(m, "w-00000001", workerT0, WorkerMaxAge)
+	id := seedRemote(t, m, repo, "w-00000001", nil) // no RemoteCommit: the snapshot is in flight
+	connectWorker(t, m, "w-00000001", 1, helloOf(m))
+
+	m.tendWorkers(workerT0.Add(OfferAcceptWait + time.Minute))
+
+	assert.True(t, wqRecord(t, m, id).Remote(), "no offer has gone out, so no worker has been slow to answer")
+}
+
+func TestTickQueue_TendsWorkersWhileNothingIsQueued(t *testing.T) {
+	m, repo := tendModel(t)
+	id := workerJob(t, m, repo, "w-00000001", true)
+	m.queue.store.Jobs[m.queue.index(id)].RemoteStarted = time.Now()
+	m.WorkerDisconnected("w-00000001", 1)
+	m.workers["w-00000001"].Since = time.Now().Add(-WorkerGrace - time.Second)
+	require.False(t, m.queue.hasQueued(), "the job a worker holds is running, so tickQueue's queued branch is not taken")
+
+	m.tickQueue()
+
+	assert.False(t, wqRecord(t, m, id).Remote())
+}
+
+func TestTendWorkersForTest_RunsTheTendOnTheLoop(t *testing.T) {
+	m, repo := tendModel(t)
+	id := workerJob(t, m, repo, "w-00000001", true)
+	m.WorkerDisconnected("w-00000001", 1)
+	l := StartForTest(m)
+	t.Cleanup(l.Stop)
+
+	l.TendWorkersForTest(workerT0.Add(WorkerGrace))
+
+	assert.False(t, wqRecord(t, l.ModelForTest(), id).Remote())
 }

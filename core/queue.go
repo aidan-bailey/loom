@@ -92,6 +92,10 @@ type queueState struct {
 	// shows the shim alive, and drops the entry once the shim is gone (or after
 	// silentLimit). In memory only.
 	silent map[sched.JobID]silentShim
+	// bootAt is when this daemon loaded the queue: the start of the grace
+	// period a worker has to reconnect after a restart, since the registry
+	// is memory and a remote job's worker has no entry until it does.
+	bootAt time.Time
 	// cpuMarks is each running job's CPU time at the last sample.
 	cpuMarks map[sched.JobID]cpuMark
 	// traces is each running job's samples since its start (past-peak holds
@@ -308,6 +312,7 @@ func (m *Model) loadQueue(cfgDir string, host sched.Host) {
 	m.resolveHeld()
 	m.probeConfinerAtBoot()
 	m.adoptJobs()
+	q.bootAt = time.Now()
 	m.admitJobs()
 	m.resumeAsks()
 }

@@ -1,12 +1,36 @@
 package core
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/aidan-bailey/loom/log"
 	"github.com/aidan-bailey/loom/remote/wire"
 	"github.com/aidan-bailey/loom/sched"
 )
+
+// startDeadline is how long after its pick (Started) a job a worker holds may
+// go without a started: the snapshot's deadline, the wait for its acceptance,
+// the worker's own cap on preparing it and the grace period. It counts from the
+// pick because nothing else survives a reconnect, whose hello zeroes
+// OfferedAt, and a restart, which forgets the registry. The constants are Story
+// 7's.
+func startDeadline() time.Duration {
+	return snapshotTimeout + OfferAcceptWait + RemotePrepareCap + WorkerGrace
+}
+
+// The notes a remote job takes when a timer sends it back or ends it.
+func workerCapNote(id string) string {
+	return fmt.Sprintf("worker %s passed the %dm cap", id, int(RemoteJobCap/time.Minute))
+}
+
+func workerStartNote(id string) string {
+	return "worker " + id + " did not start it in time"
+}
+
+func workerOfferNote(id string) string {
+	return fmt.Sprintf("worker %s did not take it within %s", id, OfferAcceptWait)
+}
 
 // workerLostNote is the note of a job whose worker was lost: its
 // RemoteNote when the job is requeued to run here, its Failure when it ends
@@ -82,4 +106,107 @@ func (m *Model) retireWorker(id string, why string) {
 	m.orderWorker(id, wire.Frame{Type: wire.TypeDrain, Drain: &wire.Reason{Reason: why}})
 	delete(m.workers, id)
 	log.For("remote").Info("worker.retired", "worker", id, "why", why)
+}
+
+// tendWorkers is the timers of the jobs workers hold, on the queue's tick
+// (remote job workers spec, "Failures"). Each remote job is looked at once,
+// found by ID so a settle that trims the store can't move one still to be
+// visited. Loop goroutine only.
+func (m *Model) tendWorkers(now time.Time) {
+	q := m.queue
+	if !q.ready() {
+		return
+	}
+	var ids []sched.JobID
+	for _, r := range q.store.Jobs {
+		if r.Remote() {
+			ids = append(ids, r.ID)
+		}
+	}
+	for _, id := range ids {
+		m.tendJob(id, now)
+	}
+}
+
+// awayPast says the worker of a remote job, e, has been away from the daemon
+// for WorkerGrace: disconnected that long, or, with no entry (the daemon
+// restarted and the worker has not yet reconnected), since the queue was
+// loaded.
+func (m *Model) awayPast(e *workerEntry, now time.Time) bool {
+	switch {
+	case e == nil:
+		return now.Sub(m.queue.bootAt) >= WorkerGrace
+	case !e.Connected:
+		return now.Sub(e.Since) >= WorkerGrace
+	}
+	return false
+}
+
+// offerMayHaveGone says rec's worker may have been given the job: it started,
+// or an offer went out (OfferedAt), or the worker holds it (Accepted, which a
+// hello that holds the job sets while it clears OfferedAt), or, for a worker
+// with no entry (the daemon restarted), the snapshot had finished, so an offer
+// may have. It is false for a job whose snapshot is still being taken, which no
+// worker has heard of.
+func offerMayHaveGone(rec sched.Record, e *workerEntry) bool {
+	switch {
+	case !rec.RemoteStarted.IsZero():
+		return true
+	case e == nil:
+		return rec.RemoteCommit != ""
+	}
+	return !e.OfferedAt.IsZero() || e.Accepted
+}
+
+// dropRemote takes job i off a worker that can't be expected to finish it,
+// with note: through loseRemote when the worker may have been given it (a
+// requeue counted, or Lost under --no-requeue), and through returnLocal, which
+// counts nothing, when no offer ever went out and the job never ran.
+func (m *Model) dropRemote(i int, note string, now time.Time) {
+	rec := m.queue.store.Jobs[i]
+	if offerMayHaveGone(rec, m.workers[rec.Worker]) {
+		m.loseRemote(i, note)
+		return
+	}
+	m.returnLocal(i, note, now)
+}
+
+// tendJob applies the timers to job id, when a worker still holds it. In
+// order: past the job's cap from its start; its worker away past the grace
+// period (the worker is retired too); an offer waiting for its answer, which
+// goes back to local once it is not answered in OfferAcceptWait; a job that has
+// not started within startDeadline of its pick. Only the first that holds acts.
+func (m *Model) tendJob(id sched.JobID, now time.Time) {
+	q := m.queue
+	i := q.index(id)
+	if i < 0 || !q.store.Jobs[i].Remote() {
+		return
+	}
+	rec := q.store.Jobs[i]
+	if rec.CancelReason != "" {
+		return // a cancelled job is never lost or sent back: Task 8.4's tendCancel replaces this
+	}
+	worker := rec.Worker
+	e := m.workers[worker]
+	started := !rec.RemoteStarted.IsZero()
+	switch {
+	case started && now.Sub(rec.RemoteStarted) >= RemoteJobCap+WorkerGrace:
+		m.loseRemote(i, workerCapNote(worker))
+	case m.awayPast(e, now):
+		note := workerLostNote(worker)
+		m.dropRemote(i, note, now)
+		m.retireWorker(worker, note)
+	case e == nil:
+		// A restart: the worker has until the grace period ends to reconnect.
+	case !started && !e.Accepted && !e.OfferedAt.IsZero():
+		// An offer waiting for its answer. A worker that is not connected has
+		// the grace period to come back, and its hello offers the job again.
+		if e.Connected && now.Sub(e.OfferedAt) >= OfferAcceptWait {
+			m.orderWorker(worker, cancelOrder(id, rec.Attempt))
+			m.letGo(worker, id, now) // its accepted may be in flight: not idle until it says so
+			m.returnLocal(i, workerOfferNote(worker), now)
+		}
+	case !started && now.Sub(rec.Started) >= startDeadline():
+		m.dropRemote(i, workerStartNote(worker), now)
+	}
 }

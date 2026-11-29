@@ -346,6 +346,12 @@ func (l *Loop) HookTickForTest() {
 	l.do(func(m *Model) { m.HookTick() })
 }
 
+// TendWorkersForTest runs the model's timers for remote jobs (tendWorkers)
+// on the loop as of now, as the queue's tick would at that instant.
+func (l *Loop) TendWorkersForTest(now time.Time) {
+	l.do(func(m *Model) { m.tendWorkers(now) })
+}
+
 // SelectedForTest returns the instances the probe refreshes the full diff
 // of (SetSelected, SetSelection).
 func (m *Model) SelectedForTest() []InstanceID { return slices.Clone(m.selected) }

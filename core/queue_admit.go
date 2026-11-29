@@ -173,6 +173,7 @@ func (m *Model) tickQueue() {
 	if !q.ready() {
 		return
 	}
+	m.tendWorkers(time.Now())
 	m.sampleHostCPU(time.Now())
 	if q.hasQueued() {
 		if time.Since(q.lastPass) >= queueInterval {
