@@ -245,8 +245,15 @@ func noticeHead(rec sched.Record, after string) string {
 	switch {
 	case rec.State == sched.Cancelled:
 		what = "was cancelled " + rec.CancelReason
+		if rec.Failure != "" {
+			what += " (" + rec.Failure + ")" // a job a worker held: it was unreachable
+		}
 	case rec.State == sched.Lost:
-		what = "was lost: " + lostWhy
+		why := lostWhy
+		if rec.Failure != "" {
+			why = rec.Failure // a job a worker held says which worker
+		}
+		what = "was lost: " + why
 	case startFailed(rec.State, rec.Failure, rec.Exit):
 		what = "could not start: " + startFailReason(rec)
 	case rec.Exit != nil && rec.Exit.Signal != "":

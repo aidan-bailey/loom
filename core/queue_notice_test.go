@@ -84,8 +84,17 @@ func TestJobQueue_ANoticeNamesItsJobsOutcome(t *testing.T) {
 			r.Started, r.Ended = time.Time{}, r.Submitted.Add(2*time.Minute)
 		}),
 			prefix + `was cancelled with loom job cancel after 2m0s in the queue.`},
+		{"cancelled on a worker that was unreachable", with(func(r *sched.Record) {
+			r.State, r.CancelReason, r.Exit = sched.Cancelled, "with loom job cancel", nil
+			r.Failure = "worker w-00000001 was unreachable when the job was cancelled"
+		}),
+			prefix + `was cancelled with loom job cancel (worker w-00000001 was unreachable when the job was cancelled) after 3m10s (1m42s in the queue).`},
 		{"lost", with(func(r *sched.Record) { r.State, r.Exit = sched.Lost, nil }),
 			prefix + `was lost: its runner died without a result (the host may have rebooted).`},
+		{"lost on a worker", with(func(r *sched.Record) {
+			r.State, r.Exit, r.Failure = sched.Lost, nil, "worker w-00000001 was lost"
+		}),
+			prefix + `was lost: worker w-00000001 was lost.`},
 		{"could not start", with(func(r *sched.Record) {
 			r.State, r.Exit, r.Started, r.Failure = sched.Failed, nil, time.Time{}, "its folder is gone"
 		}),
