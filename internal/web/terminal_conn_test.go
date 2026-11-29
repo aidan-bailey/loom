@@ -1178,3 +1178,223 @@ func TestTermConn_APanicInAGoroutineGoesToRecoverPanicAndEndsTheConnection(t *te
 	assert.Equal(t, termEnd{}, waitTermEnd(t, rig.result))
 	assert.GreaterOrEqual(t, fake.shell.closes.Load(), int32(1))
 }
+
+// wsPair is a real WebSocket pair: the server side as the layer holds it (the
+// library's connection, its reads unlimited as run makes them, and the
+// hijacked connection under it) and the client, which answers a ping or a
+// close frame only while the test reads from it.
+func wsPair(t *testing.T) (server *websocket.Conn, raw net.Conn, client *websocket.Conn) {
+	t.Helper()
+	type side struct {
+		ws  *websocket.Conn
+		raw net.Conn
+	}
+	sides := make(chan side, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rw, hijacked := recordHijack(w)
+		ws, err := websocket.Accept(rw, r, nil)
+		if err != nil {
+			return
+		}
+		ws.SetReadLimit(-1)
+		sides <- side{ws, hijacked()}
+	}))
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.CloseNow() })
+	select {
+	case s := <-sides:
+		t.Cleanup(func() { _ = s.ws.CloseNow() })
+		return s.ws, s.raw, client
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server never accepted the connection")
+		return nil, nil, nil
+	}
+}
+
+// spawnNow is closeBounded's spawn in a test: a bare goroutine.
+func spawnNow(_ string, f func()) { go f() }
+
+func TestConnLife_TheFirstEndingWinsAndASpawnedPanicEndsItWithNoFrame(t *testing.T) {
+	recovered := make(chan string, 1)
+	recoverPanic := func(where string) {
+		if r := recover(); r != nil {
+			recovered <- where
+		}
+	}
+
+	c := newConnLife(recoverPanic)
+	assert.False(t, c.stopped())
+	c.end(termEnd{code: 4001, reason: "first"})
+	c.end(termEnd{code: 4002, reason: "second"})
+	assert.True(t, c.stopped())
+	assert.Equal(t, termEnd{code: 4001, reason: "first"}, c.ending, "the first ending wins")
+
+	p := newConnLife(recoverPanic)
+	p.spawn("a test goroutine", func() { panic("boom") })
+	p.wg.Wait()
+	select {
+	case where := <-recovered:
+		assert.Equal(t, "a test goroutine", where)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the panic never reached recoverPanic")
+	}
+	assert.True(t, p.stopped())
+	assert.Equal(t, termEnd{}, p.ending, "a panic ends the connection with no close frame")
+}
+
+func TestReadCapped_ReturnsAMessageUnderTheCapAndDrainsOneOverIt(t *testing.T) {
+	server, _, client := wsPair(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	atCap, over, after := strings.Repeat("a", 10), strings.Repeat("b", 11), "after"
+	go func() {
+		for _, msg := range []string{atCap, over, after} {
+			if client.Write(ctx, websocket.MessageText, []byte(msg)) != nil {
+				return
+			}
+		}
+	}()
+
+	typ, b, tooBig, err := readCapped(ctx, server, 10, time.Second)
+	require.NoError(t, err)
+	assert.False(t, tooBig, "a message of exactly the cap is within it")
+	assert.Equal(t, websocket.MessageText, typ)
+	assert.Equal(t, atCap, string(b))
+
+	_, b, tooBig, err = readCapped(ctx, server, 10, time.Second)
+	require.NoError(t, err)
+	assert.True(t, tooBig, "a message one byte over the cap is refused")
+	assert.Nil(t, b, "and its bytes are not returned")
+
+	_, b, tooBig, err = readCapped(ctx, server, 10, time.Second)
+	require.NoError(t, err, "the remainder of the oversized message was read and thrown away, so the next one reads")
+	assert.False(t, tooBig)
+	assert.Equal(t, after, string(b))
+}
+
+func TestCloseBounded_SendsTheEndingsCloseFrameAndAZeroEndingSendsNone(t *testing.T) {
+	cases := []struct {
+		name    string
+		end     termEnd
+		wantEnd bool
+	}{
+		{"an ending", termEnd{code: 4123, reason: "because"}, true},
+		{"the zero ending", termEnd{}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, raw, client := wsPair(t)
+			got := make(chan error, 1)
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_, _, err := client.Read(ctx)
+				got <- err
+			}()
+
+			closeBounded(server, raw, tc.end, 5*time.Second, spawnNow)
+
+			var ce websocket.CloseError
+			err := <-got
+			require.Error(t, err)
+			if tc.wantEnd {
+				require.True(t, errors.As(err, &ce), "the client reads a close frame, not %v", err)
+				assert.Equal(t, websocket.StatusCode(4123), ce.Code)
+				assert.Equal(t, "because", ce.Reason)
+				return
+			}
+			assert.False(t, errors.As(err, &ce), "the zero ending sends no close frame, and the client read %v", err)
+		})
+	}
+}
+
+func TestCloseBounded_ClosesTheConnectionOutrightWhenThePeerStalls(t *testing.T) {
+	// The client never reads, so it never answers the close frame: the
+	// library's own handshake would wait five seconds for it.
+	server, raw, _ := wsPair(t)
+	start := time.Now()
+
+	closeBounded(server, raw, termEnd{code: 4123, reason: "x"}, 100*time.Millisecond, spawnNow)
+
+	assert.Less(t, time.Since(start), 3*time.Second, "the hijacked connection is closed outright once the wait has passed")
+}
+
+// serverReads reads and discards what the client sends until the connection
+// ends: the library reads a pong only while a reader is inside Read.
+func serverReads(server *websocket.Conn) {
+	go func() {
+		for {
+			if _, _, err := server.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}()
+}
+
+func TestPingPeer_AnAnsweringPeerIsNeverDroppedAndEachTickIsReported(t *testing.T) {
+	server, _, client := wsPair(t)
+	serverReads(server)
+	go func() { _, _, _ = client.Read(context.Background()) }() // reading answers the pings
+	var ticks, busy atomic.Int64
+	var dropped atomic.Bool
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		pingPeer(context.Background(), server, 10*time.Millisecond, time.Second, done, &busy,
+			func() { ticks.Add(1) }, func() { dropped.Store(true) })
+	}()
+
+	require.Eventually(t, func() bool { return ticks.Load() >= 5 }, 5*time.Second, 5*time.Millisecond, "onTick is called on each tick")
+	assert.False(t, dropped.Load(), "a peer that answers is not dropped")
+	close(done)
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pingPeer did not return when done closed")
+	}
+}
+
+func TestPingPeer_DropsAPeerThatNeverAnswers(t *testing.T) {
+	server, _, _ := wsPair(t) // the client never reads, so it never answers a ping
+	serverReads(server)
+	var busy atomic.Int64
+	dropped := make(chan struct{}, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		pingPeer(context.Background(), server, 10*time.Millisecond, 50*time.Millisecond, make(chan struct{}), &busy,
+			nil, func() { dropped <- struct{}{} })
+	}()
+
+	select {
+	case <-dropped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a peer that never answers was not dropped")
+	}
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pingPeer did not return after it dropped the peer")
+	}
+}
+
+func TestPingPeer_SendsNoPingWhileTheReaderIsBusyAndDropsOnceItIsNot(t *testing.T) {
+	server, _, _ := wsPair(t) // the client never answers
+	serverReads(server)
+	var busy, ticks atomic.Int64
+	var dropped atomic.Bool
+	busy.Store(1) // odd: the reader is handling a frame
+	go pingPeer(context.Background(), server, 10*time.Millisecond, 50*time.Millisecond, make(chan struct{}), &busy,
+		func() { ticks.Add(1) }, func() { dropped.Store(true) })
+
+	require.Eventually(t, func() bool { return ticks.Load() >= 5 }, 5*time.Second, 5*time.Millisecond, "onTick is called even while the reader is busy")
+	assert.Never(t, dropped.Load, 300*time.Millisecond, 20*time.Millisecond, "a busy reader reads no pong, so nothing is asked of it")
+
+	busy.Add(1) // even: the reader is back in Read
+	require.Eventually(t, dropped.Load, 5*time.Second, 10*time.Millisecond, "an idle reader that does not answer is dropped")
+}

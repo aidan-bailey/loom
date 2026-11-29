@@ -92,14 +92,17 @@ var (
 // end or a failure of its own decides, and then closes the WebSocket and the
 // attach and waits for its goroutines.
 type termConn struct {
+	// connLife is the connection's ending, its library context and its
+	// goroutines, which the worker connection shares.
+	*connLife
+
 	ws *websocket.Conn
 	// raw is the connection under ws (recordHijack's), closed outright when the
 	// close handshake outlasts closeWait. nil is allowed, for a test that needs
 	// none: the handshake is then bounded only by the library's own timeouts.
-	raw          net.Conn
-	open         termOpen
-	ended        func() termEnd
-	recoverPanic func(where string)
+	raw   net.Conn
+	open  termOpen
+	ended func() termEnd
 
 	// The bounds, copied so a test may shrink them before run.
 	pingEvery time.Duration
@@ -107,20 +110,6 @@ type termConn struct {
 	outBuffer int
 	drainWait time.Duration
 	closeWait time.Duration
-
-	// ioCtx is the context every call into the library takes: the connection's
-	// own, never the caller's. The library closes its socket the moment a
-	// context it was given is cancelled, so a library call given run's ctx would
-	// close the socket before the close frame of a stopping connection could be
-	// written. run cancels ioCtx (through ioCancel) only after that frame has
-	// gone out.
-	ioCtx    context.Context
-	ioCancel context.CancelFunc
-
-	// done closes when the ending is decided; ending is written once, before.
-	done   chan struct{}
-	once   sync.Once
-	ending termEnd
 
 	// shell is the attach once open has returned it; shellClosed is set by
 	// closeShell, so an attach that opens after the ending is closed unused.
@@ -131,8 +120,6 @@ type termConn struct {
 	// busy counts the reader goroutine's trips into and out of attach: odd
 	// while it opens the attach and sends its history, and so reads no pong.
 	busy atomic.Int64
-
-	wg sync.WaitGroup
 }
 
 // recordHijack wraps w for websocket.Accept: Accept is handed the returned
@@ -178,18 +165,50 @@ func (h *hijackRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // recoverPanic is the layer's: it is deferred first in every goroutine the
 // connection starts.
 func newTermConn(ws *websocket.Conn, raw net.Conn, open termOpen, ended func() termEnd, recoverPanic func(where string)) *termConn {
-	ioCtx, ioCancel := context.WithCancel(context.Background())
 	return &termConn{
-		ws:           ws,
-		raw:          raw,
-		open:         open,
-		ended:        ended,
+		connLife:  newConnLife(recoverPanic),
+		ws:        ws,
+		raw:       raw,
+		open:      open,
+		ended:     ended,
+		pingEvery: termPingEvery,
+		pongWait:  termPongWait,
+		outBuffer: termOutBuffer,
+		drainWait: termDrainWait,
+		closeWait: termCloseWait,
+	}
+}
+
+// connLife is what a WebSocket connection of the layer has apart from its
+// protocol, and what the terminal's connection and the worker's share: one
+// ending, decided once; the context every library call takes; and the
+// goroutines run waits for.
+type connLife struct {
+	recoverPanic func(where string)
+
+	// ioCtx is the context every call into the library takes: the connection's
+	// own, never the caller's. The library closes its socket the moment a
+	// context it was given is cancelled, so a library call given run's ctx would
+	// close the socket before the close frame of a stopping connection could be
+	// written. run cancels ioCtx (through ioCancel) only after that frame has
+	// gone out.
+	ioCtx    context.Context
+	ioCancel context.CancelFunc
+
+	// done closes when the ending is decided; ending is written once, before.
+	done   chan struct{}
+	once   sync.Once
+	ending termEnd
+
+	wg sync.WaitGroup
+}
+
+// newConnLife makes the life of a connection. recoverPanic is the layer's: it
+// is deferred first in every goroutine the connection starts.
+func newConnLife(recoverPanic func(where string)) *connLife {
+	ioCtx, ioCancel := context.WithCancel(context.Background())
+	return &connLife{
 		recoverPanic: recoverPanic,
-		pingEvery:    termPingEvery,
-		pongWait:     termPongWait,
-		outBuffer:    termOutBuffer,
-		drainWait:    termDrainWait,
-		closeWait:    termCloseWait,
 		ioCtx:        ioCtx,
 		ioCancel:     ioCancel,
 		done:         make(chan struct{}),
@@ -198,7 +217,7 @@ func newTermConn(ws *websocket.Conn, raw net.Conn, open termOpen, ended func() t
 
 // end ends the connection with e. It never blocks and may be called from any
 // goroutine, before run too, and more than once: the first ending wins.
-func (c *termConn) end(e termEnd) {
+func (c *connLife) end(e termEnd) {
 	c.once.Do(func() {
 		c.ending = e
 		close(c.done)
@@ -206,7 +225,7 @@ func (c *termConn) end(e termEnd) {
 }
 
 // stopped reports whether an ending has been decided.
-func (c *termConn) stopped() bool {
+func (c *connLife) stopped() bool {
 	select {
 	case <-c.done:
 		return true
@@ -215,19 +234,19 @@ func (c *termConn) stopped() bool {
 	}
 }
 
-// leave ends the connection with no close frame: the browser left or the
+// leave ends the connection with no close frame: the peer left or the
 // network failed. It reads only the connection's own state: an ending already
 // decided (run's stopping, an end from the route) stays, since the first one
 // wins, and no library call fails on the caller's context, so a failure that
 // reaches leave is never run's own stopping.
-func (c *termConn) leave() {
+func (c *connLife) leave() {
 	c.end(termEnd{})
 }
 
 // spawn runs f on a goroutine that run waits for. A panic in f recovers
 // through the layer's recoverPanic, which stops the layer, and ends the
 // connection with no close frame.
-func (c *termConn) spawn(where string, f func()) {
+func (c *connLife) spawn(where string, f func()) {
 	c.wg.Add(1)
 	go func() {
 		defer c.recoverPanic(where)
@@ -297,25 +316,7 @@ func (c *termConn) closeShell() {
 // on it then fails, Close returns, and so does every goroutine of the
 // connection. With a nil raw the library's own timeouts are all there is.
 func (c *termConn) closeSocket(e termEnd) {
-	if e.code == 0 {
-		_ = c.ws.CloseNow()
-		return
-	}
-	closed := make(chan struct{})
-	c.spawn("terminal close", func() {
-		defer close(closed)
-		_ = c.ws.Close(e.code, e.reason)
-	})
-	timer := time.NewTimer(c.closeWait)
-	defer timer.Stop()
-	select {
-	case <-closed:
-	case <-timer.C:
-		if c.raw != nil {
-			_ = c.raw.Close()
-		}
-		<-closed
-	}
+	closeBounded(c.ws, c.raw, e, c.closeWait, c.spawn)
 }
 
 // termLiveFrame is the text frame that tells the app the attach is open.
@@ -376,25 +377,7 @@ func (c *termConn) readLoop(ctx context.Context) {
 // sender stalled, so no close frame could reach it). ctx is the connection's
 // own context.
 func (c *termConn) readMessage(ctx context.Context) (typ websocket.MessageType, b []byte, over bool, err error) {
-	mctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	typ, r, err := c.ws.Reader(mctx)
-	if err != nil {
-		return 0, nil, false, err
-	}
-	b, err = io.ReadAll(io.LimitReader(r, termFrameMax+1))
-	if err != nil {
-		return 0, nil, false, err
-	}
-	if len(b) <= termFrameMax {
-		return typ, b, false, nil
-	}
-	stop := time.AfterFunc(c.drainWait, cancel)
-	defer stop.Stop()
-	if _, err := io.Copy(io.Discard, r); err != nil {
-		return 0, nil, false, err
-	}
-	return typ, nil, true, nil
+	return readCapped(ctx, c.ws, termFrameMax, c.drainWait)
 }
 
 // parseResize reads the app's one control frame, {"resize":{"cols":n,"rows":n}},
@@ -571,31 +554,7 @@ func (c *termConn) sendLoop(ctx context.Context, q *outQueue) {
 // excused when the reader was busy at any point while it was outstanding (the
 // count then differs from the one before the ping, or is odd).
 func (c *termConn) pingLoop(ctx context.Context) {
-	tick := time.NewTicker(c.pingEvery)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-c.done:
-			return
-		case <-tick.C:
-		}
-		before := c.busy.Load()
-		if before%2 == 1 {
-			continue
-		}
-		pctx, cancel := context.WithTimeout(ctx, c.pongWait)
-		err := c.ws.Ping(pctx)
-		cancel()
-		if err != nil {
-			if c.busy.Load() != before {
-				continue
-			}
-			c.leave()
-			return
-		}
-	}
+	pingPeer(ctx, c.ws, c.pingEvery, c.pongWait, c.done, &c.busy, nil, c.leave)
 }
 
 // outQueue is the output a browser has not yet been sent, bounded in bytes:
@@ -672,7 +631,111 @@ func (q *outQueue) pop(ctx context.Context) ([]byte, error) {
 
 // write sends one message to the browser under termWriteTimeout.
 func (c *termConn) write(ctx context.Context, typ websocket.MessageType, p []byte) error {
+	return writeTimed(ctx, c.ws, typ, p)
+}
+
+// writeTimed writes p to ws as one message of type typ, under
+// termWriteTimeout: a peer that stops reading without closing would otherwise
+// hold the writer forever.
+func writeTimed(ctx context.Context, ws *websocket.Conn, typ websocket.MessageType, p []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, termWriteTimeout)
 	defer cancel()
-	return c.ws.Write(ctx, typ, p)
+	return ws.Write(ctx, typ, p)
+}
+
+// closeBounded sends e's close frame on ws and closes it; the zero ending
+// closes with no frame. It is closeSocket's body, for any connection of the
+// layer: the library's Close reads, with no deadline, whatever the peer is
+// sending, so it runs through spawn (the connection's, which recovers a panic
+// and is waited for) and, when wait passes before it returns, raw (the
+// hijacked connection under ws, recordHijack's) is closed outright, which
+// fails every read and write on it and so ends Close. A nil raw leaves the
+// library's own timeouts.
+func closeBounded(ws *websocket.Conn, raw net.Conn, e termEnd, wait time.Duration, spawn func(where string, f func())) {
+	if e.code == 0 {
+		_ = ws.CloseNow()
+		return
+	}
+	closed := make(chan struct{})
+	spawn("close", func() {
+		defer close(closed)
+		_ = ws.Close(e.code, e.reason)
+	})
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-closed:
+	case <-timer.C:
+		if raw != nil {
+			_ = raw.Close()
+		}
+		<-closed
+	}
+}
+
+// readCapped reads ws's next message holding no more than limit+1 bytes of
+// it: a message that fills them is over the cap (over is true, with no
+// bytes). It is readMessage's body, for any connection of the layer, and
+// readMessage's comment says why the rest of an over-cap message is read and
+// thrown away first, under drainWait, and why each message has a context of
+// its own. ctx is the connection's own. The library's read limit must be off
+// (run lifts it), or it refuses a message past 32 KiB before the cap does.
+func readCapped(ctx context.Context, ws *websocket.Conn, limit int, drainWait time.Duration) (typ websocket.MessageType, b []byte, over bool, err error) {
+	mctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	typ, r, err := ws.Reader(mctx)
+	if err != nil {
+		return 0, nil, false, err
+	}
+	b, err = io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if err != nil {
+		return 0, nil, false, err
+	}
+	if len(b) <= limit {
+		return typ, b, false, nil
+	}
+	stop := time.AfterFunc(drainWait, cancel)
+	defer stop.Stop()
+	if _, err := io.Copy(io.Discard, r); err != nil {
+		return 0, nil, false, err
+	}
+	return typ, nil, true, nil
+}
+
+// pingPeer pings ws every `every` until ctx ends or done closes, and calls
+// drop, once, when a ping goes unanswered for wait. onTick, when not nil, is
+// called on every tick first, busy or not (the worker connection checks its
+// credential there). It is pingLoop's body, for any connection of the layer;
+// pingLoop's comment, on the terminal, says why a tick that finds the reader
+// busy (busy odd) sends no ping and why a ping that fails is excused when the
+// count moved while it was outstanding.
+func pingPeer(ctx context.Context, ws *websocket.Conn, every time.Duration, wait time.Duration, done <-chan struct{}, busy *atomic.Int64, onTick func(), drop func()) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			return
+		case <-tick.C:
+		}
+		if onTick != nil {
+			onTick()
+		}
+		before := busy.Load()
+		if before%2 == 1 {
+			continue
+		}
+		pctx, cancel := context.WithTimeout(ctx, wait)
+		err := ws.Ping(pctx)
+		cancel()
+		if err != nil {
+			if busy.Load() != before {
+				continue
+			}
+			drop()
+			return
+		}
+	}
 }
