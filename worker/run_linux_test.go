@@ -1519,6 +1519,49 @@ func TestRun_EveryWayOutKillsTheJobItHolds(t *testing.T) {
 	})
 }
 
+func TestRun_EveryWayOutEndsABootstrapStepAndWaitsForIt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code websocket.StatusCode
+		err  string
+	}{
+		{"the credential was revoked", 4104, "no longer accepts"},
+		{"the connection was replaced", 4102, "another worker process"},
+		{"the daemon did not understand a frame", 4103, "did not understand"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fastTimings(t)
+			f := doneBoot(t)
+			f.set("direnv", false)
+			var out syncBuffer
+			f.hook["direnv"] = hangInGroup(&out, nil)
+			var returned atomic.Bool
+			swap(t, &resolve, func(ctx context.Context, _ Options, progress func(string)) (jobUser, error) {
+				defer returned.Store(true)
+				return bootstrapOn(ctx, f.host(), progress)
+			})
+			d := newFakeDaemon(t)
+			h := startRun(t, testOptions(t, d))
+			p := d.accept()
+			p.expect(wire.TypeHello)
+			p.expect(wire.TypeState)
+			require.Eventually(t, func() bool { _, ok := childPID(out.String()); return ok },
+				10*time.Second, 10*time.Millisecond, "the bootstrap step never started its child")
+			pid, _ := childPID(out.String())
+			require.False(t, processGone(pid), "the step is running")
+
+			_ = p.conn.Close(tc.code, tc.name)
+
+			err := h.wait(t)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.err)
+			assert.True(t, returned.Load(), "Run waited for the goroutine that bootstraps")
+			assert.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond,
+				"the step's group outlived Run")
+		})
+	}
+}
+
 func TestLeave_AnIdleWorkerLeavesAtTheIdleTimeout(t *testing.T) {
 	g := newRig(t, map[string]string{"a.txt": "one\n"})
 

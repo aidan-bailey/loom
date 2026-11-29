@@ -180,7 +180,14 @@ type runner struct {
 	haveUser  bool
 	resolving bool
 	userErr   error
-	held      *heldJob
+
+	// resolveCtx is the context the goroutine that resolves the job user runs
+	// under: Run cancels it, and then waits on resolved, on every way out, so
+	// a bootstrap step does not outlive Run.
+	resolveCtx    context.Context
+	resolveCancel context.CancelFunc
+	resolved      chan struct{}
+	held          *heldJob
 
 	// What the goroutines the loop starts answer on.
 	starts   chan startResult
@@ -271,17 +278,21 @@ func newRunner(ctx context.Context, o Options) (*runner, error) {
 		return nil, fmt.Errorf("resolve the state directory: %w", err)
 	}
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	rctx, rcancel := context.WithCancel(ctx)
 	return &runner{
-		o:        o,
-		ctx:      ctx,
-		base:     base,
-		stateDir: dir,
-		api:      &http.Client{Timeout: httpLimit, CheckRedirect: noRedirect},
-		files:    &http.Client{Timeout: fetchLimit, CheckRedirect: noRedirect},
-		starts:   make(chan startResult, 1),
-		users:    make(chan userResult, 1),
-		progress: make(chan string, 16),
-		quit:     make(chan struct{}),
+		o:             o,
+		ctx:           ctx,
+		resolveCtx:    rctx,
+		resolveCancel: rcancel,
+		resolved:      make(chan struct{}),
+		base:          base,
+		stateDir:      dir,
+		api:           &http.Client{Timeout: httpLimit, CheckRedirect: noRedirect},
+		files:         &http.Client{Timeout: fetchLimit, CheckRedirect: noRedirect},
+		starts:        make(chan startResult, 1),
+		users:         make(chan userResult, 1),
+		progress:      make(chan string, 16),
+		quit:          make(chan struct{}),
 	}, nil
 }
 
@@ -654,6 +665,7 @@ func Run(ctx context.Context, o Options) error {
 	}
 	defer r.release()
 	defer close(r.quit)
+	defer r.stopResolve()
 	defer r.killJob()
 	if err := r.start(ctx); err != nil {
 		return err
@@ -757,6 +769,18 @@ func (r *runner) killJob() {
 	}
 }
 
+// stopResolve ends the goroutine that resolves the job user, if one runs, and
+// waits for it: its bootstrap step leads its own process group, so nothing
+// else would end it, and it would run on as the job user after Run returned.
+// The cancel kills the step's group; the wait is bounded by the step's
+// WaitDelay. Run defers it, so every way out of Run goes through it.
+func (r *runner) stopResolve() {
+	r.resolveCancel()
+	if r.resolving {
+		<-r.resolved
+	}
+}
+
 // startResolve gets the job user on a goroutine, so the connection goes on
 // answering pings through a bootstrap. Its progress and its answer reach the
 // loop on r.progress and r.users.
@@ -766,7 +790,8 @@ func (r *runner) startResolve() {
 	}
 	r.resolving = true
 	go func() {
-		u, err := resolve(r.ctx, r.o, func(msg string) {
+		defer close(r.resolved)
+		u, err := resolve(r.resolveCtx, r.o, func(msg string) {
 			select {
 			case r.progress <- msg:
 			default:
