@@ -3,9 +3,11 @@
 package worker
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"sort"
 	"strconv"
 	"syscall"
@@ -74,6 +76,54 @@ func runHelper(mode, arg string) int {
 		fmt.Println("child", child.Process.Pid)
 		return 0
 	case "sleep":
+		time.Sleep(time.Hour)
+		return 0
+	case "trap":
+		// Catches SIGTERM, so only SIGKILL ends it.
+		ch := make(chan os.Signal, 1)
+		signal.Notify(ch, syscall.SIGTERM)
+		fmt.Println("ready")
+		for range ch {
+		}
+		return 0
+	case "group":
+		// A child in the same process group.
+		child := exec.Command(os.Args[0])
+		child.Env = []string{helperEnv + "=sleep"}
+		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		fmt.Println("child", child.Process.Pid)
+		time.Sleep(time.Hour)
+		return 0
+	case "leftover":
+		// A child in the same process group, left running as the job ends.
+		child := exec.Command(os.Args[0])
+		child.Env = []string{helperEnv + "=sleep"}
+		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		fmt.Println("child", child.Process.Pid)
+		return 0
+	case "grouptrap":
+		// A child in the same process group that ignores SIGTERM, once it
+		// says it is ready. This process ends on SIGTERM.
+		child := exec.Command(os.Args[0])
+		child.Env = []string{helperEnv + "=trap"}
+		out, err := child.StdoutPipe()
+		if err == nil {
+			err = child.Start()
+		}
+		if err == nil {
+			_, err = bufio.NewReader(out).ReadString('\n')
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		fmt.Println("child", child.Process.Pid)
 		time.Sleep(time.Hour)
 		return 0
 	default:

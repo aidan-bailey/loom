@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/aidan-bailey/loom/remote/wire"
 	"github.com/aidan-bailey/loom/sched"
 )
@@ -215,7 +217,16 @@ type jobRun struct {
 	done  chan struct{}
 	exit  wire.Exit // set before done is closed
 
-	started time.Time
+	mu         sync.Mutex
+	pid        int
+	started    time.Time
+	reaped     bool          // settle has run: the leader is about to be reaped, and no signal goes to its group any more
+	stopping   bool          // a stop has begun; the first one decides the reason
+	reason     string        // why the worker stopped the job, for Exit's Error
+	killed     bool          // SIGKILL has been sent to the group
+	killedc    chan struct{} // closed with the first SIGKILL: a stopped job's leader stays unreaped until then
+	escalation *time.Timer
+	capTimer   *time.Timer
 }
 
 // launch starts argv in dir as u, with env as its whole environment and its
@@ -223,7 +234,7 @@ type jobRun struct {
 // start is a job that has already ended, with the shim's code 127 and the
 // reason in Exit's Error. The job leads its own session and process group.
 func launch(u jobUser, dir string, argv, env []string, sp *spool, o wire.Offer) *jobRun {
-	j := &jobRun{offer: o, spool: sp, done: make(chan struct{})}
+	j := &jobRun{offer: o, spool: sp, done: make(chan struct{}), killedc: make(chan struct{})}
 	path, err := sched.ResolveCommand(argv[0], env, dir)
 	if err != nil {
 		return j.failed(err)
@@ -238,8 +249,17 @@ func launch(u jobUser, dir string, argv, env []string, sp *spool, o wire.Offer) 
 		WaitDelay:   outputDrain,
 		SysProcAttr: &syscall.SysProcAttr{Setsid: true, Credential: u.credential()},
 	}
-	j.started = time.Now()
-	if err := j.cmd.Start(); err != nil {
+	// The lock is held from before the start until the pid is known, so a
+	// stop that the output copiers call at once never sees a zero pid.
+	j.mu.Lock()
+	sp.onStop = j.stop
+	err = j.cmd.Start()
+	if err == nil {
+		j.pid = j.cmd.Process.Pid
+		j.started = time.Now()
+	}
+	j.mu.Unlock()
+	if err != nil {
 		return j.failed(err)
 	}
 	go j.wait()
@@ -249,14 +269,21 @@ func launch(u jobUser, dir string, argv, env []string, sp *spool, o wire.Offer) 
 // failed ends a job that could not start.
 func (j *jobRun) failed(err error) *jobRun {
 	_ = j.spool.close()
+	j.mu.Lock()
+	j.reaped = true // nothing is left to signal
+	j.mu.Unlock()
 	j.exit = wire.Exit{Job: j.offer.Job, Attempt: j.offer.Attempt, Code: 127, Error: err.Error()}
 	close(j.done)
 	return j
 }
 
-// wait is the job's life after its start: it reaps the process, lets the
-// output finish spooling, and publishes the exit.
+// wait is the job's life after its start: it waits for the leader to end
+// without reaping it, settles the group, reaps the leader and lets the output
+// finish spooling, and then publishes the exit.
 func (j *jobRun) wait() {
+	waitUntilExited(j.pid)
+	reason := j.settle()
+
 	waitErr := j.cmd.Wait()
 	if errors.Is(waitErr, exec.ErrWaitDelay) {
 		// A process the job started kept the output pipe open; the job
@@ -274,6 +301,9 @@ func (j *jobRun) wait() {
 		CPUSeconds:  ex.CPUSeconds,
 		WallSeconds: time.Since(j.started).Seconds(),
 		Error:       ex.Error,
+	}
+	if reason != "" {
+		j.exit.Error = reason
 	}
 	close(j.done)
 }
@@ -293,3 +323,119 @@ func (j *jobRun) Done() <-chan struct{} { return j.done }
 
 // Exit is how the job ended: valid once Done is closed.
 func (j *jobRun) Exit() wire.Exit { return j.exit }
+
+// signalGroup and escalateAfter are seams: a test records the signals sent,
+// and lowers the escalation from its 10 s.
+var (
+	signalGroup   = sched.SignalGroup
+	escalateAfter = cancelEscalation
+)
+
+// waitUntilExited blocks until the process pid has ended, without reaping it.
+// Until it is reaped its ID cannot name another process, which is what makes
+// a signal to its group the job's: sched.SignalGroup leaves that proof to its
+// caller. A wait that fails any other way is as good as an end: nothing is
+// signalled after it.
+func waitUntilExited(pid int) {
+	var info unix.Siginfo
+	for {
+		err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WNOWAIT, nil)
+		if !errors.Is(err, syscall.EINTR) {
+			return
+		}
+	}
+}
+
+// Cancel sends SIGTERM to the job's process group, and SIGKILL to the whole
+// group escalateAfter later, whether or not the leader has died of the
+// SIGTERM. A job that has been reaped, or is already being stopped, is left
+// alone.
+func (j *jobRun) Cancel() { j.stop("") }
+
+// stop ends the job. Only the first stop acts, and its reason, when it has
+// one, is what Exit's Error says. The group is signalled only while the
+// leader is unreaped: afterwards its ID may belong to another process.
+func (j *jobRun) stop(reason string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.reaped || j.stopping {
+		return
+	}
+	j.stopping, j.reason = true, reason
+	_ = signalGroup(j.pid, syscall.SIGTERM) // an error here is a group already gone
+	j.escalation = time.AfterFunc(escalateAfter, j.kill)
+}
+
+// kill sends SIGKILL to the job's whole group, the leader's zombie included,
+// unless the leader has been reaped.
+func (j *jobRun) kill() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.reaped {
+		return
+	}
+	j.killLocked()
+}
+
+// killLocked sends SIGKILL to the group and records it; j.mu is held.
+func (j *jobRun) killLocked() {
+	_ = signalGroup(j.pid, syscall.SIGKILL)
+	if !j.killed {
+		j.killed = true
+		close(j.killedc)
+	}
+}
+
+// settle is what the group is owed once its leader has ended and before the
+// leader is reaped, which is what keeps the group's ID from naming another
+// process. After a stop it waits for the SIGKILL the escalation sends, so a
+// member that traps or ignores SIGTERM does not outlive the job into the next
+// one; after a normal end it sends that SIGKILL itself, to whatever the job
+// left running in its group. From here on nothing is signalled. It returns
+// the stop's reason, "" for a job that ended by itself.
+func (j *jobRun) settle() string {
+	j.mu.Lock()
+	if j.stopping {
+		j.mu.Unlock()
+		<-j.killedc
+		j.mu.Lock()
+	}
+	defer j.mu.Unlock()
+	if !j.killed {
+		j.killLocked()
+	}
+	j.reaped = true
+	for _, t := range []*time.Timer{j.escalation, j.capTimer} {
+		if t != nil {
+			t.Stop()
+		}
+	}
+	return j.reason
+}
+
+// armCap ends the job when jobCap has passed since begin, with the reason
+// the cap gives. A jobCap of zero or less is no cap, and a job that has
+// ended is not capped.
+func (j *jobRun) armCap(jobCap time.Duration, begin time.Time) {
+	if jobCap <= 0 {
+		return
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.reaped {
+		return
+	}
+	reason := "the job passed the " + capText(jobCap) + " cap"
+	j.capTimer = time.AfterFunc(time.Until(begin.Add(jobCap)), func() { j.stop(reason) })
+}
+
+// capText writes a cap as the daemon's notes do: 90m, not 1h30m0s.
+func capText(d time.Duration) string {
+	switch {
+	case d%time.Minute == 0:
+		return strconv.Itoa(int(d/time.Minute)) + "m"
+	case d%time.Second == 0:
+		return strconv.Itoa(int(d/time.Second)) + "s"
+	}
+	return d.String()
+}

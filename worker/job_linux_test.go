@@ -3,9 +3,12 @@ package worker
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -376,4 +379,254 @@ func TestLaunch_TheJobSeesOnlyTheBaseTheOfferAndTheHints(t *testing.T) {
 	assert.Contains(t, out, fmt.Sprintf("CARGO_BUILD_JOBS=%d\n", runtime.NumCPU()))
 	assert.Contains(t, out, "LOOM_JOB=12\n")
 	assert.Contains(t, out, "HOME="+u.Home+"\n")
+}
+
+// processState is the state letter of process pid in /proc, or "" when it is
+// gone.
+func processState(pid int) string {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return ""
+	}
+	s := string(b)
+	i := strings.LastIndexByte(s, ')')
+	if i < 0 || i+2 >= len(s) {
+		return ""
+	}
+	return s[i+2 : i+3]
+}
+
+// processGone reports whether pid is gone or only a zombie nobody has reaped.
+func processGone(pid int) bool {
+	state := processState(pid)
+	return state == "" || state == "Z" || state == "X"
+}
+
+// waitForOutput waits until the job's output holds want.
+func waitForOutput(t *testing.T, run *jobRun, want string) string {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if out := outputOf(t, run); strings.Contains(out, want) {
+			return out
+		}
+		require.True(t, time.Now().Before(deadline), "the job never printed %q", want)
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// recordSignals swaps the group-signal seam for one that records what is
+// sent and still sends it.
+func recordSignals(t *testing.T) func() []syscall.Signal {
+	t.Helper()
+	var mu sync.Mutex
+	var sent []syscall.Signal
+	orig := signalGroup
+	signalGroup = func(pgid int, sig syscall.Signal) error {
+		mu.Lock()
+		sent = append(sent, sig)
+		mu.Unlock()
+		return orig(pgid, sig)
+	}
+	t.Cleanup(func() { signalGroup = orig })
+	return func() []syscall.Signal {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]syscall.Signal(nil), sent...)
+	}
+}
+
+func setEscalation(t *testing.T, d time.Duration) {
+	t.Helper()
+	orig := escalateAfter
+	escalateAfter = d
+	t.Cleanup(func() { escalateAfter = orig })
+}
+
+func TestJobRun_CancelSignalsTheWholeGroup(t *testing.T) {
+	setEscalation(t, 300*time.Millisecond)
+	run := launchHelper(t, helperOffer(t, "group", ""))
+	t.Cleanup(run.kill)
+	out := waitForOutput(t, run, "child ")
+	var pid int
+	_, err := fmt.Sscanf(out, "child %d", &pid)
+	require.NoError(t, err, out)
+	require.False(t, processGone(pid), "the grandchild is running")
+
+	run.Cancel()
+
+	exit := waitDone(t, run)
+	assert.Equal(t, "SIGTERM", exit.Signal)
+	assert.Equal(t, -1, exit.Code)
+	assert.Empty(t, exit.Error, "a cancel has no reason of its own")
+	require.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond,
+		"the grandchild shares the job's group, so the signal reaches it")
+}
+
+func TestJobRun_AJobThatIgnoresTermIsKilledAfterTheEscalation(t *testing.T) {
+	sent := recordSignals(t)
+	setEscalation(t, time.Second)
+	run := launchHelper(t, helperOffer(t, "trap", ""))
+	t.Cleanup(run.kill)
+	waitForOutput(t, run, "ready\n")
+
+	run.Cancel()
+
+	select {
+	case <-run.Done():
+		t.Fatal("the job ended before the escalation: SIGTERM alone must not have killed it")
+	case <-time.After(200 * time.Millisecond):
+	}
+	assert.Equal(t, []syscall.Signal{syscall.SIGTERM}, sent(), "SIGKILL waits for the escalation")
+	exit := waitDone(t, run)
+	assert.Equal(t, "SIGKILL", exit.Signal)
+	assert.Equal(t, []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL}, sent())
+}
+
+func TestJobRun_ASecondCancelSignalsOnce(t *testing.T) {
+	sent := recordSignals(t)
+	setEscalation(t, time.Hour)
+	run := launchHelper(t, helperOffer(t, "trap", ""))
+	t.Cleanup(run.kill)
+	waitForOutput(t, run, "ready\n")
+
+	run.Cancel()
+	run.Cancel()
+
+	assert.Equal(t, []syscall.Signal{syscall.SIGTERM}, sent())
+}
+
+func TestJobRun_AGroupMemberThatIgnoresTermDoesNotOutliveACancel(t *testing.T) {
+	sent := recordSignals(t)
+	setEscalation(t, time.Second)
+	run := launchHelper(t, helperOffer(t, "grouptrap", ""))
+	t.Cleanup(run.kill)
+	out := waitForOutput(t, run, "child ")
+	var pid int
+	_, err := fmt.Sscanf(out, "child %d", &pid)
+	require.NoError(t, err, out)
+	t.Cleanup(func() {
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill()
+		}
+	})
+	require.False(t, processGone(pid), "the grandchild is running")
+
+	run.Cancel()
+
+	time.Sleep(300 * time.Millisecond)
+	select {
+	case <-run.Done():
+		t.Fatal("the job ended before the escalation: its leader died of SIGTERM, but a member of the group did not")
+	default:
+	}
+	assert.False(t, processGone(pid), "the grandchild ignores SIGTERM and runs until the escalation")
+	exit := waitDone(t, run)
+	assert.Equal(t, "SIGTERM", exit.Signal, "the leader died of the first signal")
+	require.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond,
+		"the escalation's SIGKILL reached the grandchild although the leader was already a zombie")
+	assert.Equal(t, []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL}, sent())
+}
+
+func TestJobRun_ANormalEndKillsWhatTheJobLeftInItsGroup(t *testing.T) {
+	sent := recordSignals(t)
+	run := launchHelper(t, helperOffer(t, "leftover", ""))
+
+	exit := waitDone(t, run)
+
+	require.Equal(t, 0, exit.Code, exit.Error)
+	var pid int
+	out := outputOf(t, run)
+	_, err := fmt.Sscanf(out, "child %d", &pid)
+	require.NoError(t, err, out)
+	t.Cleanup(func() {
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill()
+		}
+	})
+	require.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond,
+		"the job's child shared its group and must not run on into the next job")
+	assert.Equal(t, []syscall.Signal{syscall.SIGKILL}, sent(), "one SIGKILL, and no SIGTERM: nobody stopped the job")
+}
+
+func TestJobRun_NothingIsSignalledOnceTheLeaderIsReaped(t *testing.T) {
+	sent := recordSignals(t)
+	run := launchHelper(t, helperOffer(t, "exit", "0"))
+	waitDone(t, run)
+	before := sent()
+
+	run.Cancel()
+	run.kill()
+
+	assert.Equal(t, before, sent(), "the leader is reaped, so its group's ID may belong to another process now")
+}
+
+func TestWaitUntilExited_LeavesTheZombieForWait(t *testing.T) {
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.Command(exe)
+	cmd.Env = []string{helperEnv + "=exit", helperArg + "=3"}
+	require.NoError(t, cmd.Start())
+
+	waitUntilExited(cmd.Process.Pid)
+
+	assert.Equal(t, "Z", processState(cmd.Process.Pid), "ended but not reaped: its ID cannot name another process yet")
+	err = cmd.Wait()
+	var ee *exec.ExitError
+	require.ErrorAs(t, err, &ee, "Wait still gets the status")
+	assert.Equal(t, 3, ee.ExitCode())
+}
+
+func TestJobRun_TheCapEndsAJobAndSaysSo(t *testing.T) {
+	setEscalation(t, 300*time.Millisecond)
+	run := launchHelper(t, helperOffer(t, "sleep", ""))
+	t.Cleanup(run.kill)
+
+	run.armCap(300*time.Millisecond, time.Now())
+
+	exit := waitDone(t, run)
+	assert.Equal(t, "the job passed the 300ms cap", exit.Error)
+	assert.Equal(t, "SIGTERM", exit.Signal)
+}
+
+func TestJobRun_ACapOfZeroIsNoCap(t *testing.T) {
+	setEscalation(t, 300*time.Millisecond)
+	run := launchHelper(t, helperOffer(t, "sleep", ""))
+	t.Cleanup(run.kill)
+
+	run.armCap(0, time.Now().Add(-time.Hour)) // a cap that would be long past, were it one
+
+	time.Sleep(200 * time.Millisecond)
+	select {
+	case <-run.Done():
+		t.Fatal("a cap of zero must not end the job")
+	default:
+	}
+	run.Cancel()
+	assert.Empty(t, waitDone(t, run).Error, "a cancel is not a cap")
+}
+
+func TestJobRun_TheFirstStopKeepsItsReason(t *testing.T) {
+	setEscalation(t, 500*time.Millisecond)
+	run := launchHelper(t, helperOffer(t, "trap", ""))
+	t.Cleanup(run.kill)
+	waitForOutput(t, run, "ready\n")
+
+	run.Cancel()
+	run.armCap(time.Millisecond, time.Now().Add(-time.Hour)) // the cap fires at once, after the cancel
+
+	exit := waitDone(t, run)
+	assert.Empty(t, exit.Error, "the cancel came first")
+	assert.Equal(t, "SIGKILL", exit.Signal)
+}
+
+func TestCapText(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		90 * time.Minute:       "90m",
+		time.Minute:            "1m",
+		2 * time.Second:        "2s",
+		300 * time.Millisecond: "300ms",
+	} {
+		assert.Equal(t, want, capText(d), d.String())
+	}
 }
