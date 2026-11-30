@@ -9,13 +9,21 @@ in claude-flow's archived `docs/evidence.md`, which no agent loads.
 
 ## Offering the execution choice
 
-`superpowers:writing-plans` ends by offering two ways to execute the plan:
-**Subagent-Driven** (a fresh subagent per task, reviewed between tasks) and
-**Inline Execution**. In a repo with a flow profile whose CLAUDE.md defines no
-supervised option of its own, it asks for the execution option before it
-writes the plan, and offers a third (loom's context says so in every session):
+`superpowers:writing-plans` (v6.4.1 and later) ends by offering two
+approaches, unnumbered, with a recommendation: **Subagent-driven** (a
+fresh subagent per task, reviewed before the next, then a whole-branch review)
+and **Native** (the session implements every task itself, then one
+whole-branch review). In a repo with a flow profile whose CLAUDE.md defines no
+supervised option of its own, it asks for the approach before it writes
+anything, since Supervised writes a skeleton rather than a plan, and offers a
+third beside them (loom's context says so in every session). It recommends by
+brainstorming's size: Native for a small change, Supervised for a project,
+with the reason in one sentence. Supervised for a small change first writes
+the full design, with its builder check ([the builder
+check](#the-builder-check)): `flow:manager` answers a run's questions from the
+spec alone, so a short design doc turns most of them into owner cards.
 
-**3. Supervised.** A skeleton now; `/clear`, then `/flow:draft <plan>`;
+**Supervised.** A skeleton now; `/clear`, then `/flow:draft <plan>`;
 `/clear`, then `/flow:run <plan>`. `flow:drafter`s write the stories from the
 skeleton ([the skeleton](#the-skeleton)), then loom's run engine runs the plan
 story by story ([the run engine](#the-run-engine-flowrun)). It dispatches a
@@ -553,7 +561,7 @@ landmine markers and notes, the idioms and the design registries.
 | Task shape | Developer |
 |------------|-----------|
 | The plan gives the task's code in full and it lands in one or two files with no wiring between them; or a fully specified procedure | `flow:junior-dev` (Haiku @ xhigh) |
-| The plan gives the code, and fitting it into the codebase spans several files — the usual output of brainstorming then writing-plans | `flow:intermediate-dev` (Sonnet @ high) |
+| The plan gives the code, or a writing-plans plan gives signatures and tests for the developer to fit, and fitting it spans several files | `flow:intermediate-dev` (Sonnet @ high) |
 | The last resort: a slice an `flow:intermediate-dev` failed twice, the second time with the answer to its question in its brief, or one the owner asks for | `flow:senior-dev` (Opus @ high) |
 
 **Opus writes code only as a last resort.** Sonnet writes every story that
@@ -652,6 +660,13 @@ Safe to reach for mid-design:
   instead: `flow:glance` runs on Haiku, and nothing downstream would catch its
   mistake.
 - `flow:verifier` — executing gate commands doesn't depend on the conversation.
+- `flow:builder-check` — brainstorming's builder check, once the full design is
+  written ([the builder check](#the-builder-check)).
+
+**A spike stays out of the tree.** Brainstorming may offer a quick throwaway
+build to learn what the owner wants. The session builds it itself, in its
+scratchpad outside the worktree, and never commits it; what it teaches goes
+into the spec, and a plan is drafted from the spec, never from the spike.
 
 **Do not dispatch a developer during a brainstorm.** The
 developers assume a plan task and are told to commit (format, follow the
