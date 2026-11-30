@@ -1,0 +1,203 @@
+---
+status: approved
+date: 2026-11-30
+---
+
+# Integration API: a bearer-token listener for server-to-server callers
+
+Weaver, a self-hosted ticket tracker on the same machine, starts and drives loom sessions from work items. It
+needs a server-to-server API: create a session in a named workspace with an MCP server in it, read the
+session's state and turns, answer its asks, and send it text. This spec is loom's side. The HTTP contract is
+section 1 of Weaver's spec (`docs/superpowers/specs/2026-11-30-loom-integration-design.md` on Weaver's
+`aidanb/loom-integration` branch); this design keeps that contract exactly, and anything that would change
+it goes to the Weaver session first.
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Transport | A second listener in `internal/web.Layer`, serving the existing `/api/v1` handlers. Not the daemon's unix socket (internal, versioned per build), not the phone listener (device cookie, Origin guard, loopback only). |
+| Authentication | `Authorization: Bearer <token>` only. A device cookie on this listener is 400; a missing or unknown token is 401. |
+| Bind address | Any IP literal and port, loopback or not (the Docker bridge, `172.17.0.1:7421`). The phone listener keeps `core.ValidateWebListen`'s loopback-only rule. |
+| Token scope | A token reaches only the sessions it created. Every `{id}` route answers 404 for any other session, as for an unknown one. `GET /api/v1/workspaces` lists every workspace. |
+| Ownership key | The token's name. Revoking a name and adding it again rotates the credential and keeps the sessions; a name revoked and never re-added leaves its sessions unreachable from the listener. |
+| Routes | Only those flagged for the integration listener: the seven in the contract. Merge, diff, terminal, flow, jobs and device routes are not exposed. |
+| MCP config | A 0600 file per session, passed to Claude as `--mcp-config`, never `--settings` (a program that passes `--settings` loses loom's hooks, `session/subagent_hooks.go`). |
+| Storage | Settings and token hashes in `web.json`, beside the devices; the owner on the instance record in `state.json`. |
+| Later | `GET /api/v1/sessions/{id}/stream` (SSE for one session). Not in this spec. |
+
+## 1. Settings and tokens (model)
+
+`web.json` gains an `integration` block, read and written by `core/web_store.go`:
+
+- `listen`: the address, `""` when off.
+- `rev`: bumped by every `ConfigureIntegration`; the layer rebinds when it changes.
+- `tokens`: at most 16, each `{name, sha256, created, last_used}`.
+
+`webFileVersion` stays 1 and the block is an additive field. An older build reads the file, ignores the
+block and drops it on its next write (`core/web_store.go` writes only the fields it knows): after a downgrade
+and back, the listener is off and the tokens are gone, so the owner re-enables and re-adds them. Bumping the
+version instead would make an older build leave `web.json` alone with the phone web off, which costs more.
+
+The model publishes the block in `WebView.Integration` (`IntegrationView{Listen, Serving, Addr, Error,
+Tokens []IntegrationToken, Rev}`), with no hashes. `IntegrationToken` is `{Name, Created, LastUsed}`.
+
+New `Core` requests, each added by `docs/claude` procedure for a `Core` method, with an `rpc.Protocol` bump:
+
+- `ConfigureIntegration(listen string)`: validates with `core.ValidateIntegrationListen`, stores it and bumps
+  `rev`. `""` turns the listener off.
+- `AddIntegrationToken(name string) (token string, err error)`: 32 random bytes; the model keeps the SHA-256 of
+  the raw bytes and returns their unpadded base64url once. A taken name or a 17th token is refused. Names
+  follow device-name rules.
+- `RevokeIntegrationToken(name string) error`: drops it; an unknown name is an error.
+
+`core.WebHost` gains `IntegrationTokenByHash(hash [32]byte) (name string, ok bool)` and
+`TouchIntegrationToken(name string)` (at most one write a minute, as `TouchDevice`), and
+`IntegrationServing(addr string, err error)` for the layer's report.
+
+`core.ValidateIntegrationListen(listen string) error` accepts an IP literal (v4 or v6, any address) and a port
+from 1 to 65535, written as `net.JoinHostPort` writes them. A host name, a unix socket and a malformed port are
+refused: a name could resolve to anything at bind time.
+
+## 2. The listener (`internal/web`)
+
+The layer applies `WebView.Integration` the way `applyWeb` applies the web settings, with its own `bind`
+state, mutex and report, so the two listeners rebind independently. The integration listener runs whether
+the phone web is on or off.
+
+**Bind retry.** A bind that fails (the Docker bridge address not there yet, because the daemon started before
+Docker) is retried every 30 s until it succeeds or the settings change, and each failure is reported through
+`IntegrationServing` so `loom integration status` shows it. The phone listener's no-retry rule is unchanged.
+
+**Guard.** The integration listener's guard sets the same security headers and caps the body at `maxBody`.
+It checks no Host and no Origin: a browser never attaches a bearer token on its own, so neither DNS rebinding
+nor a cross-site post can carry the credential.
+
+**`integrationAuthed`.** Exactly one `Authorization` header under the `Bearer` scheme, whose token decodes to
+32 bytes (`tokenHash`), looked up by hash through the host. A request with the device cookie is 400
+(`an integration route takes no cookie`); no header, two headers, another scheme, a malformed token or an
+unknown one is 401 (`this token is not valid`), never asked of the host when malformed. A good token is
+touched and its name passed to the handler as the caller.
+
+**Route flag.** `spec` gains `integration bool`. `mountRoutes` for the integration listener mounts only
+flagged routes, each wrapped in `integrationAuthed`; the phone listener mounts every route as today, so a
+flagged route is served on both, each with its own authentication. Flagged:
+
+| Route | |
+|---|---|
+| `GET /api/v1/workspaces` | new |
+| `POST /api/v1/sessions` | extended |
+| `GET /api/v1/sessions/{id}` | new |
+| `GET /api/v1/sessions/{id}/turns` | existing |
+| `POST /api/v1/sessions/{id}/send` | existing |
+| `POST /api/v1/sessions/{id}/asks/{ask}/answer` | existing |
+| `POST /api/v1/sessions/{id}/pause`, `/resume`, `/kill` | existing |
+
+**Caller.** `call` carries who is calling: a device (phone listener) or an integration token's name. The
+request-reply machinery (`reqs.wait`, `settle`, late notices) keys on a string; an integration caller uses a
+key no device name can take, so a late notice for it reaches no phone's stream and is dropped.
+
+## 3. Ownership
+
+`session.Instance` gains `CreatedBy string`, the integration token's name, saved in its `state.json` record
+and carried in `InstanceView`. `core.NewInstance` gains `CreatedBy`; a create that arrives through
+`integrationAuthed` sets it to the caller, and every other create leaves it empty.
+
+On the integration listener, a route with `{id}` checks the session's `CreatedBy` against the caller before
+the handler runs; a session that is unknown or not the caller's is 404 `no such session`. The phone listener
+does no such check.
+
+A downgrade to a build without the field, and back, can drop `CreatedBy` from a record that build rewrote.
+That fails closed: the session becomes unreachable from the listener.
+
+## 4. Routes
+
+**`GET /api/v1/workspaces`** answers `[{name, label}]`: the registered workspaces the daemon serves (it serves
+every registered one, `Model.Loaded`), in registry order, after a registry reload, as `resolveWorkspace` does
+in `internal/cli/workspace.go`. The unnamed global workspace is left out, since a caller cannot name it.
+
+**`POST /api/v1/sessions`.** `workspace` is tried as a workspace ID first, then as a registered name (reload,
+then the served view for that name or for that entry's config dir, as `client.served` resolves it). Neither is
+400 `workspace: no such workspace`, as today. New optional `mcp_servers` (section 5). The answer stays 201
+`{id, notices}`.
+
+**`GET /api/v1/sessions/{id}`** answers the `Session` object the stream carries for that session, built by
+the same encoder. An unknown session is 404.
+
+`internal/web/api.fields`, the generated route docs (`docs/specs/web-api.md`) and the generated app client
+(`internal/web/ui/src/api/gen.ts`) are updated through their generators.
+
+## 5. `mcp_servers`
+
+Shape: `{<name>: {command, args?, env?}}`.
+
+**Validation (400).** At most 8 servers; each name matches `[A-Za-z0-9_-]{1,64}`; `command` is non-empty and
+at most 4 KiB; at most 64 args and 64 env entries; env keys match `[A-Za-z_][A-Za-z0-9_]*`. A workspace whose
+program is not Claude (`session.IsClaudeProgram`) is 400 `mcp_servers: the workspace's program is not
+Claude`. The error text names the field and never echoes a value.
+
+**Carriage.** `core.NewInstance.MCPServers` carries the map over the daemon's socket. Nothing logs it: no
+log line, notice or error includes a value from it.
+
+**The file.** At create, before the start, the model writes
+`<configDir>/mcp/<hooksFolderName(title)>.json` (dir 0700, file 0600, written to a temp file and renamed) as
+Claude's MCP config:
+
+```json
+{"mcpServers": {"<name>": {"type": "stdio", "command": "...", "args": ["..."], "env": {"K": "V"}}}}
+```
+
+It adds `--mcp-config '<path>'` to the instance's `Program` through a new adapter method,
+`ApplyMCPConfigFlag`, which inserts it after the program name as `ApplySettingsFlag` inserts `--settings`,
+quoted the same way; a path that is not safe to quote (`hooks.SafePath`) refuses the create. `--mcp-config`
+takes several values, so the flag must be followed by another flag or nothing, never a positional argument;
+the insert position guarantees that. `Program` is saved, so resume and crash restarts launch with the flag,
+and `launch.Parse` and the restart path keep it (tested).
+
+**Lifetime.** Pause keeps the file. Kill, discard of a recoverable row, and workspace reset delete it. On load,
+a file no instance of the workspace claims is swept, as `SweepSubagentHooks` sweeps hooks folders. A failed
+write fails the create with a fixed message, and the map is not retried.
+
+## 6. CLI (`internal/cli`)
+
+- `loom integration enable --listen <addr>`: `ConfigureIntegration`, then waits for the listener to serve or
+  report, as `loom web enable` waits. It warns when the address is not loopback, and warns more strongly for
+  `0.0.0.0` or `::` (every interface, the LAN included).
+- `loom integration disable`, `loom integration status` (listen, serving address or error, token names with
+  created and last used).
+- `loom integration token add <name>`: prints the token once, with a line saying it is not shown again.
+- `loom integration token list [--json]`, `loom integration token revoke <name>`.
+
+`USAGE.md` documents them.
+
+## 7. Error handling
+
+Fail closed throughout: a listener that cannot bind serves nothing and says why; a token the host cannot
+find is 401; a session whose owner is unknown is 404; an MCP file that cannot be written fails the create
+before the session starts. The integration listener's failure never touches the phone listener, and the
+reverse.
+
+## 8. Tests
+
+- `integrationAuthed`: a good token names its caller; no header, two headers, another scheme, a malformed
+  token and an unknown or revoked one are 401 (the malformed ones without asking the host); a device cookie
+  is 400.
+- `ValidateIntegrationListen` accepts `172.17.0.1:7421`, `127.0.0.1:7421` and `[::1]:7421`, and refuses a host
+  name and a bad port; `ValidateWebListen` still refuses `172.17.0.1:7421`.
+- The integration listener serves the flagged routes and 404s an unflagged one (`/merge`, `/terminal`); the
+  phone listener still refuses a bearer on a browser route.
+- Ownership: a session another token created, and one created from the phone, are 404 on every `{id}` route;
+  the creator's token reaches it; revoke and re-add under the same name reaches it again.
+- `GET /api/v1/workspaces` (global left out) and `GET /api/v1/sessions/{id}` (the stream's object; unknown 404).
+- Create by workspace name and by ID; an unknown one is 400.
+- `mcp_servers`: the file's mode, dir mode and content; the flag in `Program`, kept by `launch.Parse`, resume
+  and restart; the file kept on pause and deleted on kill, discard and reset; an unclaimed file swept; a
+  non-Claude workspace and each validation limit 400; no value from the map in the log.
+- Bind retry: a failing bind is reported and retried, and serves once the address can be bound.
+- The model: token add, list, revoke, the 16-token cap, hashes never in the view, `web.json` round trip.
+
+## 9. Docs
+
+`internal/web/CLAUDE.md` gains the integration listener's rules (bearer only through `integrationAuthed`;
+only flagged routes; ownership checked before an `{id}` route runs), each with its enforcing test.
+`docs/ARCHITECTURE.md` notes the second listener and the `mcp/` folder.
