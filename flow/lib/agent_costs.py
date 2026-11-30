@@ -43,7 +43,7 @@ names the session of an agent run whose record has none yet. `design` prices the
 transcripts in the worktree's project dir that wrote SPEC with a request in the window, up to the commit that
 added PLAN; for a later part of an epic (PLAN's `**Part:** N of M`, N above 1) the window opens at the previous
 part's last commit to its plan, and the sessions earlier parts' Design stage lines and run records name are left
-out. `epic` prints a row per part of SPEC's epic (design, /flow:draft and run cost, plan lines, $ per 1,000
+out; its `builder_check` prices those sessions' flow:builder-check subagents apart from the total. `epic` prints a row per part of SPEC's epic (design, /flow:draft and run cost, plan lines, $ per 1,000
 lines) and the total, from the plans' Part and Design stage lines and the run records' Part lines.
 
 Prices are Anthropic API list prices, read from prices.toml beside this script;
@@ -656,11 +656,16 @@ def design_window(top: Path, spec: str, plan: str) -> tuple[datetime | None, set
     return (parse_time(last) if last else None), excluded, None
 
 
+# The agent type brainstorming's builder check runs as in a flow repo (the superpowers v7 design, §3).
+BUILDER_CHECK = "flow:builder-check"
+
+
 def design_json(spec: str, plan: str | None) -> dict:
     """The design session's cost (flow visualisation spec §3): the transcripts in the worktree's project dir that
     wrote the spec, each priced from its first request up to the commit that added the plan (now while it isn't
     committed). For a later part of an epic (the spec-splitting spec, §7) the window opens at the previous part's
-    last commit to its plan, and the sessions earlier parts name are left out."""
+    last commit to its plan, and the sessions earlier parts name are left out. `builder_check` prices those sessions'
+    flow:builder-check subagents over the same window, apart: `total` is the main transcripts' alone."""
     top = toplevel()
     target = (top / spec).resolve()
     until = None
@@ -672,7 +677,7 @@ def design_json(spec: str, plan: str | None) -> dict:
     # The worktree's spellings: Claude names a project dir after the cwd it ran in, which may be a symlinked path.
     spellings = {str(top), os.getcwd(), os.path.realpath(top), os.path.realpath(os.getcwd())}
     projects = sorted({projects_root() / re.sub(r"[^A-Za-z0-9]", "-", s) for s in spellings})
-    sessions, total = [], Usage()
+    sessions, total, builder = [], Usage(), Usage()
     for project in projects:
         for path in sorted(project.glob("*.jsonl")):
             if path.stem in excluded or not wrote(path, target):
@@ -682,8 +687,12 @@ def design_json(spec: str, plan: str | None) -> dict:
                 continue  # it wrote the spec, but outside this design's window
             total.add(usage)
             sessions.append({"session": path.stem, **usd_cells(usage)})
+            for kind, _, sub, _ in subagent_entries(path):
+                if kind == BUILDER_CHECK:
+                    builder.add(transcript_usage(sub, since, until)[0])
     return {"spec": spec, "since": since.isoformat() if since else None, "until": until.isoformat() if until else None,
-            "excluded": sorted(excluded), "note": note, "sessions": sessions, "total": usd_cells(total)}
+            "excluded": sorted(excluded), "note": note, "sessions": sessions, "total": usd_cells(total),
+            "builder_check": usd_cells(builder)}
 
 
 def epic_report(spec: str) -> tuple[str, int]:
@@ -1064,6 +1073,7 @@ def main(argv: list[str]) -> int:
         else:
             print(f"design {args.spec}: {len(data['sessions'])} sessions, ${data['total']['usd']:.2f} logged, "
                   f"${data['total']['usd_incl_est']:.2f} with estimated thinking")
+            print(f"builder check: ${data['builder_check']['usd']:.2f} logged")
             if data["note"]:
                 print(f"note: {data['note']}")
         return 0

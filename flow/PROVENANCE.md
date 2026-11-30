@@ -34,6 +34,10 @@ Pin changes from the move into loom on, 2026-11-05. Each entry goes under its ag
 
 - 2026-11-20, `/flow:retro` reads design, run and their sum per story beside each per-1,000-plan-lines figure, reads a bar written per 1,000 lines against both, and counts a plan whose run was stopped and run again once (`skills/retro/SKILL.md`); no pin changed. The owner accepted it in the 2026-11-20 retro: the story forms halved plan lines per story (2,085 on the rosters of 2026-11-11 to 1,011 on those of 2026-11-14 and 2026-11-16) at about the same drafting cost a story ($5.86 to $5.61), so per 1,000 lines a plan with brief stories looked twice as dear and its defects twice as dense, and the plan review's and the drafter's bars written per 1,000 lines overstated what had changed.
 
+## builder-check
+
+- 2026-11-30, a new agent at `model: sonnet`, `effort: high`, `cacheTtl: 5m`, on the owner's instruction in the superpowers v7 design (`docs/superpowers/specs/2026-11-30-superpowers-v7-flow-design.md` §3). It takes brainstorming v7's builder check, which upstream sends to a general-purpose subagent at the session's model: it reads the finished spec as its builder and lists the gaps a builder would have to guess at. Not Opus: a gap it misses surfaces later as a `flow:manager` `OWNER:` card, an interruption rather than a defect, and `lib/prices.toml` prices Opus 5.5 at twice Sonnet 5.5. High: the drafters' effort for judging a spec. `5m`: it never waits on a gate. **Wrong if:** `OWNER:` cards per story don't fall over the next five Supervised runs.
+
 ## code-quality-reviewer
 
 - 2026-11-20, every story's first review under the run engine, now that no story is vouched (the owner, after the 2026-11-20 retro; `internal/flowrun/engine.go`); no pin changed.

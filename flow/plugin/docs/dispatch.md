@@ -610,6 +610,7 @@ divert that spend:
 | Enumeration sweeps, `file:line` inventories, verifying a claim against source, absence claims, live-endpoint probes | `flow:recon` |
 | Settling the plan premises `loom flow premises` flags (missing paths, stale "current" blocks, clashing definitions) | `flow:premise-check` |
 | Reviewing a story's risky tasks in `/flow:draft`'s plan review, and re-checking their fixes | `flow:risk-reviewer` |
+| Brainstorming's builder check, once the full design is written | `flow:builder-check` |
 | Reviewing the design a spec and skeleton fix, in `/flow:draft`'s question round | `flow:skeleton-reviewer` |
 | Writing a plan's stories from its skeleton, and fixing the drafts | `flow:drafter`, from `/flow:draft` |
 | Every re-review of a fix round under `supervised`, a story's or the final round's | `flow:story-reviewer` |
@@ -676,6 +677,23 @@ in the middle of a design conversation. If a design question turns on how
 existing code behaves, dispatch `flow:recon`. `flow:spec-reviewer` and
 `flow:code-quality-reviewer` don't apply: both need a real `BASE_SHA..HEAD_SHA`,
 which doesn't exist yet.
+
+### The builder check
+
+Brainstorming (superpowers v7) runs a builder check once a project's full
+design is written: a fresh agent reads the spec as the person who must plan
+from it, with no way to ask its author, and lists where it would have to
+guess. In a flow repo it goes to `flow:builder-check` (Sonnet @ high) with the
+spec's path, never to a general-purpose subagent, which would run at the
+session's model. Its report is `QUESTION: <q> — CHANGES: <what it changes>`
+lines, ranked, or `NOTHING IMPORTANT LEFT`. The session sorts them as
+brainstorming says (answered already, minor and its own call, the owner's)
+and brings the owner's in one round, before the owner approves the spec.
+
+It finds gaps; `flow:skeleton-reviewer` later finds flaws (ordering,
+atomicity, failure paths) in the design the skeleton fixes. A gap it closes
+is a question `flow:manager` would otherwise hand the owner mid-run.
+`loom flow costs design` prices it on its own line.
 
 ## Dispatch by plan reference, not inlined text
 
