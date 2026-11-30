@@ -196,7 +196,44 @@ reverse.
 - Bind retry: a failing bind is reported and retried, and serves once the address can be bound.
 - The model: token add, list, revoke, the 16-token cap, hashes never in the view, `web.json` round trip.
 
-## 9. Docs
+## 9. Settled for the plan
+
+Decisions a run would otherwise stop to ask about:
+
+- **Token names** follow the device-name rules under their own wording: trimmed, 1 to 32 characters, valid
+  UTF-8, no control character (`core.ValidateIntegrationTokenName`; errors start `token name:`).
+- **Token errors** are sentinels: `core.ErrIntegrationTokenExists` (a taken name),
+  `core.ErrTooManyIntegrationTokens` (a 17th), `core.ErrNoIntegrationToken` (revoke of an unknown name). Over
+  the wire they arrive as text, and the CLI prints them as they come.
+- **The caller key.** `call.device` holds `"\x00integration:" + name` for an integration caller. A device
+  name can hold no control character, so no device can share that key. `callerToken(device)` recovers the
+  name.
+- **`CreatedBy` is a schema change.** `session.InstanceData.CreatedBy` (`created_by`, omitted when empty) bumps
+  `CurrentSchemaVersion` from 8 to 9 with a no-op step in `session/storage_migrate.go:Migrate`, and updates the
+  `workspace migrate` mirror and its fixture (`cmd/workspace_migrate_shape_test.go`).
+- **Where `mcp_servers` is checked.** `session.ValidateMCPServers` holds the limits. The web layer calls it
+  before the create (400), and the model's `createWS` calls it again and refuses the create (a backstop for a
+  client that skipped the check; the web answers 409 for a model refusal, as for every create refusal).
+- **Where the file is written.** `createWS`, on the loop, writes the file through `config.AtomicWriteFile`
+  (perm 0600; the `mcp/` dir made 0700) before `ws.add`, and adds the flag to the composed `Program` after
+  `applyLaunch`. A failed write refuses the create with `mcp_servers: the config file could not be written`.
+  The file is small, and web.json is written on the loop the same way.
+- **Deletion.** `Instance.Kill` deletes the file beside `removeSubagentHooks`, under the same rule: not while
+  a session started elsewhere holds the name. A discarded recoverable row and a reset workspace leave theirs
+  to the sweep, which runs at load in `core/load.go` beside `SweepSubagentHooks` and follows its rule: a file
+  no record's title claims and whose tmux session is not running is removed, and nothing is removed when tmux
+  cannot be asked. Files are removed with `os.Remove`, never `os.RemoveAll`.
+- **The flag's adapter.** `agent.Adapter` gains `ApplyMCPConfigFlag(program, path string) string`. Claude's
+  inserts `--mcp-config '<path>'` after `claude`, as its `ApplySettingsFlag` inserts `--settings`, and is
+  idempotent. Every other adapter (aider, gemini, the default) returns the program unchanged.
+- **`GET /api/v1/sessions/{id}`** answers what the stream's snapshot carries for that session: `sessionOf`
+  with its jobs (`projection.withJobs`).
+- **The integration listener's errors** are `an integration route takes no cookie` (400),
+  `this token is not valid` (401) and `no such session` (404).
+- **Protocol.** The three new `Core` methods bump `rpc.Protocol`. The fields added to `NewInstance`,
+  `InstanceView` and `WebView` are optional on the wire.
+
+## 10. Docs
 
 `internal/web/CLAUDE.md` gains the integration listener's rules (bearer only through `integrationAuthed`;
 only flagged routes; ownership checked before an `{id}` route runs), each with its enforcing test.
