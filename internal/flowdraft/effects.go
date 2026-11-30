@@ -51,9 +51,6 @@ type Effects interface {
 	// Premises is `loom flow premises --rev <Base>`: its flags, "" when
 	// nothing is flagged.
 	Premises() (flags string, err error)
-	// Packet is `loom flow packet --seams`, with `--changed` and its count of
-	// names when changed: the packet's path and the count of names in it.
-	Packet(changed bool) (path string, names int, err error)
 	// Select is `loom flow plan-review --select`: each story's verdict. fails
 	// is the script's stderr text, which names each offender as `Story <id>
 	// is <form> but ...`; Selected.Why is the text after `Story <id>: ` in

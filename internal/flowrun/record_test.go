@@ -62,3 +62,28 @@ func TestRecord_CountsAnswersBySource(t *testing.T) {
 	assert.Contains(t, got, "  Answered by the owner: The cache.\n")
 	assert.Contains(t, got, "  Answered from the spec: retry\n")
 }
+
+// A needs-context question a developer opens with `CONTRACT <item>:` is a
+// contract mismatch, which the record counts (the brief-default spec's
+// Wrong-if); another needs-context question is not one, nor is a blocked
+// report whatever its text.
+func TestRecord_CountsContractQuestions(t *testing.T) {
+	st := newState(story("1", "intermediate-dev"))
+	st.Status = Done
+	st.Answers = []Answer{
+		{Question: Question{Kind: KindNeedsContext, Story: "1", Text: "CONTRACT `Decode`: Story 2's Decode refuses an unknown field, which the contract says it drops"}, Answer: "amend", From: FromManager},
+		{Question: Question{Kind: KindNeedsContext, Story: "1", Text: "Which store?"}, Answer: "the cache", From: FromManager},
+		{Question: Question{Kind: KindBlocked, Story: "1", Text: "CONTRACT `fetch`: it chowns the part"}, Answer: "adapt", From: FromOwner},
+	}
+	assert.Contains(t, Record(st, RecordInputs{}), "\n- Contract questions: 1.\n")
+}
+
+// The line is written with no answers at all, so a retro tells a record from
+// before it by its absence.
+func TestRecord_WritesTheContractLineWithNoQuestions(t *testing.T) {
+	st := newState(story("1", "intermediate-dev"))
+	st.Status = Done
+	got := Record(st, RecordInputs{})
+	assert.Contains(t, got, "## Notes\n\n- Contract questions: 0.\n")
+	assert.NotContains(t, got, "- Questions:")
+}

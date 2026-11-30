@@ -10,9 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/aidan-bailey/loom/config"
@@ -427,30 +425,6 @@ func (fx *draftFX) CheckPlan() ([]flowdraft.Checked, string, []string, error) {
 func (fx *draftFX) Premises() (string, error) { return fx.dtools.Premises(fx.plan, fx.base) }
 
 func (fx *draftFX) RosterID() (string, error) { return fx.dtools.Roster() }
-
-// packetLine is the line plan_packet.py prints when it has written a packet:
-// the file, its length, and for a --changed packet how many shared names it
-// lists.
-var packetLine = regexp.MustCompile(`(?m)^wrote (.+): \d+ lines(?:, (\d+) shared names changed)?$`)
-
-func (fx *draftFX) Packet(changed bool) (string, int, error) {
-	out, err := fx.dtools.Packet(fx.plan, fx.drafts, fx.base, changed)
-	if err != nil {
-		return "", 0, err
-	}
-	m := packetLine.FindStringSubmatch(out)
-	if m == nil {
-		return "", 0, fmt.Errorf("plan_packet.py printed no `wrote` line: %q", strings.TrimSpace(out))
-	}
-	names := 0
-	if changed {
-		if m[2] == "" {
-			return "", 0, fmt.Errorf("plan_packet.py --changed printed no count of shared names changed: %q", strings.TrimSpace(out))
-		}
-		names, _ = strconv.Atoi(m[2])
-	}
-	return m[1], names, nil
-}
 
 func (fx *draftFX) Select() ([]flowdraft.Selected, string, error) {
 	out, fails, err := fx.dtools.Select(fx.plan)

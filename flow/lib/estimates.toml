@@ -30,6 +30,12 @@ run = 0.7
 # (guesses the owner approved, 2026-11-16).
 draft = 0.25
 run = 1.3
+# check_plan.py warns on a brief story longer than this many plan lines: it gives behaviour, contract names
+# and tests, not code or doc text (the brief-default spec, 2026-11-30: a starting figure, for a retro to tune).
+line_cap = 250
+# The pooled brief figures count only records dated on or after this: brief stories drafted before it carried
+# code and doc text (959 lines in one, 2026-11-28), and would price the new form at the old one's cost.
+since = "2026-11-30"
 
 [skeleton_review]
 # Its one measurement before any record held it: the workspace store part A5's, 2026-11-16.

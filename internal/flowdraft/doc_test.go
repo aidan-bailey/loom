@@ -63,28 +63,28 @@ func TestSummaryText_SaysWhatWasDrafted(t *testing.T) {
 			{Source: SourceSeams, Found: 1, Open: 1},
 		},
 		Reviewed: []string{"1"}, Skipped: []string{"2"},
-		SeamsNames: 3, WaveJobs: 1,
-		Dropped: []string{"3+4"}, Open: []string{"M1"}, USD: 20,
+		WaveJobs: 1,
+		Dropped:  []string{"3+4"}, Open: []string{"M1"}, USD: 20,
 	}
 	text := SummaryText(st)
 	assert.Equal(t, "Drafted 2 of 2 stories.\n"+
 		"Findings: skeleton 3 found (1 closed, 2 fixed, 0 open); premises 2 found (0 closed, 2 fixed, 0 open); seams 1 found (0 closed, 0 fixed, 1 open).\n"+
 		"Plan review: read Story 1; skipped Story 2.\n"+
-		"Seams re-check: 3 shared names changed, 1 wave jobs.\n"+
+		"Fix wave: 1 wave jobs.\n"+
 		"Parallel pairs dropped: 3+4.\n"+
 		"Left open by the owner: M1.\n"+
 		"Cost: $20.00 against a budget of $43.\n", text)
 }
 
-func TestSummaryText_SaysNoneForWhatIsEmptyAndFullReconForAChangedContract(t *testing.T) {
+func TestSummaryText_SaysNoneForWhatIsEmpty(t *testing.T) {
 	st := docState()
-	st.Summary = Summary{Drafted: 1, SeamsFull: true, USD: 5.5}
+	st.Summary = Summary{Drafted: 1, USD: 5.5}
 	st.Budget = 0
 	text := SummaryText(st)
 	assert.Equal(t, "Drafted 1 of 2 stories.\n"+
 		"Findings: none.\n"+
 		"Plan review: read none; skipped none.\n"+
-		"Seams re-check: full recon, 0 wave jobs.\n"+
+		"Fix wave: 0 wave jobs.\n"+
 		"Parallel pairs dropped: none.\n"+
 		"Left open by the owner: none.\n"+
 		"Cost: $5.50.\n", text)

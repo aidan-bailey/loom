@@ -26,6 +26,11 @@ it says `no risk file`; find their plan lines from the task headings
 tasks' lines (`sed -n 'A,Bp' <plan>`) and the code they call or change at
 `<REV>` (`git show <REV>:<path>`).
 
+A brief story (its **Form** line) holds no code: each task it lists carries
+a sketch instead, under the labels `**Sketch:**` (its steps in order),
+`**Invariants:**` and `**Failure paths:**`, with the test that pins each.
+Review the sketch as you would the code: the steps' order is the logic.
+
 For each task you read, check:
 
 1. **The logic holds** when two callers race; when a step fails halfway (a
@@ -33,16 +38,21 @@ For each task you read, check:
    when an outside service is slow, down or answers with an error; at the
    limits (the empty case, the cap, overflow, the last page); and across
    users or permissions where the task touches them. Name the interleaving or
-   the input that breaks it.
+   the input that breaks it. For a sketch: does each invariant survive each
+   failure path and each interleaving the steps allow, and is a failure path
+   missing?
 2. **A test exercises the risky path** and fails when it is wrong. A
    concurrency test on a single-threaded runtime, or a failure test that
-   never injects the failure, passes vacuously.
+   never injects the failure, passes vacuously. A sketch names a test for
+   each invariant and failure path, and each test's assertion and
+   `Fails without:` line can catch the defect.
 3. **The design it follows holds.** When the task follows the spec or its
    entry faithfully and that is what breaks, report it as `SPEC`.
 
 Out of scope: the story's other tasks (the run reviews the whole story once
-it is built), names and behaviour between stories (the seams recon's), and the
-plan's quotes of the tree (premise-check's). Leave what the compiler or the
+it is built), names and behaviour between stories (the skeleton review's, on
+the names contract's Behaviour sentences), and the plan's quotes of the tree
+(premise-check's). Leave what the compiler or the
 lints report (an unused import, a visibility, a missed caller): the developer
 fixes those in place.
 

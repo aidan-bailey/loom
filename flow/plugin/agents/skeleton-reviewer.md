@@ -45,13 +45,26 @@ Ask of the spec and the contract:
 7. **Repo rules.** Does a name the contract mandates break the rules of the
    package it lands in, or clash with a name the tree or a generated file
    already holds?
-8. **Forms.** An entry's **Form** line says how its story is written: `full`
-   gives the code, `mechanical` lists the items it moves or renames without
-   copying them, `brief` describes code without writing it. Does an entry
-   marked mechanical or brief describe, in its paragraph, its Interfaces or
-   the spec sections it reads, logic for store writes or id allocation,
-   transactions, concurrency, outside calls, bounds or auth? Such a story
-   needs full code: report it as an `ENTRY` finding on its Form line.
+8. **Forms.** An entry's **Form** line says how its story is written: `brief`,
+   the default for new behaviour, gives the behaviour and the tests and a
+   sketch for each risky task; `mechanical` lists the items it moves or
+   renames without copying them; `full` gives the code, and is for code whose
+   exact bytes are the spec (a wire layout, a file format) or that must hold
+   a landmine marker. Does an entry marked mechanical describe, in its
+   paragraph, its Interfaces or the spec sections it reads, logic for store
+   writes or id allocation, transactions, concurrency, outside calls, bounds
+   or auth? Such a story needs another form: report it as an `ENTRY` finding
+   on its Form line. A brief story keeps such logic, as sketches.
+9. **The contract's behaviour.** Each item of the names contract that one
+   story exposes to another carries a Behaviour sentence: what its callers
+   may rely on (the result and error envelope, the order of events, who owns
+   what it writes and its side effects, its bounds). Report an item another
+   story uses without one; two stories whose entries claim the same
+   responsibility (both chown a file, both retry the same call); and a story
+   whose entry expects behaviour that the exposing story's entry or Behaviour
+   sentence contradicts. The run's developers check the landed code against
+   these sentences, so a missing or wrong one surfaces mid-run, when a story
+   is already built.
 
 Report only what breaks, naming the interleaving, input or path. Out of
 scope: story sizes, names' exact forms and entry formats (the question round

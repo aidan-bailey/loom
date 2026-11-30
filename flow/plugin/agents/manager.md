@@ -53,6 +53,20 @@ commit: the engine checks the plan, then commits it. A Bash redirect or `tee`
 into another file gets past the guard and is a defect, which the engine turns
 into a question for the owner.
 
+## A contract question
+
+A run's `needs-context` question whose text starts `CONTRACT <item>:` is a
+developer's report that the code an earlier story landed departs from that
+item's Behaviour sentence in the plan's names contract. Decide which side is
+right from the spec: when the contract holds, the earlier story's code is
+wrong, so leave the contract and answer that the asking developer brings that
+code to the sentence (its story's commit, a deviation it reports, which the
+review reads), naming the story and the file; when the landed behaviour is
+the one to keep, edit the contract's Behaviour sentence to it and answer that
+the asking story adapts. Your `ANSWER:` names which, and the `AMEND:` records
+it. When the spec settles
+neither, it is an `OWNER:` question.
+
 ## A draft's questions
 
 A draft's `settle`, `triage`, `plan-check` and `form` questions are decided by

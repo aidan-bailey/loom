@@ -214,44 +214,6 @@ func TestParseDrafter_ReadsLeniently(t *testing.T) {
 	assert.Equal(t, map[string]string{"R3.2 and K1": "x"}, d.Unapplied, "an id is kept as written; the re-checks of a fixed draft catch a claim that names nothing")
 }
 
-func TestParseSeams(t *testing.T) {
-	found, coverage, err := parseSeams(`FINDING Critical Story 3, Story 4: Story 4 calls Judge.Open (D/S4.md:210) that Story 3 defines as Judge.Opened (D/S3.md:88)
-- FINDING Important Story 2 ENTRY: its Files line omits d.go, which its draft edits (D/S2.md:40)
-**FINDING** Important Story 4b: plan.go lists a count (D/S4b.md:5) the story changes
-COVERAGE packet read; contract lines 120; premises checked: 6
-`)
-	require.NoError(t, err)
-	assert.Equal(t, "packet read; contract lines 120; premises checked: 6", coverage)
-	require.Len(t, found, 3)
-	assert.Equal(t, seamsFinding{Severity: "Critical", Stories: []string{"3", "4"}, Text: "Story 4 calls Judge.Open (D/S4.md:210) that Story 3 defines as Judge.Opened (D/S3.md:88)"}, found[0], "two stories, and a colon inside the defect")
-	assert.Equal(t, seamsFinding{Severity: "Important", Stories: []string{"2"}, Entry: true, Text: "its Files line omits d.go, which its draft edits (D/S2.md:40)"}, found[1], "a bulleted ENTRY finding reads too")
-	assert.Equal(t, []string{"4b"}, found[2].Stories, "a bold tag and an id with a letter")
-}
-
-func TestParseSeams_ReadsNone(t *testing.T) {
-	found, coverage, err := parseSeams("FINDING none\nCOVERAGE packet read\n")
-	require.NoError(t, err)
-	assert.Empty(t, found)
-	assert.Equal(t, "packet read", coverage)
-}
-
-func TestParseSeams_RefusesAReportItCannotTrust(t *testing.T) {
-	_, _, err := parseSeams("FINDING Critical Story 3: x\n")
-	assert.ErrorContains(t, err, "COVERAGE", "a report with no COVERAGE line is a quiet recon's")
-	for name, line := range map[string]string{
-		"minor":       "FINDING Minor Story 3: x",
-		"no story":    "FINDING Important the packet is fine: x",
-		"empty id":    "FINDING Important Story : x",
-		"no defect":   "FINDING Important Story 3:",
-		"no colon":    "FINDING Important Story 3 x",
-		"two words":   "FINDING Important Story 3 and Story 4: x",
-		"prose first": "FINDING the contracts match",
-	} {
-		_, _, err := parseSeams(line + "\nCOVERAGE x\n")
-		assert.ErrorContains(t, err, "can't read", name)
-	}
-}
-
 const goodRisk = `FINDING Critical plan:412: the rotation mints before it revokes; a crash between loses the token; revoke first
 - FINDING Minor plan:430: the test never injects the failure; inject it
 SPEC plan:398: the entry mandates one lock for both stores, which deadlocks two callers; split the lock

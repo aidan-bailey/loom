@@ -716,8 +716,8 @@ func TestRun_DraftsEveryStoryUpToTheLastReport(t *testing.T) {
 	st := h.st
 	assert.Equal(t, flowcore.Done, st.Status)
 	assert.Equal(t, PhaseCommitted, st.Phase)
-	assert.Equal(t, []string{"p-draft-s1-draft1", "p-draft-s2-draft1", "p-draft-s2-fix1", "p-draft-s3-draft1", "p-draft-s3b-draft1", "p-draft-seams1", "p-draft-skeleton1"}, h.f.submitted(),
-		"the question round's agents, one fresh drafter for the split's second half, the seams recon, and Story 2's fixer for F1")
+	assert.Equal(t, []string{"p-draft-s1-draft1", "p-draft-s2-draft1", "p-draft-s2-fix1", "p-draft-s3-draft1", "p-draft-s3b-draft1", "p-draft-skeleton1"}, h.f.submitted(),
+		"the question round's agents, one fresh drafter for the split's second half, and Story 2's fixer for F1")
 	assert.ElementsMatch(t, []string{mgrName("settle:1", 1), mgrName("ctx:p-draft-s3-draft1:1:1", 1), mgrName("entry:2:1", 1), mgrName("triage:1", 1)}, h.f.summary().Managers,
 		"the settlement, Story 3's gap, Story 2's entry line, and the triage of the one finding the draft has")
 
@@ -938,7 +938,7 @@ func TestRun_EveryStepNameStaysInsideItsStorysPrefix(t *testing.T) {
 	h := newHarness(t, baseSkeleton())
 	baselineScript(h.f)
 	require.NoError(t, h.run())
-	prefix := regexp.MustCompile(`^p-draft-(s(1|2|3|3b)-(draft|fix|recheck)[0-9]+|skeleton[0-9]+|seams[0-9]+)$`)
+	prefix := regexp.MustCompile(`^p-draft-(s(1|2|3|3b)-(draft|fix|recheck)[0-9]+|skeleton[0-9]+)$`)
 	for _, name := range h.f.submitted() {
 		assert.Regexp(t, prefix, name)
 	}

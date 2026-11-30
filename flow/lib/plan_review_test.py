@@ -12,7 +12,7 @@ SCRIPT = Path(__file__).with_name("plan_review.py")
 CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
-def story(sid, review=None, code=None, form=None):
+def story(sid, review=None, code=None, form=None, body=None):
     lines = [
         f"## Story {sid}: Title {sid}",
         "",
@@ -25,19 +25,23 @@ def story(sid, review=None, code=None, form=None):
         lines.append(f"- **Review:** {review}")
     if form:
         lines.append(f"- **Form:** {form}")
-    lines += ["", f"### Task {sid}.1: Task", "", "text", ""]
+    tasks = body if body is not None else [["text"]]
+    for k, task in enumerate(tasks, 1):
+        lines += ["", f"### Task {sid}.{k}: Task", "", *task, ""]
     if code:
         lines += ["```rust", *code, "```", ""]
     return lines
 
 
 def plan_text(*stories):
-    """A joined plan of (id, Review value or None[, its fenced code lines[, its Form value]]) stories."""
+    """A joined plan of (id, Review value or None[, its fenced code lines[, its Form value[, each task's lines]]])
+    stories."""
     lines = ["# Plan", "", "**Spec:** `docs/spec.md`", "", "## Stories", ""]
     for sid, review, *rest in stories:
         code = rest[0] if rest else None
         form = rest[1] if len(rest) > 1 else None
-        lines += story(sid, review, code, form)
+        body = rest[2] if len(rest) > 2 else None
+        lines += story(sid, review, code, form, body)
     return "\n".join(lines)
 
 
@@ -178,26 +182,71 @@ class PlanReviewTest(unittest.TestCase):
             "Story 1: skip (mechanical)\nStory 2: skip (brief)\nStory 3: review (no risk file)\n1 of 3 stories to review: 3\n",
         )
 
-    def test_select_fails_a_brief_story_whose_drafter_lists_a_risky_task(self):
+    def test_select_reviews_a_brief_story_with_no_risk_file_or_one_it_cant_read(self):
+        r = self.repo([("1", None, None, "brief"), ("2", None, None, "brief")])
+        r.risk("2", "nothing risky here\n")
+        result = r.run(SCRIPT, "--select")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout,
+            "Story 1: review (no risk file)\nStory 2: review (risk file is neither `none` nor a list)\n"
+            "2 of 2 stories to review: 1, 2\n",
+        )
+
+    SKETCH = ["**Sketch:**", "", "1. Save the old setting.", "2. Write the new one.", "",
+              "**Invariants:** the old setting is back on disk when the write fails.", "",
+              "**Failure paths:** a failed write restores the old setting and returns the error."]
+
+    def test_select_reviews_a_brief_story_whose_listed_task_is_sketched(self):
+        r = self.repo([("1", None, None, "brief", [["Behaviour."], self.SKETCH])])
+        r.risk("1", "- Task 1.2: writes the setting and restores it on failure\n")
+        result = r.run(SCRIPT, "--select")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "Story 1: review (risk: Task 1.2)\n1 of 1 stories to review: 1\n")
+
+    def test_select_fails_a_brief_story_whose_listed_task_has_no_sketch(self):
         r = self.repo([("1", None), ("2", None, None, "brief (a flag)")])
         r.risk("1", "none\n")
-        r.risk("2", "- Task 2.1: retries the upload\n- Task 2.3: caps the page\n")
+        r.risk("2", "- Task 2.1: retries the upload\n")
         result = r.run(SCRIPT, "--select")
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertIn(
-            "Story 2 is brief but its drafter lists Task 2.1, Task 2.3 (risky logic): "
-            "make it full, or name each task in the Form line's reason",
+            "Story 2 is brief but its drafter lists Task 2.1 (risky logic) with no **Sketch:**: "
+            "give it a Sketch with its Invariants and Failure paths, make it full, or name the task in the Form line's reason",
             result.stderr,
         )
 
-    def test_select_fails_a_mechanical_story_likewise(self):
-        r = self.repo([("1", None, None, "mechanical"), ("2", None, None, "brief")])
+    def test_select_fails_a_brief_story_whose_sketch_lacks_invariants(self):
+        body = [line for line in self.SKETCH if not line.startswith("**Invariants:**")]
+        r = self.repo([("1", None, None, "brief", [body])])
+        r.risk("1", "- Task 1.1: writes the setting\n")
+        result = r.run(SCRIPT, "--select")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("Story 1 is brief but its drafter lists Task 1.1 (risky logic) with no **Invariants:**", result.stderr)
+
+    def test_select_fails_a_brief_story_whose_sketch_lacks_failure_paths(self):
+        body = [line for line in self.SKETCH if not line.startswith("**Failure paths:**")]
+        r = self.repo([("1", None, None, "brief", [body])])
+        r.risk("1", "- Task 1.1: writes the setting\n")
+        result = r.run(SCRIPT, "--select")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("Story 1 is brief but its drafter lists Task 1.1 (risky logic) with no **Failure paths:**", result.stderr)
+
+    def test_select_finds_a_tasks_sketch_only_within_that_task(self):
+        r = self.repo([("1", None, None, "brief", [["Behaviour."], self.SKETCH])])
+        r.risk("1", "- Task 1.1: writes the setting\n")
+        result = r.run(SCRIPT, "--select")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("Story 1 is brief but its drafter lists Task 1.1 (risky logic) with no **Sketch:**", result.stderr)
+
+    def test_select_fails_a_mechanical_story_hiding_risky_logic(self):
+        r = self.repo([("1", None, None, "mechanical"), ("2", None, None, "mechanical (Task 2.1 only moves the lock)")])
         r.risk("1", "- Task 1.2: allocates ids\n")
         r.risk("2", "- Task 2.1: locks the ledger\n")
         result = r.run(SCRIPT, "--select")
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertIn("Story 1 is mechanical but its drafter lists Task 1.2 (risky logic)", result.stderr)
-        self.assertIn("Story 2 is brief but its drafter lists Task 2.1 (risky logic)", result.stderr)
+        self.assertNotIn("Story 2", result.stderr)
 
     def test_select_passes_a_non_full_story_whose_reason_names_every_listed_task(self):
         r = self.repo([("1", None, None, "brief (Task 1.1 only reads a cap the store keeps)")])
@@ -212,12 +261,12 @@ class PlanReviewTest(unittest.TestCase):
         self.assertIn("lists Task 1.2 (risky logic)", result.stderr)
         self.assertNotIn("Task 1.1,", result.stderr)
 
-    def test_select_skips_a_non_full_story_with_no_risk_file(self):
-        r = self.repo([("1", None, None, "mechanical"), ("2", None, None, "brief")])
+    def test_select_skips_a_mechanical_story_with_no_risk_file(self):
+        r = self.repo([("1", None, None, "mechanical"), ("2", None, None, "mechanical")])
         r.risk("2", "nothing risky here\n")
         result = r.run(SCRIPT, "--select")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "Story 1: skip (mechanical)\nStory 2: skip (brief)\n0 of 2 stories to review: none\n")
+        self.assertEqual(result.stdout, "Story 1: skip (mechanical)\nStory 2: skip (mechanical)\n0 of 2 stories to review: none\n")
 
 
 if __name__ == "__main__":

@@ -240,9 +240,6 @@ type draftTools interface {
 	Join(plan, drafts string) (fails string, err error)
 	// Lint is the WARN [lint] lines of a plain check_plan.py run.
 	Lint(plan string) ([]string, error)
-	// Packet is plan_packet.py --seams's output (--changed when changed),
-	// read at rev.
-	Packet(plan, drafts, rev string, changed bool) (string, error)
 	// Select is plan_review.py --select's lines, or, when it exits 1, its
 	// stderr as fails.
 	Select(plan string) (out, fails string, err error)
@@ -406,23 +403,6 @@ func (s scriptTools) Lint(plan string) ([]string, error) {
 		}
 	}
 	return warns, nil
-}
-
-// Packet writes the packet and is the line plan_packet.py prints; exit 1 is
-// a FAIL line, an error here, since nothing was written.
-func (s scriptTools) Packet(plan, drafts, rev string, changed bool) (string, error) {
-	args := []string{plan, "--seams", "--rev", rev, "--drafts", drafts}
-	if changed {
-		args = append(args, "--changed")
-	}
-	out, code, err := s.run("plan_packet.py", []int{0, 1}, args...)
-	switch {
-	case err != nil:
-		return "", err
-	case code == 1:
-		return "", fmt.Errorf("plan_packet.py: %s", strings.TrimSpace(out))
-	}
-	return out, nil
 }
 
 // Select runs the plan review's selection. Exit 1 is the manager's to

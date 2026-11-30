@@ -643,9 +643,14 @@ class SkeletonCliTest(unittest.TestCase):
         self.assertIn("usage", err)
 
 
-def lint_plan(story_body: str, tracked: dict[str, str] | None = None) -> list[str]:
-    """The lint warnings of a one-story plan that otherwise passes, in a repo holding `tracked`."""
+def lint_plan(story_body: str, tracked: dict[str, str] | None = None, form: str | None = None,
+              risk: str | None = None) -> list[str]:
+    """The lint warnings of a one-story plan that otherwise passes, in a repo holding `tracked`, its Form line `form`
+    and, when `risk` is given, its drafter's risk file in the plan's drafts directory."""
     with tempfile.TemporaryDirectory() as tmp:
+        if risk is not None:
+            Path(tmp, ".flow", "drafts", "plan", "risk").mkdir(parents=True)
+            Path(tmp, ".flow", "drafts", "plan", "risk", "S1.md").write_text(risk)
         subprocess.run(["git", "-C", tmp, "init", "-q"], check=True, capture_output=True, env=CLEAN_ENV)
         Path(tmp, "docs").mkdir()
         Path(tmp, "docs", "spec.md").write_text("# Spec\n")
@@ -670,6 +675,8 @@ def lint_plan(story_body: str, tracked: dict[str, str] | None = None) -> list[st
 
             """
         ) + textwrap.dedent(story_body)
+        if form is not None:
+            text = text.replace("- **Verify:** `cargo test`\n", f"- **Verify:** `cargo test`\n- **Form:** {form}\n")
         plan = Path(tmp, "plan.md")
         plan.write_text(text)
         stories, problems, _ = check_plan.check(text, plan, ())
@@ -721,6 +728,58 @@ class FailsWithoutLintTest(unittest.TestCase):
 
     def test_a_line_inside_a_fence_is_code_not_a_claim(self):
         self.assertEqual(lint_plan("```text\nFails without: `nowhere_test`: x\n```\n"), [])
+
+    BRIEF = """\
+        **Tests:**
+
+        - `a_refused_mint_keeps_the_token`: a refused mint leaves the token unspent.
+          Fails without: `a_refused_mint_keeps_the_token`: the early return.
+        """
+
+    def test_a_brief_storys_tests_list_holds_its_fails_without_names(self):
+        self.assertEqual(lint_plan(self.BRIEF, form="brief"), [])
+
+    def test_a_full_storys_prose_does_not_hold_a_fails_without_name(self):
+        problems = lint_plan(self.BRIEF)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("a_refused_mint_keeps_the_token", problems[0])
+
+    SKETCH = """\
+        **Sketch:**
+
+        1. Save the old setting, then write the new one.
+
+        **Invariants:** the old setting is back on disk when the write fails.
+
+        **Failure paths:** a failed write restores the old setting and returns the error.
+        """
+
+    def test_a_risky_brief_task_without_a_sketch_warns_on_its_heading(self):
+        problems = lint_plan("Behaviour.\n", form="brief", risk="- Task 1.1: writes the setting\n")
+        self.assertEqual(
+            problems,
+            ["Story 1: line 13: Task 1.1 is on its drafter's risk list and has no **Sketch:**: "
+             "give it a Sketch with its Invariants and Failure paths"],
+        )
+
+    def test_a_risky_brief_task_whose_sketch_lacks_failure_paths_warns(self):
+        body = self.SKETCH.replace("**Failure paths:**", "Failure paths:")
+        problems = lint_plan(body, form="brief", risk="- Task 1.1: writes the setting\n")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("has no **Failure paths:**", problems[0])
+
+    def test_a_sketched_brief_task_or_one_the_reason_names_draws_no_warning(self):
+        self.assertEqual(lint_plan(self.SKETCH, form="brief", risk="- Task 1.1: writes the setting\n"), [])
+        self.assertEqual(lint_plan("Behaviour.\n", form="brief (Task 1.1 only reads the setting)",
+                                   risk="- Task 1.1: reads the setting\n"), [])
+        self.assertEqual(lint_plan("Behaviour.\n", form="brief", risk="none\n"), [])
+        self.assertEqual(lint_plan("Behaviour.\n", form="brief"), [], "no drafts, no risk list")
+        self.assertEqual(lint_plan("Behaviour.\n", risk="- Task 1.1: writes the setting\n"), [], "full is not judged")
+
+    def test_a_brief_storys_fails_without_line_alone_does_not_hold_its_name(self):
+        problems = lint_plan("Fails without: `a_refused_mint_keeps_the_token`: the early return.\n", form="brief")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("a_refused_mint_keeps_the_token", problems[0])
 
 
 class PrivateLinkLintTest(unittest.TestCase):
@@ -959,6 +1018,77 @@ class MechanicalCapTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("WARN [lint] ", out)
         self.assertIn("Task 1.1 has 41 fenced lines, over the mechanical cap of 40", out)
+
+
+def brief_plan(sid, *tasks):
+    """A plan of one brief story whose tasks hold these prose lines, a fence where a line is FENCE."""
+    lines = [
+        "# Brief plan", "", "**Spec:** `docs/spec.md`", "",
+        f"## Story {sid}: Title {sid}", "",
+        "- **Developer:** intermediate-dev",
+        f"- **Files:** `f{sid}.py`",
+        "- **Interfaces:** none",
+        f"- **Verify:** `python3 -m unittest -q f{sid}_test.py`",
+        "- **Form:** brief",
+    ]
+    for k, body in enumerate(tasks, 1):
+        lines += ["", f"### Task {sid}.{k}: Task", "", *body]
+    return "\n".join(lines)
+
+
+class BriefCapTest(unittest.TestCase):
+    def estimates(self, text):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name, "estimates.toml")
+        if text is not None:
+            path.write_text(text)
+        return path
+
+    def test_the_shipped_cap_is_read(self):
+        self.assertEqual(check_plan.brief_cap(check_plan.ESTIMATES), 250)
+
+    def test_a_brief_story_with_a_fenced_block_warns(self):
+        cap = self.estimates("[brief]\nline_cap = 250\n")
+        text = brief_plan("1", ["The store keeps the row.", FENCE + "rust", "fn f() {}", FENCE])
+        stories = list(parsed(text).values())
+        self.assertEqual(
+            check_plan.brief_warnings(stories, cap),
+            [f"Story 1: line {line_of(text, FENCE + 'rust')}: a brief story holds no fenced code: "
+             "give the behaviour and name the tests"],
+        )
+
+    def test_a_brief_story_over_the_line_cap_warns_and_one_at_it_does_not(self):
+        text = brief_plan("1", ["prose"] * 5)
+        story = parsed(text)["1"]
+        size = story.end - story.line + 1
+        self.assertEqual(check_plan.brief_warnings([story], self.estimates(f"[brief]\nline_cap = {size}\n")), [])
+        self.assertEqual(
+            check_plan.brief_warnings([story], self.estimates(f"[brief]\nline_cap = {size - 1}\n")),
+            [f"Story 1 has {size} lines, over the brief cap of {size - 1}: "
+             "a brief story gives behaviour, contract names and tests, not code or doc text"],
+        )
+
+    def test_a_full_storys_fences_draw_no_brief_warning(self):
+        stories = list(parsed(formed(("1", None, None, ["a\nb"]), ("2", None, "mechanical", ["a"]))).values())
+        self.assertEqual(check_plan.brief_warnings(stories, self.estimates("[brief]\nline_cap = 1\n")), [])
+
+    def test_an_unreadable_brief_cap_warns(self):
+        brief = list(parsed(brief_plan("1", ["prose"])).values())
+        for text in (None, "[brief\n", "[brief]\nline_cap = \"many\"\n", "[brief]\ndraft = 0.25\n"):
+            path = self.estimates(text)
+            warnings = check_plan.brief_warnings(brief, path)
+            self.assertEqual(len(warnings), 1, (text, warnings))
+            self.assertIn(f"{path}", warnings[0])
+            self.assertIn("the brief cap is unchecked", warnings[0])
+        full = list(parsed(formed(("1", None, None, ["a"]))).values())
+        self.assertEqual(check_plan.brief_warnings(full, self.estimates(None)), [], "no brief story, no read")
+
+    def test_the_lint_runs_with_the_others(self):
+        code, out = run(brief_plan("1", ["prose", FENCE + "rust", "fn f() {}", FENCE]))
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN [lint] ", out)
+        self.assertIn("a brief story holds no fenced code", out)
 
 
 class BudgetLineTest(unittest.TestCase):

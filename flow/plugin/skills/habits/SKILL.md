@@ -17,6 +17,17 @@ which decisions are yours to make.
   is one; with no plan, the dispatch brief is your plan. Where the plan or brief
   gives code, that code is the spec: implement it as written, and don't
   redesign it.
+- A brief story (its **Form** line) gives its behaviour and its tests, not its
+  code: write each test its Tests list names first, from what the list says it
+  asserts, run it and watch it fail, then write the code that makes it pass.
+  Before you write, check each names-contract item your story uses against the
+  code the earlier story landed: a signature that drifted but keeps the item's
+  Behaviour sentence is the smallest fix and a deviation; behaviour that
+  departs from the sentence is a question, NEEDS_CONTEXT with a `QUESTION:`
+  line that starts `CONTRACT <item>:` and says what the code does and what the
+  sentence says. Never write around it. An answer that has you bring the
+  earlier story's code to the sentence is a deviation: list the file and the
+  change.
 - Put plan code in place from the plan file by its line numbers rather than
   typing it out: retyped code is paid for as output, takes longer and can
   drift from the plan. The lines between a block's fences are its code:

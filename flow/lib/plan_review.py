@@ -17,11 +17,18 @@ outside calls, bounds or auth, or that file is missing or is neither `none` nor 
 from an older flow copy is reviewed). Every other story is skipped (the owner, 2026-11-16); the run gives
 every story the full review, read here or not (the owner, 2026-11-20).
 
-A mechanical or brief story (its `**Form:**` line; the plan treatment spec §4) is skipped whatever its
-markers or risk file say, `Story 2: skip (mechanical)`: the plan holds none of its code to review. But
-when its drafter's risk file lists a task its Form reason doesn't name (`Task 2.1` in the reason), the
-story hides risky logic in a form without plan code, and it fails naming each such story and task: the
-manager takes it to the owner, who makes the story full or names the task in the reason.
+A mechanical story (its `**Form:**` line; the plan treatment spec §4) is skipped whatever its markers
+or risk file say, `Story 2: skip (mechanical)`: it moves code and invents none. But when its drafter's
+risk file lists a task its Form reason doesn't name (`Task 2.1` in the reason), the story hides risky
+logic in a form without plan code, and it fails naming each such story and task: the manager takes it to
+the owner, who makes the story full or names the task in the reason.
+
+A brief story holds no code but carries risky logic as a sketch (the brief-default spec, 2026-11-30). It
+is reviewed as a full story is on its risk file (a missing or unreadable one included), not on markers,
+since it has no code to hold them; a task its Form reason names is waived. Each task its risk file lists
+must carry `**Sketch:**`, `**Invariants:**` and `**Failure paths:**` between its `### Task` heading and the
+next, else the selection fails naming the story, the task and the missing label: the risk reviewer
+attacks the sketch, and a task with none has nothing to review.
 
 --select is required. Without it the script once printed a plan's `**Plan review:**` line, which the
 owner removed on 2026-11-20; it is a usage error now.
@@ -44,7 +51,7 @@ import check_plan  # noqa: E402
 from flowconf import FlowError, load_profile  # noqa: E402
 from plan_join import drafts_dir  # noqa: E402
 
-RISK_DIR = "risk"
+RISK_DIR = check_plan.RISK_DIR
 
 
 class ReviewError(Exception):
@@ -66,19 +73,9 @@ def drafted(text: str, drafts: Path) -> list[check_plan.Story]:
 
 
 def risk_file(path: Path) -> tuple[str | None, list[str]]:
-    """What a drafter's risk file says: a problem that sends its story to review, else the tasks it lists.
-
-    The file is the single line `none`, or one `- Task <x.y>: <what it invents>` line a task; blank
-    lines don't count. A missing file, or one that is neither, is a problem.
-    """
-    if not path.is_file():
-        return "no risk file", []
-    lines = [entry.strip() for entry in path.read_text(encoding="utf-8").splitlines() if entry.strip()]
-    if lines == ["none"]:
-        return None, []
-    if not lines or not all(entry.startswith("- ") for entry in lines):
-        return "risk file is neither `none` nor a list", []
-    return None, [entry[2:].split(":", 1)[0].strip() for entry in lines]
+    """What a drafter's risk file says (check_plan.risk_tasks): a problem that sends its story to review, else the
+    tasks it lists."""
+    return check_plan.risk_tasks(path)
 
 
 def risk_reason(path: Path) -> str | None:
@@ -89,22 +86,32 @@ def risk_reason(path: Path) -> str | None:
     return "risk: " + ", ".join(tasks) if tasks else None
 
 
-def unnamed(tasks: list[str], reason: str) -> list[str]:
-    """The tasks a Form reason doesn't name; `Task 1.1` is not named by `Task 1.10`."""
-    return [task for task in tasks if not re.search(re.escape(task) + r"(?![\w.])", reason)]
-
-
 def selection(text: str, drafts: Path, markers: tuple[str, ...]) -> list[tuple[str, list[str], str]]:
     """Each story's id, the reasons the plan review reads it (none: skip it) and its form, in plan order.
 
-    ReviewError naming each mechanical or brief story whose drafter lists a task its Form reason doesn't name.
+    ReviewError naming each mechanical story whose drafter lists a task its Form reason doesn't name, and each
+    brief story whose listed task has no full sketch.
     """
     chosen: list[tuple[str, list[str], str]] = []
     hidden: list[str] = []
     for story in drafted(text, drafts):
+        if story.form == "brief":
+            problem, tasks = risk_file(drafts / RISK_DIR / f"S{story.sid}.md")
+            left = check_plan.unnamed_tasks(tasks, story.form_reason)
+            for task in left:
+                label = check_plan.sketch_gap(story, task)
+                if label:
+                    hidden.append(
+                        f"Story {story.sid} is brief but its drafter lists {task} (risky logic) with no {label}: "
+                        "give it a Sketch with its Invariants and Failure paths, make it full, or name the task in the "
+                        "Form line's reason"
+                    )
+            reasons = [problem] if problem else (["risk: " + ", ".join(left)] if left else [])
+            chosen.append((story.sid, reasons, story.form))
+            continue
         if story.form != "full":
             _problem, tasks = risk_file(drafts / RISK_DIR / f"S{story.sid}.md")
-            left = unnamed(tasks, story.form_reason)
+            left = check_plan.unnamed_tasks(tasks, story.form_reason)
             if left:
                 hidden.append(
                     f"Story {story.sid} is {story.form} but its drafter lists {', '.join(left)} (risky logic): "

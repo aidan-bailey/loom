@@ -51,7 +51,7 @@ A record has four parts.
      `recon $<X>` and `premise $<X>` after the risk review's figure, which the
      logged total holds. In the second a form holds its stories' drafter and
      fixer rows alone: the risk review, the skeleton review, the manager, the
-     seams recon and the premise checks are in no form, each with its own
+     seams recon (a draft from before 2026-11-30) and the premise checks are in no form, each with its own
      figure (the first spreads its unowned rows over the forms). A plan written
      without `/flow:draft` has none, and its record leaves the line out;
    - `- Part:` `N of M of <spec path>`, when the plan has a `**Part:**`
@@ -67,8 +67,11 @@ A record has four parts.
      S; by the owner: O.` (by the manager: the engine's own `flow:manager`
      judge, and its usage-limit policy; from the spec: an older run's manager
      session, `loom flow run answer --from spec`; by the owner:
-     `--from owner`), then list every question with its answer and where it
-     came from.
+     `--from owner`), then a `- Contract questions: N.` line, written on
+     every record from 2026-11-30 (0 included): the needs-context questions a
+     developer opened with `CONTRACT <item>:`, landed code that departs from
+     the names contract's Behaviour sentence; then list every question with its
+     answer and where it came from.
      Its Notes end with a `Gates` line for each gate run, which names the
      failing steps and their verdicts when the run did not pass, and a `Disk`
      line giving the lowest free space at a gate run's end. The Cost section's

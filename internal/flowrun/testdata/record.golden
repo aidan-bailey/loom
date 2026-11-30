@@ -28,6 +28,7 @@ COST TABLES
 ## Notes
 
 - Questions: 4; answered by the manager: 0; from the spec: 3; by the owner: 1.
+- Contract questions: 0.
 - Asked (needs-context, Story 1): Which?
   Answered from the spec: That one.
 - Asked (agent-failed, Story 2): r-s2-review1 ended without a usable report: it ended with no result

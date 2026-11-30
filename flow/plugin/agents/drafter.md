@@ -35,7 +35,7 @@ choice.
       ## Names used
       - `<name>` from Story <id>: <its exact form>; <why the contract's form can't work, or "not given">
       ## Names defined
-      - `<its exact form>` (Story <id>), used by Story <id>: <where the use shows>
+      - `<its exact form>` (Story <id>), used by Story <id>: <where the use shows>; Behaviour: <what its callers may rely on>
       ## Proposed
       - `<the contract line's name>` (Story <id> proposes): `<its exact form>`
       ## Entry lines
@@ -48,7 +48,10 @@ choice.
   with a name the tree already has included). Names defined are those your
   stories define that another story uses (another entry's **Interfaces**
   line or paragraph names it, or the spec says another story reads it) and
-  that the contract doesn't give exactly. Proposed are the contract lines
+  that the contract doesn't give exactly; each carries its Behaviour sentence,
+  what the story using it may rely on (the result and error envelope, the
+  order of events, who owns what it writes and its side effects, its bounds),
+  which the contract keeps beside the name. Proposed are the contract lines
   marked `(Story <one of your ids> proposes)`. Entry lines are the lines of
   your entries that can't hold: a file the story must also touch, a
   **Developer** that doesn't fit, a **Verify** that misses its tests. Size
@@ -117,7 +120,8 @@ A draft is the story's plan text, without the opening lines the join writes:
 - The entry's **Developer** writes the story. It is `flow:junior-dev` when
   every task's code is complete and lands in one or two files with no wiring
   between them, otherwise `flow:intermediate-dev` (never `flow:senior-dev`:
-  it is the run's last resort, not a plan's choice). If your code doesn't
+  it is the run's last resort, not a plan's choice); a brief story, whose
+  developer writes its code, is `flow:intermediate-dev`. If your story doesn't
   fit the entry's choice, say so in your report.
 - When a story's code holds one of the profile block's landmine markers,
   its paragraph says so, and that its developer runs at `effort: xhigh`.
@@ -138,18 +142,33 @@ written. The steps above are a full story's.
   describe, such as a re-export or a `use` line. `loom flow check-plan` warns
   when a task's fenced code runs long: a mechanical story lists what it moves
   rather than copying it.
-- **brief:** for new code that is routine and well covered by the gates
-  (plumbing a flag or a field through, a message, docs, tests of existing
-  behaviour). Each task gives the behaviour, the contract names it defines
-  and uses, and each test by name with what it asserts and its
-  `Fails without:` line, and no implementation code: the developer writes
-  it.
+- **brief** (the default for new behaviour, the brief-default spec,
+  2026-11-30): the plan gives the behaviour and the tests, and the developer
+  writes the code. Each task gives:
+  - **Files** and **Reading**, as above;
+  - **Behaviour:** what changes, in prose, naming each contract name it
+    uses or defines;
+  - **Tests:** each test by name, what it asserts, and its `Fails without:`
+    line;
+  - for a task your risk file (below) lists, a sketch, under these exact
+    bold labels, each opening its line:
+    - `**Sketch:**` the steps, numbered, in order;
+    - `**Invariants:**` what holds whatever happens ("the old setting is
+      back on disk when the write fails");
+    - `**Failure paths:**` each error and the state it leaves;
+    - and, for each invariant and failure path, the test that pins it.
 
-When your mechanical or brief story turns out to invent logic for store
-writes or id allocation, transactions, concurrency, outside calls, bounds or
-auth, list those tasks in your risk file (below) and report the **Form** line
-as an entry line that can't hold: the story needs full code. Never fit the
-logic into the form.
+  A brief story holds no fenced block: an exact string a test matches goes
+  inline, in backticks. A doc change is one line ("README: the new `--remote`
+  flag"): the run's doc pass writes it. `loom flow check-plan` warns on a
+  brief story's fence, on one longer than `estimates.toml`'s `[brief]
+  line_cap`, and on a listed task without its sketch's three labels.
+
+When your mechanical story turns out to invent logic for store writes or id
+allocation, transactions, concurrency, outside calls, bounds or auth, list
+those tasks in your risk file (below) and report the **Form** line as an
+entry line that can't hold: the story needs full code. A brief story keeps
+its form for such logic: list the tasks, and give each its sketch.
 - Commit messages follow the repo's convention, which its CLAUDE.md gives,
   else what its git log shows. They carry no `Co-Authored-By` or
   `Claude-Session` line: the developer who commits adds its own.
@@ -241,25 +260,17 @@ later request.
 - Stage, commit, or run any git command that changes state. Your hook lets
   only read-only git through.
 - Build, test or install, or run the repo's own tools: your output is text,
-  and the plan checks and the seams recon read it.
+  and the plan checks and the plan review read it.
 - Dispatch agents, or draft a story you weren't given. When you need
   something an earlier story defines, use the contract's name; when the
   contract lacks it, ask.
 
 ## Before you report
 
-Run `loom flow premises <draft>` on each draft
-and fix every flag that is your mistake. A quote of text an earlier story
+Run `loom flow premises <draft>` on each full or mechanical draft (a brief
+one quotes no code for it to check) and fix every flag that is your mistake. A quote of text an earlier story
 adds is flagged too, because that story is in another file: list those in
 your report.
-
-Then write `D/premises/S<id>.md` for each draft: one line per premise your
-draft relies on about another story's code that you couldn't check against
-it (a status and its envelope, an order of events, what renders when, what
-a value means), as `- S<id>.md:<line>: <what that line relies on> (Story
-<other id>)`, or the single line `none`. The seams recon checks each one
-against that story's draft. A fix job rewrites the file only when its fixes
-change a line it cites.
 
 And write `D/risk/S<id>.md` for each draft: one line per task whose code
 invents logic for store writes or id allocation; transactions and
@@ -269,8 +280,9 @@ or auth and tenancy, as `- Task <x.y>: <what it invents, in one clause>`,
 or the single line `none`. A task that only moves code, renames, rewires
 imports, or calls existing code for these is not on it. The plan review,
 `flow:risk-reviewer`, reads only the tasks your file lists and those whose
-code holds a landmine marker: nothing else reviews your story's code before
-the run, which reviews every story in full. When you are unsure whether a
+code holds a landmine marker (a brief story's listed tasks, their sketches):
+nothing else reviews your story before the run, which reviews every story in
+full. When you are unsure whether a
 task belongs, list it. A fix job rewrites the file only
 when its fixes add or remove such a task.
 
@@ -278,7 +290,7 @@ On a fix job, fix each finding you were given, and what your fixes make false
 in your own draft: before you report, grep the draft for each name whose code
 or behaviour you changed, and bring its uses along (a test's expected value, a
 `Fails without:` line, a doc line, a count, a caller). A use in another
-story's draft is the seams re-check's, not yours. Change nothing else, and
+story's draft is not yours: name it in your report. Change nothing else, and
 leave unchanged every text the contract names as quoted by another story. A
 finding you think is wrong goes in your report with your reason, unapplied: one
 line `UNAPPLIED: <finding id>: <why>` per finding, the id as the findings file
@@ -294,9 +306,9 @@ At most 15 lines (a question round's, at most 5: above):
 - each draft's path and line count;
 - one line `ENTRY: <the entry line>: <why it cannot hold>` per entry line that can't hold;
 - the premises you relied on but couldn't check outside the stories, such
-  as a data shape or an API's behaviour (another story's go in
-  `D/premises/S<id>.md`: give their count), and the `loom flow premises`
-  flags you left, with why;
+  as a data shape or an API's behaviour (what another story exposes is its
+  contract Behaviour sentence's: ask when the contract lacks one), and the
+  `loom flow premises` flags you left, with why;
 - the tasks each `D/risk/S<id>.md` lists, or `none`;
 - each spec section or file range you read beyond your **Reading** line.
 

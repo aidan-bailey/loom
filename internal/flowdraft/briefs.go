@@ -155,25 +155,6 @@ func premiseBrief(st *State, g flowcore.PremiseGroup) string {
 	return fmt.Sprintf("Settle these flags of loom flow premises on the plan %s, against the base commit %s:\n\n%s", st.Plan, st.Base, g.Text)
 }
 
-// reconBrief is the seams recon's brief: the packet, the plan whose names
-// contract it checks, the spec, the profile block (which lists the design
-// registries) and the questions; the fourth only when the skeleton declares
-// pairs. It repeats the lines the engine reads.
-func reconBrief(st *State, profile, packet string, pairs []string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Check the seams between the stories of the plan %s, a joined plan whose names contract sits above its `## Stories`. The seams packet is %s: every name one story's added code defines and another uses, cited to draft lines, the premises the drafters could not check, and every story's Files line. The spec is %s. The drafter's profile block is the file %s: the design registries are in it.\n\n", st.Plan, packet, st.Spec, profile)
-	b.WriteString("Answer these questions:\n")
-	b.WriteString("1. Do the contracts between stories match? Every name a story uses from another must be defined there, with the same name, type, signature and visibility.\n")
-	b.WriteString("2. Does the behaviour across them match? Where a story's code or test mocks, fakes, documents or asserts another story's behaviour (a status and its envelope, an order of events, what renders when, what a value means), does that story's code do it? Check first each premise the packet's \"Premises the drafters couldn't check\" section lists, against the draft of the story it names, citing both lines for each that fails.\n")
-	b.WriteString("3. Which files outside every story's Files line list or count what the plan adds or changes? Start from the design registries.\n")
-	if len(pairs) > 0 {
-		fmt.Fprintf(&b, "4. The skeleton declares the **Parallel:** pairs %s: does each pair's second story use anything its first creates? The packet's Declared pairs section lists the names; check files, flags and behaviour too.\n", strings.Join(pairs, ", "))
-	}
-	b.WriteString("\nYou do not re-check quotes of the tree, which a premise check settled, and you do not review a story's code on its own.\n\n")
-	b.WriteString("Report one line a defect: `FINDING <Critical|Important> Story <id>[, Story <id>]: <the defect, citing both lines>`, with ` ENTRY` after the last id when the defect is in a story's entry (the lines under its `## Story` heading) and not in its draft; report a file outside every Files line against the story that should edit it; write `FINDING none` when there is nothing to report; and end with one line that starts `COVERAGE`, saying what you read.\n")
-	return b.String()
-}
-
 // riskBrief is a risk reviewer's brief for story s: the plan and the story's
 // lines in it (its heading through its last line, from the join), the spec,
 // the commit, the profile block, the story's line of `plan-review --select`
@@ -219,8 +200,8 @@ func findingsNote(path string) string {
 	return fmt.Sprintf("\nThe findings are in the file %s.\n", path)
 }
 
-// waveNote is a wave job's note: the findings are the seams re-check's and the
-// ones settled for the wave, the wave runs once, and a fix that would change a
+// waveNote is a wave job's note: the findings are the ones the leftover
+// settled for the wave and the manager's amendments left to it, the wave runs once, and a fix that would change a
 // text another story uses is reported as unapplied instead.
 func waveNote(path string) string {
 	return fmt.Sprintf("\nThis is a wave job: its findings are in the file %s. The wave runs once. A fix that would change a name, a type or a behaviour another story's draft uses is not yours to make: report it as `UNAPPLIED: <finding id>: <why>` instead, and it goes to the owner.\n", path)
@@ -230,20 +211,6 @@ func waveNote(path string) string {
 // carry it, and the file holds them.
 func ownerNote(path string) string {
 	return fmt.Sprintf("\nThe owner decided what to do about these findings, and each carries the owner's decision: apply it. They are in the file %s. Your fix is joined and checked once and is not reviewed again.\n", path)
-}
-
-// reconChangedBrief is the brief of the seams re-check's recon when the
-// contract did not change: the packet lists the names one story defines and
-// another uses where a fix changed the definition or a line that uses it, and
-// the recon asks the first two questions of the pairs it lists.
-func reconChangedBrief(st *State, profile, packet string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Re-check the seams of the plan %s after the fixes. The changed-names packet is %s: the names one story defines and another uses where a fix since the plan review changed the definition or a line that uses it. The spec is %s. The drafter's profile block is the file %s.\n\n", st.Plan, packet, st.Spec, profile)
-	b.WriteString("Answer these questions of the listed pairs only:\n")
-	b.WriteString("1. Do the pairs' contracts still match: is every listed name defined where its users expect, with the same name, type, signature and visibility?\n")
-	b.WriteString("2. Does the behaviour across them still match: where a story's code or test mocks, fakes, documents or asserts another story's behaviour (a status and its envelope, an order of events, what renders when, what a value means), does that story's code do it?\n")
-	b.WriteString("\nReport one line a defect: `FINDING <Critical|Important> Story <id>[, Story <id>]: <the defect, citing both lines>`, with ` ENTRY` after the last id when the defect is in a story's entry and not its draft; write `FINDING none` when there is nothing to report; and end with one line that starts `COVERAGE`, saying what you read.\n")
-	return b.String()
 }
 
 // recheckBrief is a risk reviewer's brief for the re-check of story s after

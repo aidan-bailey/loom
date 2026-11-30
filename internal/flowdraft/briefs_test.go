@@ -161,19 +161,6 @@ func TestPremiseBrief_HoldsTheGroupsFlagsAndTheCommit(t *testing.T) {
 	}
 }
 
-func TestReconBrief_NamesThePacketAndTheFourthQuestionOnlyForDeclaredPairs(t *testing.T) {
-	st := briefState()
-	b := reconBrief(st, "/w/.flow/drafts/p/profile.md", "/w/.flow/drafts/p/packets/seams.md", nil)
-	for _, want := range []string{"/w/.flow/drafts/p/packets/seams.md", "docs/superpowers/plans/p.md", "docs/superpowers/specs/s.md", "/w/.flow/drafts/p/profile.md", "design registries",
-		"1. Do the contracts", "2. Does the behaviour", "3. Which files outside", "FINDING <Critical|Important> Story <id>", "ENTRY", "FINDING none", "COVERAGE"} {
-		assert.Contains(t, b, want)
-	}
-	assert.NotContains(t, b, "**Parallel:**", "no pair declared, no fourth question")
-	b = reconBrief(st, "/w/.flow/drafts/p/profile.md", "/w/.flow/drafts/p/packets/seams.md", []string{"3+4", "5+6"})
-	assert.Contains(t, b, "4. ")
-	assert.Contains(t, b, "3+4, 5+6")
-}
-
 func TestRiskBrief_HoldsWhatTheReviewerNeeds(t *testing.T) {
 	s := &Story{ID: "4b", Title: "The engine runs"}
 	jr := Joined{ID: "4b", Start: 98, Lines: 30, Entry: [2]int{92, 96}}
@@ -220,15 +207,6 @@ func TestFixNotes_NameTheFileAndWhatTheJobIs(t *testing.T) {
 	for _, want := range []string{"owner", "/w/.flow/drafts/p/findings/owner-S4b.md", "decision"} {
 		assert.Contains(t, owner, want)
 	}
-}
-
-func TestReconChangedBrief_AsksTheTwoQuestionsOfTheListedPairs(t *testing.T) {
-	b := reconChangedBrief(briefState(), "/w/.flow/drafts/p/profile.md", "/w/.flow/drafts/p/packets/seams-changed.md")
-	for _, want := range []string{"/w/.flow/drafts/p/packets/seams-changed.md", "docs/superpowers/plans/p.md", "/w/.flow/drafts/p/profile.md",
-		"still match", "behaviour across them", "FINDING <Critical|Important> Story <id>", "FINDING none", "COVERAGE"} {
-		assert.Contains(t, b, want)
-	}
-	assert.NotContains(t, b, "Which files outside", "the changed-names recon asks about the listed pairs only")
 }
 
 func TestRecheckBrief_GivesTheDiffAndTheEarlierFindingsByID(t *testing.T) {

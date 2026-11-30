@@ -178,12 +178,6 @@ func (f *fakeFX) reportOf(name, role, brief string) flowcore.Report {
 		}
 	case role == "premise-check":
 		r.Text = "0 flags: 0 hold, 0 cosmetic, 0 design, 0 unsure\n"
-	case role == "recon":
-		f.tools.recons++
-		r.Text = "FINDING none\nCOVERAGE packet and contract read; files: none\n"
-		if f.tools.recons <= f.tools.quietRecon {
-			r.Text = "The contracts match."
-		}
 	case role == "risk-reviewer" && strings.Contains(brief, "re-check: "):
 		r.Text = ""
 		for _, m := range recheckAskRE.FindAllStringSubmatch(brief, -1) {
@@ -557,24 +551,18 @@ type fakeTools struct {
 	joins  int
 	checks int
 
-	packets     []bool
-	packetFails string
-	copies      map[string][]string
-	quietRecon  int
-	recons      int
+	copies map[string][]string
 	// The commit step's: what Price and Stamp report, the lines the plan was
 	// stamped with, the commits made (as path|subject), how many commits of
-	// the plan a hook refuses, how many shared names a changed-names packet
-	// lists, how many manager steps had run when the draft was priced, and a
-	// hook Price calls.
-	priced       Priced
-	planLines    int
-	stamps       []string
-	commits      []string
-	refusals     int
-	changedNames int
-	pricedAt     int
-	onPrice      func()
+	// the plan a hook refuses, how many manager steps had run when the draft
+	// was priced, and a hook Price calls.
+	priced    Priced
+	planLines int
+	stamps    []string
+	commits   []string
+	refusals  int
+	pricedAt  int
+	onPrice   func()
 }
 
 // fixed says a fix agent of story id has been submitted. A script's check
@@ -669,20 +657,6 @@ func (f *fakeFX) Copy(dir string, ids []string) error {
 	f.tools.copies[dir] = slices.Clone(ids)
 	f.calls = append(f.calls, "copy "+dir)
 	return nil
-}
-
-func (f *fakeFX) Packet(changed bool) (string, int, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.tools.packets = append(f.tools.packets, changed)
-	if f.tools.packetFails != "" {
-		return "", 0, errors.New(f.tools.packetFails)
-	}
-	names := 0
-	if changed {
-		names = f.tools.changedNames
-	}
-	return "/w/drafts/packets/seams.md", names, nil
 }
 
 // Select is the script's selection, else every story skipped.
