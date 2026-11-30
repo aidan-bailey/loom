@@ -326,6 +326,109 @@ Decided with the owner: `accept` leaves the finding, since the run reviews every
 
 `internal/flowcore` and `internal/flowdraft` each get a `CLAUDE.md` and a `README.md`, a row in `docs/ARCHITECTURE.md`, and a `TestMain` that isolates loom's dirs. `internal/cli/CLAUDE.md` and `core/CLAUDE.md` have no room: a rule that today names `loom flow run` is reworded to cover both engines within its budget, and supporting text goes to `docs/claude/flow-agent-jobs.md`.
 
+### Part 3 settlements (2026-11-30)
+
+From a recon of the tree as parts 1 and 2 landed (main at 5ca25d7d) and decisions made with the owner the same day. Where one differs from §15–§20, it holds. Sections are numbered T1 to T12.
+
+**What the recon found.** The daemon persists no flow state: `flowview.Find` re-reads each worktree's `<state>/runs` and `<state>/drafts` on every flow look, and `<state>` is per worktree (the profile's `paths.state`, else `<git-dir>/flow`). Every command the daemon runs for a flow (`AnswerFlow`, `ResumeFlow`, the automatic resume) takes its environment from the session: `LOOM_FLOW_ROOT`, which names a copy of the plugin in the session's hooks folder that a resume or a kill of the session deletes, and the hook launch id, which lives in memory only, so after a daemon restart a paused session has none (`errLaunchNotAdopted`). A pause spares the engine's and the agents' jobs (`cancelOwnerJobs` skips `KindRun` and `Run != 0`). Nothing refuses a `loom flow` command inside an agent's run; `LOOM_FLOW_AGENT` marks one. A message to a paused session is refused. The engine-lost card is already a card that is no engine's question. The two skills are named by no Go string: the removal is the two `SKILL.md` files, one test assertion, the session context's fragment, the plugin's manifest, Python tool strings, two agent descriptions and docs. `core/CLAUDE.md`, `internal/cli/CLAUDE.md` and `internal/web/CLAUDE.md` are within 35, 34 and 125 bytes of their budgets. Part 2's three Minors (the literal `Decision: continue`, the estimate's overhead, `draftUnfinished`) are still in the tree.
+
+#### T1 The record (§15)
+
+Decided with the owner: the record lives in the worktree, beside the engines' state, and only the daemon writes it.
+
+- A new package, `internal/flowpipe`, holds the record's type, its load and save, and the rule that moves it (T5). The record is `<state>/pipelines/<id>.json`, written whole to a temporary file and renamed, with a `version` field; a record of a newer version is read for its cards and never written.
+- A pipeline's id is the plan's stem, then `<stem>-2` and on, free only when no record in the worktree holds it.
+- It holds the state; the plan and spec, repo-relative and clean; the design session's `InstanceID`, title and Claude account; the pipeline's launch id (T3); the draft's id and the run's id; the Part line; the times of each move; whether an ended record was dismissed; the last gate action's failure; and what the first gate's card shows (T6).
+- A worktree has at most one live pipeline (any state before `ended` or `cancelled`), as it has at most one live engine. Ended and cancelled records stay, and a later submit of the same plan takes the next id.
+- The daemon writes records from jobs, never from the loop's goroutine, one write at a time per pipeline.
+- `flowview.Find` reads the records with the engine states, and `Summary` gains the pipeline's id, state and card data. Every client gets them through `FlowSummary`, with no new event or view.
+- A record that fails to decode, is over 256 KiB, or names an engine state that is gone is kept and shows as a `pipeline-unreadable` card (T6) with its path and the reason. No word acts on it, and no gate of that worktree's pipeline moves until it is fixed by hand.
+
+#### T2 Submit (§16)
+
+- `loom flow submit <plan>` refuses unless `check-plan --skeleton` passes, the skeleton has its `**Budget:**` line, the spec and the skeleton are committed and the tree is clean, the permission mode is `auto` or `bypassPermissions` (`checkAgentMode`), and `loom flow conf doctor` passes. It also refuses when the repo defines its own roster (`.claude/agents/plan-execution-supervisor.md`), the check the removed skills made.
+- It then calls `Core.SubmitFlow`, the one method part 3 adds to `Core`, with its `$LOOM_LAUNCH`, the worktree, the plan and spec, the skeleton's JSON (`check-plan --skeleton --json`) and the text `loom flow estimate` prints. The daemon refuses a launch no served session holds, a worktree that is not that session's, and a worktree with a live pipeline; otherwise it writes the record as `submitted`.
+- The command prints that the first gate is on the board and that the session ends its turn there.
+
+#### T3 The pipeline's launch and environment
+
+- At approval the daemon mints the launch id `pipeline:<id>` and stores it in the record. `instByLaunch` resolves a `pipeline:` launch through the served records to the record's session, so every job the pipeline's engines queue is owned by the design session across daemon restarts. A kill of the session cancels them as it cancels its own jobs; a pause spares them as today.
+- Every command the daemon runs for a pipeline (the draft's and the run's start, answer, resume, the automatic resume, cancel) takes its environment from the record: `LOOM_FLOW_ROOT` naming the pipeline's flow copy (T4), `LOOM_LAUNCH` the pipeline's launch, and the account's environment from the record's account. It never reads the instance's launch or flow root, so `errLaunchNotAdopted` never holds for a pipeline.
+- A flow look matches an engine state to its pipeline by the id `--pipeline` stored in it (T5), never by the plan's path or a start time.
+
+#### T4 The flow copy (§19)
+
+- At approval the daemon writes `flow.Write`, from its own build, into `<git-dir>/loom-flow/<id>/`: outside the tree, so the tree stays clean whatever `paths.state` says, and gone with the worktree.
+- Every agent of the pipeline, the draft's and the run's, runs from it. A resume or a kill of the design session leaves it, and an upgrade of loom during the pipeline changes no prompt.
+- It is written again by each `approve` (a retry after a failed start), and removed when the record moves to `ended` or `cancelled`, or is removed by a send-back.
+
+#### T5 The gates and the moves (§17, §18)
+
+- **`approve`** (the first gate): the daemon writes the flow copy, then pauses the design session by its `InstanceID` and waits for the pause's completion. A session already paused is not paused again. A pause that fails starts nothing, and the card shows why. It then runs `loom flow draft start <plan> --pipeline <id>` in the worktree with the record's environment; the record moves to `drafting`. A start that refuses leaves the record `submitted` with the start's own text on the card. The session stays paused, and `approve` can be retried.
+- **`send back`** (the first gate, typed text): delivers the note to the design session as a message and removes the record. A session that is not live refuses it; the card says to resume the session first.
+- **`start`** (the second gate): runs `loom flow run start <plan> --pipeline <id>` with the record's environment; the record moves to `running`. A start that refuses leaves it `drafted` with the reason on the card.
+- **`cancel`** (both gates; `loom flow cancel <plan>` in any state before `ended`): runs the live engine's `loom flow draft|run cancel <id>` when one is live, then moves the record to `cancelled`. A cancel that fails leaves the record's state, with the failure on the card.
+- **`--pipeline <id>`** is new on `loom flow draft start` and `loom flow run start`, stored in the engine state's `Common`, and printed by `show`.
+- **The moves** are made on a flow look, from the engine states, and are idempotent, so a daemon restart needs no replay of the pipeline: `submitted` → `drafting` when a draft state names the pipeline (an approve whose record write was lost), `drafting` → `drafted` when that draft is done, `drafting` → `ended` when it is stopped, cancelled or failed, `drafted` → `running` when a run state names the pipeline, and `running` → `ended` on any end of the run. An ended record keeps the engine's status as its outcome.
+- **A daemon restart** resumes a pipeline's lost engine by part 1's rules (within 24 hours of the state's last save, once per loss), with the record's environment.
+- **Timeouts.** A pipeline's start commands run under a 5-minute bound of their own; answer, resume and cancel keep `flowActTimeout`.
+- A gate's action checks the record's session still holds the worktree before it acts, and a record whose session is gone gets no action.
+
+#### T6 The cards
+
+Four card kinds are added beside the engine's questions and `engine-lost`. A card's `Text` carries its body as plain lines, which the PWA shows preformatted.
+
+| Kind | Shown | Key | Words | Free text |
+|---|---|---|---|---|
+| `gate-draft` | `submitted` | `gate:<id>:submitted` | `approve`, `cancel` | the send-back note |
+| `gate-run` | `drafted` | `gate:<id>:drafted` | `start`, `cancel` | no |
+| `pipeline-ended` | `ended`, not dismissed | `ended:<id>` | `done` | no |
+| `pipeline-unreadable` | T1 | `pipeline:<record path>` | none | no |
+
+- `gate-draft` shows the stories (id, title, tier, Form), the estimate's text and the Budget line, from what the submit stored. `gate-run` shows the draft's summary from its state (what was drafted, each source's findings and how each was settled, which stories the review read, the pairs dropped) and its cost against the budget. `pipeline-ended` shows the outcome, the run's record path and the cost against the budget, and for part N of M with N below M: merge this part, then start part N+1's design session. `done` marks the record dismissed. A `cancelled` record shows no card.
+- While an engine runs, its own cards show as today, and the board's phase line names the pipeline's state.
+- The words travel through `AnswerFlow`, which routes a key starting `gate:` or `ended:` to the pipeline and every other key to the engine as today: no route or method is added for them. A key whose state has moved on is refused with the record's state, so no word lands on a gate its sender did not see.
+- Every pipeline card counts as `NeedsYou`. The PWA pushes once per card key, as it pushes a question. For a pipeline's engines, the push that a draft ended and the push that a run ended are replaced by the `gate-run` and `pipeline-ended` pushes, so nothing is pushed twice.
+- The TUI's overlay takes any card, and needs only the new kinds' labels.
+- Bounds: a send-back note is at most 48 KiB, as an answer is; the estimate's text the record stores is at most 16 KiB, and a submit with a longer one is refused.
+
+#### T7 Who passes a gate
+
+Decided with the owner: gates are passed from the board, the TUI's overlay, or a shell outside loom.
+
+- `loom flow approve <plan>`, `loom flow send-back <plan> --note <text>`, `loom flow start <plan>` and `loom flow cancel <plan>` resolve the session whose worktree holds the plan and the key from its summary, then call `AnswerFlow`. Each refuses in any process loom launched: when `LOOM_LAUNCH`, `LOOM_FLOW_AGENT`, `LOOM_FLOW_RUN`, `LOOM_JOB` or `LOOM_DAEMON_CHILD` is set. That includes the design session itself and a `!` command typed in a loom pane.
+- `loom flow submit` is the design session's and is not refused there.
+- `loom flow pipelines` lists the worktree's records and their states, read from the files, with no daemon call.
+
+#### T8 The removal (§20)
+
+From the recon's sweep:
+
+- **Deleted:** `flow/plugin/skills/draft/` and `flow/plugin/skills/run/`. `flow/embed_test.go` checks `skills/init` in their place. `flow/plugin/.claude-plugin/plugin.json`, `flow/README.md` and `flow/CLAUDE.md` name the skills that are left. `flow/PROVENANCE.md` gets a removal row and keeps its history.
+- **The supervised option** in `session/loom_context_flow.md` and `flow/plugin/docs/dispatch.md` becomes: a skeleton now, then `loom flow submit <plan>`; the owner approves it on the board, the draft engine drafts it, and the owner starts the run from the board. The label "3. Supervised" stays. The context's skill list and "owner's to type" line name `/flow:init` and `/flow:retro` only. `dispatch.md`'s fresh-session passage and the design session's last step hand over through submit, its two engine sections drop the skill names from their headings, and a plan written by hand is run with `loom flow run start <plan>` from a session.
+- **Reworded:** `/flow:init`'s output; `USAGE.md`'s supervised section and its CLI table; `docs/ARCHITECTURE.md`; `docs/claude/flow-agent-jobs.md`; the READMEs of `internal/flowrun` and `internal/flowdraft`; `flow:risk-reviewer`'s and `flow:skeleton-reviewer`'s descriptions; `flow/plugin/docs/records.md`; the user-visible strings of the Python tools and the CLI (`plan-review`'s help, `draft start`'s refusal).
+- **Kept:** every reader of the older `**Design stage:** /flow:draft session …` shape, the `STATE.md` reading of older drafts, and text that describes what an older draft did.
+
+#### T9 Part 2's Minors
+
+Decided with the owner: one story.
+
+- An owner's `continue` on a draft's `design-finding` or `premise-design` reaches the fixer as an instruction to go on as the draft stands, never as the line `Decision: continue` (`internal/flowdraft/review.go`, `handle.go`).
+- `loom flow estimate` adds the draft overhead for every draft-run record, not only when the record has per-form draft figures (`flow/lib/plan_estimate.py`).
+- `draftUnfinished` (`internal/flowview/stages.go`) holds only for a draft that runs or is parked, so an ended draft's stage shows ended.
+
+#### T10 Rules and docs
+
+`internal/flowpipe` gets a `CLAUDE.md`, a `README.md`, a row in `docs/ARCHITECTURE.md` and a `TestMain` that isolates loom's dirs. The rules that only the daemon writes a record, that a pipeline's commands take the record's environment, and that gate commands refuse inside loom live there. `core/CLAUDE.md`, `internal/cli/CLAUDE.md` and `internal/web/CLAUDE.md` gain no bytes: a rule there that part 3 changes is reworded within its budget, and supporting text goes to `docs/claude/flow-agent-jobs.md`.
+
+#### T11 Tests
+
+As the spec's Tests section, and with both sides pinned: a submit that refuses and one that passes; a gate command refused inside loom and allowed outside; an approve whose pause fails and starts nothing; a start that refuses and leaves the gate; each move of T5 from engine states, with a record write lost before it; a `pipeline:` launch resolving to its session, and a kill cancelling its jobs; a resume of the design session leaving the flow copy; a stale gate key refused. The e2e test drives submit, approve, the draft, the second gate and the run with a stub agent runner on a private tmux server.
+
+#### T12 Bounds
+
+A record is at most 256 KiB; a send-back note 48 KiB; the stored estimate 16 KiB; a pipeline's start command 5 minutes. A worktree has one live pipeline. An ended pipeline's record stays until the worktree goes.
+
 ## Answers
 
 Settled while part 1 was drafted, 2026-11-25. Where one differs from a section above, the answer holds.
