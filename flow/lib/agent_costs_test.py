@@ -123,12 +123,12 @@ class AgentCostsTest(unittest.TestCase):
 
     def test_prices_keep_the_documented_ratios(self):
         # Every model writes its cache at 1.25x (5m) and 2x (1h) base input. A cache read is
-        # 0.1x, except Opus 5.5 (0.05x) and Fable 5.1 (0.025x). Sonnet 5.5's read was once
+        # 0.1x, except Opus 5.5 (0.05x) and Fable 5.1 and 5.2 (0.025x). Sonnet 5.5's read was once
         # entered at 0.05x, halving every Sonnet agent's largest cost.
         sys.path.insert(0, str(SCRIPT.parent))
         import agent_costs
 
-        reads = {"claude-opus-5-5": 0.05, "claude-fable-5-1": 0.025, "claude-sonnet-5-5": 0.1, "claude-haiku-5-5": 0.1}
+        reads = {"claude-opus-5-5": 0.05, "claude-fable-5-2": 0.025, "claude-fable-5-1": 0.025, "claude-sonnet-5-5": 0.1, "claude-haiku-5-5": 0.1}
         self.assertEqual(set(agent_costs.PRICES), set(reads))
         for model, (p_in, p_5m, p_1h, p_read, _) in agent_costs.PRICES.items():
             self.assertAlmostEqual(p_5m, 1.25 * p_in, msg=model)
