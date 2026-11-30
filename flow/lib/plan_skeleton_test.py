@@ -513,6 +513,24 @@ class HeaderBlocksTest(unittest.TestCase):
             "## Stories", "## Review Focus\n\nNone.\n\n## Stories")
         self.assertIn("the ## Review Focus section must sit above ## Names contract", lint(text))
 
+    def test_global_constraints_below_the_contract_fails(self):
+        text = skeleton(self.CONTRACT, blocks=("## Review Focus", "", "None.", "")).replace(
+            "## Stories", "## Global Constraints\n\nNone.\n\n## Stories")
+        self.assertIn("the ## Global Constraints section must sit above ## Names contract", lint(text))
+
+    def test_an_empty_block_fails(self):
+        empty = ("## Global Constraints", "", "## Review Focus", "", "")
+        problems = lint(skeleton(self.CONTRACT, blocks=empty))
+        self.assertIn("the ## Global Constraints section is empty: write its lines, or None.", problems)
+        self.assertIn("the ## Review Focus section is empty: write its lines, or None.", problems)
+
+    def test_an_indented_line_before_the_first_bullet_fails(self):
+        problems = self.focus("  stray continuation", "- an empty name → refused (Story 1)")
+        self.assertTrue(any(p.endswith("## Review Focus holds - lines, or None.") for p in problems), problems)
+
+    def test_a_fenced_line_is_no_focus_line(self):
+        self.assertEqual(self.focus("- an empty name → refused (Story 1)", "```", "- a fake line (Story 9)", "```"), [])
+
     def test_more_than_five_lines_fail(self):
         problems = self.focus(*(f"- input {n} → refused (Story 1)" for n in range(6)))
         self.assertIn("## Review Focus has 6 lines, at most 5", problems)

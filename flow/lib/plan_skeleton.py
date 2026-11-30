@@ -13,7 +13,7 @@ landmine markers the entry's text names).
 - the head: a `**Spec:**` line naming a file that exists, the exact heading `## Names contract` above
   `## Stories`, one marker line, and no `## Story` or `###` heading;
 - the header blocks (the superpowers v7 design, §4): `## Global Constraints` and `## Review Focus`, each above
-  `## Names contract`, either body `None.`; Review Focus holds `- ` lines (a line may wrap onto indented
+  `## Names contract`, neither empty, either body `None.`; Review Focus holds `- ` lines (a line may wrap onto indented
   continuation lines), at most five, each naming exactly one listed story as `(Story <id>)`, the story whose
   test pins it;
 - rule 1, every shared name in full, over each backticked span of the contract: no `..`, `...` or `…`
@@ -187,8 +187,11 @@ def block_problems(head: list[tuple[int, str]]) -> list[str]:
     for heading, what in ((CONSTRAINTS_HEADING, "the spec's project-wide rules"), (FOCUS_HEADING, "the inputs the spec implies")):
         if heading not in places:
             problems.append(f"no {heading} heading: {what} sit under it, above {CONTRACT_HEADING} (None. when it has none)")
-        elif CONTRACT_HEADING in places and places[heading] > places[CONTRACT_HEADING]:
+            continue
+        if CONTRACT_HEADING in places and places[heading] > places[CONTRACT_HEADING]:
             problems.append(f"the {heading} section must sit above {CONTRACT_HEADING}")
+        if not any(line.strip() for _, line in block(head, heading) or []):
+            problems.append(f"the {heading} section is empty: write its lines, or None.")
     return problems
 
 
@@ -197,8 +200,12 @@ def focus_problems(head: list[tuple[int, str]], ids: set[str]) -> list[str]:
     lines = block(head, FOCUS_HEADING)
     if lines is None or is_none(lines):
         return []
-    problems = [f"line {n}: {FOCUS_HEADING} holds - lines, or None." for n, line in lines
-                if line.strip() and not line.startswith("- ") and line[0] not in " \t"]
+    problems: list[str] = []
+    bulleted = False  # an indented line continues a bullet only once one has started
+    for n, line in lines:
+        bulleted = bulleted or line.startswith("- ")
+        if line.strip() and not line.startswith("- ") and not (bulleted and line[0] in " \t"):
+            problems.append(f"line {n}: {FOCUS_HEADING} holds - lines, or None.")
     bullets = items(lines)
     if len(bullets) > FOCUS_MAX:
         problems.append(f"{FOCUS_HEADING} has {len(bullets)} lines, at most {FOCUS_MAX}")

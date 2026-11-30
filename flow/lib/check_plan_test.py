@@ -303,6 +303,18 @@ class JsonTest(unittest.TestCase):
         self.assertNotIn("constraints", got)
         self.assertFalse(any("focus" in s for s in got["stories"]))
 
+    def test_the_marker_ends_the_head(self):
+        """A joined plan's head ends at the join marker: a heading after it is no header block."""
+        import plan_join
+        self.assertTrue(plan_join.MARKER.startswith(check_plan.JOIN_MARKER_START), "the hand-copied prefix matches the join's")
+        head = ("**Spec:** `docs/spec.md`, approved.\n\n## Global Constraints\n\nNone.\n\n## Names contract\n\nnone\n\n"
+                "## Stories\n\n- **Story 1** — store.\n\n" + plan_join.MARKER + "\n\n"
+                "## Review Focus\n\n- not a header line (Story 1)\n\n")
+        code, out = run(GOOD.replace("**Spec:** `docs/spec.md`, approved.\n\n", head), as_json=True)
+        self.assertEqual(code, 0, out)
+        stories = json.loads(out)["stories"]
+        self.assertFalse(any("focus" in s for s in stories), "a Review Focus below the marker is generated text, not the head's")
+
     def test_a_plan_without_the_blocks_gives_todays_object(self):
         code, out = run(GOOD, as_json=True)
         self.assertEqual(code, 0, out)

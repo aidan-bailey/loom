@@ -166,7 +166,8 @@ It holds, in order:
   blocks; upstream added this one after every implementer in its evals
   shipped the same crash on an input the spec implied). The owning story's
   drafter writes the test, its review checks it, and the final review checks
-  every line;
+  every line. The run reads a line only through its `(Story <id>)` owner, so
+  a hand-written plan's line without one reaches no brief;
 - the names contract: every name, type and signature one story defines for
   another, such as functions and their signatures, types and their fields,
   file paths, CLI flags, configuration keys and the messages tests match.
