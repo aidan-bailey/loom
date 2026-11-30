@@ -7,8 +7,10 @@ when the run ends, whatever its end (a record from before 2026-11-11 may be a
 where `<key>` is what `loom flow conf key` prints for the repo (plan file names are
 dated already, so the date is not written twice). That directory is no
 repository, so nothing commits it there. When the repo's profile sets
-`paths.records`, the engine also writes a copy there, which the manager
-commits in the repo. Records hold facts. Judging them is a
+`paths.records`, the engine also writes a copy there and commits it by
+pathspec, in a commit of its own, when the run ends or is cancelled (a hook
+that refuses the commit, or a `.gitignore` that covers the directory, leaves
+the copy written and says so in the run's `Why`). Records hold facts. Judging them is a
 retro's job: the owner starts one with `/flow:retro`, and it lands at
 `records/retros/retro-<YYYY-MM-DD>.md` (when that file exists, `-2`, `-3`, … is
 added after the date).
@@ -39,8 +41,19 @@ A record has four parts.
    - `- Design stage:` the text after the label of the plan's
      `**Design stage:**` line, when the plan has one: `/flow:draft` writes it
      as it commits the plan, with its sessions, their window, their logged
-     cost and the plan's length. A plan written without `/flow:draft` has
-     none, and its record leaves the line out;
+     cost and the plan's length. The line has two shapes:
+     `/flow:draft session <ids>, <start> to <end> UTC: …` (a draft a session
+     wrote, before 2026-11-26) and `draft run <id>, <start> to <end> UTC: …`
+     (the draft engine's, which has no session, so `costs design` excludes
+     none for it). Both carry `$<X> logged`, `$<X> with estimated thinking`,
+     `<n> plan lines`, `skeleton review $<X>`, `risk review $<X>`,
+     `budget $<X>` and `forms: …`; the second also `manager $<X>`,
+     `recon $<X>` and `premise $<X>` after the risk review's figure, which the
+     logged total holds. In the second a form holds its stories' drafter and
+     fixer rows alone: the risk review, the skeleton review, the manager, the
+     seams recon and the premise checks are in no form, each with its own
+     figure (the first spreads its unowned rows over the forms). A plan written
+     without `/flow:draft` has none, and its record leaves the line out;
    - `- Part:` `N of M of <spec path>`, when the plan has a `**Part:**`
      line: the run is one part of an epic, and `loom flow costs epic <spec>`
      totals its parts.
@@ -50,9 +63,12 @@ A record has four parts.
      `loom flow run (flow in loom part 3b)`. Its Cost is
      `loom flow costs run <run>`'s output, which prices the manager's sessions
      as `main` and each headless agent run by its role, and its Notes open
-     with the count of questions answered from the spec and by the owner
-     (`loom flow run answer --from`), then list every question with its
-     answer and where it came from.
+     with the line `- Questions: N; answered by the manager: M; from the spec:
+     S; by the owner: O.` (by the manager: the engine's own `flow:manager`
+     judge, and its usage-limit policy; from the spec: an older run's manager
+     session, `loom flow run answer --from spec`; by the owner:
+     `--from owner`), then list every question with its answer and where it
+     came from.
      Its Notes end with a `Gates` line for each gate run, which names the
      failing steps and their verdicts when the run did not pass, and a `Disk`
      line giving the lowest free space at a gate run's end. The Cost section's
@@ -83,6 +99,12 @@ A record has four parts.
    phone prices a run as it goes with `loom flow costs run <run> --json` (the same
    figures, as one object) and the design session with
    `loom flow costs design <spec> --plan <plan>`; neither writes a record.
+   `loom flow costs draft <draft> --json` prices a draft's agent records alone
+   (the session that started the draft stays in the state's managers for the
+   cards and is never priced), and gives the same object plus `skeleton_review`,
+   `risk_review`, `manager`, `recon`, `premise`, `usd_est` and `forms`.
+   `loom flow estimate` adds a draft run's risk review once and its manager,
+   recon and premise figures as one overhead term a story.
 3. **Stories**: one row per story, from the run's state:
 
    | Story | Developer | Tier | Form | Commits | Status | Deviations | BLOCKED, up a tier | Escalated to manager | Review findings | Turn cap hit | Docs | Lessons |
@@ -96,7 +118,7 @@ A record has four parts.
    of the story's doc pass, `—` for a run without one. Under `/flow:run`, a
    laned story's **Developer** ends `(lane)`, and the notes say how many of
    its commits were picked onto which head, and name any lane left.
-4. **Notes**: facts worth keeping, such as answers the manager or owner gave
+4. **Notes**: facts worth keeping, such as answers the spec settled or the owner gave
    and anything that surprised. No conclusions; those belong to a retro.
 
 A retro file ends with

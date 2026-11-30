@@ -22,7 +22,15 @@ import (
 	"time"
 
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
+	"github.com/aidan-bailey/loom/internal/flowdraft"
 	"github.com/aidan-bailey/loom/internal/flowrun"
+)
+
+// The engines a flow shows (Summary.Kind): a plan with a run state and a draft
+// state shows the one that started later.
+const (
+	KindRun   = "run"
+	KindDraft = "draft"
 )
 
 // Summary is one flow of a worktree, as the fleet chip and the Flows
@@ -33,9 +41,10 @@ type Summary struct {
 	Title      string    // the spec's title, else the plan's
 	Part       string    // "part N of M" for a plan of an epic, "epic, M parts" for a spec in design that splits, "" otherwise
 	Stage      string    // the furthest stage begun (StageDesign … StageRecord)
-	Status     string    // the shown run's status, else StatusDesigning … StatusSupervised or flowrun.Done
-	Run        string    // the shown run's id, "" for none
-	Engine     int64     // the shown run's engine job, 0 for none
+	Status     string    // the shown engine's status, else StatusDesigning … StatusSupervised or flowrun.Done
+	Kind       string    // whose Run, Engine, Status, Phase, Asks, OpenQuestion and RunWritten these are: KindRun or KindDraft, "" for a flow with neither
+	Run        string    // the shown engine's id (a run's or a draft's), "" for none
+	Engine     int64     // the shown engine's job, 0 for none
 	Done       int       // stories done
 	Total      int       // stories in the plan (the run's, once one exists)
 	Drafted    int       // stories drafted, while drafting
@@ -43,12 +52,29 @@ type Summary struct {
 	Phase      string    // the run's Phase with its story's step (runPhase), or a supervised run's or a draft's **Phase** line
 	Updated    time.Time // the newest of the flow's files
 	Unreadable string    // why a file of the flow can't be read, "" when every one can
+	// OpenQuestion is the shown run's question while it is parked, nil
+	// otherwise: the daemon's owner card. (FlowDetail's own Question is the
+	// same question, read for the board.)
+	OpenQuestion *flowrun.Question
+	// RunWritten is when the shown run's state file was last written (its
+	// mtime), zero for no run: the daemon resumes a lost engine on its own
+	// only for a run written recently (core/flow_cards.go).
+	RunWritten time.Time
 }
 
 // runFile is one run state of the state dir.
 type runFile struct {
 	path string
 	st   *flowrun.State
+	plan string // the plan it names, from the top level
+	err  error
+	mod  time.Time
+}
+
+// draftFile is one draft state of the state dir's drafts dir.
+type draftFile struct {
+	path string
+	st   *flowdraft.State
 	plan string // the plan it names, from the top level
 	err  error
 	mod  time.Time
@@ -69,7 +95,8 @@ type flow struct {
 	specExists    bool
 	specCommitted bool
 
-	runs []runFile // the run states naming the plan, newest first
+	runs   []runFile   // the run states naming the plan, newest first
+	drafts []draftFile // the draft states naming the plan, newest first
 
 	supervised string // the supervisor's state file, "" for none
 	supPhase   string
@@ -95,6 +122,51 @@ func (f *flow) run() *runFile {
 		return nil
 	}
 	return &f.runs[0]
+}
+
+// draft is f's newest draft state, nil for none.
+func (f *flow) draft() *draftFile {
+	if len(f.drafts) == 0 {
+		return nil
+	}
+	return &f.drafts[0]
+}
+
+// kind is the engine f shows: its newest run state's or its newest draft
+// state's, whichever started later (a run on a tie: one engine runs per
+// worktree, so the other has ended), "" for a flow with neither. A state that
+// can't be read has no start and loses to one that can.
+func (f *flow) kind() string {
+	r, d := f.run(), f.draft()
+	switch {
+	case r == nil && d == nil:
+		return ""
+	case d == nil:
+		return KindRun
+	case r == nil, draftStart(*d) > startOf(*r):
+		return KindDraft
+	}
+	return KindRun
+}
+
+// draftStart is d's start time as the state wrote it, "" for a state that
+// can't be read.
+func draftStart(d draftFile) string {
+	if d.st == nil {
+		return ""
+	}
+	return d.st.Start
+}
+
+// draftedRows is the stories of st whose row says their drafter ended.
+func draftedRows(st *flowdraft.State) int {
+	n := 0
+	for _, s := range st.Stories {
+		if s.Row.Drafted {
+			n++
+		}
+	}
+	return n
 }
 
 // specDesign matches a spec the brainstorming skill writes:
@@ -128,8 +200,11 @@ func summaryOf(f *flow, stages []Stage) Summary {
 	}
 	s.Part = partLabel(f)
 	s.Total = len(f.header.storyIDs())
-	if r := f.run(); r != nil && r.st != nil {
+	kind := f.kind()
+	if r := f.run(); kind == KindRun && r != nil && r.st != nil {
+		s.Kind = KindRun
 		s.Run, s.Engine, s.Phase, s.Total = r.st.ID, r.st.Engine, runPhase(r.st), len(r.st.Stories)
+		s.RunWritten = r.mod
 		for _, st := range r.st.Stories {
 			if st.Row.Status == "done" {
 				s.Done++
@@ -137,6 +212,18 @@ func summaryOf(f *flow, stages []Stage) Summary {
 		}
 		if r.st.Status == flowrun.Parked && r.st.Question != nil {
 			s.Asks = r.st.Question.Kind
+			q := *r.st.Question
+			s.OpenQuestion = &q
+		}
+	} else if d := f.draft(); kind == KindDraft && d != nil && d.st != nil {
+		s.Kind = KindDraft
+		s.Run, s.Engine, s.Phase, s.Total = d.st.ID, d.st.Engine, d.st.Phase, len(d.st.Stories)
+		s.RunWritten = d.mod
+		s.Drafted = draftedRows(d.st)
+		if d.st.Status == flowrun.Parked && d.st.Question != nil {
+			s.Asks = d.st.Question.Kind
+			q := *d.st.Question
+			s.OpenQuestion = &q
 		}
 	} else if f.supervised != "" {
 		s.Phase = f.supPhase
@@ -181,6 +268,9 @@ func (f *flow) unreadable() string {
 	if r := f.run(); r != nil {
 		errs = append(errs, r.err)
 	}
+	if d := f.draft(); d != nil {
+		errs = append(errs, d.err)
+	}
 	errs = append(errs, f.supErr, f.draftErr)
 	for _, err := range errs {
 		if err != nil {
@@ -209,6 +299,7 @@ func gather(top, base, recordsDir string) ([]*flow, error) {
 	}
 
 	runs, torn := readRuns(top, state)
+	drafts, tornDrafts := readDraftStates(top, state)
 
 	byPlan := map[string]*flow{}
 	var order []string
@@ -240,7 +331,14 @@ func gather(top, base, recordsDir string) ([]*flow, error) {
 			f.header, f.text = h, text
 		}
 	}
-	for _, plan := range slices.Sorted(maps.Keys(runs)) {
+	planned := map[string]bool{}
+	for plan := range runs {
+		planned[plan] = true
+	}
+	for plan := range drafts {
+		planned[plan] = true
+	}
+	for _, plan := range slices.Sorted(maps.Keys(planned)) {
 		if _, ok := byPlan[plan]; ok {
 			continue
 		}
@@ -290,6 +388,7 @@ func gather(top, base, recordsDir string) ([]*flow, error) {
 		f := byPlan[plan]
 		f.committed = committed[f.plan]
 		f.runs = runs[f.plan]
+		f.drafts = drafts[f.plan]
 		f.readSpec(top, committed)
 		f.readSupervised()
 		f.readDrafts(top, draftsRel)
@@ -299,6 +398,9 @@ func gather(top, base, recordsDir string) ([]*flow, error) {
 	}
 	for _, r := range torn {
 		flows = append(flows, &flow{plan: rel(top, r.path), runs: []runFile{r}, stateDir: state, updated: r.mod})
+	}
+	for _, d := range tornDrafts {
+		flows = append(flows, &flow{plan: rel(top, d.path), drafts: []draftFile{d}, stateDir: state, updated: d.mod})
 	}
 	sort.SliceStable(flows, func(i, j int) bool { return flows[i].updated.After(flows[j].updated) })
 	return flows, nil
@@ -314,40 +416,79 @@ func readRuns(top, state string) (map[string][]runFile, []runFile) {
 	}
 	paths, _ := filepath.Glob(filepath.Join(state, "runs", "*.json"))
 	for _, p := range paths {
-		r := runFile{path: p}
-		if info, err := os.Stat(p); err == nil {
-			r.mod = info.ModTime()
-		}
-		var light struct {
-			Plan string `json:"plan"`
-		}
-		b, err := os.ReadFile(p)
-		if err == nil {
-			err = json.Unmarshal(b, &light)
-		}
-		if err != nil || light.Plan == "" {
-			if err == nil {
-				err = errors.New(p + ": names no plan")
-			}
-			r.err = err
+		plan, mod, err := peekPlan(top, p)
+		r := runFile{path: p, plan: plan, err: err, mod: mod}
+		if err != nil {
 			torn = append(torn, r)
 			continue
 		}
-		r.plan = cleanRel(top, light.Plan)
 		r.st, r.err = flowrun.Load(p)
-		byPlan[r.plan] = append(byPlan[r.plan], r)
+		byPlan[plan] = append(byPlan[plan], r)
 	}
-	for plan, rs := range byPlan {
-		sort.SliceStable(rs, func(i, j int) bool {
-			a, b := startOf(rs[i]), startOf(rs[j])
-			if a != b {
-				return a > b
-			}
-			return rs[i].mod.After(rs[j].mod)
-		})
-		byPlan[plan] = rs
+	for _, rs := range byPlan {
+		sortNewest(rs, startOf, func(r runFile) time.Time { return r.mod })
 	}
 	return byPlan, torn
+}
+
+// readDraftStates reads the state dir's draft states (<state>/drafts/*.json,
+// beside runs/), by the plan each names, newest first; a draft state whose
+// plan can't even be read is torn, listed alone, as readRuns does a run's.
+func readDraftStates(top, state string) (map[string][]draftFile, []draftFile) {
+	byPlan := map[string][]draftFile{}
+	var torn []draftFile
+	if state == "" {
+		return byPlan, nil
+	}
+	paths, _ := filepath.Glob(filepath.Join(state, "drafts", "*.json"))
+	for _, p := range paths {
+		plan, mod, err := peekPlan(top, p)
+		d := draftFile{path: p, plan: plan, err: err, mod: mod}
+		if err != nil {
+			torn = append(torn, d)
+			continue
+		}
+		d.st, d.err = flowdraft.Load(p)
+		byPlan[plan] = append(byPlan[plan], d)
+	}
+	for _, ds := range byPlan {
+		sortNewest(ds, draftStart, func(d draftFile) time.Time { return d.mod })
+	}
+	return byPlan, torn
+}
+
+// peekPlan is the plan the state file p names, from the top level, and its
+// mtime; an error when it can't be read or names no plan, whatever else it
+// holds.
+func peekPlan(top, p string) (plan string, mod time.Time, err error) {
+	if info, serr := os.Stat(p); serr == nil {
+		mod = info.ModTime()
+	}
+	var light struct {
+		Plan string `json:"plan"`
+	}
+	b, err := os.ReadFile(p)
+	if err == nil {
+		err = json.Unmarshal(b, &light)
+	}
+	if err == nil && light.Plan == "" {
+		err = errors.New(p + ": names no plan")
+	}
+	if err != nil {
+		return "", mod, err
+	}
+	return cleanRel(top, light.Plan), mod, nil
+}
+
+// sortNewest sorts xs by start, latest first, and by mtime among equal starts.
+func sortNewest[T any](xs []T, start func(T) string, mod func(T) time.Time) {
+	sort.SliceStable(xs, func(i, j int) bool {
+		a, b := start(xs[i]), start(xs[j])
+		if a != b {
+			return a > b
+		}
+		return mod(xs[i]).After(mod(xs[j]))
+	})
 }
 
 func startOf(r runFile) string {
@@ -449,6 +590,11 @@ func (f *flow) newest() time.Time {
 	for _, r := range f.runs {
 		if r.mod.After(t) {
 			t = r.mod
+		}
+	}
+	for _, d := range f.drafts {
+		if d.mod.After(t) {
+			t = d.mod
 		}
 	}
 	return t

@@ -295,6 +295,10 @@ func installDeferredActions(L *lua.LState, e *Engine, actions *lua.LTable) {
 		return enqueue(L, SettingsIntent{})
 	}))
 
+	actions.RawSetString("answer_flow_card", L.NewFunction(func(L *lua.LState) int {
+		return enqueue(L, AnswerFlowCardIntent{})
+	}))
+
 	actions.RawSetString("inline_attach_agent", L.NewFunction(func(L *lua.LState) int {
 		return enqueue(L, InlineAttachIntent{Pane: AttachPaneAgent})
 	}))

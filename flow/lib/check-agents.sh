@@ -163,7 +163,8 @@ for file in ${AGENT_FILES[@]+"${AGENT_FILES[@]}"}; do
   # which checks the agents $GUARDED lists. A developer must also carry the
   # shared-index rules (read the index with `git diff-index` before a pathspec
   # commit, never rewrite history: `--amend` stands for the ban); the drafter
-  # writes plan text under its drafts directory and never commits. Every
+  # writes plan text under its drafts directory and never commits, and the
+  # manager edits the plan file alone and never commits. Every
   # editing agent has a turn cap, so a loop stuck on a failing build stops.
   if grep -qE '^hooks:' <<<"$fm"; then
     fail guard "$file: sets hooks:, which Claude ignores in a plugin agent; loom's git guard covers the agents $GUARDED lists"
@@ -177,8 +178,8 @@ for file in ${AGENT_FILES[@]+"${AGENT_FILES[@]}"}; do
         grep -q -e "$marker" <<<"$text" \
           || fail git "$file: edits files but neither its body nor a preloaded skill mentions '$marker' — an implementer must read the shared index before a pathspec commit and must never rewrite history"
       done
-    elif [[ "$mode" != drafter ]]; then
-      fail guard "$GUARDED: '$base' has mode '$mode'; the modes are developer and drafter"
+    elif [[ "$mode" != drafter && "$mode" != manager ]]; then
+      fail guard "$GUARDED: '$base' has mode '$mode'; the modes are developer, drafter and manager"
     fi
     [[ "$(field maxTurns)" =~ ^[1-9][0-9]*$ ]] \
       || fail guard "$file: edits files but sets no maxTurns — a runaway loop has no cap"

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/aidan-bailey/loom/internal/flowcore"
 )
 
 // RecordInputs is what the record needs beside the state: the cost section
@@ -92,13 +94,16 @@ func Record(st *State, in RecordInputs) string {
 	}
 	b.WriteString("\n## Notes\n\n")
 	if len(st.Answers) > 0 {
-		spec := 0
+		manager, spec := 0, 0
 		for _, a := range st.Answers {
-			if a.From == FromSpec {
+			switch a.From {
+			case FromManager:
+				manager++
+			case FromSpec:
 				spec++
 			}
 		}
-		fmt.Fprintf(&b, "- Questions: %d; answered from the spec: %d; by the owner: %d.\n", len(st.Answers), spec, len(st.Answers)-spec)
+		fmt.Fprintf(&b, "- Questions: %d; answered by the manager: %d; from the spec: %d; by the owner: %d.\n", len(st.Answers), manager, spec, len(st.Answers)-manager-spec)
 	}
 	for _, a := range st.Answers {
 		where := ""
@@ -106,8 +111,11 @@ func Record(st *State, in RecordInputs) string {
 			where = ", Story " + a.Story
 		}
 		by := "by the owner"
-		if a.From == FromSpec {
+		switch a.From {
+		case FromSpec:
 			by = "from the spec"
+		case FromManager:
+			by = "by the manager"
 		}
 		took := ""
 		if a.Head != "" {
@@ -170,12 +178,7 @@ func gigabytes(n uint64) string {
 	return fmt.Sprintf("%.1f GB", gb)
 }
 
-func short(sha string) string {
-	if len(sha) > 9 {
-		return sha[:9]
-	}
-	return sha
-}
+func short(sha string) string { return flowcore.Short(sha) }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 

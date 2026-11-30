@@ -185,9 +185,164 @@ func TestFlowAgent_AQuestionIsAnsweredByAResume(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(b), "--resume\nsess-1\n")
 	assert.True(t, strings.HasPrefix(string(b), "-p\nBlue.\n"), "the answer alone is the prompt: the session holds the rest")
+}
 
-	_, _, err = runAgent(t, "Again.", "answer", "s1")
-	assert.Equal(t, exitUsage, flowExit(err), "a run that is DONE takes no answer")
+func TestResumable_StatusTable(t *testing.T) {
+	for _, s := range []string{"NEEDS_CONTEXT", "BLOCKED", agentTurnCap, "DONE", "DONE_WITH_CONCERNS", flowrun.AgentUsageLimit, flowrun.AgentAPIError} {
+		assert.True(t, resumable(s), s)
+	}
+	for _, s := range []string{agentRunning, agentFailed, flowrun.AgentCancelled, "", "MAYBE"} {
+		assert.False(t, resumable(s), "%q", s)
+	}
+}
+
+func TestFlowAgent_AFinishedRunTakesASecondBrief(t *testing.T) {
+	_, _, logDir := agentFixture(t, "intermediate-dev")
+	_, _, err := runAgent(t, "work", "run", "intermediate-dev", "--name", "d1")
+	require.NoError(t, err)
+	out, _, err := runAgent(t, "", "wait", "d1", "60")
+	require.NoError(t, err)
+	assert.Contains(t, out, "done d1: DONE\n")
+
+	out, _, err = runAgent(t, "Also this.", "answer", "d1")
+	require.NoError(t, err)
+	assert.Equal(t, "resumed d1: job 2\n", out)
+	out, _, err = runAgent(t, "", "wait", "d1", "60")
+	require.NoError(t, err)
+	assert.Contains(t, out, "done d1: DONE\n")
+
+	b, err := os.ReadFile(filepath.Join(logDir, "1.args"))
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(string(b), "-p\nAlso this.\n"), string(b))
+	assert.Contains(t, string(b), "--resume\nsess-1\n")
+}
+
+func TestFlowAgent_AFailedRunStillTakesNoAnswer(t *testing.T) {
+	_, _, logDir := agentFixture(t, "intermediate-dev")
+	_, _, err := runAgent(t, "FAILING work", "run", "intermediate-dev", "--name", "f1")
+	require.NoError(t, err)
+	_, _, err = runAgent(t, "", "wait", "f1", "60")
+	assert.Equal(t, 1, flowExit(err))
+
+	_, _, err = runAgent(t, "x", "answer", "f1")
+	assert.Equal(t, exitUsage, flowExit(err))
+	assert.ErrorContains(t, err, "DONE_WITH_CONCERNS")
+	assert.NoFileExists(t, filepath.Join(logDir, "1.args"), "no second job is queued")
+}
+
+func TestRunFX_ResumeTakesAFinishedRun(t *testing.T) {
+	agentFixture(t, "intermediate-dev")
+	for name, brief := range map[string]string{"w1": "work", "f1": "FAILING work"} {
+		_, _, err := runAgent(t, brief, "run", "intermediate-dev", "--name", name)
+		require.NoError(t, err)
+		_, _, err = runAgent(t, "", "wait", name, "60")
+		want := 0
+		if name == "f1" {
+			want = 1
+		}
+		assert.Equal(t, want, flowExit(err), "the setup wait for %s", name)
+	}
+	dir, cleanup, err := agentDir()
+	require.NoError(t, err)
+	defer cleanup()
+	c := &cobra.Command{}
+	c.SetContext(context.Background())
+	fx := &runFX{c: c, root: os.Getenv(flow.EnvRoot), agents: dir, out: io.Discard}
+
+	r, err := fx.Resume("w1", "Second brief.")
+	require.NoError(t, err)
+	assert.Equal(t, "DONE", r.Status)
+	run, err := readAgentRun(agentPath(dir, "w1"))
+	require.NoError(t, err)
+	assert.Len(t, run.Jobs, 2)
+	assert.Equal(t, "Second brief.", run.Current().Answer)
+
+	r, err = fx.Resume("w1", "Second brief.")
+	require.NoError(t, err)
+	assert.Equal(t, "DONE", r.Status)
+	run, err = readAgentRun(agentPath(dir, "w1"))
+	require.NoError(t, err)
+	assert.Len(t, run.Jobs, 2, "a follow of the answer already queued")
+
+	_, err = fx.Resume("f1", "x")
+	assert.ErrorContains(t, err, "DONE_WITH_CONCERNS")
+}
+
+// The draft roles' report lines are restated in their runs' preambles, each
+// role's own and no other's.
+func TestRolePreamble_TheDraftRolesRestateTheirLines(t *testing.T) {
+	own := map[string][]string{
+		"drafter":           {"ENTRY:", "UNAPPLIED:", "QUESTION:"},
+		"recon":             {"FINDING <Critical|Important> Story <id>[, Story <id>]", "FINDING none", "COVERAGE"},
+		"skeleton-reviewer": {"SPEC §", "CONTRACT <name>", "ENTRY Story <id>"},
+		"risk-reviewer":     {"plan:<n>", "FIXED <finding>", "OPEN <finding>"},
+		"premise-check":     {"plan:LINE |"},
+	}
+	foreign := map[string]string{
+		"drafter": "UNAPPLIED:", "recon": "Story <id>[, Story <id>]", "skeleton-reviewer": "CONTRACT <name>",
+		"risk-reviewer": "FIXED <finding>", "premise-check": "plan:LINE |",
+	}
+	for role, fragments := range own {
+		p := rolePreamble(role)
+		assert.True(t, strings.HasPrefix(p, headlessPreamble), role)
+		for _, f := range fragments {
+			assert.Contains(t, p, f, role)
+		}
+		for other, f := range foreign {
+			if other != role {
+				assert.NotContains(t, p, f, "%s carries %s's line", role, other)
+			}
+		}
+		assert.NotContains(t, p, "SETTLED:", role)
+		assert.NotContains(t, p, "RECOMMEND:", role)
+	}
+}
+
+func TestRolePreamble_TheManagerListsTheSettlementLines(t *testing.T) {
+	p := rolePreamble("manager")
+	for _, line := range []string{"SETTLED:", "CLOSE:", "SPLIT: <story id>: <half id>, <half id>", "FIX:", "WAVE:", "ANSWER:", "OWNER:", "STATUS: DONE"} {
+		assert.Contains(t, p, line)
+	}
+	assert.Contains(t, p, "on a settle question every finding of the skeleton review gets a SETTLED or a CLOSE line")
+	assert.Contains(t, p, "on a triage question each finding a fixer left unapplied gets a CLOSE or a WAVE line")
+	for _, role := range []string{"intermediate-dev", "story-reviewer", "doc-writer", "drafter", "recon"} {
+		assert.NotContains(t, rolePreamble(role), "SETTLED:", role)
+	}
+}
+
+// The definitions the draft engine's agents run from say what its preambles
+// say, and a drafter's no longer reads a hand-back or SendMessage.
+func TestShippedDefinitions_NameTheDraftEnginesLines(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "flow")
+	require.NoError(t, flow.Write(root))
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(root, "plugin", "agents", name))
+		require.NoError(t, err)
+		return string(b)
+	}
+
+	drafter := read("drafter.md")
+	front, body, ok := strings.Cut(strings.TrimPrefix(drafter, "---\n"), "\n---\n")
+	require.True(t, ok, "front matter")
+	for _, s := range []string{"ENTRY:", "UNAPPLIED:", "QUESTION:", "STATUS: NEEDS_CONTEXT"} {
+		assert.Contains(t, body, s)
+	}
+	assert.NotContains(t, body, "hand-back")
+	assert.NotContains(t, body, "SendMessage")
+	assert.Regexp(t, `(?m)^tools:.*SendMessage`, front)
+
+	recon := read("recon.md")
+	for _, s := range []string{"FINDING <Critical|Important> Story <id>[, Story <id>]", "FINDING none", "COVERAGE"} {
+		assert.Contains(t, recon, s)
+	}
+
+	manager := read("manager.md")
+	for _, s := range []string{"the plan or skeleton your brief names", "SETTLED:", "CLOSE:", "SPLIT:", "FIX:", "WAVE:", "first round", "story budget"} {
+		assert.Contains(t, manager, s)
+	}
+	assert.NotContains(t, manager, "continue")
+	assert.Contains(t, manager, "On a `settle` question every finding of the skeleton review gets a `SETTLED:` or\na `CLOSE:` line. On `triage`, each finding a fixer left unapplied gets a\n`CLOSE:` or a `WAVE:` line")
+	assert.NotContains(t, manager, "Every finding the brief numbers")
 }
 
 func TestFlowAgent_AJobWithoutAUsableReportFails(t *testing.T) {
@@ -604,7 +759,7 @@ func TestAgentArgv_RolePreamblesAndMaxTurns(t *testing.T) {
 	write("doc-writer", "model: sonnet\nmaxTurns: 100\n")
 	cwd := t.TempDir()
 	argvOf := func(role string) string {
-		argv, err := agentArgv(root, role, "", cwd, []byte("Go."), nil)
+		argv, err := agentArgv(root, role, "", cwd, []byte("Go."), nil, "")
 		require.NoError(t, err)
 		return strings.Join(argv, "\n")
 	}
@@ -623,8 +778,8 @@ func TestAgentArgv_RolePreamblesAndMaxTurns(t *testing.T) {
 	assert.Contains(t, dev, "\n--max-turns\n250\n")
 	assert.NotContains(t, review, "--max-turns", "no maxTurns, no flag")
 
-	_, err := agentArgv(root, "nobody", "", cwd, []byte("Go."), nil)
+	_, err := agentArgv(root, "nobody", "", cwd, []byte("Go."), nil, "")
 	assert.Equal(t, exitUsage, exitCode(t, err))
-	_, err = agentArgv(root, "recon", "", cwd, []byte("  "), nil)
+	_, err = agentArgv(root, "recon", "", cwd, []byte("  "), nil, "")
 	assert.Equal(t, exitUsage, exitCode(t, err))
 }

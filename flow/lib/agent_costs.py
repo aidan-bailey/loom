@@ -21,6 +21,7 @@ only the estimate beyond it is booked. It reads files only and costs no model to
     agent_costs.py session [SESSION] [--since ISO] [--until ISO]
     agent_costs.py records [FILE ...]
     agent_costs.py run RUN [--json] [--session NAME=ID ...]
+    agent_costs.py draft DRAFT [--json]
     agent_costs.py design SPEC [--plan PLAN] [--json]
     agent_costs.py epic SPEC
 
@@ -433,8 +434,9 @@ def find_session(arg: str | None) -> Path:
     return sessions[-1]
 
 
-def run_inputs(run: str, hints: dict[str, str] | None = None) -> tuple[dict, list, list]:
-    """A loom flow run's state and its transcripts, from <state>/runs/RUN.json and the agent records it names:
+def run_inputs(run: str, hints: dict[str, str] | None = None, kind: str = "runs") -> tuple[dict, list, list]:
+    """A loom flow run's (or, with kind "drafts", a draft's) state and its transcripts, from <state>/<kind>/RUN.json
+    and the agent records it names:
     each manager session as (label, session id, its entries: its own transcript as `main`, then its subagents'),
     and each agent run as (name, role, transcript or None, status). An agent run whose record has no session yet
     takes its session from hints (name: session id). What can't be read is said on stderr, as run_report says it."""
@@ -444,11 +446,13 @@ def run_inputs(run: str, hints: dict[str, str] | None = None) -> tuple[dict, lis
     top = flowconf.toplevel(Path.cwd())
     state = flowconf.state_dir(top, flowconf.optional_profile(top))
     try:
-        st = json.loads((state / "runs" / f"{run}.json").read_text())
+        st = json.loads((state / kind / f"{run}.json").read_text())
     except (OSError, ValueError) as err:
-        sys.exit(f"agent_costs: the run {run}: {err}")
+        sys.exit(f"agent_costs: the {'draft' if kind == 'drafts' else 'run'} {run}: {err}")
     managers: list[tuple[str, str, list[tuple[str, str, Path, bool]]]] = []
-    for sid in st.get("managers") or []:
+    # A draft run has no session to price: the session that started it stays in the state's managers for the cards,
+    # and work done in it during the draft is not the draft's (spec §14).
+    for sid in (st.get("managers") or []) if kind != "drafts" else []:
         path = locate_session(sid)
         if path is None:
             print(f"agent_costs: no transcript for manager session {sid}", file=sys.stderr)
@@ -470,18 +474,18 @@ def run_inputs(run: str, hints: dict[str, str] | None = None) -> tuple[dict, lis
     return st, managers, agents
 
 
-def run_report(run: str) -> str:
+def run_report(run: str, kind: str = "runs") -> str:
     """A loom flow run's agents (flow in loom part 3b): each manager session and its subagents as `main`,
     and each headless agent run by its role, over the run's window, from <state>/runs/RUN.json and the
     agent records it names. The comment carries the run and each manager session's models."""
-    st, managers, agents = run_inputs(run)
+    st, managers, agents = run_inputs(run, kind=kind)
     since, until = parse_time(st.get("start")), parse_time(st.get("end"))
     entries: list[tuple[str, str, Path, bool]] = []
     for _, _, own in managers:
         entries += own
     entries += [(role, name, path, True) for name, role, path, _ in agents if path is not None]
     models_of: dict[str, set[str]] = {}
-    report = agents_report(f"Run `{run}`" + (f", {since.isoformat()} to {until.isoformat() if until else 'end'}" if since else ""),
+    report = agents_report(f"{'Draft' if kind == 'drafts' else 'Run'} `{run}`" + (f", {since.isoformat()} to {until.isoformat() if until else 'end'}" if since else ""),
                            entries, since, until, {"session": run, "run": run}, models_of)
     # The managers' models go in a comment of their own: the totals comment's shape stays the one records reads.
     return report + "\n" + f"<!-- agent-costs-managers {json.dumps({sid: sorted(models_of.get(label, ())) for label, sid, _ in managers}, sort_keys=True)} -->"
@@ -491,11 +495,16 @@ def usd_cells(usage: Usage) -> dict:
     return {"usd": usage.usd, "usd_incl_est": usage.usd + usage.usd_thinking}
 
 
-def run_json(run: str, hints: dict[str, str]) -> str:
-    """run_report's figures as one JSON object (flow visualisation spec §3): a row per agent run, in dispatch
+def run_figures(run: str, hints: dict[str, str], kind: str = "runs") -> dict:
+    """run_report's figures (flow visualisation spec §3): a row per agent run, in dispatch
     order, priced to now while the run has no end and marked running while its record says so, with usd null
     for one no transcript was found for; a row per manager session, its subagents summed into it; the total."""
-    st, managers, agents = run_inputs(run, hints)
+    return figures_and_state(run, hints, kind)[0]
+
+
+def figures_and_state(run: str, hints: dict[str, str], kind: str = "runs") -> tuple[dict, dict]:
+    """run_figures, and the state it read the figures from."""
+    st, managers, agents = run_inputs(run, hints, kind)
     since, until = parse_time(st.get("start")), parse_time(st.get("end"))
     total = Usage()
     mans = []
@@ -515,8 +524,13 @@ def run_json(run: str, hints: dict[str, str]) -> str:
             total.add(usage)
             row.update(model=", ".join(sorted(models)), **usd_cells(usage))
         rows.append(row)
-    return json.dumps({"run": run, "since": st.get("start"), "until": st.get("end"), "agents": rows,
-                       "managers": mans, "total": usd_cells(total)}, sort_keys=True)
+    return {"run": run, "since": st.get("start"), "until": st.get("end"), "agents": rows,
+            "managers": mans, "total": usd_cells(total)}, st
+
+
+def run_json(run: str, hints: dict[str, str], kind: str = "runs") -> str:
+    """run_figures as one JSON object."""
+    return json.dumps(run_figures(run, hints, kind), sort_keys=True)
 
 
 # The tools whose input names a file the session wrote.
@@ -751,6 +765,41 @@ STORY_TOKEN_RE = re.compile(r"\bS([0-9]\w*)\b|\bStor(?:y|ies) ([0-9]\w*)")
 # sessions from before still hold its rows to price.
 NO_FORM_TYPES = frozenset({"skeleton-reviewer", "plan-reviewer", "risk-reviewer"})
 FORM_ORDER = ("full", "mechanical", "brief")
+# The draft engine's rows a form's figure holds: a story's drafter and fixer rows (both run as flow:drafter, named
+# `<draft>-s<story>-draft<k>` and `-fix<k>`). The risk reviews (`-risk<k>`, `-recheck<k>`), the skeleton review, the
+# manager, the seams recon and the premise checks belong to no form, each with its own figure.
+DRAFT_FORM_ROLES = frozenset({"drafter"})
+# What flowcore.StoryPrefix turns a story id's other characters into.
+NOT_NAME_RE = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def draft_json(draft: str) -> str:
+    """A draft's figures: run_figures of its state and agent records (the session that started the draft is not
+    priced: the draft is its agent records), plus the skeleton review's, the risk review's, the manager's, the seams
+    recon's and the premise checks' logged USD, the total with estimated thinking, and the per-form split: each form
+    a story has, with its story count and the USD of its stories' drafter and fixer rows
+    (`<draft>-s<story>-<draft|fix><k>`); the risk review, skeleton review, manager, recon and premise rows are in no
+    form, so a form's figures plus those five and the rest sum to the total."""
+    out, st = figures_and_state(draft, {}, "drafts")
+    rows = out["agents"]
+
+    def role_usd(role: str) -> float:
+        return sum(r["usd"] for r in rows if r["role"] == role and r["usd"] is not None)
+
+    stories = [(str(s.get("id", "")), s.get("form") if s.get("form") in FORM_ORDER else "full")
+               for s in st.get("stories") or []]
+    counts = {form: 0 for form in FORM_ORDER}
+    usd = {form: 0.0 for form in FORM_ORDER}
+    for sid, form in stories:
+        counts[form] += 1
+        pattern = re.compile(re.escape(f"{draft}-s{NOT_NAME_RE.sub('-', sid)}") + r"-[a-z]+[0-9]+")
+        for row in rows:
+            if row["role"] in DRAFT_FORM_ROLES and row["usd"] is not None and pattern.fullmatch(row["name"]):
+                usd[form] += row["usd"]
+    out.update(skeleton_review=role_usd("skeleton-reviewer"), risk_review=role_usd("risk-reviewer"),
+               manager=role_usd("manager"), recon=role_usd("recon"), premise=role_usd("premise-check"), usd_est=out["total"]["usd_incl_est"],
+               forms=[{"form": f, "stories": counts[f], "usd": usd[f]} for f in FORM_ORDER if counts[f]])
+    return json.dumps(out, sort_keys=True)
 
 
 def plan_forms(plan: Path) -> dict[str, str]:
@@ -980,6 +1029,9 @@ def main(argv: list[str]) -> int:
     run.add_argument("--json", action="store_true", help="one JSON object: a row per agent run and manager session")
     run.add_argument("--session", action="append", default=[], metavar="NAME=ID",
                      help="the session of an agent run whose record has none yet (repeatable)")
+    draft = sub.add_parser("draft", help="price a loom flow draft's agent runs")
+    draft.add_argument("draft", help="the draft's ID, as loom flow draft list prints it")
+    draft.add_argument("--json", action="store_true", help="one JSON object: the run's figures and the per-form split")
     design = sub.add_parser("design", help="price the design session: the transcripts that wrote the spec")
     design.add_argument("spec", help="the spec's path from the top level")
     design.add_argument("--plan", help="the plan, whose adding commit ends the design")
@@ -1001,6 +1053,9 @@ def main(argv: list[str]) -> int:
                 parser.error(f"--session {hint!r}: give NAME=ID")
             hints[name] = sid
         print(run_json(args.run, hints))
+        return 0
+    if args.command == "draft":
+        print(draft_json(args.draft) if args.json else run_report(args.draft, kind="drafts"))
         return 0
     if args.command == "design":
         data = design_json(args.spec, args.plan)

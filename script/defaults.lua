@@ -46,6 +46,9 @@ cs.bind("ctrl+down", function() cs.actions.resize_split_down() end, { help = "sp
 -- Settings
 cs.bind("S", function() cs.actions.open_settings() end,        { help = "settings" })
 
+-- Flow: answer the selected session's open flow question (its card)
+cs.bind("A", function() cs.actions.answer_flow_card() end,     { help = "answer flow" })
+
 -- Interact (focus a pane: keys + mouse route into the agent; single esc reaches
 -- the agent, double-esc or ctrl+q returns to nav). i/ctrl+a target the agent.
 cs.bind("i",      function() cs.actions.inline_attach_agent() end,        { help = "interact (agent)" })

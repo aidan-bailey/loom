@@ -17,11 +17,14 @@ import git_guard  # noqa: E402
 CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
-def run_hook(payload: dict, drafter: bool = False, project_dir: str | None = None) -> tuple[int, str]:
-    env = {k: v for k, v in CLEAN_ENV.items() if k != "CLAUDE_PROJECT_DIR"}
+def run_hook(payload: dict, drafter: bool = False, project_dir: str | None = None,
+             manager: bool = False, plan: str | None = None) -> tuple[int, str]:
+    env = {k: v for k, v in CLEAN_ENV.items() if k not in ("CLAUDE_PROJECT_DIR", "LOOM_FLOW_PLAN")}
     if project_dir is not None:
         env["CLAUDE_PROJECT_DIR"] = project_dir
-    argv = [sys.executable, str(SCRIPT)] + (["--drafter"] if drafter else [])
+    if plan is not None:
+        env["LOOM_FLOW_PLAN"] = plan
+    argv = [sys.executable, str(SCRIPT)] + (["--drafter"] if drafter else []) + (["--manager"] if manager else [])
     result = subprocess.run(argv, input=json.dumps(payload), capture_output=True, text=True, env=env)
     return result.returncode, result.stderr
 
@@ -271,6 +274,127 @@ class DrafterGuardTest(unittest.TestCase):
         code, err = write("Write", "/nowhere-xyz/.flow/drafts/plan/S1.md", "/nowhere-xyz")
         self.assertEqual(code, 2)
         self.assertIn("can't be told", err)
+
+
+class ManagerGuardTest(unittest.TestCase):
+    def bash(self, command: str) -> tuple[int, str]:
+        return run_hook({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/",
+                         "tool_input": {"command": command}}, manager=True)
+
+    def edit(self, tool: str, path: str, plan: str | None, cwd: str = "/") -> tuple[int, str]:
+        return run_hook({"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": cwd,
+                         "tool_input": {"file_path": path}}, manager=True, plan=plan)
+
+    def test_bash_is_held_to_read_only_git(self):
+        for command in [
+            "git status --short",
+            "git log --oneline -3",
+            "git -C /x show HEAD:docs/plan.md",
+            "sed -n 1,40p a.go | cat",
+        ]:
+            code, err = self.bash(command)
+            self.assertEqual(code, 0, f"blocked {command!r}: {err}")
+        for command in [
+            "git commit -m x -- docs/plan.md",  # a developer's pathspec commit: not a manager's
+            "git add docs/plan.md",
+            "git stash",
+            "git checkout -- docs/plan.md",
+            "bash -c 'git reset --hard'",
+        ]:
+            code, err = self.bash(command)
+            self.assertEqual(code, 2, f"allowed {command!r}")
+            self.assertIn("manager-guard", err)
+            self.assertIn("blocked for managers: a manager only reads git", err)
+            self.assertIn("The manager definition forbids it", err)
+
+    def test_an_unparseable_command_falls_back_to_a_search(self):
+        code, err = self.bash("git commit 'unbalanced")
+        self.assertEqual(code, 2, err)
+        self.assertIn("blocked for managers", err)
+        code, err = self.bash("git log 'unbalanced")
+        self.assertEqual(code, 0, err)
+
+    def test_a_write_or_edit_lands_only_on_the_plan(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            Path(tmp, "docs").mkdir()
+            Path(tmp, "link").symlink_to(outside)
+            plan = str(Path(tmp, "docs", "plan.md"))
+            for tool in ("Write", "Edit"):
+                code, err = self.edit(tool, plan, plan)
+                self.assertEqual(code, 0, f"{tool}: {err}")
+                for other in [
+                    str(Path(tmp, "docs", "spec.md")),
+                    str(Path(tmp, "docs", "plan.md2")),  # the plan's name is a prefix of it
+                    str(Path(tmp, "docs", "plan.md", "x")),
+                    str(Path(tmp, "plan.md")),  # the plan's own name, in another directory
+                    str(Path(outside, "plan.md")),
+                    str(Path(tmp, "link", "plan.md")),  # through a link out of the tree
+                    "/tmp/elsewhere.md",
+                    "",
+                ]:
+                    code, err = self.edit(tool, other, plan)
+                    self.assertEqual(code, 2, f"{tool} allowed {other!r}")
+                    self.assertIn("manager-guard", err)
+                    self.assertIn("edits only the plan", err)
+
+    def test_the_plan_is_found_through_dots_relative_paths_and_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "docs").mkdir()
+            plan = str(Path(tmp, "docs", "plan.md"))
+            Path(plan).write_text("x")
+            Path(tmp, "alias.md").symlink_to(plan)
+            Path(tmp, "dlink").symlink_to(Path(tmp, "docs"))
+            for path, cwd in [
+                ("plan.md", str(Path(tmp, "docs"))),
+                ("docs/../docs/plan.md", tmp),
+                (str(Path(tmp, "alias.md")), "/"),
+                (str(Path(tmp, "dlink", "plan.md")), "/"),  # the edit goes through a linked directory
+            ]:
+                code, err = self.edit("Edit", path, plan, cwd)
+                self.assertEqual(code, 0, f"{path}: {err}")
+            # the variable itself may spell the plan through a linked directory
+            linked = str(Path(tmp, "dlink", "plan.md"))
+            for path in (plan, str(Path(tmp, "alias.md")), linked):
+                code, err = self.edit("Edit", path, linked, "/")
+                self.assertEqual(code, 0, f"LOOM_FLOW_PLAN={linked}, edit of {path}: {err}")
+            code, err = self.edit("Edit", str(Path(tmp, "docs", "spec.md")), linked, "/")
+            self.assertEqual(code, 2, "a linked spelling of the plan must not widen what is allowed")
+
+    def test_a_path_the_guard_cannot_place_is_blocked_not_crashed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = str(Path(tmp, "plan.md"))
+            for tool in ("Write", "Edit"):
+                for path, cwd in [("a\x00b", tmp), (5, tmp), (["x"], tmp), ("plan.md", 5)]:
+                    code, err = self.edit(tool, path, plan, cwd)
+                    self.assertEqual(code, 2, f"{tool} allowed file_path={path!r} cwd={cwd!r}: {err}")
+                    self.assertIn("manager-guard", err)
+                    self.assertIn("edits only the plan", err)
+
+    def test_a_write_is_refused_when_the_plan_is_not_named(self):
+        for plan in (None, ""):
+            for tool in ("Write", "Edit"):
+                code, err = self.edit(tool, "/tmp/docs/plan.md", plan)
+                self.assertEqual(code, 2, f"{tool} allowed with LOOM_FLOW_PLAN={plan!r}")
+                self.assertIn("LOOM_FLOW_PLAN", err)
+
+    def test_other_tools_and_garbage_pass(self):
+        code, err = run_hook({"tool_name": "Read", "tool_input": {"file_path": "/etc/passwd"}}, manager=True)
+        self.assertEqual(code, 0, err)
+        result = subprocess.run([sys.executable, str(SCRIPT), "--manager"], input="not json",
+                                capture_output=True, text=True, env=CLEAN_ENV)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_drafters_and_developers_writes_ignore_the_plan_variable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp)
+            plan = str(Path(root, "docs", "plan.md"))
+            code, err = run_hook({"tool_name": "Write", "cwd": "/", "tool_input": {"file_path": plan}},
+                                 drafter=True, project_dir=root, plan=plan)
+            self.assertEqual(code, 2, "a drafter may not write the plan")
+            self.assertIn("drafter-guard", err)
+            code, err = run_hook({"tool_name": "Write", "cwd": "/", "tool_input": {"file_path": "/anywhere/a.rs"}}, plan=plan)
+            self.assertEqual(code, 0, err)
+
 
 
 class MessageTest(unittest.TestCase):

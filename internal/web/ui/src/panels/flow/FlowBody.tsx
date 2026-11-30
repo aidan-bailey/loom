@@ -1,12 +1,16 @@
 // The flow board (a chunk of its own): a port of the classic board over useFlow. It draws the
 // gone, empty, loading and error states, the picker, the run's header lines and, for a held
 // board, the boxes the next tasks add. A value this build does not know draws its raw text.
-import { useId, type ReactElement } from "react";
+import { useId, useState, type ReactElement } from "react";
 
 import type { Flow, FlowCosts, FlowStage, FlowStory, Session } from "@/api/gen";
 import { flowKey, useFlow } from "@/api/reads";
+import { CommandButton } from "@/app/CommandButton";
 import type { PanelProps } from "@/app/panels";
 import { hrefFor } from "@/app/routes";
+import type { FlowAnswerArgs, FlowResumeArgs } from "@/commands/flow";
+import { Textarea } from "@/components/ui/textarea";
+import { utf8Length } from "@/lib/utf8";
 import { elapsed } from "@/session/jobs";
 import { NoSession } from "@/session/NoSession";
 import { useSession } from "@/store/fleet";
@@ -96,7 +100,8 @@ function Strip({ flow, id, plan }: { flow: Flow; id: string; plan: string }): Re
         };
         const known = STAGE_TONE[stage.state];
         let word: string = name;
-        if (name === "run" && flow.summary.run !== "") {
+        // A draft has no count of its own; a board from an older daemon has no kind.
+        if (name === "run" && flow.summary.run !== "" && flow.summary.kind !== "draft") {
           word = `run ${flow.summary.done}/${flow.summary.total}`;
         }
         if (stage.state === "done") word += " ✓";
@@ -122,22 +127,112 @@ function Strip({ flow, id, plan }: { flow: Flow; id: string; plan: string }): Re
   );
 }
 
-// Question is the parked question: its kind and story, its text and the way to the manager.
+// ENGINE_LOST is the kind of the card for a run whose engine is lost: its one word resumes the
+// run (flow.resume), where every other card's words answer its question (flow.answer).
+const ENGINE_LOST = "engine-lost";
+
+// Labelled is a card's line with its label, drawn only when it has text.
+function Labelled({ label, text }: { label: string; text: string }): ReactElement | null {
+  if (text === "") return null;
+  return (
+    <div className="mt-2">
+      <p className={LEGEND}>{label}</p>
+      <p className="break-words whitespace-pre-wrap">{text}</p>
+    </div>
+  );
+}
+
+// FreeAnswer is the card's text field and its Send. It is keyed by the card's key where it is
+// drawn, so a new question starts with an empty field; the text goes when the answer was taken,
+// and stays after a refusal.
+function FreeAnswer({ session, run, qkey }: { session: number; run: string; qkey: string }) {
+  const [text, setText] = useState("");
+  const id = useId();
+  const answer = text.trim();
+  const args: FlowAnswerArgs = { session, run, key: qkey, answer };
+  const off = answer === "" || utf8Length(answer) > FLOW_ANSWER_BYTES;
+  return (
+    <div className="mt-3 flex flex-col gap-2">
+      <label htmlFor={id} className={LEGEND}>
+        Your answer
+      </label>
+      <Textarea id={id} value={text} onChange={(e) => setText(e.target.value)} />
+      <div>
+        <CommandButton
+          id="flow.answer"
+          args={args}
+          label="Send"
+          variant="secondary"
+          disabled={off}
+          onRan={() => setText("")}
+        />
+      </div>
+    </div>
+  );
+}
+
+// FLOW_ANSWER_BYTES is the longest answer the daemon takes for a flow's question (48 KiB, what
+// `loom flow run answer` reads), under the 64 KiB of a reply.
+const FLOW_ANSWER_BYTES = 48 * 1024;
+
+// Question is the card of a parked run or a lost engine: its kind and story, the manager's ask
+// (else the question), the reading and the recommendation, the paths, a button per word and,
+// when the answer is free, a text field.
 function Question({ flow, id }: { flow: Flow; id: string }): ReactElement | null {
   const question = flow.question;
   if (question === null) return null;
+  const session = Number(id);
+  const run = question.run;
+  const lost = question.kind === ENGINE_LOST;
+  const words = question.words ?? [];
+  const paths = question.paths ?? [];
+  const legend = lost
+    ? "parked · engine lost"
+    : `parked · ${question.kind}${question.story !== "" ? ` · story ${question.story}` : ""}`;
   return (
     <div className={`${BOX} border-attention/40`}>
-      <p className={LEGEND}>
-        {`parked · ${question.kind}${question.story !== "" ? ` · story ${question.story}` : ""}`}
+      <p className={LEGEND}>{legend}</p>
+      <p className="mt-1 break-words whitespace-pre-wrap">
+        {question.ask !== "" ? question.ask : question.text}
       </p>
-      <p className="mt-1 break-words whitespace-pre-wrap">{question.text}</p>
-      <a
-        href={hrefFor("turns", { id })}
-        className="mt-2 inline-flex min-h-[44px] items-center rounded-lg bg-secondary px-3 text-attention"
-      >
-        open manager ›
-      </a>
+      {question.ask !== "" ? <Labelled label="question" text={question.text} /> : null}
+      <Labelled label="the spec says" text={question.reading} />
+      <Labelled label="recommended" text={question.recommend} />
+      {paths.length > 0 ? (
+        <ul aria-label="paths" className="mt-2 text-muted-foreground">
+          {paths.map((path) => (
+            <li key={path} className="break-words">
+              {path}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {words.length > 0 ? (
+        <div role="group" aria-label="answers" className="mt-3 flex flex-wrap gap-2">
+          {words.map((word) =>
+            lost ? (
+              <CommandButton
+                key={word}
+                id="flow.resume"
+                args={{ session, run } satisfies FlowResumeArgs}
+                label={word}
+                variant="secondary"
+              />
+            ) : (
+              <CommandButton
+                key={word}
+                id="flow.answer"
+                args={{ session, run, key: question.key, answer: word } satisfies FlowAnswerArgs}
+                label={word}
+                variant="secondary"
+              />
+            ),
+          )}
+        </div>
+      ) : null}
+      {question.free ? (
+        <FreeAnswer key={question.key} session={session} run={run} qkey={question.key} />
+      ) : null}
     </div>
   );
 }
@@ -288,16 +383,21 @@ function Lines({ flow, now }: { flow: Flow; now: number }): ReactElement {
   const { summary } = flow;
   const end = Date.parse(flow.end);
   const since = elapsed(Date.parse(flow.start), Number.isNaN(end) ? now : end);
+  const draft = summary.kind === "draft";
+  const phase =
+    draft && summary.status === "running" ? summary.phase : `${summary.status} · ${summary.phase}`;
   return (
     <>
       {summary.status === "lost" && (
         <p className="text-xs text-error">
-          The run's engine has ended without it: loom flow run resume {summary.run}
+          {draft
+            ? `The draft's engine has ended without it: loom flow draft resume ${summary.run}`
+            : `The run's engine has ended without it: loom flow run resume ${summary.run}`}
         </p>
       )}
       {summary.phase !== "" && flow.question === null && (
         <p className="text-xs text-muted-foreground">
-          {`${summary.status} · ${summary.phase}${since !== "" ? ` · ${since}` : ""}`}
+          {`${phase}${since !== "" ? ` · ${since}` : ""}`}
         </p>
       )}
     </>

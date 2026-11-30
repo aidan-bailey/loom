@@ -132,11 +132,12 @@ func TestEnviron_DropsTheHostLaunchsLinks(t *testing.T) {
 	t.Setenv(claudemod.EnvSocket, "/run/host-mod.sock")
 	t.Setenv(claudemod.EnvLaunch, "hostlaunch")
 	t.Setenv(sched.EnvJob, "42")
+	t.Setenv(config.EnvDaemonChild, "1")
 	sb := &Sandbox{Name: "demo", Dir: t.TempDir()}
 	env := sb.Environ()
 	for _, kv := range env {
 		name, _, _ := strings.Cut(kv, "=")
-		assert.NotContains(t, []string{claudemod.EnvSocket, claudemod.EnvLaunch, sched.EnvJob}, name, kv)
+		assert.NotContains(t, []string{claudemod.EnvSocket, claudemod.EnvLaunch, sched.EnvJob, config.EnvDaemonChild}, name, kv)
 	}
 	assert.Contains(t, env, "PATH="+os.Getenv("PATH"), "the rest of the host's environment passes")
 	assert.Contains(t, env, config.EnvGlobalDir+"="+sb.GlobalDir(), "and the overlay")

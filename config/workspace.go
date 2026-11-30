@@ -73,6 +73,12 @@ func ResolveWorkspace(cwd string, registry *WorkspaceRegistry) (*WorkspaceContex
 // dev sandbox (internal/devsandbox) sets both.
 const EnvGlobalDir = "LOOM_GLOBAL_DIR"
 
+// EnvDaemonChild marks a command the daemon itself runs (core's loomFlow).
+// replaceGuard refuses, whatever else the environment says, to let a loom
+// carrying it replace a daemon: after an in-place rebuild its binary can be
+// newer than the daemon waiting on it. internal/testenv mirrors the name.
+const EnvDaemonChild = "LOOM_DAEMON_CHILD"
+
 // GetGlobalConfigDir returns $LOOM_GLOBAL_DIR when set, otherwise ~/.loom/ —
 // regardless of LOOM_HOME.
 func GetGlobalConfigDir() (string, error) {

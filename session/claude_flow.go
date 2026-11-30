@@ -63,3 +63,29 @@ func (i *Instance) flowEnv() []string {
 	defer i.mu.RUnlock()
 	return slices.Clone(i.flowEnvVars)
 }
+
+// FlowEnv is flowEnv for the daemon: the environment naming the current
+// launch's flow root (LOOM_FLOW_ROOT), nil when the launch got no flow. A
+// loom command the daemon runs for the session carries it, as one typed in
+// the session's pane would, since the engine job such a command queues copies
+// its environment and cannot find the flow files without it.
+//
+// Only a real launch (prepareHooks) sets flowEnvVars, and it is never
+// serialized: a session restored after a daemon restart, or reattached to its
+// live tmux session, has none. Once its launch is adopted (HookLaunch is true)
+// the flow files that launch wrote are in its hooks folder, and name the root
+// the same way: the folder is emptied at every real launch, so a root there
+// is the current launch's. Before the adoption it is nil.
+func (i *Instance) FlowEnv() []string {
+	if env := i.flowEnv(); env != nil {
+		return env
+	}
+	if _, hooked := i.HookLaunch(); !hooked || i.ConfigDir == "" {
+		return nil
+	}
+	root := flowDirOf(SubagentHooksDir(i.ConfigDir, i.Title))
+	if !flow.IsRoot(root) {
+		return nil
+	}
+	return []string{flow.EnvRoot + "=" + root}
+}

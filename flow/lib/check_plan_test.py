@@ -580,7 +580,7 @@ SKELETON_TEXT = textwrap.dedent(
 )
 
 
-def run_skeleton(text: str, *extra: str) -> tuple[int, str, str]:
+def run_skeleton(text: str, *extra: str, before: tuple[str, ...] = ()) -> tuple[int, str, str]:
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["git", "-C", tmp, "init", "-q"], check=True, capture_output=True, env=CLEAN_ENV)
         Path(tmp, "docs").mkdir()
@@ -589,9 +589,14 @@ def run_skeleton(text: str, *extra: str) -> tuple[int, str, str]:
         plan.write_text(text)
         env = {**CLEAN_ENV, "FLOW_HOME": str(Path(tmp, "flow-home"))}
         result = subprocess.run(
-            [sys.executable, str(SCRIPT), "--skeleton", str(plan), *extra], capture_output=True, text=True, env=env, cwd=tmp
+            [sys.executable, str(SCRIPT), "--skeleton", *before, str(plan), *extra], capture_output=True, text=True, env=env, cwd=tmp
         )
         return result.returncode, result.stdout.replace(str(plan), "PLAN"), result.stderr
+
+
+def run_skeleton_json(text: str, *extra: str) -> tuple[int, str, str]:
+    """`--skeleton --json PLAN`: the flag goes before the plan."""
+    return run_skeleton(text, *extra, before=("--json",))
 
 
 class SkeletonCliTest(unittest.TestCase):
@@ -609,6 +614,31 @@ class SkeletonCliTest(unittest.TestCase):
 
     def test_skeleton_takes_one_plan(self):
         code, _, err = run_skeleton(SKELETON_TEXT, "other.md")
+        self.assertEqual(code, 2)
+        self.assertIn("usage", err)
+
+    def test_json_prints_one_object_and_exits_0(self):
+        code, out, _ = run_skeleton_json(SKELETON_TEXT)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.splitlines()), 1)
+        got = json.loads(out)
+        self.assertEqual(got["spec"], "docs/spec.md")
+        self.assertEqual(got["stories"][0]["id"], "1")
+        self.assertEqual(got["stories"][0]["files"], ["a/store.rs"])
+        self.assertEqual(got["stories"][0]["tier"], "deep")
+
+    def test_json_failures_print_the_same_fail_lines_as_plain(self):
+        text = SKELETON_TEXT.replace("get(id: u32)", "get(id)").replace("  - **Reading:** spec §1\n", "")
+        plain = run_skeleton(text)
+        self.assertEqual(plain[0], 1)
+        self.assertEqual(run_skeleton_json(text)[:2], plain[:2])
+
+    def test_json_takes_exactly_one_plan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run([sys.executable, str(SCRIPT), "--skeleton", "--json"], capture_output=True, text=True, env=CLEAN_ENV, cwd=tmp)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("usage", result.stderr)
+        code, _, err = run_skeleton(SKELETON_TEXT, "other.md", before=("--json",))
         self.assertEqual(code, 2)
         self.assertIn("usage", err)
 

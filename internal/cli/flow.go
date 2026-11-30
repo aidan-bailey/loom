@@ -39,7 +39,7 @@ var flowTools = []flowTool{
 	{name: "estimate", script: "plan_estimate.py", short: "Price a plan skeleton's stories by form, stage by stage, for its Budget line"},
 	{name: "plan-review", script: "plan_review.py", short: "Print which stories /flow:draft's plan review reads (--select)"},
 	{name: "conformance", script: "plan_conformance.py", short: "Show which of a story's plan code landed as written"},
-	{name: "costs", script: "agent_costs.py", short: "Token usage and API-price cost of a session's agents, or of run records"},
+	{name: "costs", script: "agent_costs.py", short: "Token usage and API-price cost of a session's agents, a run's or a draft's, or of run records"},
 	{name: "doctor", script: "flowconf.py", args: []string{"doctor"}, short: "Check that a supervised run can start here"},
 	{name: "check-agents", script: "check-agents.sh", short: "Lint the flow plugin's agents and skills"},
 }
@@ -74,7 +74,7 @@ func newFlowCmd() *cobra.Command {
 			},
 		})
 	}
-	cmd.AddCommand(newFlowGuardCmd(), newFlowPathCmd(), newFlowImportCmd(), newFlowWaitCmd(), newFlowGatesCmd(), newFlowAgentCmd(), newFlowRunCmd())
+	cmd.AddCommand(newFlowGuardCmd(), newFlowPathCmd(), newFlowImportCmd(), newFlowWaitCmd(), newFlowGatesCmd(), newFlowAgentCmd(), newFlowRunCmd(), newFlowDraftCmd())
 	return cmd
 }
 
@@ -133,7 +133,7 @@ func runFlowTool(c *cobra.Command, tool flowTool, args []string) error {
 func newFlowGuardCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "guard",
-		Short: "Loom's PreToolUse hook: the git guard for flow's developers and drafter",
+		Short: "Loom's PreToolUse hook: the guard for flow's developers, drafter and manager",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			loomErrors(c)
@@ -178,8 +178,11 @@ func runFlowGuard(in io.Reader, stdout, stderr io.Writer, root string, lookPath 
 		return block("python3 is not on PATH, so the git guard can't run")
 	}
 	args := []string{"-I", filepath.Join(root, "lib", "git_guard.py")}
-	if mode == flow.Drafter {
+	switch mode {
+	case flow.Drafter:
 		args = append(args, "--drafter")
+	case flow.Manager:
+		args = append(args, "--manager")
 	}
 	runner := exec.Command(python, args...)
 	runner.Stdin, runner.Stdout, runner.Stderr = bytes.NewReader(input), stdout, stderr

@@ -723,6 +723,29 @@ def run_fixture(root: Path, agents: dict[str, dict], transcripts: dict[str, list
     return repo, {**env, "CLAUDE_CONFIG_DIR": str(cfg)}
 
 
+def draft_fixture(root: Path, agents: dict[str, dict], stories: list[dict], transcripts: dict[str, list[str]],
+                  managers: list[str] = ()):
+    """run_fixture's twin: a repo with draft d naming agents (name: record), manager sessions and stories
+    (id, form), and transcripts (session: records) in a config dir; returns (repo, env)."""
+    repo = root / "repo"
+    repo.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+    state = repo / ".git" / "flow"
+    (state / "drafts").mkdir(parents=True)
+    (state / "agents").mkdir()
+    (state / "drafts" / "d.json").write_text(json.dumps({
+        "id": "d", "managers": list(managers), "agents": list(agents), "start": "2026-11-26T10:00:00Z",
+        "end": "2026-11-26T12:00:00Z", "stories": stories}))
+    for name, rec in agents.items():
+        (state / "agents" / f"{name}.json").write_text(json.dumps(rec))
+    cfg = root / "cfg"
+    (cfg / "projects" / "p").mkdir(parents=True)
+    for sid, lines in transcripts.items():
+        (cfg / "projects" / "p" / f"{sid}.jsonl").write_text("\n".join(lines))
+    return repo, {**env, "CLAUDE_CONFIG_DIR": str(cfg)}
+
+
 class RunJSONTest(unittest.TestCase):
     """`run --json`: the board's figures (flow visualisation spec §3)."""
 
@@ -770,6 +793,122 @@ class RunJSONTest(unittest.TestCase):
             self.assertIn("NAME=ID", result.stderr)
 
 
+class DraftCostsTest(unittest.TestCase):
+    """`draft`: a draft's agent runs priced as a run's, plus the per-form split (flow pipeline spec §14)."""
+
+    @staticmethod
+    def thinking_lines():
+        """Two requests inside the draft's window, the first thinking, the context growing past what its text
+        explains: its estimated thinking is priced, so usd_incl_est is above usd."""
+        sonnet, when = "claude-sonnet-5-5", "2026-11-26T10:30:00Z"
+        first = dict(input_tokens=10, output_tokens=1, cache_read_input_tokens=900, cache_creation_input_tokens=90)
+        second = dict(input_tokens=10, output_tokens=1, cache_read_input_tokens=1690, cache_creation_input_tokens=100)
+        thinking = {"type": "thinking", "thinking": "", "signature": "sig"}
+        return [reply("a1", sonnet, when, thinking, **first),
+                reply("a1", sonnet, when, {"type": "text", "text": "t" * 400}, **first),
+                reply("a2", sonnet, "2026-11-26T10:30:10Z", {"type": "text", "text": "done"}, **second)]
+
+    def draft(self, agents, stories, *extra, json_out=True, thinking=(), manager_sessions=()):
+        """Each agent's session gets one priced request; `thinking` names sessions given thinking_lines instead,
+        and `manager_sessions` become the state's managers, each with a request of its own."""
+        transcripts = {
+            rec["session"]: [record(f"m-{rec['session']}", "claude-sonnet-5-5", "2026-11-26T10:30:00Z",
+                                    input_tokens=1000 + 137 * i, output_tokens=100 + 11 * i)]
+            for i, rec in enumerate(r for r in agents.values() if "session" in r)
+        }
+        for sid in thinking:
+            transcripts[sid] = self.thinking_lines()
+        for i, sid in enumerate(manager_sessions):
+            transcripts[sid] = [record(f"mgr-{sid}", "claude-opus-5-5", "2026-11-26T10:40:00Z",
+                                       input_tokens=5000 + 301 * i, output_tokens=500)]
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, env = draft_fixture(Path(tmp), agents, stories, transcripts, manager_sessions)
+            result = subprocess.run([sys.executable, str(SCRIPT), "draft", "d", *(["--json"] if json_out else []), *extra],
+                                    capture_output=True, text=True, cwd=repo, env=env)
+            if not json_out:
+                return result
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+    @staticmethod
+    def rec(role, n, status="DONE"):
+        return {"role": role, "session": f"sess{n}", "status": status}
+
+    def test_a_draft_is_priced_as_a_run_with_the_added_keys(self):
+        agents = {"d-s1-draft1": self.rec("drafter", 1), "d-s1-risk1": self.rec("risk-reviewer", 2),
+                  "d-s2-draft1": self.rec("drafter", 3), "d-skeleton1": self.rec("skeleton-reviewer", 4),
+                  "d-mgr-ab12cd34-1": self.rec("manager", 5), "d-seams1": self.rec("recon", 6),
+                  "d-premise1": self.rec("premise-check", 7), "d-s1-fix1": self.rec("drafter", 8),
+                  "d-s1-recheck1": self.rec("risk-reviewer", 9)}
+        out = self.draft(agents, [{"id": "1", "form": "full"}, {"id": "2", "form": "brief"}],
+                         thinking=("sess1", "sess6"), manager_sessions=("msess1",))
+        self.assertEqual(out["run"], "d")
+        self.assertEqual([(a["name"], a["role"]) for a in out["agents"]], [(n, r["role"]) for n, r in agents.items()])
+        usd = {a["name"]: a["usd"] for a in out["agents"]}
+        self.assertEqual(out["managers"], [], "the session that started the draft is not priced: the draft is its agent records")
+        self.assertAlmostEqual(out["total"]["usd"], sum(usd.values()))
+        self.assertEqual(out["usd_est"], out["total"]["usd_incl_est"])
+        self.assertGreater(out["usd_est"], out["total"]["usd"], "estimated thinking is priced in usd_est, not in usd")
+        self.assertNotEqual(out["usd_est"], out["total"]["usd"])
+        self.assertEqual(out["skeleton_review"], usd["d-skeleton1"])
+        self.assertAlmostEqual(out["risk_review"], usd["d-s1-risk1"] + usd["d-s1-recheck1"], msg="the re-check is the risk review's")
+        self.assertEqual(out["recon"], usd["d-seams1"])
+        self.assertEqual(out["premise"], usd["d-premise1"])
+        self.assertEqual(out["manager"], usd["d-mgr-ab12cd34-1"], "the manager agent's row only, not the manager sessions'")
+        self.assertEqual([(f["form"], f["stories"]) for f in out["forms"]], [("full", 1), ("brief", 1)])
+        self.assertAlmostEqual(out["forms"][0]["usd"], usd["d-s1-draft1"] + usd["d-s1-fix1"],
+                               msg="a form holds its stories' drafter and fixer rows, never a risk review's")
+        self.assertAlmostEqual(out["forms"][1]["usd"], usd["d-s2-draft1"])
+        rest = (usd["d-skeleton1"] + usd["d-mgr-ab12cd34-1"] + usd["d-seams1"] + usd["d-premise1"]
+                + usd["d-s1-risk1"] + usd["d-s1-recheck1"])
+        self.assertAlmostEqual(sum(f["usd"] for f in out["forms"]) + rest, out["total"]["usd"])
+
+    def test_a_story_id_with_a_dash_does_not_take_a_shorter_ones_rows(self):
+        agents = {"d-s1-draft1": self.rec("drafter", 1), "d-s1-2-draft1": self.rec("drafter", 2)}
+        out = self.draft(agents, [{"id": "1", "form": "full"}, {"id": "1-2", "form": "brief"}])
+        usd = {a["name"]: a["usd"] for a in out["agents"]}
+        forms = {f["form"]: f["usd"] for f in out["forms"]}
+        self.assertAlmostEqual(forms["full"], usd["d-s1-draft1"])
+        self.assertAlmostEqual(forms["brief"], usd["d-s1-2-draft1"])
+
+    def test_a_form_with_no_stories_is_left_out_and_an_unpriced_row_adds_nothing(self):
+        agents = {"d-s1-draft1": self.rec("drafter", 1), "d-s1-draft2": {"role": "drafter", "status": "running"}}
+        out = self.draft(agents, [{"id": "1", "form": "full"}])
+        self.assertEqual([f["form"] for f in out["forms"]], ["full"])
+        priced = out["agents"][0]["usd"]
+        self.assertIsNone(out["agents"][1]["usd"])
+        self.assertTrue(out["agents"][1]["running"])
+        self.assertAlmostEqual(out["forms"][0]["usd"], priced)
+        self.assertEqual(out["manager"], 0)
+
+    def test_the_text_report_titles_the_draft(self):
+        result = self.draft({"d-s1-draft1": self.rec("drafter", 1)}, [{"id": "1", "form": "full"}], json_out=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith("Draft `d`"), result.stdout[:80])
+        self.assertIn("| d-s1-draft1 | drafter |", result.stdout)
+
+    def test_the_starting_session_is_not_priced_in_the_text_report_either(self):
+        result = self.draft({"d-s1-draft1": self.rec("drafter", 1)}, [{"id": "1", "form": "full"}], json_out=False,
+                            manager_sessions=("msess1",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("manager msess1", result.stdout)
+        self.assertNotIn("no transcript for manager session", result.stderr)
+
+    def test_an_unknown_draft_fails_and_a_run_command_keeps_reading_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, env = draft_fixture(Path(tmp), {}, [], {})
+            result = subprocess.run([sys.executable, str(SCRIPT), "draft", "nope"], capture_output=True, text=True,
+                                    cwd=repo, env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("the draft nope", result.stderr)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, env = run_fixture(Path(tmp), {}, {})
+            result = subprocess.run([sys.executable, str(SCRIPT), "run", "r", "--json"], capture_output=True, text=True,
+                                    cwd=repo, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["run"], "r")
+
+
 class DesignTest(unittest.TestCase):
     """`design`: the design session's cost (flow visualisation spec §3)."""
 
@@ -814,8 +953,9 @@ import flowconf  # noqa: E402
 DESIGN1, DRAFT1, MANAGER1, DESIGN2 = (f"{n}{n}{n}{n}{n}{n}{n}{n}-{n}{n}{n}{n}-{n}{n}{n}{n}-{n}{n}{n}{n}-{n * 12}" for n in "1234")
 
 
-def epic_fixture(root: Path):
-    """A repo whose spec delivers 2 parts: part 1's plan (committed 12:00, its Design stage naming DRAFT1) and part 2's
+def epic_fixture(root: Path, stage: str | None = None):
+    """A repo whose spec delivers 2 parts: part 1's plan (committed 12:00, its Design stage naming DRAFT1, or the
+    line `stage` gives) and part 2's
     (committed 18:00); part 1's run record names MANAGER1; DESIGN1, DRAFT1, MANAGER1 and DESIGN2 each wrote the spec, at
     11:00, 13:00, 14:00 and 16:00. Returns (repo, env)."""
     repo = root / "repo"
@@ -825,7 +965,7 @@ def epic_fixture(root: Path):
     subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
     spec = repo / "docs" / "x-design.md"
     spec.write_text("# X\n\n## Delivery\n\n1. **Part 1: a.** A.\n2. **Part 2: b.** B.\n")
-    stage = f"**Design stage:** /flow:draft session {DRAFT1}, 2026-11-09T12:10:00Z to 2026-11-09T12:50:00Z UTC: $10.00 logged, $10.00 with estimated thinking; 5000 plan lines, $2.00 per 1,000 lines."
+    stage = stage or f"**Design stage:** /flow:draft session {DRAFT1}, 2026-11-09T12:10:00Z to 2026-11-09T12:50:00Z UTC: $10.00 logged, $10.00 with estimated thinking; 5000 plan lines, $2.00 per 1,000 lines."
     for name, part, when, extra in (("plan1.md", 1, "2026-11-09T12:00:00Z", stage + "\n"), ("plan2.md", 2, "2026-11-09T18:00:00Z", "")):
         (repo / "docs" / name).write_text(f"# Plan\n\n**Spec:** `docs/x-design.md`\n**Part:** {part} of 2\n{extra}\n## Stories\n")
         dated = {**env, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
@@ -849,10 +989,16 @@ def epic_fixture(root: Path):
     return repo, {**env, "CLAUDE_CONFIG_DIR": str(cfg), "FLOW_DATA": str(data)}
 
 
+# The draft engine's Design stage line: it names no session.
+DRAFT_RUN_STAGE = ("**Design stage:** draft run plan1-draft, 2026-11-09T12:10:00Z to 2026-11-09T12:50:00Z UTC: $10.00 logged, "
+                   "$10.00 with estimated thinking; 5000 plan lines, $2.00 per 1,000 lines; skeleton review $1.00; "
+                   "risk review $2.00; manager $0.50; budget $12; forms: full 1 story $5.00; loom flow roster aaaaaaaaaaaa.")
+
+
 class EpicTest(unittest.TestCase):
-    def costs(self, *args):
+    def costs(self, *args, stage=None):
         with tempfile.TemporaryDirectory() as tmp:
-            repo, env = epic_fixture(Path(tmp))
+            repo, env = epic_fixture(Path(tmp), stage)
             return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, cwd=repo, env=env)
 
     def test_a_later_parts_design_leaves_out_earlier_parts_sessions(self):
@@ -862,6 +1008,20 @@ class EpicTest(unittest.TestCase):
         self.assertEqual([s["session"] for s in out["sessions"]], [DESIGN2])
         self.assertEqual(out["since"], "2026-11-09T12:00:00+00:00")
         self.assertEqual(out["excluded"], sorted([DRAFT1, MANAGER1]))
+
+    def test_a_draft_run_line_excludes_no_session_from_a_later_parts_design(self):
+        result = self.costs("design", "docs/x-design.md", "--plan", "docs/plan2.md", "--json", stage=DRAFT_RUN_STAGE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(out["excluded"], [MANAGER1])
+        self.assertEqual([s["session"] for s in out["sessions"]], [DRAFT1, DESIGN2])
+        self.assertEqual(out["since"], "2026-11-09T12:00:00+00:00")
+
+    def test_epic_reads_a_draft_run_lines_figures(self):
+        result = self.costs("epic", "docs/x-design.md", stage=DRAFT_RUN_STAGE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        part1 = next(l for l in result.stdout.splitlines() if l.startswith("| 1 |"))
+        self.assertIn("| $10.00 | $20.00 | 5,000 |", part1)
 
     def test_the_first_part_keeps_todays_rule(self):
         out = json.loads(self.costs("design", "docs/x-design.md", "--plan", "docs/plan1.md", "--json").stdout)

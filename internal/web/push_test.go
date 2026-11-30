@@ -890,6 +890,42 @@ func TestPusher_TheSenderPostsAnEscalationFromAWorkspaceProjection(t *testing.T)
 	assert.Equal(t, "high", reqs[0].header.Get("Urgency"))
 }
 
+func TestPusher_AFlowCardGoesToTheDevicesThatTakeWaiting(t *testing.T) {
+	rig := newPushRig(t)
+	rig.addDevice(t, "both", core.NotifyChange{})
+	rig.addDevice(t, "waitingOnly", core.NotifyChange{Finished: pushPtr(false)})
+	rig.addDevice(t, "finishedOnly", core.NotifyChange{Waiting: pushPtr(false)})
+
+	rig.p.deliver(pushJob{Kind: pushAsks, Session: 1, Title: "t", Body: "flow asks: q"})
+
+	assert.ElementsMatch(t, []string{"both", "waitingOnly"}, rig.svc.requested())
+}
+
+func TestPusher_AFlowEndedGoesToTheDevicesThatTakeFinished(t *testing.T) {
+	rig := newPushRig(t)
+	rig.addDevice(t, "both", core.NotifyChange{})
+	rig.addDevice(t, "waitingOnly", core.NotifyChange{Finished: pushPtr(false)})
+	rig.addDevice(t, "finishedOnly", core.NotifyChange{Waiting: pushPtr(false)})
+
+	rig.p.deliver(pushJob{Kind: pushFlowEnded, Session: 1, Title: "t", Body: "p: done"})
+
+	assert.ElementsMatch(t, []string{"both", "finishedOnly"}, rig.svc.requested())
+}
+
+func TestPusher_TheSenderPostsAFlowCardFromAViewsProjection(t *testing.T) {
+	rig := newPushRig(t, "iPhone")
+	views := func(flows ...core.FlowSummary) []core.Event {
+		return []core.Event{core.ViewsChanged{WS: 10, Views: []core.InstanceView{flowView(1, session.Running, flows...)}}}
+	}
+
+	rig.p.apply(views())
+	assert.Empty(t, rig.p.queue, "the baseline holds no card")
+	rig.p.apply(views(cardFlow("r", "k", "q?", "text")))
+	require.Len(t, rig.p.queue, 1)
+	rig.p.apply(views(cardFlow("r", "k", "q?", "text")))
+	assert.Len(t, rig.p.queue, 1, "the same projection again queues no more")
+}
+
 func TestPusher_AnEscalationGoesToTheDevicesThatTakeWaiting(t *testing.T) {
 	rig := newPushRig(t)
 	rig.addDevice(t, "both", core.NotifyChange{})

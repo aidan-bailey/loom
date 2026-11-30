@@ -140,6 +140,8 @@ func outcome(result any) (err, notice error) {
 		return r.err, nil
 	case flowDocResult:
 		return r.err, nil
+	case flowActResult:
+		return r.err, nil
 	case buildSweepResult:
 		return r.err, nil
 	case terminalResult:
@@ -189,6 +191,8 @@ const (
 	opReadFlowDoc requestOp = "read a flow document of"
 	opAnswer      requestOp = "answer"
 	opTerminal    requestOp = "open a terminal of"
+	opAnswerFlow  requestOp = "answer a flow of"
+	opResumeFlow  requestOp = "resume a flow of"
 )
 
 // precondition checks inst against the gate the TUI puts on op today, and
@@ -219,6 +223,9 @@ const (
 //   - open a terminal: no key asks for one; the TUI's terminal pane makes its
 //     shell for a started, active row with a worktree (ensureSessionLocked),
 //     and a workspace terminal is not a session's shell.
+//   - answer a flow and resume a flow: refused for a workspace terminal, as
+//     the flow reads are; the request itself refuses what a flow command
+//     needs and the session lacks (flowCommand).
 //   - read the conversation and read the diff: no key reads them, so their
 //     gates are the model's own. A conversation is read for a Claude session
 //     that is not a workspace terminal; a diff for a started worktree session
@@ -268,7 +275,7 @@ func precondition(op requestOp, inst *session.Instance) error {
 		case !session.IsClaudeProgram(inst.Program()):
 			why = "the session does not run Claude"
 		}
-	case opReadMockup, opReadJobLog, opReadFlow, opReadFlowDoc:
+	case opReadMockup, opReadJobLog, opReadFlow, opReadFlowDoc, opAnswerFlow, opResumeFlow:
 		// A companion, a job and a flow's files can outlive any status of
 		// its session.
 		if inst.IsWorkspaceTerminal {

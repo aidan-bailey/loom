@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	neturl "net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/aidan-bailey/loom/attention"
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/internal/flowrun"
+	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/session"
 )
 
@@ -23,6 +26,10 @@ const (
 	pushFinished  = "finished"
 	pushDone      = "done"
 	pushEscalated = "escalated"
+	// pushAsks is a flow run's question for the owner (a flow card);
+	// pushFlowEnded a flow run's end.
+	pushAsks      = "asks"
+	pushFlowEnded = "flow_ended"
 )
 
 // pushFinishedBody is what a finished push says: the session's last message
@@ -46,6 +53,9 @@ type pushJob struct {
 	// session: its Topic is made from them.
 	Workspace core.WorkspaceID
 	Issue     int
+	// Plan is the plan of the flow an asks or flow_ended push is about: it
+	// opens that flow's board, not the newest one.
+	Plan string
 }
 
 // pushPayload is the JSON the service worker reads (sw.js: data.<key>).
@@ -67,6 +77,12 @@ func (j pushJob) payload() ([]byte, error) {
 	if j.Kind == pushEscalated {
 		url = "/"
 	}
+	if j.Kind == pushAsks || j.Kind == pushFlowEnded {
+		url = fmt.Sprintf("/#s/%d/flow", j.Session)
+		if j.Plan != "" {
+			url += "?plan=" + neturl.QueryEscape(j.Plan)
+		}
+	}
 	return json.Marshal(pushPayload{
 		Kind:    j.Kind,
 		Session: j.Session,
@@ -80,7 +96,7 @@ func (j pushJob) payload() ([]byte, error) {
 // urgency is the push's Urgency header: a session waiting for you is worth
 // waking the phone, a finished one can wait for its next wake.
 func (j pushJob) urgency() string {
-	if j.Kind == pushWaiting || j.Kind == pushEscalated {
+	if j.Kind == pushWaiting || j.Kind == pushEscalated || j.Kind == pushAsks {
 		return "high"
 	}
 	return "normal"
@@ -136,6 +152,23 @@ type pushWatch struct {
 	// projection listed them: present once the workspace's watch has loaded
 	// (Watch.Loaded) and so has a baseline.
 	escalated map[core.WorkspaceID]map[escalationKey]bool
+
+	// flows is what each workspace's last projection showed of its
+	// sessions' flows; a workspace with no entry has no baseline yet.
+	flows map[core.WorkspaceID]map[core.InstanceID]flowSeen
+}
+
+// flowKey is a flow card as the watch tells one from another: the run and
+// the card's key, so a run's next question is a new card.
+type flowKey struct {
+	run, key string
+}
+
+// flowSeen is what one session's flows showed in the last projection: the
+// cards it listed and the runs it showed as running or parked.
+type flowSeen struct {
+	cards map[flowKey]bool
+	live  map[string]bool
 }
 
 // escalationKey identifies one escalation of a workspace: its issue and the
@@ -151,6 +184,7 @@ func newPushWatch() *pushWatch {
 		needs:     map[core.WorkspaceID]int{},
 		since:     map[core.WorkspaceID]time.Time{},
 		escalated: map[core.WorkspaceID]map[escalationKey]bool{},
+		flows:     map[core.WorkspaceID]map[core.InstanceID]flowSeen{},
 		now:       time.Now,
 	}
 }
@@ -172,6 +206,11 @@ func (w *pushWatch) forget(served []core.WorkspaceView) {
 	for ws := range w.escalated {
 		if !keep[ws] {
 			delete(w.escalated, ws)
+		}
+	}
+	for ws := range w.flows {
+		if !keep[ws] {
+			delete(w.flows, ws)
 		}
 	}
 }
@@ -255,6 +294,79 @@ func (w *pushWatch) observe(ws core.WorkspaceID, views []core.InstanceView) []pu
 		jobs[i].Badge = badge
 	}
 	return jobs
+}
+
+// observeFlows takes a workspace's whole projection, right after observe
+// counted it, and returns the pushes its sessions' flows imply, in the
+// projection's order. A workspace's first projection is a baseline: it
+// records every card and every running or parked run and pushes nothing, so
+// a daemon restart sends no flood. After it:
+//   - asks: a flow with a card whose run and key the session's previous
+//     projection did not list pushes once, as the baseline of a session new
+//     after it lists nothing;
+//   - flow_ended: a flow whose run (or draft) the previous projection showed
+//     running or parked and whose status is now ended (flowrun.Ended) pushes
+//     once. A run or draft first seen ended, or whose engine is only lost,
+//     pushes nothing.
+//
+// What it remembers is rebuilt from the projection, so it never outgrows the
+// views, and workspace terminals are skipped.
+func (w *pushWatch) observeFlows(ws core.WorkspaceID, views []core.InstanceView) []pushJob {
+	prev, baselined := w.flows[ws]
+	next := make(map[core.InstanceID]flowSeen, len(views))
+	var jobs []pushJob
+	for _, v := range views {
+		if v.IsWorkspaceTerminal {
+			continue
+		}
+		before := prev[v.ID]
+		seen := flowSeen{cards: map[flowKey]bool{}, live: map[string]bool{}}
+		for _, f := range v.Flows {
+			if f.Card != nil {
+				key := flowKey{run: f.Card.Run, key: f.Card.Key}
+				seen.cards[key] = true
+				if baselined && !before.cards[key] {
+					jobs = append(jobs, pushJob{Kind: pushAsks, Session: v.ID, Title: pushTitle(v), Body: flowAsksBody(f.Card), Plan: f.Plan})
+				}
+			}
+			switch {
+			case f.Run == "":
+			case f.Status == flowrun.Running || f.Status == flowrun.Parked:
+				seen.live[f.Run] = true
+			case baselined && flowrun.Ended(f.Status) && before.live[f.Run]:
+				jobs = append(jobs, pushJob{Kind: pushFlowEnded, Session: v.ID, Title: pushTitle(v), Body: flowEndedBody(f), Plan: f.Plan})
+			}
+		}
+		next[v.ID] = seen
+	}
+	w.flows[ws] = next
+	badge := w.badge()
+	for i := range jobs {
+		jobs[i].Badge = badge
+	}
+	return jobs
+}
+
+// flowEndedBody is a flow end's push body: the plan's title and how the
+// engine ended, "drafted" for a draft that ended done.
+func flowEndedBody(f core.FlowSummary) string {
+	if f.Kind == flowview.KindDraft && f.Status == flowrun.Done {
+		return pushPlain(f.Title, 80) + ": drafted"
+	}
+	return pushPlain(f.Title, 80) + ": " + f.Status
+}
+
+// flowAsksBody is a flow card's push body: the manager's ask, else the
+// question's text, one line cut to the gist's length.
+func flowAsksBody(c *core.FlowCard) string {
+	text := c.Ask
+	if pushPlain(text, 1) == "" {
+		text = c.Text
+	}
+	if text = pushPlain(text, attention.MaxGist); text != "" {
+		return "flow asks: " + text
+	}
+	return "flow asks"
 }
 
 // finishedJob is v's finished push.

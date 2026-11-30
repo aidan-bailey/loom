@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/sched"
@@ -85,7 +87,8 @@ func TestFlowOf_TheBoardAsJSON(t *testing.T) {
 		Times: map[sched.JobID]core.JobTimes{3: {Started: t0, Ended: t0.Add(14 * time.Minute)}, 4: {Started: t0.Add(15 * time.Minute)},
 			5: {Waiting: "waits for the account's usage limit (5-hour, resets 16:30)"}},
 	}
-	raw, err := json.Marshal(flowOf(view, false))
+	card := &core.FlowCard{Run: "r", Key: "blocked:r-s2-dev1", Kind: "blocked-decision", Story: "2", Text: "BLOCKED"}
+	raw, err := json.Marshal(flowOf(view, false, card))
 	require.NoError(t, err)
 	var got map[string]any
 	require.NoError(t, json.Unmarshal(raw, &got))
@@ -111,9 +114,119 @@ func TestFlowOf_TheBoardAsJSON(t *testing.T) {
 	assert.InDelta(t, 9.80, costs["projection"], 1e-9)
 	assert.Equal(t, []any{}, costs["unpriced"])
 
-	lost, err := json.Marshal(flowOf(view, true))
+	lost, err := json.Marshal(flowOf(view, true, card))
 	require.NoError(t, err)
 	assert.Contains(t, string(lost), `"status":"lost"`)
+}
+
+func TestFlowOf_TheQuestionIsTheCard(t *testing.T) {
+	view := core.FlowView{Detail: flowview.FlowDetail{Question: &flowrun.Question{Key: "raw", Kind: flowrun.KindBlocked, Text: "raw text"}}}
+	card := &core.FlowCard{Run: "r", Key: "k1", Kind: "needs-context", Story: "3", Text: "the question", Ask: "may the chip show asks?",
+		Reading: "the spec is silent", Recommend: "show the kind", Paths: []string{"a.go", "b.go"}, Words: []string{"retry", "stop"}, FreeText: true}
+	raw, err := json.Marshal(flowOf(view, false, card))
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.Equal(t, map[string]any{"run": "r", "key": "k1", "kind": "needs-context", "story": "3", "text": "the question", "ask": "may the chip show asks?",
+		"reading": "the spec is silent", "recommend": "show the kind", "paths": []any{"a.go", "b.go"}, "words": []any{"retry", "stop"}, "free": true}, got["question"])
+}
+
+func TestFlowOf_ACardWithNoPathsOrWordsSendsEmptyLists(t *testing.T) {
+	raw, err := json.Marshal(flowOf(core.FlowView{}, false, &core.FlowCard{Run: "r", Key: "k"}))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"paths":[]`)
+	assert.Contains(t, string(raw), `"words":[]`)
+	assert.NotContains(t, string(raw), `"paths":null`)
+	assert.NotContains(t, string(raw), `"words":null`)
+}
+
+func TestFlowOf_NoCardIsNoQuestion(t *testing.T) {
+	view := core.FlowView{Detail: flowview.FlowDetail{Question: &flowrun.Question{Key: "raw", Kind: flowrun.KindBlocked, Text: "raw text"}}}
+	raw, err := json.Marshal(flowOf(view, false, nil))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"question":null`)
+}
+
+func TestFlowOf_AnEngineLostCardIsAQuestionOfItsOwnKind(t *testing.T) {
+	card := &core.FlowCard{Run: "r", Key: "engine:7", Kind: core.FlowCardEngineLost, Words: []string{"resume"}, FreeText: false, Paths: []string{"/logs/7.log"}}
+	view := core.FlowView{Detail: flowview.FlowDetail{Summary: flowview.Summary{Status: flowrun.Running, Run: "r"}}}
+	raw, err := json.Marshal(flowOf(view, true, card))
+	require.NoError(t, err)
+	var got struct {
+		Summary  struct{ Status string } `json:"summary"`
+		Question flowQuestionJSON        `json:"question"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.Equal(t, "lost", got.Summary.Status)
+	assert.Equal(t, flowQuestionKind("engine-lost"), got.Question.Kind)
+	assert.Equal(t, "r", got.Question.Run, "the card names its run, which the board answers")
+	assert.Equal(t, []string{"resume"}, got.Question.Words)
+	assert.False(t, got.Question.Free)
+	assert.Equal(t, []string{"/logs/7.log"}, got.Question.Paths)
+}
+
+func TestFlowStateOf_TakesTheLostFlagAndCardOfThePlanItsBoardIsOf(t *testing.T) {
+	card := &core.FlowCard{Run: "r", Key: "k"}
+	v := core.InstanceView{Flows: []core.FlowSummary{
+		{Summary: flowview.Summary{Plan: "a.md"}},
+		{Summary: flowview.Summary{Plan: "b.md"}, Lost: true, Card: card},
+	}}
+	lost, got := flowStateOf(v, "b.md")
+	assert.True(t, lost)
+	assert.Equal(t, card, got)
+	lost, got = flowStateOf(v, "a.md")
+	assert.False(t, lost)
+	assert.Nil(t, got)
+	lost, got = flowStateOf(v, "none.md")
+	assert.False(t, lost)
+	assert.Nil(t, got)
+}
+
+func TestFlowQuestionKind_HoldsTheKindsTheCardsCarry(t *testing.T) {
+	values := unions()[reflect.TypeFor[flowQuestionKind]()].values
+	for _, want := range []string{"commit-failed", "settle", "triage", "plan-check", "form", "open-finding", "engine-lost", "lane", ""} {
+		assert.Contains(t, values, want)
+	}
+}
+
+func TestFlowSummaryOf_CarriesTheKind(t *testing.T) {
+	for _, kind := range []string{flowview.KindRun, flowview.KindDraft, ""} {
+		got := flowSummaryOf(core.FlowSummary{Summary: flowview.Summary{Kind: kind, Run: "r"}})
+		assert.Equal(t, flowKind(kind), got.Kind, kind)
+	}
+	raw, err := json.Marshal(flowSummaryOf(core.FlowSummary{Summary: flowview.Summary{Kind: flowview.KindDraft}}))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"kind":"draft"`)
+	raw, err = json.Marshal(flowSummaryOf(core.FlowSummary{}))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"kind":""`, "a flow with no engine sends an empty kind")
+}
+
+func TestFlowOf_ADraftsCardIsAQuestionOfItsKind(t *testing.T) {
+	card := &core.FlowCard{Run: "p-draft", Key: "settle:1", Kind: flowcore.KindSettle, Words: []string{"continue", "stop"}, FreeText: true}
+	view := core.FlowView{Detail: flowview.FlowDetail{Summary: flowview.Summary{Kind: flowview.KindDraft, Status: flowrun.Parked, Run: "p-draft", Asks: flowcore.KindSettle}}}
+	raw, err := json.Marshal(flowOf(view, false, card))
+	require.NoError(t, err)
+	var got struct {
+		Summary struct {
+			Kind flowKind
+			Asks flowQuestionKind
+		} `json:"summary"`
+		Question flowQuestionJSON `json:"question"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.Equal(t, flowKind("draft"), got.Summary.Kind)
+	assert.Equal(t, flowQuestionKind("settle"), got.Summary.Asks)
+	assert.Equal(t, "p-draft", got.Question.Run)
+	assert.Equal(t, flowQuestionKind("settle"), got.Question.Kind)
+	assert.Equal(t, []string{"continue", "stop"}, got.Question.Words)
+	assert.True(t, got.Question.Free)
+}
+
+func TestFlowStepKind_HoldsTheManagersStep(t *testing.T) {
+	values := unions()[reflect.TypeFor[flowStepKind]()].values
+	assert.Contains(t, values, "mgr")
+	assert.Contains(t, values, "docs")
 }
 
 func TestSessionJSON_CarriesTheFlows(t *testing.T) {
@@ -152,7 +265,7 @@ func TestFlowOf_CellsEncodeAsStringsAndNoneAsAnEmptyObject(t *testing.T) {
 		{ID: "1", Cells: map[string]string{"dev": flowview.CellPassed, "fix": flowview.CellSkipped}},
 		{ID: "2"},
 	}}}
-	raw, err := json.Marshal(flowOf(view, false))
+	raw, err := json.Marshal(flowOf(view, false, nil))
 	require.NoError(t, err)
 	var got struct {
 		Stories []struct {
@@ -173,4 +286,16 @@ func TestFlowSummaryOf_ConvertsStageStatusAndAsks(t *testing.T) {
 	assert.Equal(t, flowQuestionKind("blocked-decision"), got.Asks)
 	f.Lost = true
 	assert.Equal(t, flowLost, flowSummaryOf(f).Status)
+}
+
+// An engine-lost card has no open question in its summary, so the summary's
+// asks (the flow tab's dot, the "Flow asks" list) comes from the card's kind.
+func TestFlowSummaryOf_AsksFollowsTheCardWhenTheSummaryHasNoQuestion(t *testing.T) {
+	f := core.FlowSummary{
+		Summary: flowview.Summary{Status: flowrun.Running, Run: "r"}, Lost: true,
+		Card: &core.FlowCard{Run: "r", Key: "engine:7", Kind: core.FlowCardEngineLost},
+	}
+	assert.Equal(t, flowQuestionKind("engine-lost"), flowSummaryOf(f).Asks)
+	f.Card = nil
+	assert.Equal(t, flowQuestionKind(""), flowSummaryOf(f).Asks)
 }

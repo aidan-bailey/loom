@@ -3,74 +3,51 @@ package flowrun
 import (
 	"testing"
 
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/stretchr/testify/assert"
 )
 
-func TestCheckAnswer(t *testing.T) {
-	takes := map[string][]string{
-		KindNeedsContext:  {"text"},
-		KindBlocked:       {"text", WordStop},
-		KindDesignFinding: {"text", WordAccept, WordStop},
-		KindPremiseDesign: {"text", WordStop},
-		KindUnresolved:    {"text", WordAccept, WordStop},
-		KindGateFailure:   {"text", WordRetry, WordAccept, WordStop},
-		KindAgentFailed:   {"text", WordRetry, WordStop},
-		KindTreeMoved:     {WordContinue, WordStop},
-		KindDocsStrayed:   {"text", WordAccept, WordStop},
-		KindUsageLimit:    {WordWait, WordStop},
-	}
-	for kind, ok := range takes {
-		for _, answer := range []string{"Use the cache.", WordStop, WordAccept, WordRetry, WordContinue, WordWait} {
-			want := answer
-			if answer == "Use the cache." {
-				want = "text"
-			}
-			word, err := CheckAnswer(kind, "  "+answer+"\n")
-			if !contains(ok, want) {
-				assert.Error(t, err, "%s takes no %q", kind, answer)
-				continue
-			}
-			if assert.NoError(t, err, "%s takes %q", kind, answer) && want != "text" {
-				assert.Equal(t, answer, word)
-			} else {
-				assert.Empty(t, word)
-			}
-		}
-	}
-	_, err := CheckAnswer(KindBlocked, " ")
-	assert.ErrorContains(t, err, "empty")
-	_, err = CheckAnswer("nope", "x")
-	assert.ErrorContains(t, err, "unknown question kind")
-	_, err = CheckAnswer(KindNeedsContext, "accept")
-	assert.ErrorContains(t, err, `doesn't take "accept"; it takes an answer`)
+// The kinds' table and the records live in flowcore (its tests are the
+// table's); these pin that flowrun's names are the core's, since every
+// importer of the old names reads them through here.
+func TestAliases_AreTheCores(t *testing.T) {
+	assert.Equal(t, flowcore.KindLane, KindLane)
+	assert.Equal(t, flowcore.KindCommitFailed, KindCommitFailed)
+	assert.Equal(t, flowcore.WordRedo, WordRedo)
+	assert.Equal(t, flowcore.Running, Running)
+	assert.Equal(t, flowcore.FromManager, FromManager)
+	assert.Equal(t, flowcore.AgentAPIError, AgentAPIError)
+	assert.Equal(t, flowcore.LimitWaitWithin, LimitWaitWithin)
+	var q flowcore.Question = Question{Key: "k"}
+	assert.Equal(t, "k", q.Key)
 }
 
-func TestTakes(t *testing.T) {
-	assert.Equal(t, "an answer", Takes(KindNeedsContext))
-	assert.Equal(t, "a decision or stop", Takes(KindBlocked))
+func TestForwarders_ForwardToTheCore(t *testing.T) {
 	assert.Equal(t, "a decision, retry, accept or stop", Takes(KindGateFailure))
-	assert.Equal(t, "continue or stop", Takes(KindTreeMoved))
-	assert.Equal(t, "a decision, retry or stop", Takes(KindAgentFailed))
-	assert.Equal(t, "a decision, accept or stop", Takes(KindDocsStrayed))
-	assert.Equal(t, "wait or stop", Takes(KindUsageLimit))
+	assert.True(t, Managed(KindGateFailure))
+	assert.False(t, Managed(KindLane), "a lane question is the owner's alone")
+	word, err := CheckAnswer(KindLane, "redo")
+	assert.NoError(t, err)
+	assert.Equal(t, "redo", word)
+	words, text := AnswerForm(KindTreeMoved)
+	assert.Equal(t, []string{"continue", "stop"}, words)
+	assert.False(t, text)
+	v, err := ParseVerdict("ANSWER: blue\nSTATUS: DONE")
+	assert.NoError(t, err)
+	assert.Equal(t, "blue", v.Answer)
+	v2, ok := TagLine("**PLAN:** the loop", "PLAN:")
+	assert.True(t, ok)
+	assert.Equal(t, "the loop", v2)
+	assert.True(t, ScrubbedVar("CLAUDECODE"))
+	assert.False(t, Ended(Running))
+	assert.True(t, Ended(Cancelled))
 }
 
-func contains(xs []string, x string) bool {
-	for _, y := range xs {
-		if y == x {
-			return true
-		}
-	}
-	return false
-}
-
-func TestStateAnswer_RecordsWhereTheAnswerCameFrom(t *testing.T) {
-	st := &State{Status: Parked, Question: &Question{Key: "k", Kind: KindNeedsContext, Text: "Which?"}}
-	assert.Error(t, st.Answer("Blue.", "m", "manager", ""), "only spec or owner")
-	assert.Equal(t, Parked, st.Status, "a refused answer changes nothing")
+func TestStateAnswer_IsTheCommons(t *testing.T) {
+	st := &State{Common: Common{Status: Parked, Question: &Question{Key: "k", Kind: KindNeedsContext, Text: "Which?"}}}
+	assert.Error(t, st.Answer("Blue.", "m", "someone", ""), "only spec, owner or manager")
 	assert.NoError(t, st.Answer(" Blue.\n", "m", FromOwner, ""))
-	assert.Equal(t, []Answer{{Question: Question{Key: "k", Kind: KindNeedsContext, Text: "Which?"}, Answer: "Blue.", Session: "m", From: FromOwner}}, st.Answers)
 	assert.Equal(t, Running, st.Status)
 	assert.Equal(t, []string{"m"}, st.Managers)
-	assert.Error(t, st.Answer("again", "m", FromSpec, ""), "no open question")
+	assert.JSONEq(t, `"Blue."`, string(st.Memo["q:k"]))
 }

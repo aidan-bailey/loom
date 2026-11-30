@@ -9,27 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAgentRecord_SaveLoadAndRefusals(t *testing.T) {
-	dir := t.TempDir()
-	rec := &AgentRecord{Schema: AgentSchema, ID: "r-s1-dev1", Role: "intermediate-dev", Status: AgentRunning, Jobs: []AgentRecordJob{{ID: 7}}}
-	require.NoError(t, SaveAgent(dir, rec))
-	got, err := LoadAgent(dir, "r-s1-dev1")
-	require.NoError(t, err)
-	assert.Equal(t, rec, got)
-	assert.False(t, got.Ended())
-	assert.Equal(t, sched.JobID(7), got.Current().ID)
-
-	require.NoError(t, os.WriteFile(AgentPath(dir, "other"), []byte(`{"schema":99,"jobs":[{"id":1}]}`), 0o600))
-	_, err = LoadAgent(dir, "other")
-	assert.ErrorContains(t, err, "schema 99")
-	require.NoError(t, os.WriteFile(AgentPath(dir, "nojob"), []byte(`{"schema":1,"jobs":[]}`), 0o600))
-	_, err = LoadAgent(dir, "nojob")
-	assert.ErrorContains(t, err, "no job")
-	require.NoError(t, os.WriteFile(AgentPath(dir, "torn"), []byte(`{`), 0o600))
-	_, err = LoadAgent(dir, "torn")
-	assert.Error(t, err)
-}
-
 func TestGateRecord_SaveLoadAndVerdicts(t *testing.T) {
 	dir := t.TempDir()
 	rec := &GateRecord{Schema: GateSchema, Name: "r-s1-gates1", Kind: "story", Steps: []GateRecordStep{

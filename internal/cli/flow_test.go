@@ -175,6 +175,7 @@ func TestFlowGuard_ChecksOnlyTheCallsAGuardedAgentsModeCovers(t *testing.T) {
 	code, out, _ := guard(t, root, `{`+drafter+`,"tool_name":"Write"}`)
 	assert.Equal(t, 2, code)
 	assert.Contains(t, out, "--drafter")
+	assert.NotContains(t, out, "--manager")
 
 	for _, input := range []string{
 		`{` + dev + `,"tool_name":"Write"}`,                 // a developer's Write: not its mode's
@@ -186,6 +187,22 @@ func TestFlowGuard_ChecksOnlyTheCallsAGuardedAgentsModeCovers(t *testing.T) {
 		assert.Equal(t, 0, code, input)
 		assert.Empty(t, out, "the guard did not run: %s", input)
 	}
+}
+
+func TestFlowGuard_TheManagerGetsItsModesFlagOnEveryToolItIsCheckedOn(t *testing.T) {
+	needPython(t)
+	root := fakeFlowRoot(t, map[string]string{"git_guard.py": guardScript(2)})
+	manager := `"agent_type":"flow:manager"`
+
+	for _, tool := range []string{"Bash", "Write", "Edit"} {
+		code, out, _ := guard(t, root, `{`+manager+`,"tool_name":"`+tool+`"}`)
+		assert.Equal(t, 2, code, tool)
+		assert.Contains(t, out, "--manager", tool)
+		assert.NotContains(t, out, "--drafter", tool)
+	}
+	code, out, _ := guard(t, root, `{`+manager+`,"tool_name":"Read"}`)
+	assert.Equal(t, 0, code, "a Read is not its mode's")
+	assert.Empty(t, out, "the guard did not run")
 }
 
 func TestFlowGuard_PassesWhatTheGuardAllows(t *testing.T) {

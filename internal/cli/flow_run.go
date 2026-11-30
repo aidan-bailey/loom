@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,11 +13,11 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
-	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/flow"
+	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowdraft"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/sched"
-	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 )
 
@@ -38,37 +37,11 @@ const envFlowRun = "LOOM_FLOW_RUN"
 func newFlowRunCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "run",
-		Short: "Run a plan with the run engine: it drives the stories, and parks on every question for the manager",
+		Short: "Run a plan with the run engine: it drives the stories, asks a headless manager each question it can, and parks on what only the owner can answer",
 	}
 	cmd.AddCommand(newFlowRunStartCmd(), newFlowRunEngineCmd(), newFlowRunWaitCmd(), newFlowRunAnswerCmd(),
 		newFlowRunShowCmd(), newFlowRunListCmd(), newFlowRunCancelCmd(), newFlowRunResumeCmd())
 	return cmd
-}
-
-// runDirs is the worktree's runs, agents and gates dirs, and the conf's
-// cleanup.
-type runDirs struct {
-	conf                flowConf
-	runs, agents, gates string
-	cleanup             func()
-}
-
-func openRunDirs() (*runDirs, error) {
-	conf, cleanup, err := newFlowConf()
-	if err != nil {
-		return nil, err
-	}
-	d := &runDirs{conf: conf, cleanup: cleanup}
-	for _, p := range []struct {
-		dir *string
-		sub string
-	}{{&d.runs, "runs"}, {&d.agents, "agents"}, {&d.gates, "gates"}} {
-		if *p.dir, err = flowStateDir(conf, p.sub); err != nil {
-			cleanup()
-			return nil, err
-		}
-	}
-	return d, nil
 }
 
 func runStatePath(dir, id string) string { return filepath.Join(dir, id+".json") }
@@ -82,57 +55,25 @@ func loadRun(dir, id string) (*flowrun.State, error) {
 	return st, nil
 }
 
+// The two engines' words, in the lines their commands print and the commands
+// those lines name: `loom flow run …` and `loom flow draft …`.
+const (
+	engineRun   = "run"
+	engineDraft = "draft"
+)
+
 // lockRunState takes the runs dir's lock: a command holds it to change a
 // state, and an engine for its life.
-func lockRunState(dir string) (func(), error) {
-	l := flock.New(filepath.Join(dir, "runs.lock"))
-	ctx, cancel := context.WithTimeout(context.Background(), runLockWait)
-	defer cancel()
-	ok, err := l.TryLockContext(ctx, 50*time.Millisecond)
-	if err != nil || !ok {
-		_ = l.Close()
-		return nil, &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow run: another command or an engine holds %s (%v)", l.Path(), err)}
-	}
-	return func() {
-		_ = l.Unlock()
-		_ = l.Close()
-	}, nil
+func lockRunState(dir string) (func(), error) { return lockStateDir(dir, "runs.lock", engineRun) }
+
+// lockDraftState takes the drafts dir's lock, as lockRunState takes the
+// runs dir's.
+func lockDraftState(dir string) (func(), error) {
+	return lockStateDir(dir, "drafts.lock", engineDraft)
 }
 
 // latestRun is id checked, or dir's latest run when id is "".
-func latestRun(dir, id string) (string, error) {
-	if id != "" {
-		if !flowName.MatchString(id) {
-			return "", &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run: bad run %q", id)}
-		}
-		if _, err := os.Stat(runStatePath(dir, id)); err != nil {
-			return "", &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow run: no run %s here", id)}
-		}
-		return id, nil
-	}
-	paths, err := filepath.Glob(filepath.Join(dir, "*.json"))
-	if err != nil {
-		return "", &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
-	}
-	var latest string
-	var at time.Time
-	for _, p := range paths {
-		if info, err := os.Stat(p); err == nil && info.ModTime().After(at) {
-			latest, at = strings.TrimSuffix(filepath.Base(p), ".json"), info.ModTime()
-		}
-	}
-	if latest == "" {
-		return "", &ExitError{Code: exitUsage, Msg: "loom flow run: no run here; loom flow run start starts one"}
-	}
-	return latest, nil
-}
-
-func optionalArg(args []string) string {
-	if len(args) == 1 {
-		return args[0]
-	}
-	return ""
-}
+func latestRun(dir, id string) (string, error) { return latestState(engineRun, dir, id) }
 
 // queueEngine queues st's engine job in cwd: a run job, in this shell's
 // environment less the Claude session's variables.
@@ -141,18 +82,9 @@ func (d *client) queueEngine(st *flowrun.State, cwd string) error {
 	if err != nil {
 		return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
 	}
-	sub := flowJob(argv, "flow run "+st.ID, cwd, 0)
-	sub.Kind = sched.KindRun
-	var env []string
-	for _, kv := range sub.Env {
-		if name, _, _ := strings.Cut(kv, "="); !scrubbedVar(name) && name != envFlowRun {
-			env = append(env, kv)
-		}
-	}
-	sub.Env = env
-	id, err := submitFlowJob(d, sub)
+	id, err := d.queueEngineJob(engineRun, st.ID, argv, cwd)
 	if err != nil {
-		return &ExitError{Code: exitNotRun, Msg: "loom flow run: the engine was not queued: " + err.Error()}
+		return err
 	}
 	st.Engine = int64(id)
 	return nil
@@ -160,14 +92,11 @@ func (d *client) queueEngine(st *flowrun.State, cwd string) error {
 
 var leadingDate = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}-`)
 
-// planStem is plan's file name without .md.
-func planStem(plan string) string { return strings.TrimSuffix(filepath.Base(plan), ".md") }
-
 func newFlowRunStartCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "start PLAN",
 		Short: "Check the repo and the plan, write the run's state, and queue its engine",
-		Long: "Refuses (exit 2) on a dirty tree, a doctor or check-plan FAIL, and while another run here hasn't " +
+		Long: "Refuses (exit 2) on a dirty tree, a doctor or check-plan FAIL, and while another run or a draft here hasn't " +
 			"ended; exit 125 outside a session or when nothing was queued. Prints `started <run>, job <N>`.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -178,7 +107,7 @@ func newFlowRunStartCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cwd, err := os.Getwd()
+			cwd, here, err := atRepoTop()
 			if err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
 			}
@@ -194,7 +123,7 @@ func newFlowRunStartCmd() *cobra.Command {
 			} else if status != "" {
 				return &ExitError{Code: exitUsage, Msg: "loom flow run: the tree isn't clean:\n" + status}
 			}
-			if err := checkAgentMode(); err != nil {
+			if err := checkAgentMode(engineRun); err != nil {
 				return err
 			}
 			out, ok, err := tools.Doctor()
@@ -204,7 +133,10 @@ func newFlowRunStartCmd() *cobra.Command {
 			case !ok:
 				return &ExitError{Code: exitUsage, Msg: "loom flow run: loom flow conf doctor failed:\n" + failLines(out)}
 			}
-			plan := args[0]
+			plan, err := repoRelative(cwd, here, args[0])
+			if err != nil {
+				return &ExitError{Code: exitUsage, Msg: "loom flow run: the plan " + err.Error()}
+			}
 			raw, fails, err := tools.CheckPlan(plan)
 			switch {
 			case err != nil:
@@ -218,6 +150,12 @@ func newFlowRunStartCmd() *cobra.Command {
 			}
 			if err := json.Unmarshal(raw, &checked); err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: check_plan.py --json: " + err.Error()}
+			}
+			spec := checked.Spec
+			if spec != "" {
+				if spec, err = repoRelative(cwd, cwd, spec); err != nil {
+					return &ExitError{Code: exitUsage, Msg: "loom flow run: the spec " + err.Error()}
+				}
 			}
 			show, err := tools.Show()
 			if err != nil {
@@ -244,17 +182,20 @@ func newFlowRunStartCmd() *cobra.Command {
 			}
 			blocks := splitBlocks(show)
 			st := &flowrun.State{
-				Schema: flowrun.Schema, Status: flowrun.Running, Plan: plan, Spec: checked.Spec, Base: base,
-				Start:   time.Now().UTC().Format(time.RFC3339),
-				Roster:  strings.TrimSpace(string(roster)), // the file holds the whole line (flow.RosterID)
-				Profile: blockLine(blocks["supervisor"], "Profile: "), DesignStage: designStage(string(text)),
-				Part:       partLine(string(text)),
-				Budget:     budgetLine(string(text)),
-				RecordCopy: strings.TrimSuffix(blockLine(blocks["supervisor"], "Record copy in the repo: "), "none"),
+				Common: flowrun.Common{
+					Schema: flowrun.Schema, Status: flowrun.Running, Plan: plan, Spec: spec, Base: base,
+					Start:   time.Now().UTC().Format(time.RFC3339),
+					Roster:  strings.TrimSpace(string(roster)), // the file holds the whole line (flow.RosterID)
+					Profile: blockLine(blocks["supervisor"], "Profile: "), Memo: map[string]json.RawMessage{},
+				},
+				DesignStage: designStage(string(text)),
+				Part:        partLine(string(text)),
+				Budget:      budgetLine(string(text)),
+				RecordCopy:  strings.TrimSuffix(blockLine(blocks["supervisor"], "Record copy in the repo: "), "none"),
 				Blocks: flowrun.Blocks{Developer: blocks["developer"], Verifier: blocks["verifier"], Reviewer: blocks["reviewer"],
 					Supervisor: blocks["supervisor"], DocWriter: blocks["doc-writer"], Services: services},
 				Docs:    blocks["doc-writer"] != "", // a flow root from before the doc pass prints no [doc-writer] block
-				Stories: checked.Stories, Memo: map[string]json.RawMessage{},
+				Stories: checked.Stories,
 			}
 			// The engine commits these when a gate run leaves only them changed
 			// (feedback thread 22); an older flow root prints no such line.
@@ -262,19 +203,18 @@ func newFlowRunStartCmd() *cobra.Command {
 			if s := os.Getenv("CLAUDE_CODE_SESSION_ID"); s != "" {
 				st.Managers = []string{s}
 			}
-			unlock, err := lockRunState(dirs.runs)
+			unlock, err := lockStarts(dirs, engineRun)
 			if err != nil {
 				return err
 			}
 			defer unlock()
-			if active, err := activeRunState(dirs.runs); err != nil {
-				return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
-			} else if active != "" {
-				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run: run %s hasn't ended here (loom flow run show %s)", active, active)}
-			}
 			st.ID = planStem(plan)
 			for n := 2; ; n++ {
-				if _, err := os.Stat(runStatePath(dirs.runs, st.ID)); errors.Is(err, fs.ErrNotExist) {
+				held, err := stateHeld(dirs, st.ID)
+				if err != nil {
+					return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
+				}
+				if !held {
 					break
 				}
 				st.ID = fmt.Sprintf("%s-%d", planStem(plan), n)
@@ -295,35 +235,6 @@ func newFlowRunStartCmd() *cobra.Command {
 			return nil
 		},
 	}
-}
-
-// checkAgentMode refuses (exit 2) a run whose headless agents couldn't
-// write: `claude -p` has nobody to approve a prompt, so every mode but auto
-// and bypassPermissions denies the developers' edits, or acceptEdits their
-// Bash, and a whole dispatch is spent before the run parks (feedback thread
-// 7).
-func checkAgentMode() error {
-	mode := agentPermissionMode()
-	if mode == "auto" || mode == "bypassPermissions" {
-		return nil
-	}
-	where := "the global config dir's config.json"
-	if dir, err := config.GetGlobalConfigDir(); err == nil {
-		where = filepath.Join(dir, "config.json")
-	}
-	return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run: the run's agents would run headless in claude_permission_mode %q (%s), "+
-		"which denies their writes; set it to auto or bypassPermissions there", mode, where)}
-}
-
-// failLines is out's FAIL lines.
-func failLines(out string) string {
-	var lines []string
-	for _, l := range strings.Split(out, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(l), "FAIL") {
-			lines = append(lines, l)
-		}
-	}
-	return strings.Join(lines, "\n")
 }
 
 // splitBlocks is `conf show --for supervisor`'s output by its [role]
@@ -432,6 +343,25 @@ func activeRunState(dir string) (string, error) {
 	return "", nil
 }
 
+// activeDraftState is the ID of a draft in dir that hasn't ended, or "". A
+// state it can't read is an error, never passed over.
+func activeDraftState(dir string) (string, error) {
+	paths, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil {
+		return "", err
+	}
+	for _, p := range paths {
+		st, err := flowdraft.Load(p)
+		if err != nil {
+			return "", err
+		}
+		if !flowcore.Ended(st.Status) {
+			return st.ID, nil
+		}
+	}
+	return "", nil
+}
+
 func newFlowRunEngineCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:    "engine RUN",
@@ -449,7 +379,7 @@ func newFlowRunEngineCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cwd, err := os.Getwd()
+			cwd, _, err := atRepoTop()
 			if err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
 			}
@@ -469,7 +399,7 @@ func newFlowRunEngineCmd() *cobra.Command {
 				return err
 			}
 			fx := &runFX{c: c, root: root, conf: dirs.conf, tools: newRunTools(root), agents: dirs.agents, gates: dirs.gates,
-				runDir: filepath.Join(dirs.runs, id), statePath: runStatePath(dirs.runs, id), cwd: cwd, plan: st.Plan, spec: st.Spec, out: c.OutOrStdout()}
+				runDir: filepath.Join(dirs.runs, id), statePath: runStatePath(dirs.runs, id), cwd: cwd, plan: st.Plan, spec: st.Spec, base: st.Base, out: c.OutOrStdout()}
 			fx.logf("engine for %s", id)
 			if err := flowrun.Run(st, fx); err != nil {
 				fx.logf("the engine stopped: %v", err)
@@ -541,10 +471,19 @@ func (fx *runFX) record(st *flowrun.State) error {
 		date = date[:10]
 	}
 	base := date + "-" + leadingDate.ReplaceAllString(planStem(st.Plan), "")
+	// A replay after a crash between the copy's commit and the state's save
+	// finds its own record already written: it keeps that one, so the retro
+	// does not count the run twice (<name>-2.md).
+	committed := st.RecordCopy != "" && fx.recordCommitted(st)
 	name := base + ".md"
 	for n := 2; ; n++ {
-		if _, err := os.Stat(filepath.Join(dir, name)); errors.Is(err, fs.ErrNotExist) {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if errors.Is(err, fs.ErrNotExist) {
 			break
+		}
+		if committed && err == nil && strings.Contains(string(b), "# Run: "+st.ID+"\n") {
+			st.Record = filepath.Join(dir, name)
+			return nil
 		}
 		name = fmt.Sprintf("%s-%d.md", base, n)
 	}
@@ -554,6 +493,9 @@ func (fx *runFX) record(st *flowrun.State) error {
 	}
 	st.Record = path
 	if st.RecordCopy != "" {
+		if committed {
+			return nil // a replay after a crash between that commit and the state's save, whose own record was not found above: the copy is in the repository already
+		}
 		top, err := fx.git("rev-parse", "--show-toplevel")
 		if err != nil {
 			return err
@@ -565,8 +507,45 @@ func (fx *runFX) record(st *flowrun.State) error {
 		if err := config.AtomicWriteFile(filepath.Join(copyDir, name), []byte(text), 0o644); err != nil {
 			return err
 		}
+		rel := filepath.ToSlash(filepath.Join(st.RecordCopy, name))
+		// git has nothing to commit in an ignored directory, which Commit answers
+		// with the current HEAD: say it can't be committed instead of losing the copy.
+		ignored, err := fx.git("ls-files", "--others", "--ignored", "--exclude-standard", "--", topPath(rel))
+		if err != nil {
+			return err
+		}
+		if ignored != "" {
+			return fmt.Errorf("its in-repo copy %s was written, but git ignores it, so it can't be committed (check .gitignore against the profile's paths.records)", rel)
+		}
+		c, err := fx.Commit(rel, recordSubject(st.ID))
+		if err != nil {
+			return err
+		}
+		if c.Refused != "" {
+			return fmt.Errorf("its in-repo copy %s was written but not committed: %s", rel, c.Refused)
+		}
 	}
 	return nil
+}
+
+// recordSubject is the subject of the engine's commit of run id's record copy.
+func recordSubject(id string) string { return "docs(flow): record the run " + id }
+
+// recordCommitted reports whether the run's own commits (State.Base..HEAD)
+// already hold the commit of its record's copy: a cancel or an engine that
+// crashed between that commit and its save runs record again, and would commit
+// a second copy as <name>-2.md. False when git can't say, which writes it.
+func (fx *runFX) recordCommitted(st *flowrun.State) bool {
+	subjects, err := fx.git("log", "--format=%s", st.Base+"..HEAD")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(subjects, "\n") {
+		if line == recordSubject(st.ID) {
+			return true
+		}
+	}
+	return false
 }
 
 var managersComment = regexp.MustCompile(`<!-- agent-costs-managers (\{.*?\}) -->`)
@@ -618,61 +597,19 @@ func newFlowRunWaitCmd() *cobra.Command {
 
 // waitFlowRun follows run id until it parks or ends, and prints where it stands.
 func (d *client) waitFlowRun(out io.Writer, dir, id string) error {
-	for {
-		st, err := loadRun(dir, id)
-		if err != nil {
-			return err
-		}
-		if st.Status != flowrun.Running {
-			return printRunStop(out, st)
-		}
-		engine := sched.JobID(st.Engine)
-		v, known := jobOf(d.Queue(), engine)
-		if !known {
-			if v, err = d.awaitJob(engine); err == nil {
-				known = true
-			} else if !errors.Is(err, errNotReported) {
-				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow run: %v (loom flow run wait %s follows it again)", err, id)}
-			}
-		}
-		if known && !v.State.Finished() {
-			if _, _, err = d.jobWithin(engine, 5*time.Second); err != nil {
-				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow run: the run goes on, but %v (loom flow run wait %s follows it again)", err, id)}
-			}
-			continue
-		}
-		// The engine's job has ended: what it left is in the state.
-		if st, err = loadRun(dir, id); err != nil {
-			return err
-		}
-		if st.Status != flowrun.Running {
-			return printRunStop(out, st)
-		}
-		fmt.Fprintln(out, lostEngine(id, engine, v, known))
-		return &ExitError{Code: 1}
-	}
+	return d.waitEngine(out, engineRun, id, runView(out, dir, id))
 }
 
-// lostEngine is the line for run id whose engine, job engine with view v
-// (known: the queue holds it), ended without parking: how it ended and why,
-// with the last line its log holds, so a manager doesn't resume into the
-// same wall.
-func lostEngine(id string, engine sched.JobID, v core.JobView, known bool) string {
-	if !known {
-		return fmt.Sprintf("lost %s: the engine (job %d) is no longer in the queue; loom flow run resume %s carries on", id, engine, id)
-	}
-	ended := "ended " + stateText(v)
-	for _, why := range []string{v.CancelReason, v.Failure} {
-		if why = oneLine(why); why != "" {
-			ended += " (" + why + ")"
+// runView is the load function waitEngine and engineLost read run id's state
+// in dir with; its stop prints the state to out.
+func runView(out io.Writer, dir, id string) func() (engineView, error) {
+	return func() (engineView, error) {
+		st, err := loadRun(dir, id)
+		if err != nil {
+			return engineView{}, err
 		}
+		return engineView{running: st.Status == flowrun.Running, engine: sched.JobID(st.Engine), stop: func() error { return printRunStop(out, st) }}, nil
 	}
-	if last := lastLogLine(v.LogPath); last != "" {
-		ended += " without parking; its log ends: " + last
-	} else {
-		ended += " without parking"
-	}
-	return fmt.Sprintf("lost %s: the engine (job %d) %s; loom flow run resume %s carries on", id, engine, ended, id)
 }
 
 // lastLogLine is the last non-empty line of the log at path, read from its
@@ -715,16 +652,7 @@ const (
 // printRunStop prints a parked or ended run, and exits as it stands.
 func printRunStop(out io.Writer, st *flowrun.State) error {
 	if st.Status == flowrun.Parked && st.Question != nil {
-		q := st.Question
-		where := ""
-		if q.Story != "" {
-			where = " (story " + q.Story + ")"
-		}
-		fmt.Fprintf(out, "parked %s: %s%s\n%s\n", st.ID, q.Kind, where, strings.TrimSpace(q.Text))
-		if len(q.Paths) > 0 {
-			fmt.Fprintf(out, "read: %s\n", strings.Join(q.Paths, " "))
-		}
-		fmt.Fprintf(out, "answer with: %s (loom flow run answer %s --from spec|owner < answer)\n", flowrun.Takes(q.Kind), st.ID)
+		printParked(out, engineRun, st.ID, st.Question)
 		return nil
 	}
 	done := 0
@@ -747,30 +675,23 @@ func printRunStop(out io.Writer, st *flowrun.State) error {
 }
 
 func newFlowRunAnswerCmd() *cobra.Command {
-	var from string
+	var from, key string
 	cmd := &cobra.Command{
-		Use:   "answer RUN --from spec|owner < ANSWER",
+		Use:   "answer RUN --from spec|owner [--key KEY] < ANSWER",
 		Short: "Answer a parked run's question, on stdin, and queue its engine again",
 		Long: "--from says where the answer came from: spec when you settled it without the owner (from the spec, " +
-			"the plan or the code), owner when you asked the owner. The run's record counts them.",
+			"the plan or the code), owner when you asked the owner. The run's record counts them. --key answers only " +
+			"the question with that key: when the run's open question has another, it refuses and nothing is answered.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
 				return err
 			}
-			if from != flowrun.FromSpec && from != flowrun.FromOwner {
-				return &ExitError{Code: exitUsage, Msg: "loom flow run: --from spec or --from owner: say whether the spec settled it or you asked the owner"}
+			text, err := readAnswer(c, engineRun, from)
+			if err != nil {
+				return err
 			}
-			text, err := io.ReadAll(io.LimitReader(c.InOrStdin(), maxBrief+1))
-			switch {
-			case err != nil:
-				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow run: the answer: %v", err)}
-			case strings.TrimSpace(string(text)) == "":
-				return &ExitError{Code: exitUsage, Msg: "loom flow run: the answer is empty; give it on stdin"}
-			case len(text) > maxBrief:
-				return &ExitError{Code: exitUsage, Msg: "loom flow run: the answer is at most 48 KiB"}
-			}
-			cwd, err := os.Getwd()
+			cwd, _, err := atRepoTop()
 			if err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
 			}
@@ -794,6 +715,9 @@ func newFlowRunAnswerCmd() *cobra.Command {
 			}
 			if st.Status != flowrun.Parked || st.Question == nil {
 				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run: %s is %s; only a parked run takes an answer", id, st.Status)}
+			}
+			if key != "" && st.Question.Key != key {
+				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run answer: %s's open question is %s, not %s; nothing was answered", id, st.Question.Key, key)}
 			}
 			word, err := flowrun.CheckAnswer(st.Question.Kind, string(text))
 			if err != nil {
@@ -841,6 +765,7 @@ func newFlowRunAnswerCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&from, "from", "", "Where the answer came from: spec (settled without the owner) or owner (you asked the owner)")
+	cmd.Flags().StringVar(&key, "key", "", "The key of the question this answers: refuse when the run's open question has another")
 	return cmd
 }
 
@@ -895,20 +820,14 @@ func rereadStories(fx *runFX, st *flowrun.State, carry string) ([]string, error)
 	refuse := func(why string) error {
 		return &ExitError{Code: exitUsage, Msg: "loom flow run: the plan changed since the question, and " + why + "; the run stays parked, and nothing was answered"}
 	}
-	raw, fails, err := newRunTools(root).CheckPlan(st.Plan)
+	stories, fails, err := checkedStories(newRunTools(root), st.Plan)
 	switch {
 	case err != nil:
 		return nil, &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
 	case fails != "":
 		return nil, refuse("loom flow check-plan fails on it:\n" + strings.TrimSpace(fails) + "\n")
 	}
-	var checked struct {
-		Stories []flowrun.Story `json:"stories"`
-	}
-	if err := json.Unmarshal(raw, &checked); err != nil {
-		return nil, &ExitError{Code: exitNotRun, Msg: "loom flow run: check_plan.py --json: " + err.Error()}
-	}
-	kept, err := st.Restory(checked.Stories)
+	kept, err := st.Restory(stories)
 	if err != nil {
 		return nil, refuse(err.Error())
 	}
@@ -920,15 +839,20 @@ func rereadStories(fx *runFX, st *flowrun.State, carry string) ([]string, error)
 }
 
 func newFlowRunResumeCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "resume [RUN]",
+	var auto bool
+	cmd := &cobra.Command{
+		Use:   "resume [RUN] [--auto]",
 		Short: "Queue a running run's engine again after it was lost",
-		Args:  cobra.MaximumNArgs(1),
+		Long: "--auto is the daemon's automatic resume of a lost engine, once per loss: under the run's lock it does nothing, " +
+			"and exits 0, when the run isn't running or its engine job hasn't ended; it refuses (exit 2) when the daemon " +
+			"already resumed the run and the resumed engine has made no progress since (the engine clears the record of " +
+			"the resume on its first save after a step ends); otherwise it queues the engine and records the resume in the run's state.",
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
 				return err
 			}
-			cwd, err := os.Getwd()
+			cwd, _, err := atRepoTop()
 			if err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
 			}
@@ -950,24 +874,13 @@ func newFlowRunResumeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if st.Status != flowrun.Running {
-				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run: %s is %s; resume queues the engine of a running run (a parked one takes loom flow run answer)", id, st.Status)}
-			}
-			return flowDaemon(c, func(d *client) error {
-				if v, ok := jobOf(d.Queue(), sched.JobID(st.Engine)); ok && !v.State.Finished() {
-					return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run: the engine of %s is job %d, which hasn't ended", id, v.ID)}
-				}
-				if err := d.queueEngine(st, cwd); err != nil {
-					return err
-				}
-				if err := flowrun.Save(runStatePath(dirs.runs, id), st); err != nil {
-					return &ExitError{Code: exitNotRun, Msg: "loom flow run: the state: " + err.Error()}
-				}
-				fmt.Fprintf(c.OutOrStdout(), "resumed %s: engine job %d\n", id, st.Engine)
-				return nil
-			})
+			return resumeEngine(c, engineRun, id, &st.Common, auto,
+				func(d *client) error { return d.queueEngine(st, cwd) },
+				func() error { return flowrun.Save(runStatePath(dirs.runs, id), st) })
 		},
 	}
+	cmd.Flags().BoolVar(&auto, "auto", false, "The daemon's automatic resume, once per loss: do nothing for an engine that isn't lost, refuse a run the daemon resumed whose engine has made no progress since")
+	return cmd
 }
 
 func newFlowRunCancelCmd() *cobra.Command {
@@ -983,7 +896,7 @@ func newFlowRunCancelCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cwd, err := os.Getwd()
+			cwd, _, err := atRepoTop()
 			if err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: " + err.Error()}
 			}
@@ -1007,7 +920,7 @@ func newFlowRunCancelCmd() *cobra.Command {
 			err = flowDaemon(c, func(d *client) error {
 				d.events()
 				engine := sched.JobID(st.Engine)
-				if v, ok := jobOf(d.Queue(), engine); ok && !v.State.Finished() {
+				if _, ok := d.liveEngine(engine); ok {
 					if err := d.cancelJobs([]sched.JobID{engine}); err != nil {
 						return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow run: the engine (job %d) was not cancelled: %v", engine, err)}
 					}
@@ -1015,7 +928,7 @@ func newFlowRunCancelCmd() *cobra.Command {
 						return err
 					}
 				}
-				if n := len(st.Agents); n > 0 {
+				if n := len(st.Agents); n > 0 && agentRecorded(dirs.agents, st.Agents[n-1]) {
 					if _, _, err := d.cancelAgentRun(dirs.agents, st.Agents[n-1]); err != nil {
 						return err
 					}
@@ -1079,7 +992,7 @@ func newFlowRunShowCmd() *cobra.Command {
 			}
 			status, lost := st.Status, ""
 			if st.Status == flowrun.Running {
-				if lost, err = engineLost(c, dirs.runs, id); err != nil {
+				if lost, err = engineLost(c, engineRun, id, runView(io.Discard, dirs.runs, id)); err != nil {
 					return err
 				}
 				if lost != "" {
@@ -1109,19 +1022,15 @@ func newFlowRunShowCmd() *cobra.Command {
 				}
 			}
 			if q := st.Question; q != nil {
-				fmt.Fprintf(w, "question (%s): %s\n", q.Kind, oneLine(q.Text))
-				if len(q.Paths) > 0 {
-					fmt.Fprintf(w, "read: %s\n", strings.Join(q.Paths, " "))
-				}
-				fmt.Fprintf(w, "answer with: %s\n", flowrun.Takes(q.Kind))
+				printQuestion(w, q, false)
 			}
 			if lost != "" {
 				fmt.Fprintln(w, lost)
 			} else {
 				fmt.Fprintf(w, "engine: job %d\n", st.Engine)
 			}
-			if n := len(st.Agents); n > 0 {
-				fmt.Fprintf(w, "last agent run: %s\n", agentRunLine(dirs.agents, st.Agents[n-1]))
+			if name := lastRecordedAgent(dirs.agents, st.Agents); name != "" {
+				fmt.Fprintf(w, "last agent run: %s\n", agentRunLine(dirs.agents, name))
 			}
 			if st.Status == flowrun.Parked {
 				// With a lane, the other track's agent may still work while
@@ -1141,42 +1050,6 @@ func newFlowRunShowCmd() *cobra.Command {
 			return nil
 		},
 	}
-}
-
-// agentRunLine is agent run name with its current job and, when it ended
-// with one, its report, read from its record in dir: the name alone when
-// the record can't be read (feedback thread 18).
-func agentRunLine(dir, name string) string {
-	run, err := readAgentRun(agentPath(dir, name))
-	if err != nil { // ReadAgent refuses a run with no job
-		return name
-	}
-	if run.Report == "" { // a running one has none: a resume clears it
-		return fmt.Sprintf("%s (job %d)", name, run.Current().ID)
-	}
-	return fmt.Sprintf("%s (job %d, report %s)", name, run.Current().ID, filepath.Join(dir, name, "report.md"))
-}
-
-// engineLost is lostEngine's line for run id when its state says running
-// but its engine's job has ended or left the queue, asked of the daemon
-// best-effort: "" when the engine runs, or when the daemon can't be
-// reached, so show still prints the state without one.
-func engineLost(c *cobra.Command, dir, id string) (string, error) {
-	var line string
-	var err error
-	_ = withDaemon(c, func(d *client) error {
-		d.events()
-		var st *flowrun.State
-		if st, err = loadRun(dir, id); err != nil || st.Status != flowrun.Running || st.Engine == 0 {
-			return nil // read again under the daemon's view: an engine that has just parked isn't lost
-		}
-		engine := sched.JobID(st.Engine)
-		if v, known := jobOf(d.Queue(), engine); !known || v.State.Finished() {
-			line = lostEngine(id, engine, v, known)
-		}
-		return nil
-	})
-	return line, err
 }
 
 func newFlowRunListCmd() *cobra.Command {

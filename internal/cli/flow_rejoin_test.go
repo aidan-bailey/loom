@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -23,23 +24,28 @@ import (
 // its jobs, carry on, while stop drops every connection Join made and Join
 // fails until start. The test's own client (testDaemon.client) stays up.
 type restartable struct {
-	d     *testDaemon
-	mu    sync.Mutex
-	conns []net.Conn
-	down  bool
-	joins chan struct{} // a value for each Join that connected
+	d       *testDaemon
+	mu      sync.Mutex
+	conns   []net.Conn
+	down    bool
+	joins   chan struct{} // a value for each Join that connected
+	refused chan struct{} // a value for each Join the stopped daemon refused
 }
 
 // restartableDaemon makes d restartable from here on, with rejoin's backoff
 // cut to milliseconds.
 func restartableDaemon(t *testing.T, d *testDaemon) *restartable {
 	t.Helper()
-	r := &restartable{d: d, joins: make(chan struct{}, 64)}
+	r := &restartable{d: d, joins: make(chan struct{}, 64), refused: make(chan struct{}, 64)}
 	old := Join
 	Join = func() (*rpc.Client, error) {
 		r.mu.Lock()
 		if r.down {
 			r.mu.Unlock()
+			select { // a full channel already says it
+			case r.refused <- struct{}{}:
+			default:
+			}
 			return nil, errors.New("dial: no loom daemon listens (the test stopped it)")
 		}
 		a, b := net.Pipe()
@@ -75,14 +81,22 @@ func (r *restartable) start() {
 }
 
 // stopOnJoin stops the daemon once a command has joined it, then runs
-// then (nil: nothing); the returned channel closes when that is done.
-func (r *restartable) stopOnJoin(then func()) <-chan struct{} {
+// then (nil: nothing) once the command has been refused a join, which is
+// after it has noticed the loss and said so; the returned channel closes
+// when that is done; a command not refused within 10 s fails t. Without the wait, then can finish before a loaded
+// command first reads the state, and the command never sees the loss.
+func (r *restartable) stopOnJoin(t *testing.T, then func()) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		<-r.joins
 		r.stop()
 		if then != nil {
+			select {
+			case <-r.refused:
+			case <-time.After(10 * time.Second):
+				t.Error("the command was never refused a join within 10 s: it did not notice the loss")
+			}
 			then()
 		}
 	}()
@@ -106,7 +120,7 @@ func TestFlowRunWait_FollowsTheRunAcrossADaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	d.waitLog(t, 1, "up")
 	r := restartableDaemon(t, d)
-	restarted := r.stopOnJoin(func() {
+	restarted := r.stopOnJoin(t, func() {
 		setRunStatus(t, state, "plan", flowrun.Done) // the run ends while the daemon is away
 		r.start()
 	})
@@ -129,7 +143,7 @@ func TestFlowRunWait_GivesUpWhenTheDaemonStaysAway(t *testing.T) {
 	r := restartableDaemon(t, d)
 	defer func(f time.Duration) { rejoinFor = f }(rejoinFor)
 	rejoinFor = 300 * time.Millisecond
-	stopped := r.stopOnJoin(nil)
+	stopped := r.stopOnJoin(t, nil)
 
 	_, _, err = runRun(t, "", "wait", "plan")
 	<-stopped
@@ -146,7 +160,7 @@ func TestFlowGatesWait_FollowsTheRunAcrossADaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	d.waitLog(t, 1, "up")
 	r := restartableDaemon(t, d)
-	restarted := r.stopOnJoin(func() {
+	restarted := r.stopOnJoin(t, func() {
 		d.waitFinished(t, 1) // the gate ends while the daemon is away
 		r.start()
 	})
@@ -166,7 +180,7 @@ func TestFlowGatesWait_StillAwayAtTheBoundIs75(t *testing.T) {
 	require.NoError(t, err)
 	d.waitLog(t, 1, "up")
 	r := restartableDaemon(t, d)
-	stopped := r.stopOnJoin(nil)
+	stopped := r.stopOnJoin(t, nil)
 
 	out, _, err := runFlow(t, "gates", "wait", "1")
 	<-stopped
@@ -182,7 +196,7 @@ func TestFlowWaitWait_FollowsTheJobAcrossADaemonRestart(t *testing.T) {
 	require.NoError(t, err)
 	d.waitLog(t, 1, "up")
 	r := restartableDaemon(t, d)
-	restarted := r.stopOnJoin(func() {
+	restarted := r.stopOnJoin(t, func() {
 		d.waitFinished(t, 1)
 		r.start()
 	})
@@ -201,7 +215,7 @@ func TestFlowWaitWait_StillAwayAtTheBoundIs75(t *testing.T) {
 	require.NoError(t, err)
 	d.waitLog(t, 1, "up")
 	r := restartableDaemon(t, d)
-	stopped := r.stopOnJoin(nil)
+	stopped := r.stopOnJoin(t, nil)
 
 	out, _, err := runFlow(t, "wait", "wait", "build", "1")
 	<-stopped
@@ -320,7 +334,7 @@ func TestFlowAgentWait_FollowsTheRunAcrossADaemonRestart(t *testing.T) {
 	_, _, err := runAgent(t, "Build Story 1.", "run", "intermediate-dev")
 	require.NoError(t, err)
 	r := restartableDaemon(t, d)
-	restarted := r.stopOnJoin(func() {
+	restarted := r.stopOnJoin(t, func() {
 		d.waitFinished(t, 1) // the agent ends while the daemon is away
 		r.start()
 	})
@@ -550,4 +564,51 @@ func TestFlowGatesWait_ANewerDaemonCantBeFollowed(t *testing.T) {
 	assert.Equal(t, exitNotRun, flowExit(err), "125, not 1, which says a gate failed: %s", out)
 	assert.ErrorContains(t, err, "the loom daemon was upgraded")
 	assert.ErrorContains(t, err, "with the new loom: loom flow gates wait story-abc")
+}
+
+// agentRecorded is false only for a step with no record file; a record it
+// can't read is left to the caller, which reports it.
+func TestAgentRecorded(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, flowrun.SaveAgent(dir, &flowrun.AgentRecord{Schema: flowrun.AgentSchema, ID: "ran", Role: "story-reviewer",
+		Jobs: []flowrun.AgentRecordJob{{ID: 7}}, Status: flowrun.AgentRunning}))
+	require.NoError(t, os.WriteFile(flowrun.AgentPath(dir, "garbled"), []byte("{"), 0o600))
+
+	assert.True(t, agentRecorded(dir, "ran"))
+	assert.True(t, agentRecorded(dir, "garbled"), "a record that can't be read is cancelAgentRun's to report")
+	assert.False(t, agentRecorded(dir, "plan-s1-mgr-00000000-1"), "a step that never started has none")
+}
+
+// show names the last step that has a record, not the manager step the judge
+// named in the state before it ran (and which may never have started an agent).
+func TestFlowRunShow_NamesTheLastRecordedAgentStep(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("2", "intermediate-dev"))
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "engine", "plan")
+	require.NoError(t, err)
+	path := filepath.Join(state, "runs", "plan.json")
+	agents := filepath.Join(state, "agents")
+	st, err := flowrun.Load(path)
+	require.NoError(t, err)
+	require.Contains(t, st.Agents[len(st.Agents)-1], "-mgr-", "the parked run's last step is the judge's manager step")
+
+	out, _, err := runRun(t, "", "show", "plan")
+	require.NoError(t, err)
+	assert.Contains(t, out, "last agent run: plan-s2-dev1 (job ", "the manager step has no record, so the step before it is named")
+	assert.NotContains(t, out, "-mgr-")
+
+	st.Agents = append(st.Agents, "plan-s2-review1")
+	require.NoError(t, flowrun.Save(path, st))
+	require.NoError(t, flowrun.SaveAgent(agents, &flowrun.AgentRecord{Schema: flowrun.AgentSchema, ID: "plan-s2-review1", Role: "story-reviewer",
+		Jobs: []flowrun.AgentRecordJob{{ID: 7}}, Status: flowrun.AgentRunning}))
+	out, _, err = runRun(t, "", "show", "plan")
+	require.NoError(t, err)
+	assert.Contains(t, out, "last agent run: plan-s2-review1 (job 7)\n", "a last step with a record is the one named")
+
+	st.Agents = []string{"plan-s2-mgr-00000000-1"}
+	require.NoError(t, flowrun.Save(path, st))
+	out, _, err = runRun(t, "", "show", "plan")
+	require.NoError(t, err)
+	assert.NotContains(t, out, "last agent run", "no step has a record, so none is named")
 }

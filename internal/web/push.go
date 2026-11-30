@@ -142,6 +142,9 @@ func (p *pusher) apply(evs []core.Event) {
 			for _, job := range p.watch.observe(ev.WS, ev.Views) {
 				p.enqueue(job)
 			}
+			for _, job := range p.watch.observeFlows(ev.WS, ev.Views) {
+				p.enqueue(job)
+			}
 		}
 	}
 }
@@ -224,9 +227,9 @@ func pushAllows(n core.NotifySettings, kind string, now time.Time) bool {
 		return false
 	}
 	switch kind {
-	case pushWaiting, pushEscalated:
+	case pushWaiting, pushEscalated, pushAsks:
 		return n.Waiting
-	case pushFinished, pushDone:
+	case pushFinished, pushDone, pushFlowEnded:
 		return n.Finished
 	}
 	return false

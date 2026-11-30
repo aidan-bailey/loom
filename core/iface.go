@@ -110,6 +110,12 @@ type Core interface {
 	ReadFlow(id InstanceID, plan string, req ReqID)
 	ReadFlows(req ReqID)
 	ReadFlowDoc(id InstanceID, plan string, doc string, req ReqID)
+	// A parked flow run's question answered as its owner, and a lost engine
+	// queued again: each runs this binary's `loom flow run` in the session's
+	// worktree (spec 2026-11-25-flow-pipeline §7), and the Reply comes when
+	// the command ends, its Err the command's first stderr line.
+	AnswerFlow(id InstanceID, run string, key string, answer string, req ReqID)
+	ResumeFlow(id InstanceID, run string, req ReqID)
 	// Delete idle and paused sessions' unused Rust executables now, or
 	// with DryRun list them: the Reply's Sweep (buildsweep.Report).
 	SweepBuilds(opts buildsweep.Options, req ReqID)

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/aidan-bailey/loom/internal/flowdraft"
 )
 
 // DocLimit is the most of a document ReadFlowDoc reads: 1 MiB.
@@ -22,7 +24,8 @@ type Doc struct {
 
 // ReadDoc reads the document doc of plan's flow under top: DocSpec, the
 // spec; DocSkeleton, the plan above its marker; DocPlan, the plan;
-// DocRecord, the run's record; DocDraftsState, the drafts' STATE.md; or
+// DocRecord, the run's record; DocDraftsState, the newest draft state rendered
+// (flowdraft.StateDoc), else the drafts' STATE.md; or
 // DocReport+<name>, the report of an agent run of one of the plan's runs.
 // The path is built here from the flow, never taken from the caller, and
 // any other doc is refused.
@@ -31,13 +34,17 @@ func ReadDoc(top, base, recordsDir, plan, doc string) (Doc, error) {
 	if err != nil {
 		return Doc{}, err
 	}
-	path, err := f.docPath(doc)
-	if err != nil {
-		return Doc{}, err
-	}
-	text, err := readCapped(path, DocLimit+1)
-	if err != nil {
-		return Doc{}, err
+	var path, text string
+	if df := f.draft(); doc == DocDraftsState && df != nil && df.st != nil {
+		// The engine's state, rendered: the file itself is JSON.
+		path, text = df.path, flowdraft.StateDoc(df.st)
+	} else {
+		if path, err = f.docPath(doc); err != nil {
+			return Doc{}, err
+		}
+		if text, err = readCapped(path, DocLimit+1); err != nil {
+			return Doc{}, err
+		}
 	}
 	d := Doc{Path: rel(top, path), Text: text}
 	if len(text) > DocLimit {

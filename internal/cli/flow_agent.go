@@ -87,7 +87,7 @@ func newFlowAgentRunCmd() *cobra.Command {
 			if err != nil {
 				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow agent: the working directory: %v", err)}
 			}
-			argv, err := agentArgv(root, role, effort, cwd, brief, nil)
+			argv, err := agentArgv(root, role, effort, cwd, brief, nil, "")
 			if err != nil {
 				return err
 			}
@@ -149,12 +149,24 @@ func (d *client) startAgent(out io.Writer, dir, root string, run *agentRun, argv
 	return nil
 }
 
+// agentJobEnv is the environment of run's agent job: env as agentEnv leaves
+// it, and for a run whose record holds a plan (the manager's) LOOM_FLOW_PLAN
+// set to it, which the manager's guard reads. A stray value in env is
+// dropped, so no other agent's job carries one.
+func agentJobEnv(env []string, run *agentRun, ttl string) []string {
+	out := agentEnv(env, run.Role, ttl, len(run.Rules) > 0)
+	if run.Plan != "" {
+		out = append(out, envFlowPlan+"="+run.Plan)
+	}
+	return out
+}
+
 // queueAgent submits argv as run's agent job in run's directory, with the
 // cache lifetime its role's definition, under the flow root root, pins.
 func (d *client) queueAgent(root string, run *agentRun, argv []string) (sched.JobID, error) {
 	definition, _ := agentDefinition(root, run.Role)
 	sub := flowJob(argv, fmt.Sprintf("agent %s: flow:%s", run.ID, run.Role), run.Cwd, 0)
-	sub.Env, sub.Kind = agentEnv(sub.Env, run.Role, frontmatterCacheTTL(definition), len(run.Rules) > 0), sched.KindAgent
+	sub.Env, sub.Kind = agentJobEnv(sub.Env, run, frontmatterCacheTTL(definition)), sched.KindAgent
 	id, err := submitFlowJob(d, sub)
 	if err != nil {
 		return 0, &ExitError{Code: exitNotRun, Msg: "loom flow agent: nothing was queued: " + err.Error()}
@@ -310,7 +322,7 @@ func printAgentEnd(out io.Writer, dir string, run *agentRun) error {
 func newFlowAgentAnswerCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "answer ID < ANSWER",
-		Short: "Resume an agent run at NEEDS_CONTEXT, BLOCKED, TURN_CAP, USAGE_LIMIT or API_ERROR with an answer on stdin",
+		Short: "Resume an agent run at " + resumableWhat + " with an answer on stdin",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
@@ -341,10 +353,15 @@ func newFlowAgentAnswerCmd() *cobra.Command {
 	}
 }
 
-// resumable reports whether a run at status takes an answer.
+// resumableWhat lists the statuses resumable accepts, for the texts that
+// refuse the others.
+const resumableWhat = "NEEDS_CONTEXT, BLOCKED, TURN_CAP, DONE, DONE_WITH_CONCERNS, USAGE_LIMIT or API_ERROR"
+
+// resumable reports whether a run at status takes an answer: a question, a
+// stop, or (the draft engine's second brief) a finished run.
 func resumable(status string) bool {
-	return status == "NEEDS_CONTEXT" || status == "BLOCKED" || status == agentTurnCap || status == flowrun.AgentUsageLimit ||
-		status == flowrun.AgentAPIError
+	return status == "NEEDS_CONTEXT" || status == "BLOCKED" || status == agentTurnCap || status == "DONE" ||
+		status == "DONE_WITH_CONCERNS" || status == flowrun.AgentUsageLimit || status == flowrun.AgentAPIError
 }
 
 // answerArgv is the command that resumes run's session with answer. A run a
@@ -356,14 +373,14 @@ func answerArgv(run *agentRun, root, answer string) ([]string, error) {
 		if err != nil {
 			return nil, &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow agent: %s has no session to resume, and its brief can't be read: %v", run.ID, err)}
 		}
-		return agentArgv(root, run.Role, run.Effort, run.Cwd, brief, run.Rules)
+		return agentArgv(root, run.Role, run.Effort, run.Cwd, brief, run.Rules, run.Prefix)
 	}
 	settings, err := runSettings(run.Cwd)
 	if err != nil {
 		return nil, err
 	}
 	definition, _ := agentDefinition(root, run.Role)
-	return agentCommand(agentProgram(), run.Role, agentEffort(run.Effort, definition), frontmatterMaxTurns(definition), agentPermissionMode(), root, settings, answer, run.Session, run.Rules), nil
+	return agentCommand(agentProgram(), run.Role, agentEffort(run.Effort, definition), frontmatterMaxTurns(definition), agentPermissionMode(), root, settings, answer, run.Session, run.Rules, run.Prefix), nil
 }
 
 // answerAgent queues a job resuming run id's session with answer.
@@ -378,7 +395,7 @@ func (d *client) answerAgent(out io.Writer, dir, id, root, answer string) error 
 		return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow agent: %v; the record is left as it is", err)}
 	}
 	if !resumable(run.Status) {
-		return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow agent: %s is %s; only a run at NEEDS_CONTEXT, BLOCKED, TURN_CAP, USAGE_LIMIT or API_ERROR takes an answer", id, run.Status)}
+		return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow agent: %s is %s; only a run at %s takes an answer", id, run.Status, resumableWhat)}
 	}
 	argv, err := answerArgv(run, root, answer)
 	if err != nil {

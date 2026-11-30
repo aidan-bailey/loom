@@ -223,6 +223,18 @@ func TestCsActionsOpenSettingsEnqueues(t *testing.T) {
 	assert.True(t, ok)
 }
 
+func TestCsActionsAnswerFlowCardEnqueues(t *testing.T) {
+	e := NewEngine(nil)
+	defer e.Close()
+	e.BeginLoad("t.lua")
+	require.NoError(t, e.L.DoString(`cs.bind("A", function() cs.actions.answer_flow_card() end)`))
+	e.EndLoad()
+
+	h := dispatchExpectYield(t, e, "A")
+	_, ok := h.enqueued[0].(AnswerFlowCardIntent)
+	assert.True(t, ok)
+}
+
 func TestCsActionsInlineAttachPanes(t *testing.T) {
 	e := NewEngine(nil)
 	defer e.Close()

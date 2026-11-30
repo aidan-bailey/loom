@@ -43,3 +43,22 @@ func TestRecord_PackageRulesLine(t *testing.T) {
 	assert.Contains(t, got, "- Engine: loom flow run (flow in loom part 3b)\n"+
 		"- Package rules: 2 of 3 agent runs pre-loaded rules, 3.0 KB a run, most 4.0 KB (r-s1-review1, code-quality-reviewer)\n\n## Cost")
 }
+
+// The record counts answers by source: the manager's (the engine's judge,
+// and its usage-limit policy), the spec's (an older run's manager session),
+// the owner's.
+func TestRecord_CountsAnswersBySource(t *testing.T) {
+	st := newState(story("1", "intermediate-dev"))
+	st.Status = Done
+	st.Answers = []Answer{
+		{Question: Question{Kind: KindNeedsContext, Story: "1", Text: "Which?"}, Answer: "blue", From: FromManager},
+		{Question: Question{Kind: KindBlocked, Story: "1", Text: "Which store?"}, Answer: "The cache.", From: FromOwner},
+		{Question: Question{Kind: KindGateFailure, Story: "1", Text: "A gate."}, Answer: "retry", From: FromSpec},
+		{Question: Question{Kind: KindAgentFailed, Story: "1", Text: "Failed."}, Answer: "retry", From: FromManager},
+	}
+	got := Record(st, RecordInputs{})
+	assert.Contains(t, got, "- Questions: 4; answered by the manager: 2; from the spec: 1; by the owner: 1.\n")
+	assert.Contains(t, got, "- Asked (needs-context, Story 1): Which?\n  Answered by the manager: blue\n")
+	assert.Contains(t, got, "  Answered by the owner: The cache.\n")
+	assert.Contains(t, got, "  Answered from the spec: retry\n")
+}

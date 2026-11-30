@@ -312,7 +312,7 @@ describe("runCommand", () => {
     const busy = renderHook(() => useCommandBusy(command, ctx(), undefined));
     expect(busy.result.current).toBe(false);
 
-    let first: Promise<void> = Promise.resolve();
+    let first: Promise<boolean> = Promise.resolve(false);
     act(() => {
       first = runCommand(command, ctx(), undefined);
     });
@@ -327,7 +327,7 @@ describe("runCommand", () => {
     });
     expect(busy.result.current).toBe(false);
 
-    let second: Promise<void> = Promise.resolve();
+    let second: Promise<boolean> = Promise.resolve(false);
     act(() => {
       second = runCommand(command, ctx(), undefined);
     });
@@ -413,8 +413,8 @@ describe("runCommand", () => {
     const two = renderHook(() => useCommandBusy(command, ctx(), { job: 2 }));
     const three = renderHook(() => useCommandBusy(command, ctx(), { job: 3 }));
 
-    let first: Promise<void> = Promise.resolve();
-    let second: Promise<void> = Promise.resolve();
+    let first: Promise<boolean> = Promise.resolve(false);
+    let second: Promise<boolean> = Promise.resolve(false);
     act(() => {
       first = runCommand(command, ctx(), { job: 1 });
     });
@@ -459,8 +459,8 @@ describe("runCommand", () => {
       run,
     });
 
-    let first: Promise<void> = Promise.resolve();
-    let second: Promise<void> = Promise.resolve();
+    let first: Promise<boolean> = Promise.resolve(false);
+    let second: Promise<boolean> = Promise.resolve(false);
     act(() => {
       first = runCommand(command, ctx({ session: a }), { job: 1 });
       second = runCommand(command, ctx({ session: b }), { job: 1 });
@@ -489,8 +489,8 @@ describe("runCommand", () => {
 
     const busy = renderHook(() => useCommandBusy(command, ctx(), "args"));
     expect(busy.result.current).toBe(false);
-    await expect(runCommand(command, ctx(), "args")).resolves.toBeUndefined();
-    await expect(runCommand(command, ctx(), "args")).resolves.toBeUndefined();
+    await expect(runCommand(command, ctx(), "args")).resolves.toBe(true);
+    await expect(runCommand(command, ctx(), "args")).resolves.toBe(true);
 
     expect(run).toHaveBeenCalledTimes(2);
   });
@@ -524,6 +524,16 @@ describe("runCommand", () => {
     expect(askConfirm).not.toHaveBeenCalled();
   });
 
+  it("resolves false for a run that reports a refusal and true for any other", async () => {
+    const refused = defineCommand({
+      id: "test.refused",
+      title: "No",
+      when: () => true,
+      run: () => Promise.resolve(false),
+    });
+    await expect(runCommand(refused, ctx(), undefined)).resolves.toBe(false);
+  });
+
   it("toasts an error for a run that throws, and rejects nothing", async () => {
     const command = defineCommand({
       id: "test.throws",
@@ -532,7 +542,7 @@ describe("runCommand", () => {
       run: () => Promise.reject(new Error("the daemon said no")),
     });
 
-    await expect(runCommand(command, ctx(), undefined)).resolves.toBeUndefined();
+    await expect(runCommand(command, ctx(), undefined)).resolves.toBe(false);
 
     expect(add).toHaveBeenCalledWith(
       expect.objectContaining({ description: "the daemon said no", type: "error" }),

@@ -61,6 +61,23 @@ def lint(text, spec=True, spec_text="# Spec\n", profile=None):
         return problems
 
 
+def skeleton_object_of(text, profile=None, spec_text="# Spec\n"):
+    """skeleton_object's result for a skeleton written into a throwaway repo, as lint's third value gives its contract lines."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / ".git").mkdir()
+        (root / "docs").mkdir()
+        (root / "docs" / "spec.md").write_text(spec_text)
+        if profile is not None:
+            (root / ".claude").mkdir()
+            (root / ".claude" / "flow.toml").write_text(profile)
+        plan = root / "plan.md"
+        plan.write_text(text)
+        problems, _, contract_lines = plan_skeleton.lint(text, plan)
+        assert problems == [], problems
+        return plan_skeleton.skeleton_object(text, plan, contract_lines)
+
+
 def stories(n):
     """The story-list lines of Stories 1 to n."""
     return [line for sid in range(1, n + 1) for line in entry(str(sid))]
@@ -90,6 +107,65 @@ def flagged(text, problems):
     """The stripped text of each plan line a `line <n>:` problem names."""
     lines = text.split("\n")
     return {lines[int(m.group(1)) - 1].strip() for p in problems if (m := re.match(r"line (\d+): ", p))}
+
+
+class SkeletonObjectTest(unittest.TestCase):
+    CONTRACT = ["- `pub fn get(id: u32) -> Row` — Story 1"]
+
+    def test_the_object_gives_the_head_and_each_entry(self):
+        head = ("# Plan", "", "**Spec:** `docs/spec.md`", "**Part:** 2 of 3", "**Budget:** draft $43; run $27 (estimate 2026-11-26)", "**Parallel:** 1+2", "")
+        text = skeleton(self.CONTRACT, [
+            *entry("1"),
+            *entry("2", files="`b.py`, `./a.py`, `a.py`", extra=["  - **Review:** light", "  - **Form:** brief", "  - **Drafts after:** Story 1"]),
+            *entry("3", extra=["  - **Drafts after:** Story 1 and 2"]),
+        ], head=head)
+        got = skeleton_object_of(text, spec_text=DELIVERY)
+        self.assertEqual(got["spec"], "docs/spec.md")
+        self.assertEqual(got["part"], "2 of 3")
+        self.assertEqual(got["budget_draft"], 43)
+        self.assertEqual(got["contract_lines"], 1)
+        self.assertEqual(got["parallel"], ["1+2"])
+        one, two, three = got["stories"]
+        self.assertEqual([s["id"] for s in got["stories"]], ["1", "2", "3"])
+        self.assertEqual(two["title"], "story 2")
+        self.assertEqual([s["tier"] for s in got["stories"]], ["deep", "light", "deep"])
+        self.assertEqual([s["form"] for s in got["stories"]], ["full", "brief", "full"])
+        self.assertEqual(two["files"], ["b.py", "a.py"])
+        self.assertEqual(one["files"], ["a.py"])
+        self.assertEqual([s["after"] for s in got["stories"]], [[], ["1"], ["1", "2"]])
+
+    def test_a_head_without_part_budget_or_parallel_gives_the_empty_values(self):
+        got = skeleton_object_of(skeleton(self.CONTRACT, stories(1)))
+        self.assertEqual((got["part"], got["budget_draft"], got["parallel"]), ("", 0, []))
+
+    def test_markers_are_those_the_entrys_text_names_in_the_profiles_order(self):
+        profile = 'schema = 1\n[landmines]\nmarkers = ["loom.lock", "os.Environ()", "signal.Ignore("]\n'
+        text = skeleton(self.CONTRACT, [
+            *entry("1"),
+            *entry("2", extra=["  - **Form:** brief (`loom.lock`)"]),
+            *entry("3"),
+        ])
+        text = text.replace("  - **Interfaces:** none\n  - **Verify:** `python3 -m unittest a_test.py`\n  - **Form:** brief",
+                            "  - **Interfaces:** `os.Environ()`\n  - **Verify:** `python3 -m unittest a_test.py`\n  - **Form:** brief")
+        got = skeleton_object_of(text, profile=profile)
+        self.assertEqual([s["markers"] for s in got["stories"]], [[], ["loom.lock", "os.Environ()"], []])
+        bare = skeleton_object_of(text)
+        self.assertEqual([s["markers"] for s in bare["stories"]], [[], [], []])
+
+    def test_the_last_entrys_text_stops_before_the_marker_line(self):
+        profile = 'schema = 1\n[landmines]\nmarkers = ["loom.lock"]\n'
+        text = skeleton(self.CONTRACT, stories(1)) + "a line outside the head naming loom.lock\n"
+        got = skeleton_object_of(text, profile=profile)
+        self.assertEqual(got["stories"][0]["markers"], [])
+
+    def test_a_malformed_or_repeated_parallel_line_fails_the_lint(self):
+        head = ("# Plan", "", "**Spec:** `docs/spec.md`", "{}", "")
+        bad = lint(skeleton(self.CONTRACT, stories(1), head=tuple(h.format("**Parallel:** 1-2") for h in head)))
+        self.assertTrue(any("not two story ids joined by +" in p for p in bad), bad)
+        twice = ("# Plan", "", "**Spec:** `docs/spec.md`", "**Parallel:** 1+2", "**Parallel:** 3+4", "")
+        self.assertTrue(any("a second **Parallel:** line" in p for p in lint(skeleton(self.CONTRACT, stories(1), head=twice))))
+        fine = ("# Plan", "", "**Spec:** `docs/spec.md`", "**Parallel:** 1+2, 3+4", "")
+        self.assertEqual(lint(skeleton(self.CONTRACT, stories(1), head=fine)), [])
 
 
 class SpanRuleTest(unittest.TestCase):

@@ -5,6 +5,7 @@
     "title": "Loom PWA: a flow's design, spec, progress, story states and costs",
     "stage": "run",
     "status": "parked",
+    "kind": "run",
     "run": "2026-11-09-flow-visualisation",
     "done": 2,
     "total": 5,
@@ -499,10 +500,17 @@
     ]
   },
   "question": {
+    "run": "2026-11-09-flow-visualisation",
     "key": "blocked:2026-11-09-flow-visualisation-s3-dev1",
     "kind": "blocked-decision",
     "story": "3",
-    "text": "2026-11-09-flow-visualisation-s3-dev1 is BLOCKED: its report says on what. The spec doesn't say whether the fleet chip shows a parked run's question kind or the word asks."
+    "text": "2026-11-09-flow-visualisation-s3-dev1 is BLOCKED: its report says on what. The spec doesn't say whether the fleet chip shows a parked run's question kind or the word asks.",
+    "ask": "Should the fleet chip show a parked run's question kind or the word asks?",
+    "reading": "The spec does not say.",
+    "recommend": "Show the kind.",
+    "paths": ["internal/flowview/detail.go"],
+    "words": ["stop"],
+    "free": true
   },
   "kept": [
     "Minor internal/flowview/detail.go:88 name the cache key"

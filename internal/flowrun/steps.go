@@ -15,6 +15,7 @@ const (
 	KindReview  = "review"
 	KindFix     = "fix"
 	KindDocs    = "docs"
+	KindMgr     = "mgr"
 )
 
 // Step is what an attempt's name says: the story it belongs to ("" for the
@@ -34,6 +35,10 @@ var attempt = regexp.MustCompile(`^(dev|gates|review|fix|docs)([1-9][0-9]*)$`)
 // premiseAttempt is a premise step's tail.
 var premiseAttempt = regexp.MustCompile(`^premise([1-9][0-9]*)$`)
 
+// mgrAttempt is a manager step's tail: mgr, the first 8 hex digits of its
+// question key's SHA-256 and the attempt from 1 (flowcore.MgrStep).
+var mgrAttempt = regexp.MustCompile(`^mgr-[0-9a-f]{8}-([1-9][0-9]*)$`)
+
 // StepOf parses run's attempt name <run>-<prefix><k> (engine.next), with
 // the run's stories, so that an id storyPrefix keeps with a '-' in it
 // matches whole: the longest story prefix wins. ok is false for another
@@ -47,7 +52,15 @@ func StepOf(run, name string, stories []Story) (Step, bool) {
 		n, _ := strconv.Atoi(m[1])
 		return Step{Kind: KindPremise, K: n}, true
 	}
+	if m := mgrAttempt.FindStringSubmatch(rest); m != nil { // a question before any story: the premises'
+		n, _ := strconv.Atoi(m[1])
+		return Step{Kind: KindMgr, K: n}, true
+	}
 	if tail, ok := strings.CutPrefix(rest, finalStory+"-"); ok {
+		if m := mgrAttempt.FindStringSubmatch(tail); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			return Step{Final: true, Kind: KindMgr, K: n}, true
+		}
 		m := attempt.FindStringSubmatch(tail)
 		if m == nil || m[1] == KindDev || m[1] == KindDocs { // the final round has no developer and no doc pass
 			return Step{}, false
@@ -65,6 +78,10 @@ func StepOf(run, name string, stories []Story) (Step, bool) {
 		if !ok {
 			continue
 		}
+		if m := mgrAttempt.FindStringSubmatch(tail); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			return Step{Story: id, Kind: KindMgr, K: n}, true
+		}
 		if m := attempt.FindStringSubmatch(tail); m != nil {
 			n, _ := strconv.Atoi(m[2])
 			return Step{Story: id, Kind: m[1], K: n}, true
@@ -75,7 +92,7 @@ func StepOf(run, name string, stories []Story) (Step, bool) {
 
 // QuestionStep is the step a parked run's question is about, for the
 // board's amber cell: a key that names an attempt (tree:, ctx:, failed:,
-// blocked:, gates:, strays:, limit:) is that attempt; a review's question (design:,
+// blocked:, gates:, strays:, limit:, and a manager step's tree:) is that attempt; a review's question (design:,
 // unresolved:, plan:) is its story's review, or the final round's; the
 // premises' question is the premise row's. ok is false for a key this
 // build doesn't know.
@@ -93,6 +110,14 @@ func QuestionStep(run string, q Question, stories []Story) (Step, bool) {
 			return Step{}, false
 		}
 		return Step{Story: q.Story, Kind: KindReview}, true
+	case "commit":
+		// commit:<spec|plan>:<the judged question's key>:<n>: the step of the
+		// question whose answer the commit was recording.
+		_, inner, _ := strings.Cut(rest, ":")
+		if i := strings.LastIndex(inner, ":"); i >= 0 {
+			inner = inner[:i]
+		}
+		return QuestionStep(run, Question{Key: inner, Story: q.Story}, stories)
 	case "premise-design":
 		return Step{Kind: KindPremise}, true
 	}

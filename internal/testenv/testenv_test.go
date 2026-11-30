@@ -248,13 +248,13 @@ func TestIsolateLoomDirs_ClearsTheLinksToTheRealDaemon(t *testing.T) {
 	for _, name := range []string{EnvHome, EnvGlobalDir, EnvClaudeTmpDir, EnvClaudeConfigDir} {
 		t.Setenv(name, os.Getenv(name))
 	}
-	for _, name := range []string{EnvModSocket, EnvLaunch, EnvJob} {
+	for _, name := range []string{EnvModSocket, EnvLaunch, EnvJob, EnvDaemonChild} {
 		t.Setenv(name, "from-the-session")
 	}
 	cleanup, err := IsolateLoomDirs()
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
-	for _, name := range []string{EnvModSocket, EnvLaunch, EnvJob} {
+	for _, name := range []string{EnvModSocket, EnvLaunch, EnvJob, EnvDaemonChild} {
 		_, set := os.LookupEnv(name)
 		assert.False(t, set, name)
 	}

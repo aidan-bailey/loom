@@ -49,6 +49,7 @@ func TestMain(m *testing.M) {
 func TestTestenvNamesMatchConfig(t *testing.T) {
 	assert.Equal(t, EnvHome, testenv.EnvHome)
 	assert.Equal(t, EnvGlobalDir, testenv.EnvGlobalDir)
+	assert.Equal(t, EnvDaemonChild, testenv.EnvDaemonChild)
 }
 
 // TestDefaultDirsResolveUnderThrowawayHome pins TestMain's isolation: with

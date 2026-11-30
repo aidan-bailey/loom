@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/sched"
@@ -33,7 +34,7 @@ func newFlowFixture(t *testing.T) *flowFixture {
 	f := &flowFixture{m: wqModel(t)}
 	f.inst = activeInst(t, f.m, "owner")
 	f.id = f.m.idOf(f.inst)
-	f.sums = []flowview.Summary{{Plan: "docs/p.md", Stage: flowview.StageRun, Status: flowrun.Running, Run: "r", Engine: 7, Total: 2}}
+	f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindRun, Stage: flowview.StageRun, Status: flowrun.Running, Run: "r", Engine: 7, Total: 2}}
 	swap(t, &findFlows, func(worktree, base, records string) ([]flowview.Summary, error) {
 		f.looks++
 		assert.Equal(t, f.inst.GetWorktreePath(), worktree)
@@ -189,7 +190,7 @@ func replyFor(t *testing.T, events []Event, req ReqID) Reply {
 func boardFixture(t *testing.T, f *flowFixture) *[][]string {
 	t.Helper()
 	board := flowview.FlowDetail{
-		Summary: flowview.Summary{Plan: "docs/p.md", Spec: "docs/s-design.md", Run: "r", Status: flowrun.Running},
+		Summary: flowview.Summary{Plan: "docs/p.md", Spec: "docs/s-design.md", Kind: flowview.KindRun, Run: "r", Status: flowrun.Running},
 		Stories: []flowview.StoryView{{ID: "1", Steps: []flowview.StepView{
 			{Name: "r-s1-dev1", Kind: "dev", K: 1, Role: "intermediate-dev", Status: "DONE", Session: "dsess", Jobs: []sched.JobID{3}},
 			{Name: "r-s1-review1", Kind: "review", K: 1, Role: "code-quality-reviewer", Status: flowrun.AgentRunning, Jobs: []sched.JobID{8}},
@@ -262,6 +263,71 @@ func TestReadFlow_PricesAgainOnlyWhenTheAgentsMovedOrTimePassed(t *testing.T) {
 	f.m.ReadFlow(f.id, "docs/p.md", 3)
 	f.pump(t)
 	assert.Equal(t, 2, runs(), "an agent runs, and flowPriceEvery has passed")
+}
+
+// A draft is priced by `loom flow costs draft <id> --json`, with no --session
+// arguments (the command takes none), and priced again when its phase or its
+// rows moved or, while it runs, flowPriceEvery passed: a draft's detail has no
+// agent rows to key the pricing on.
+func TestReadFlow_ADraftIsPricedByCostsDraftAndAgainWhenItMoves(t *testing.T) {
+	f := newFlowFixture(t)
+	board := flowview.FlowDetail{Summary: flowview.Summary{
+		Plan: "docs/p.md", Spec: "docs/s-design.md", Kind: flowview.KindDraft, Run: "p-draft",
+		Status: flowrun.Running, Phase: "drafting 1 of 2", Drafted: 1,
+	}}
+	swap(t, &detailFlow, func(worktree, base, records, plan string) (flowview.FlowDetail, error) { return board, nil })
+	swap(t, &flowHistory, func(string) ([]flowview.PastRun, error) { return nil, nil })
+	swap(t, &flowRepoKey, func(string) (string, error) { return "-k", nil })
+	var calls [][]string
+	swap(t, &runFlowCosts, func(dir string, env []string, args ...string) ([]byte, error) {
+		calls = append(calls, args)
+		if args[0] == "design" {
+			return []byte(`{"sessions": [], "total": {"usd": 0}}`), nil
+		}
+		return []byte(`{"run": "p-draft", "agents": [], "managers": [], "total": {"usd": 2.5}}`), nil
+	})
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	swap(t, &flowNow, func() time.Time { return now })
+	priced := func() [][]string {
+		var out [][]string
+		for _, c := range calls {
+			if c[0] == "draft" {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	read := func(req ReqID) FlowView {
+		f.m.ReadFlow(f.id, "docs/p.md", req)
+		r := replyFor(t, f.pump(t), req)
+		require.NoError(t, r.Err)
+		return r.Flow
+	}
+
+	v := read(1)
+	require.Len(t, priced(), 1)
+	assert.Equal(t, []string{"draft", "p-draft", "--json"}, priced()[0])
+	assert.InDelta(t, 2.5, v.Costs.Spent, 1e-9)
+	assert.Nil(t, v.Costs.Projection)
+	assert.NotEmpty(t, v.Costs.Why)
+
+	read(2)
+	assert.Len(t, priced(), 1, "nothing moved")
+	board.Phase = "drafting 2 of 2"
+	read(3)
+	assert.Len(t, priced(), 2, "the phase moved")
+	board.Drafted = 2
+	read(4)
+	assert.Len(t, priced(), 3, "the rows moved")
+	now = now.Add(flowPriceEvery)
+	read(5)
+	assert.Len(t, priced(), 4, "the draft runs, and flowPriceEvery has passed")
+	board.Status = flowrun.Parked
+	read(6)
+	assert.Len(t, priced(), 5, "the status moved")
+	now = now.Add(flowPriceEvery)
+	read(7)
+	assert.Len(t, priced(), 5, "a parked draft has no agent running: time alone prices nothing")
 }
 
 func TestReadFlow_APricerFailureIsTheCostsError(t *testing.T) {
@@ -345,4 +411,118 @@ func TestFlowJobFacts_CarryWhyAJobWaits(t *testing.T) {
 	times, _ := f.m.flowJobFacts(f.id)
 	assert.Equal(t, why, times[9].Waiting)
 	assert.Empty(t, times[10].Waiting, "a running job waits for nothing")
+}
+
+// loomScript makes loomFlow run an executable shell script with body in
+// place of this binary.
+func loomScript(t *testing.T, body string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "loom")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755))
+	swap(t, &loomExecutable, func() (string, error) { return path, nil })
+}
+
+// loomFlow marks its command as the daemon's (config.EnvDaemonChild), so
+// the command's own join never replaces the daemon.
+func TestLoomFlow_MarksItsCommandAsTheDaemons(t *testing.T) {
+	loomScript(t, "printf 'child=%s\\n' \"$LOOM_DAEMON_CHILD\"\n")
+	t.Setenv(config.EnvDaemonChild, "")
+	out, err := loomFlow(t.TempDir(), nil, time.Minute, "", "flow")
+	require.NoError(t, err)
+	assert.Equal(t, "child=1\n", string(out))
+}
+
+// loomFlow runs the binary in the directory it is given, with the daemon's
+// environment and the added variables over it (an added one winning over the
+// daemon's own), and the input on stdin.
+func TestLoomFlow_RunsTheBinaryWhereAndAsItIsTold(t *testing.T) {
+	loomScript(t, `printf 'dir=%s\n' "$(pwd -P)"
+printf 'added=%s\n' "$LOOM_TEST_FLOW_ADDED"
+printf 'kept=%s\n' "$LOOM_TEST_FLOW_KEPT"
+printf 'args=%s\n' "$*"
+printf 'stdin=%s\n' "$(cat)"
+`)
+	t.Setenv("LOOM_TEST_FLOW_ADDED", "the daemon's own")
+	t.Setenv("LOOM_TEST_FLOW_KEPT", "inherited")
+	dir := t.TempDir()
+	want, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+
+	out, err := loomFlow(dir, []string{"LOOM_TEST_FLOW_ADDED=the session's"}, time.Minute, "Blue.", "flow", "run", "answer")
+	require.NoError(t, err)
+	assert.Equal(t, "dir="+want+"\nadded=the session's\nkept=inherited\nargs=flow run answer\nstdin=Blue.\n", string(out))
+
+	out, err = loomFlow(dir, nil, time.Minute, "", "flow", "costs")
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "\nstdin=\n", "no stdin is none")
+}
+
+func TestLoomFlow_AFailureCarriesTheFirstStderrLine(t *testing.T) {
+	loomScript(t, "echo 'loom flow run answer: refused' >&2\necho 'a second line' >&2\nexit 2\n")
+	_, err := loomFlow(t.TempDir(), nil, time.Minute, "", "flow")
+	assert.EqualError(t, err, "loom flow run answer: refused")
+
+	loomScript(t, "exit 3\n")
+	_, err = loomFlow(t.TempDir(), nil, time.Minute, "", "flow")
+	assert.EqualError(t, err, "exit status 3", "a silent failure says how it ended")
+
+	swap(t, &loomExecutable, func() (string, error) { return "", errors.New("no binary") })
+	_, err = loomFlow(t.TempDir(), nil, time.Minute, "", "flow")
+	assert.EqualError(t, err, "no binary")
+}
+
+// A CLI join says "loom: using the loom daemon as it is …" and prints the
+// daemon's notices before the command fails; the refusal is the command's own
+// line, not the join's.
+func TestLoomFlow_AFailureSkipsTheJoinsAndNoticesLines(t *testing.T) {
+	loomScript(t, `echo 'loom: using the loom daemon as it is (0.12.0, older than this loom, 0.13.0)' >&2
+echo 'loom: a notice' >&2
+echo 'loom flow run resume: the run is not lost' >&2
+echo 'a second line' >&2
+exit 1
+`)
+	_, err := loomFlow(t.TempDir(), nil, time.Minute, "", "flow")
+	assert.EqualError(t, err, "loom flow run resume: the run is not lost")
+
+	loomScript(t, "echo 'loom: only a notice' >&2\nexit 1\n")
+	_, err = loomFlow(t.TempDir(), nil, time.Minute, "", "flow")
+	assert.EqualError(t, err, "loom: only a notice", "nothing else to say: the last of them")
+}
+
+// The daemon's own variables that tie it to a Claude session are not the
+// command's: a daemon started from a Claude pane would otherwise hand its
+// session id to `flow run answer`, which records the owner's answer as a
+// manager session. What a session's env adds stays.
+func TestLoomFlow_LeavesTheDaemonsClaudeSessionVariablesOut(t *testing.T) {
+	loomScript(t, `printf 'sid=%s\n' "$CLAUDE_CODE_SESSION_ID"
+printf 'job=%s\n' "$CLAUDE_JOB_DIR"
+printf 'kept=%s\n' "$LOOM_TEST_FLOW_KEPT"
+`)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "the pane's")
+	t.Setenv("CLAUDE_JOB_DIR", "a dir")
+	t.Setenv("LOOM_TEST_FLOW_KEPT", "inherited")
+	out, err := loomFlow(t.TempDir(), nil, time.Minute, "", "flow")
+	require.NoError(t, err)
+	assert.Equal(t, "sid=\njob=\nkept=inherited\n", string(out))
+}
+
+func TestLoomFlow_AStuckCommandIsStoppedAtItsTimeout(t *testing.T) {
+	loomScript(t, "exec sleep 60\n")
+	start := time.Now()
+	_, err := loomFlow(t.TempDir(), nil, 200*time.Millisecond, "", "flow")
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 30*time.Second, "the timeout stopped it, not the sleep's end")
+}
+
+// A grandchild that keeps the command's stdout open (a git hook, a helper the
+// command spawned) outlives the timeout's kill of the command itself: the
+// call still returns, within the wait delay, since the Reply it feeds must
+// come.
+func TestLoomFlow_AGrandchildHoldingThePipeDoesNotHoldTheCall(t *testing.T) {
+	swap(t, &flowWaitDelay, 200*time.Millisecond)
+	loomScript(t, "sleep 8 &\nexec sleep 8\n")
+	start := time.Now()
+	_, err := loomFlow(t.TempDir(), nil, 200*time.Millisecond, "", "flow")
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 4*time.Second, "the call returned at the timeout and the wait delay, not when the grandchild ended")
 }

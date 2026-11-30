@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Check a plan skeleton before /flow:draft drafts it: its head, its names contract and its story list.
 
+`check_plan.py --skeleton --json PLAN` runs the same `lint` and, when it finds no problem, prints `skeleton_object`
+as one line of JSON: `spec`, `part` ("N of M", "" without a Part line), `budget_draft` (0 without a Budget line),
+`contract_lines`, `parallel` (the `**Parallel:**` pairs as "a+b") and `stories`, one object per entry with its `id`,
+`title`, `tier` (deep or light), `form`, `files` (normalised, deduplicated), `after` and `markers` (the profile's
+landmine markers the entry's text names).
+
 `check_plan.py --skeleton PLAN` runs `lint`, which reads the plan above its marker line
 (plan_join.MARKER) and returns one problem per failure:
 
@@ -26,6 +32,7 @@
   numbered 1 to M), needed when the spec has one;
 - the Budget line: at most one `**Budget:** draft $<X>; run $<Y> (estimate YYYY-MM-DD)` in the head, the
   owner's approved estimate (the plan treatment spec §5);
+- the Parallel line: at most one `**Parallel:**` line in the head, each entry two story ids joined by `+`;
 - the story budget: more stories than the profile's `[size] plan` (15 when unset) need a `**Size:**` line with a
   reason.
 
@@ -35,11 +42,13 @@ signature can draw a false flag, and the cure is to type it.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from pathlib import Path
 
 from check_plan import (
-    BUDGET_LABEL_RE, BUDGET_VALUE_RE, CODE_RE, DEVELOPERS, FIELDS, FORM_VALUE_RE, H2_RE, PART_RE, PART_VALUE_RE, REVIEW_VALUE_RE, SPEC_RE, STORY_RE, TASK_RE, repo_root,
+    BUDGET_LABEL_RE, BUDGET_VALUE_RE, CODE_RE, DEVELOPERS, FIELDS, FORM_VALUE_RE, H2_RE, PART_RE, PART_VALUE_RE, REVIEW_VALUE_RE, SPEC_RE, STORY_RE, TASK_RE,
+    budget_line, declared_pairs, plan_part, repo_root,
 )
 from flowconf import DEFAULT_PLAN_SIZE, FlowError, optional_profile
 from plan_join import ENTRY_RE, MARKER, STORIES_HEADING, Entry, JoinError, entries, unfenced
@@ -309,18 +318,24 @@ def size_problems(head: list[tuple[int, str]], stories: int, budget: int) -> lis
     return [problem + ("; the **Size:** line gives no reason" if reason == "" else "")]
 
 
+def split_head(text: str) -> tuple[list[int], list[tuple[int, str]], str]:
+    """The line numbers of the marker lines, the unfenced lines above the first as (line number, line), and
+    the text above it (the whole text without a marker)."""
+    numbered = [(index + 1, line) for index, line in unfenced(text)]
+    marks = [n for n, line in numbered if line.rstrip() == MARKER]
+    end = marks[0] if marks else len(text.split("\n")) + 1
+    head = [(n, line) for n, line in numbered if n < end]
+    return marks, head, "\n".join(text.split("\n")[: end - 1])
+
+
 def lint(text: str, plan: Path) -> tuple[list[str], int, int]:
     """Every problem of the skeleton above its marker, its story count, and its contract's non-blank line count."""
     problems: list[str] = []
-    numbered = [(index + 1, line) for index, line in unfenced(text)]
-    marks = [n for n, line in numbered if line.rstrip() == MARKER]
+    marks, head, head_text = split_head(text)
     if not marks:
         problems.append(f"no marker line: the skeleton ends with {MARKER}")
     elif len(marks) > 1:
         problems.append(f"{len(marks)} marker lines, expected one")
-    end = marks[0] if marks else len(text.split("\n")) + 1
-    head = [(n, line) for n, line in numbered if n < end]
-    head_text = "\n".join(text.split("\n")[: end - 1])
 
     spec_text: str | None = None
     spec = next((CODE_RE.findall(m.group(1)) for _, line in head if (m := SPEC_RE.match(line))), None)
@@ -343,6 +358,7 @@ def lint(text: str, plan: Path) -> tuple[list[str], int, int]:
     for n, line in budgets:
         if not BUDGET_VALUE_RE.match(line.split(":**", 1)[1].strip()):
             problems.append(f"line {n}: the **Budget:** line must read draft $<X>; run $<Y> (estimate YYYY-MM-DD)")
+    problems += declared_pairs(head_text)[1]
     for n, line in head:
         if STORY_RE.match(line):
             problems.append(f"line {n}: a ## Story heading: the join writes the stories below the marker")
@@ -379,3 +395,44 @@ def lint(text: str, plan: Path) -> tuple[list[str], int, int]:
     if listed:
         problems += size_problems(head, len(listed), budget)
     return problems, len(listed), sum(1 for _, line in contract if line.strip())
+
+
+def entry_title(line: str) -> str:
+    """An entry line's text after its `- **Story <id>**`, less the leading spaces, dashes or colon and one trailing period."""
+    rest = re.sub(r"^[\s\-\u2013\u2014:]+", "", line.split("**", 2)[2]).rstrip()
+    return rest.removesuffix(".")
+
+
+def skeleton_object(text: str, plan: Path, contract_lines: int) -> dict:
+    """The story list the draft engine reads, from a skeleton `lint` found no problem with (see the module docstring)."""
+    _, head, head_text = split_head(text)
+    lines = head_text.split("\n")
+    listed = entries(head_text)
+    spec = next((CODE_RE.findall(m.group(1)) for _, line in head if (m := SPEC_RE.match(line))), None)
+    part = plan_part(head_text)
+    budget = budget_line(head_text)
+    profile = optional_profile(repo_root(plan))
+    markers = profile.markers if profile else ()
+    stories = []
+    for i, e in enumerate(listed):
+        entry_text = "\n".join(lines[e.line - 1 : listed[i + 1].line - 1 if i + 1 < len(listed) else len(lines)])
+        review = REVIEW_VALUE_RE.match(e.fields.get("Review", ""))
+        form = FORM_VALUE_RE.match(e.fields.get("Form", ""))
+        files = list(dict.fromkeys(posixpath.normpath(p) for p in CODE_RE.findall(e.fields.get("Files", ""))))
+        stories.append({
+            "id": e.sid,
+            "title": entry_title(lines[e.line - 1]),
+            "tier": review.group(1) if review else "deep",
+            "form": form.group(1) if form else "full",
+            "files": files,
+            "after": e.after or [],
+            "markers": [m for m in markers if m in entry_text],
+        })
+    return {
+        "spec": spec[0] if spec else "",
+        "part": f"{part[0]} of {part[1]}" if part else "",
+        "budget_draft": budget[0] if budget else 0,
+        "contract_lines": contract_lines,
+        "parallel": [f"{a}+{b}" for a, b in declared_pairs(head_text)[0]],
+        "stories": stories,
+    }

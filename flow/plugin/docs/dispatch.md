@@ -55,9 +55,10 @@ that must change with it go to the design stage's
 to the per-story and final reviews. For the developer tiers, see [Picking a
 developer](#picking-a-developer).
 
-The tiers spend each model where it pays. The manager holds the judgment and
-talks to the owner, but sits idle while the plan runs. Loom's run engine, a
-Go process, routes the work and spends no tokens. The developers (Haiku or
+The tiers spend each model where it pays. In a run, `flow:manager`, a headless
+agent the engine asks one question at a time, holds the judgment, and the owner
+answers only what it hands over; the session that starts the run ends its turn
+at once. Loom's run engine, a Go process, routes the work and spends no tokens. The developers (Haiku or
 Sonnet, by story) spend most of the tokens, and the reviewers (Opus) judge.
 Questions climb a ladder — developer, manager, owner — and each rung costs
 more than the one below, which is why the engine has `loom flow premises`
@@ -65,8 +66,8 @@ check the plan's code against the tree before the first story.
 
 **The design stage and the run each start from a fresh session.** Every
 manager turn re-reads the whole conversation. The drafting manager's turns are
-its agents' reports, and the run manager's are the engine's questions, so a
-design conversation carried into either is paid for again on
+its agents' reports, and the run session has only the few it takes to start
+the run, so a design conversation carried into either is paid for again on
 each of them. A quiet spell longer than the cache lifetime (one hour on a
 subscription, five minutes on usage credits) makes the next turn write that
 whole context again. The design session therefore ends at a committed spec and
@@ -102,44 +103,23 @@ skeleton, and the owner clears twice: once before `/flow:draft`, once before
    types `/clear`, then `/flow:draft <plan>`. The design session doesn't
    draft, check or review.
 
-`/flow:draft` runs the rest of the design stage from a fresh session. It
-checks the skeleton, settles the names contract with the `flow:drafter`s in a
+`/flow:draft` starts the rest of the design stage from a fresh session, and
+loom's draft engine runs it ([the draft engine](#the-draft-engine-flowdraft)):
+it checks the skeleton, settles the names contract with the `flow:drafter`s in a
 question round and has them draft ([drafting the stories](#drafting-the-stories)),
 joins and checks the drafts, has one `flow:recon` check the seams between the
 stories ([the seams check](#the-seams-check)), has fresh drafters fix what the
 checks found ([fixing the plan](#fixing-the-plan)), writes the
-`**Design stage:**` line, commits the plan by pathspec, and ends with "run
-`/clear`, then `/flow:run <plan>`". It asks the owner only what the spec
-and the names contract don't settle, writes each answer into the spec and
-commits it at once, and reads the agents' reports, never the drafts.
+`**Design stage:**` line and commits the plan by pathspec; the skill ends with
+"run `/clear`, then `/flow:run <plan>`" for the owner. The engine asks the owner
+only what the spec and the names contract don't settle, writes each answer into
+the spec and commits it at once, and reads the agents' reports, never the drafts.
 
-`STATE.md`, in the plan's drafts directory, is its memory: a **Phase** line
-(questions, drafting, checking, seams, fixing or committed) saying what is done and what
-comes next; a line with the start time, `REV` and the session ids; the **Design
-stage** slot, filled when the line is written; one row per story (tier, effort,
-drafter, deviations settled, findings, fixer); the findings files; the open
-questions; and the agents in flight, with their ids and jobs. A fresh
-`/flow:draft` on the same plan resumes from it. After a `/clear` the previous
-session's agents keep running, and their reports go to the cleared
-conversation. So before it dispatches again an agent that `STATE.md` lists in
-flight, a resume checks `ps` and the files the agent writes, and looks for its
-report in its transcript. An agent that finished after the `/clear` handed its
-report back through a `SubagentHandback` call, and the call's input stays in
-`~/.claude/projects/<project>/<old session id>/subagents/agent-<id>.jsonl`
-(`ls -d ~/.claude/projects/*/<old session id>` finds the project), so the
-resume reads it there instead of paying for the job again; only an agent with
-no hand-back is dispatched again. A drafter of the question round has reported
-when its questions file exists, and only one without a file is dispatched
-again; drafting that starts after a `/clear` dispatches its drafters fresh. A drafter on a drafting job is dispatched
-again, fresh, to finish its draft; one on a fix job
-gets its fix-job brief again, with the findings and "some of these may already
-be fixed; fix what remains". A `flow:recon` or
-`flow:premise-check` restarts unless its findings file shows it reported. This
-prints the last hand-back in a transcript, or says there is none:
-
-```bash
-python3 -c 'import json,sys; m=[b["input"]["message"] for l in open(sys.argv[1]) for b in (json.loads(l).get("message") or {}).get("content") or [] if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "SubagentHandback"]; print(m[-1] if m else "no hand-back: the agent had not finished")' <transcript>
-```
+The draft's memory is its state, `<state>/drafts/<draft>.json`, which the engine
+replays from its memoized steps: a restarted or resumed engine (`loom flow draft
+resume`) follows the agent jobs it had queued and queues no second one, so no
+session's context holds anything a `/clear` can lose. `STATE.md` in the plan's
+drafts directory is a reserved name the join skips, not a file the engine reads.
 
 `/flow:run` also runs a plan written by hand, as every plan was before
 `/flow:draft`, once `loom flow check-plan` passes it. `loom flow run start`
@@ -278,6 +258,10 @@ reason doesn't name. Either way the owner decides: make the story full, or
 name the marker or task in the reason.
 
 ### Drafting the stories
+
+The draft engine ([the draft engine](#the-draft-engine-flowdraft)) carries out
+this section and the four after it; `/flow:draft` only starts it. What they say
+is the procedure its briefs and steps follow.
 
 `/flow:draft` dispatches one `flow:drafter` per one or two stories, all in one
 parallel batch and without a name. Drafters are fresh agents, never forks: a
@@ -583,7 +567,7 @@ landmine markers and notes, the idioms and the design registries.
 |------------|-----------|
 | The plan gives the task's code in full and it lands in one or two files with no wiring between them; or a fully specified procedure | `flow:junior-dev` (Haiku @ xhigh) |
 | The plan gives the code, and fitting it into the codebase spans several files — the usual output of brainstorming then writing-plans | `flow:intermediate-dev` (Sonnet @ high) |
-| The last resort: a slice an `flow:intermediate-dev` failed twice, the second time with the manager's decision in its brief, or one the manager asks for | `flow:senior-dev` (Opus @ high) |
+| The last resort: a slice an `flow:intermediate-dev` failed twice, the second time with the answer to its question in its brief, or one the owner asks for | `flow:senior-dev` (Opus @ high) |
 
 **Opus writes code only as a last resort.** Sonnet writes every story that
 needs fitting, Haiku the fully specified small ones, and Opus designs and
@@ -596,8 +580,9 @@ handle, so a plan shouldn't assign it: `loom flow check-plan` warns when one doe
 All three preload [one skill](#the-developers-share-one-preloaded-skill): the
 plan's code is the spec, every deviation is listed, and a decision outside the
 developer's lane goes back as a question to whoever dispatched it. A junior's
-`BLOCKED` moves the slice to `flow:intermediate-dev`; an intermediate's goes to
-the manager for a decision, then to a fresh `flow:intermediate-dev`, and only if that
+`BLOCKED` moves the slice to `flow:intermediate-dev`; an intermediate's is a
+question the engine puts to `flow:manager` (and to the owner when it hands it
+over), and the answer goes to a fresh `flow:intermediate-dev`, and only if that
 fails as well to `flow:senior-dev`. Outside a plan, dispatch a developer with a
 complete brief; the brief takes the plan's place. The plan's code doubles as
 the reviewer's yardstick, which is why cheaper models are safe writing it.
@@ -801,7 +786,8 @@ characters, a skill no agent preloads that doesn't set
 `disable-model-invocation: true` (an owner's command the model could start),
 and any word from `lib/banned-tokens.txt`. The `flow:drafter`, whose guard runs
 with `--drafter` and which never commits, needs no shared-index rules, but its
-guard must run on a `Bash|Write|Edit` matcher. Adding a genuinely new
+guard must run on a `Bash|Write|Edit` matcher; the `flow:manager`, listed with
+mode `manager`, needs no shared-index rules either. Adding a genuinely new
 tool means verifying it with `ToolSearch select:` and then extending
 `VALID_TOOLS` in that script: a deliberate, reviewable act. No agent may list
 `Agent`: a subagent that lists it can spawn subagents of its own, and a
@@ -892,8 +878,7 @@ a diagram the change made false and creates none; and where the code
 contradicts the spec or the plan it documents nothing and reports a `FINDING:`
 line, which joins the Minors kept for the final round.
 
-It never touches code, generated files or the owner's memory, which the
-manager updates at the run's end. When it committed,
+It never touches code, generated files or the owner's memory. When it committed,
 `loom flow conf docs-check --base <the head before it> --head <HEAD>` lists
 the paths it changed that aren't doc paths (the profile's `[docs] paths`,
 `*.md` by default, less its `generated`), and the story gates run again. Its
@@ -946,18 +931,37 @@ process running as a `run` job, that takes every mechanical step itself:
   preamble asks for;
 - it writes the run's record.
 
-It asks the manager every judgement as a typed question: a NEEDS_CONTEXT,
-an intermediate's BLOCKED, a design finding, a premise's DESIGN verdict,
-findings a fix round left open, a second gate failure, a failed agent, a
-doc pass that changed what isn't a doc, a tree that moved. The manager waits on `loom flow run wait` in a background
-Bash, which costs no turns, and answers with `loom flow run answer --from
-spec|owner`: the record counts the questions the spec settled, which a
-judge (3c, not built) could have answered, against the ones that needed the
-owner. A failed agent's question takes a decision, which its retry's brief
-carries. A plan the manager edits and commits with an answer moves the
-stories' line ranges for the later briefs; a run can't add, remove or
-reorder its stories. `start` refuses a `claude_permission_mode` other than
-`auto` or `bypassPermissions`, in which headless agents can't write.
+It asks a typed question for every judgement: a NEEDS_CONTEXT, an
+intermediate's BLOCKED, a design finding, a premise's DESIGN verdict, findings
+a fix round left open, a second gate failure, a failed agent, a doc pass that
+changed what isn't a doc, a tree that moved. Every one of those but the last
+goes to `flow:manager` first, a headless agent run: its system prompt is the
+spec as it stood at the run's base commit (`prefix.md`, passed as
+`--append-system-prompt-file`, the same bytes in every call so the prompt
+cache holds), its brief the spec's `## Answers` and the question, and its
+report is `ANSWER:` (with `AMEND:`, the text the spec should keep) or
+`OWNER:` (with `READING:` and `RECOMMEND:`). The engine appends each
+amendment, and each owner's answer to a question the manager is asked first,
+to `## Answers` and commits the spec by pathspec. The manager may edit the
+plan, the one file its guard lets it write (`LOOM_FLOW_PLAN`); a plan that
+fails check-plan or changes the story list goes back to it once, then to the
+owner. A tree that moved, a lane, a commit a hook refused, a `stop`, a lane
+track's question, any question of a run with no spec, a usage-limit whose reset
+is unknown or the one the last limit named, and a question the manager hands
+over park the run as a card (every one but the last at once, with no manager
+call), which the owner answers from the PWA's flow board, the TUI's overlay or
+`loom flow run answer RUN --from owner [--key KEY] < answer`; `--key` refuses
+an answer to any question but the one its sender saw. No session waits on the
+run: `/flow:run` starts it and ends. The daemon resumes a lost engine once per
+loss (`loom flow run resume RUN --auto`; the engine clears the mark of that
+resume on its first save after a step ends), and a loss of the resumed engine
+before that is a card too. The record counts the answers by source, and its
+in-repo copy, when the profile names a directory, is committed by pathspec when
+the run ends or is cancelled. A failed agent's question takes a decision, which
+its retry's brief carries. A plan the manager edits moves the stories' line
+ranges for the later briefs; a run can't add, remove or reorder its stories.
+`start` refuses a `claude_permission_mode` other than `auto` or
+`bypassPermissions`, in which headless agents can't write.
 
 The engine replays. Each step has a fixed name (`<run>-s3-dev2`) and a
 memoized result in `<state>/runs/<run>.json`, so an engine lost mid-run
@@ -972,7 +976,7 @@ the engine, hooks skipped, and noted in the record; a failed one then runs
 once more before a fixer, since the stale copy may have been all it failed
 on. Any other change a gate run leaves parks the next step as a tree that
 moved.
-Pausing the manager's session spares the run's jobs; killing it ends the run. Agents run with `--max-turns` from their
+Pausing the session that started the run spares the run's jobs; killing it ends the run. Agents run with `--max-turns` from their
 definitions, since `--agent` ignores `maxTurns`.
 
 ### Parallel pairs
@@ -991,10 +995,44 @@ the first creates (no type, function, file or flag the first story's
 untracked files. `loom flow check-plan` fails a pair that isn't adjacent,
 shares a file or holds an exclusive build in both stories, and the seams
 check lists what the first story defines that the second uses. A lane left
-dirty, or whose commits don't apply, asks the manager `lane`: `retry`
-after fixing it by hand, `redo` to build the story again in the session's
-worktree, or `stop`. A lane is removed only once its commits are on the
+dirty, or whose commits don't apply, parks the run at once as a `lane`
+question for the owner (the manager is not asked): `retry` after fixing it by
+hand, `redo` to build the story again in the run's worktree, or `stop`. A
+lane is removed only once its commits are on the
 branch.
+
+## The draft engine (`/flow:draft`)
+
+`/flow:draft <plan>` starts a draft of a skeleton the design session committed,
+and ends. `loom flow draft start` queues an engine, a Go process running as a
+`run` job, that does what the skill's manager session did by hand: it forks one
+`flow:drafter` per story and a `flow:skeleton-reviewer` for the question round,
+asks `flow:manager` to settle the contract, resumes each drafter in waves by
+`Drafts after:`, joins and checks the plan, runs the premise checks, the seams
+recon and the risk reviews, writes each story's findings and runs the fix round,
+the wave and the re-checks, then prices the draft, writes the Design stage line
+and commits the plan. Every judgement is a question, as the run engine's are:
+the manager answers it from the spec when it can (the plan file it may edit is
+the skeleton), and what only the owner can answer parks the draft as a card the
+owner answers from the PWA's flow board, the TUI's overlay or
+`loom flow draft answer DRAFT --from owner [--key KEY] < answer`. A manager's
+question gets two attempts a round and five rounds; the fifth round's card takes
+only `stop`, or `continue` once the owner has edited the skeleton by hand. The
+plan file is modified until the commit, so the tree is checked clean only at
+`start`, and `continue` on a tree that moved looks at every path but the plan.
+
+The draft's state is `<state>/drafts/<draft>.json`, its engine holds
+`<state>/drafts/drafts.lock` for its life, and its jobs carry `LOOM_FLOW_RUN`
+like a run's, so a pause of the session spares them. One engine works in a
+worktree: `start` of a run or a draft refuses while any run or draft hasn't
+ended. A drafts directory that holds files is moved aside to
+`<dir>.<draft>` when an ended draft of the plan names it, and refused
+otherwise: an older `/flow:draft`'s drafts are finished by hand or removed,
+never adopted. The daemon resumes a lost engine once per loss
+(`loom flow draft resume DRAFT --auto`); `loom flow draft cancel` stops the
+engine and every agent run in flight and leaves the drafts and the plan file
+as they are. `loom flow draft show` prints the rows and, once the draft has
+ended, its summary.
 
 ## The developers' git guard and turn caps
 
@@ -1002,7 +1040,8 @@ The `flow:habits` skill's git rules are backed by a hook. Claude ignores
 `hooks` in a plugin agent, so the guard is loom's: every Claude session loom
 launches with flow runs `loom flow guard` before each Bash, Write and Edit
 call, and for the agents `lib/guarded-agents.txt` lists it runs
-`lib/git_guard.py` on the call (`--drafter` for the drafter). It exits 2, which
+`lib/git_guard.py` on the call (`--drafter` for the drafter, `--manager` for the
+manager). It exits 2, which
 blocks the call and hands the agent the reason,
 when a command is `git reset`, `rebase`, `stash`, `clean`, `checkout`,
 `switch`, `restore` or `push`; a commit with `--amend`, `-a` or no
@@ -1017,6 +1056,13 @@ the drafts directory flowconf names for the worktree (the profile's
 `paths.drafts`, `.flow/drafts` by default). A write whose directory can't be
 told, outside a worktree or under a profile flowconf refuses, is blocked. A
 Bash redirect could still write anywhere; the drafter's definition forbids it.
+
+The `flow:manager`, the run engine's judge, runs under `--manager`: its Bash
+calls are held to the same read-only git, and its Write and Edit only to the
+file the environment variable `LOOM_FLOW_PLAN` names (the plan being run),
+symlinks resolved, and to nothing when the variable is unset or empty. Anything
+else it changed, a Bash redirect included, the engine finds in the worktree
+afterwards.
 
 The guard is a session-level hook loom writes into each launch's settings,
 not an agent's frontmatter hook, so it runs in any folder, workspace trust or
@@ -1072,7 +1118,7 @@ write costs twice the base input rate, against 1.25 times for five minutes, so
 an agent that never pauses for five minutes pays more for nothing. `flow:glance`,
 `flow:recon`, `flow:premise-check`, `flow:story-reviewer`, `flow:code-quality-reviewer`,
 `flow:intermediate-dev`, `flow:spec-reviewer`, `flow:drafter` and `flow:doc-writer` set `5m`;
-`flow:senior-dev`, `flow:verifier` and `flow:junior-dev` set `1h`. The cost of `5m` is a cold
+`flow:senior-dev`, `flow:verifier`, `flow:junior-dev` and `flow:manager` set `1h`. The cost of `5m` is a cold
 resume: an agent resumed after five minutes idle writes its whole context
 again, which a `flow:drafter` seldom pays, since every fix job goes to a fresh
 one, except when a NEEDS_CONTEXT answer waits on the owner.

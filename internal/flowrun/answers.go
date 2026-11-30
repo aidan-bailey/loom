@@ -1,101 +1,39 @@
 package flowrun
 
-import (
-	"fmt"
-	"slices"
-	"strings"
-)
+import "github.com/aidan-bailey/loom/internal/flowcore"
 
-// The question kinds (spec §5.4).
+// The question kinds (spec §5.4) and the answer words are flowcore's, with
+// the table of what each kind takes.
 const (
-	KindNeedsContext  = "needs-context"
-	KindBlocked       = "blocked-decision"
-	KindDesignFinding = "design-finding"
-	KindPremiseDesign = "premise-design"
-	KindUnresolved    = "unresolved-findings"
-	KindGateFailure   = "gate-failure"
-	KindAgentFailed   = "agent-failed"
-	KindTreeMoved     = "tree-moved"
-	KindDocsStrayed   = "docs-strayed"
-	// KindUsageLimit is an agent stopped on a usage limit that resets more
-	// than LimitWaitWithin away, or at a time it didn't say (usage-limit
-	// hold spec §3).
-	KindUsageLimit = "usage-limit"
-	// KindLane is a laned story's lane left dirty, or a pick of its commits
-	// that conflicted (parallel pairs spec §5.6).
-	KindLane = "lane"
+	KindNeedsContext  = flowcore.KindNeedsContext
+	KindBlocked       = flowcore.KindBlocked
+	KindDesignFinding = flowcore.KindDesignFinding
+	KindPremiseDesign = flowcore.KindPremiseDesign
+	KindUnresolved    = flowcore.KindUnresolved
+	KindGateFailure   = flowcore.KindGateFailure
+	KindAgentFailed   = flowcore.KindAgentFailed
+	KindTreeMoved     = flowcore.KindTreeMoved
+	KindDocsStrayed   = flowcore.KindDocsStrayed
+	KindCommitFailed  = flowcore.KindCommitFailed
+	KindUsageLimit    = flowcore.KindUsageLimit
+	KindLane          = flowcore.KindLane
+
+	WordStop     = flowcore.WordStop
+	WordAccept   = flowcore.WordAccept
+	WordRetry    = flowcore.WordRetry
+	WordContinue = flowcore.WordContinue
+	WordWait     = flowcore.WordWait
+	WordRedo     = flowcore.WordRedo
 )
 
-// The answer words.
-const (
-	WordStop     = "stop"
-	WordAccept   = "accept"
-	WordRetry    = "retry"
-	WordContinue = "continue"
-	// WordWait resubmits a step a usage limit stopped; the queue holds it
-	// until the limit resets.
-	WordWait = "wait"
-	// WordRedo runs a laned story's developer again in the session's
-	// worktree (parallel pairs spec §5.6).
-	WordRedo = "redo"
-)
+// CheckAnswer is flowcore.CheckAnswer.
+func CheckAnswer(kind, answer string) (string, error) { return flowcore.CheckAnswer(kind, answer) }
 
-var allWords = []string{WordStop, WordAccept, WordRetry, WordContinue, WordWait, WordRedo}
+// Takes is flowcore.Takes.
+func Takes(kind string) string { return flowcore.Takes(kind) }
 
-// takes is each kind's words, and whether it takes text (a decision).
-var takes = map[string]struct {
-	words []string
-	text  bool
-}{
-	KindNeedsContext:  {nil, true},
-	KindBlocked:       {[]string{WordStop}, true},
-	KindDesignFinding: {[]string{WordAccept, WordStop}, true},
-	KindPremiseDesign: {[]string{WordStop}, true},
-	KindUnresolved:    {[]string{WordAccept, WordStop}, true},
-	KindGateFailure:   {[]string{WordRetry, WordAccept, WordStop}, true},
-	KindAgentFailed:   {[]string{WordRetry, WordStop}, true},
-	KindTreeMoved:     {[]string{WordContinue, WordStop}, false},
-	KindDocsStrayed:   {[]string{WordAccept, WordStop}, true},
-	KindUsageLimit:    {[]string{WordWait, WordStop}, false},
-	KindLane:          {[]string{WordRetry, WordRedo, WordStop}, false},
-}
+// AnswerForm is flowcore.AnswerForm.
+func AnswerForm(kind string) (words []string, text bool) { return flowcore.AnswerForm(kind) }
 
-// CheckAnswer checks answer against kind: the word it is, or "" for a text
-// answer. An answer that is exactly a word is that word.
-func CheckAnswer(kind, answer string) (string, error) {
-	t, ok := takes[kind]
-	if !ok {
-		return "", fmt.Errorf("unknown question kind %q", kind)
-	}
-	a := strings.TrimSpace(answer)
-	switch {
-	case a == "":
-		return "", fmt.Errorf("the answer is empty")
-	case slices.Contains(t.words, a):
-		return a, nil
-	case slices.Contains(allWords, a):
-		return "", fmt.Errorf("a %s question doesn't take %q; it takes %s", kind, a, Takes(kind))
-	case !t.text:
-		return "", fmt.Errorf("a %s question takes only %s", kind, Takes(kind))
-	}
-	return "", nil
-}
-
-// Takes is what kind takes, for the manager: "a decision, accept or stop".
-func Takes(kind string) string {
-	t := takes[kind]
-	var parts []string
-	if kind == KindNeedsContext {
-		parts = append(parts, "an answer")
-	} else if t.text {
-		parts = append(parts, "a decision")
-	}
-	parts = append(parts, t.words...)
-	switch len(parts) {
-	case 1:
-		return parts[0]
-	case 2:
-		return parts[0] + " or " + parts[1]
-	}
-	return strings.Join(parts[:len(parts)-1], ", ") + " or " + parts[len(parts)-1]
-}
+// Managed is flowcore.Managed.
+func Managed(kind string) bool { return flowcore.Managed(kind) }

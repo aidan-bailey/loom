@@ -336,6 +336,7 @@ Use the workspace terminal for work that needs unrestricted access to the root c
 | `W` | Open workspace picker |
 | `w` | Open the work view: the host's job queue (see [The Work Queue](#the-work-queue)) |
 | `F` | Open the feedback view: the notes sessions filed about loom (see [Feedback from Sessions](#feedback-from-sessions)) |
+| `A` | Answer the selected session's open flow question: a card shows the question, the manager's reading and recommendation, and any paths; a number key sends a listed answer, `Tab` switches to typing one where the question takes text (`Enter` sends it), `Esc` closes. Not available in overview mode |
 | `S` | Open settings (edit the workspace's config.json: Default Program, Branch Prefix, Base Branch, Profiles, Claude Preferences, Theme; Build Sweep, Job Borrowing and Web Terminal, which apply to all workspaces; Accounts) |
 | `{` / `l` | Previous workspace tab |
 | `}` / `;` | Next workspace tab |
@@ -633,13 +634,13 @@ starts)…`.
   and exits with `loom: the loom daemon was replaced by a newer loom (…);
   run loom again`. An older loom refuses a newer
   daemon (`the loom daemon is …, newer than this loom (…): upgrade loom,
-  or run loom serve stop`); a flow run's engine or a `loom flow … wait`
+  or run loom serve stop`); a flow run's or draft's engine or a `loom flow … wait`
   of the old build that meets one carries on under the daemon's own
   executable (it re-executes it in place, with the same arguments, once
   that file still hashes to the daemon's build; a bounded wait keeps its
   deadline), and where it can't, stops at once, exit 125, saying the
   daemon was upgraded and what carries on with the new loom
-  (`loom flow run resume <run>` for a run). `loom flow gates start`
+  (`loom flow run resume <run>` for a run, `loom flow draft resume <draft>` for a draft). `loom flow gates start`
   always stops. Of two builds of one release, the one of the
   later commit is newer; a build that names no commit (a plain `go build`
   from a source tarball) keeps the daemon that runs, so run
@@ -731,16 +732,24 @@ and answers only phones you have paired.
   `plan_join` marker or a `**Spec:**` line on its branch, a run of
   `loom flow run`, or a spec still in design), dotted amber while its run
   asks: the stage strip (design, spec, draft, run, record, each opening its
-  document), the run's open question with a way to the manager's
-  conversation, a row per story with its steps (dev, gate, review, fix, doc) as
-  cells, and the cost box (the run's spend at API list prices, the whole
-  flow's, a projection, and the cost per story beside the repo's past
-  runs). A row opens its steps, findings and the plan and spec sections it
-  reads. The fleet row shows a flow's chip (`flow 2/5 · asks · $4.71`), and
-  **flows** in the fleet's header opens every session's flows and the
-  host's past runs. The flow screens only show. A strip under the
-  tabs shows the session's state and age, its line counts, its pull
-  request and its account's usage; tap it for the info tab. The
+  document), the run's open question as a card (the question, the
+  manager's reading and recommendation, the paths, a button per answer and
+  a text field when the answer is free), a row per story with its steps
+  (dev, gate, review, fix, doc) as cells, and the cost box (the run's
+  spend at API list prices, the whole flow's, a projection, and the cost
+  per story beside the repo's past runs). A row opens its steps, findings
+  and the plan and spec sections it reads. The fleet row shows a flow's
+  chip (`flow 2/5 · asks · $4.71`), and **flows** in the fleet's header
+  opens every session's flows and the host's past runs. A session with a
+  flow card is listed under needs-you as `Flow asks`, and the phone is
+  pushed once for it and once when a run or a draft ends (`<plan title>:
+  drafted` when a draft ends done, `<plan title>: <status>` otherwise). The
+  board's card is the one
+  flow screen that answers: a button sends a word, the text field sends a
+  typed answer, and an engine-lost card has a resume button; the other
+  flow screens only show. A strip under the tabs shows the session's state
+  and age, its line counts, its pull request and its account's usage; tap
+  it for the info tab. The
   conversation is its recent turns: each prompt (yours, a background
   task's, or a subagent's report), Claude's replies as it formatted them,
   its thinking as a folded line (tap to read it), and its tool calls as
@@ -830,6 +839,8 @@ and answers only phones you have paired.
   requires the tap, iOS 16.4 or later, and only for an app installed to the
   Home Screen); the phone can take minutes to finish. Each device
   chooses *waiting*, *finished* or both, and can pause them for an hour. A
+  flow's question (a flow card) is pushed under *waiting* and a flow run's
+  end under *finished*, and both open the session's flow board. A
   notification is tagged by session, so a session shows at most one, and
   opens it (on its mockup tab while that is new and no dialog is open); the
   Home Screen badge counts the sessions that need you, and the app keeps
@@ -1186,11 +1197,11 @@ Each call runs as the session's own account and takes about 2 s and $0.0003 of p
 Loom ships the agent flow: a pinned roster of subagents that runs an implementation plan story by story. Every Claude session loom launches gets it as the `flow` plugin, beside the loom mod, unless the `flow` setting is off:
 
 - `/flow:init` drafts the repo's profile, `.claude/flow.toml` (gates, landmines, review idioms), for you to commit;
-- `/flow:draft <plan>` has drafters write a plan's stories from its spec and skeleton;
-- `/flow:run <plan>` runs them with loom's run engine: a `run` job that dispatches a developer per story and reviewers for each story and the whole, each as a headless agent job, runs the gates itself, parks on every question for the session to answer from the spec or ask you, and writes the run's record. A plan's `**Parallel:**` line lets a story's developer work in a lane beside the story before it. Pausing the session spares the run; killing it ends the run;
+- `/flow:draft <plan>` starts loom's draft engine on a plan's committed skeleton: a `run` job that asks the drafters, the skeleton reviewer, the seams recon and the risk reviewers as headless agent jobs, joins and checks the plan, runs the fix rounds itself, asks a headless `flow:manager` each judgement it can, shows what only you can answer as a card (in the PWA's flow board, in the TUI with `A` on the session, or by `loom flow draft answer`), and commits the plan. The session that starts the draft ends its turn at once. Pausing the session spares the draft; killing it ends the draft;
+- `/flow:run <plan>` runs them with loom's run engine: a `run` job that dispatches a developer per story and reviewers for each story and the whole, each as a headless agent job, runs the gates itself, asks a headless `flow:manager` each question it would park on, shows what only you can answer as a card (in the PWA's flow board, in the TUI with `A` on the session, or by `loom flow run answer`), and writes the run's record. The session that starts the run ends its turn at once. A plan's `**Parallel:**` line lets a story's developer work in a lane beside the story before it. Pausing the session spares the run; killing it ends the run;
 - `/flow:retro` reads the run records and proposes changes to the roster or a profile.
 
-The four are yours to type; agents never start them. The agents are `flow:<name>` (`flow:verifier`, `flow:intermediate-dev`, …). A PreToolUse hook loom adds to each session, `loom flow guard`, blocks the git commands that would sweep or rewrite the shared worktree for the developers and the drafter. Each launch gets its own copy of the plugin and its tools in its hooks folder, so a session keeps the version it launched with. Run records and retros live in `~/.loom/flow/records/`. The tools the agents call are `loom flow <tool>` (see [Flow Subcommands](#flow-subcommands)); they need `python3` 3.11 or later on `PATH`.
+The four are yours to type; agents never start them. The agents are `flow:<name>` (`flow:verifier`, `flow:intermediate-dev`, …). A PreToolUse hook loom adds to each session, `loom flow guard`, blocks the git commands that would sweep or rewrite the shared worktree for the developers, holds the drafter to read-only git and to writes under its drafts directory, and holds the manager to read-only git and to writes to the plan file alone. Each launch gets its own copy of the plugin and its tools in its hooks folder, so a session keeps the version it launched with. Run records and retros live in `~/.loom/flow/records/`. The tools the agents call are `loom flow <tool>` (see [Flow Subcommands](#flow-subcommands)); they need `python3` 3.11 or later on `PATH`.
 
 Coming from the standalone flow (`~/.claude/flow`, linked by its `install.sh`)? Once no supervised run uses the old copy, run its `install.sh --uninstall` (and again with `CLAUDE_CONFIG_DIR` set to each loom account's config dir), then `loom flow import ~/.claude/flow`: it copies the run records and prints where each repo's profile belongs.
 
@@ -1430,18 +1441,19 @@ Inside a session loom launched, each tool runs from the session's own copy (`$LO
 | Command | Description |
 |---------|-------------|
 | `flow conf <key\|status\|show --for ROLE\|state\|drafts STEM\|vacuous FILE\|roster\|gates …\|docs-check --base B --head H\|doctor>` | The repo's flow key, profile and role blocks, its state and drafts directories, the gates to run, the roster ID, and the paths a doc pass changed that aren't docs |
-| `flow check-plan <plan>` | Check that a plan is ready for the supervised option |
+| `flow check-plan [--skeleton [--json]] <plan>` | Check that a plan is ready for the supervised option; `--skeleton` checks a skeleton instead, and `--json` prints its story list |
 | `flow estimate <plan>` | Price a plan skeleton's stories by form (full, mechanical or brief), stage by stage, from the run records or the priors, and print the `**Budget:**` line the owner approves |
 | `flow plan-review --select <plan>` | Which stories `/flow:draft`'s plan review reads |
 | `flow packet`, `flow join`, `flow premises`, `flow conformance` | The drafting and review tools `/flow:draft` and the run engine run |
-| `flow costs session [<id>] [--since T] [--until T] [--plan P]`, `flow costs records [FILE …]`, `flow costs run <run>` | Token usage and API-price cost of a session's agents, totals over run records, or a `/flow:run` run's manager sessions and headless agent runs |
+| `flow costs session [<id>] [--since T] [--until T] [--plan P]`, `flow costs records [FILE …]`, `flow costs run <run>`, `flow costs draft <draft> [--json]` | Token usage and API-price cost of a session's agents, totals over run records, a `/flow:run` run's manager sessions and headless agent runs, or a draft's agent runs |
 | `flow doctor` | Check that a supervised run can start here (`flow conf doctor`) |
 | `flow check-agents` | Lint the flow plugin's agents and skills |
 | `flow wait start <name> -- <cmd>`, `flow wait wait (<name> \| --job <N>) [secs]` | Queue a long step for an agent as a job and print its ID; wait for it inside a turn (75: still running, 70: lost); refuses polls |
-| `flow agent run <role> [--effort E] [--name N] < brief`, `flow agent wait [<id>] [secs]`, `flow agent answer <id> < answer`, `flow agent show\|list\|cancel [<id>]` | Run a flow agent headless as an agent job (inside a session: its account, flow root and permission mode, the git guard, your plugins off), wait for its report inside a turn (0: a report, 1: failed or cancelled, 75: running), and resume it with an answer |
-| `flow run start <plan>`, `flow run wait [<run>]`, `flow run answer <run> --from spec\|owner < answer`, `flow run show\|list\|resume\|cancel [<run>]` | The run engine behind `/flow:run`: start a run (its engine is a `run` job; it refuses unless `claude_permission_mode` is `auto` or `bypassPermissions`, since its agents run headless), wait with no cap until it parks on a question or ends (0: parked or ended, 1: cancelled or the engine lost, with its cause; a restarted daemon is joined again; a newer one is carried on under by re-executing its build, else ends it at once, exit 125: resume the run with the new loom), answer the question in the form it takes (a decision, or `stop`, `accept`, `retry`, `continue`; an answer that carries an edited plan re-reads its stories' line ranges) and say where the answer came from (`spec`: settled without you; `owner`: you were asked), which the record counts, queue a lost engine again, or cancel the run and write its record |
+| `flow agent run <role> [--effort E] [--name N] < brief`, `flow agent wait [<id>] [secs]`, `flow agent answer <id> < answer`, `flow agent show\|list\|cancel [<id>]` | Run a flow agent headless as an agent job (inside a session: its account, flow root and permission mode, the git guard, your plugins off), wait for its report inside a turn (0: a report, 1: failed or cancelled, 75: running), and resume it with an answer (a run that finished takes a second brief the same way) |
+| `flow run start <plan>`, `flow run wait [<run>]`, `flow run answer <run> --from spec\|owner [--key <key>] < answer`, `flow run resume [<run>] [--auto]`, `flow run show\|list\|cancel [<run>]` | The run engine behind `/flow:run`: start a run (its engine is a `run` job; it refuses unless `claude_permission_mode` is `auto` or `bypassPermissions`, since its agents run headless), wait with no cap until it parks on a question or ends (0: parked or ended, 1: cancelled or the engine lost, with its cause; a restarted daemon is joined again; a newer one is carried on under by re-executing its build, else ends it at once, exit 125: resume the run with the new loom), answer the question in the form it takes (a decision, or `stop`, `accept`, `retry`, `continue`; an answer that carries an edited plan re-reads its stories' line ranges) and say where the answer came from (`spec`: settled without you; `owner`: you were asked), which the record counts (`--key` refuses an answer to any question but the one named), queue a lost engine again (`--auto` is the daemon's automatic resume, once per loss: it does nothing for an engine that isn't lost and refuses a run it resumed whose engine has made no progress since), or cancel the run and write its record (the engine and a cancel commit the record's in-repo copy by pathspec when the profile names a directory) |
+| `flow draft start <plan>`, `flow draft wait [<draft>]`, `flow draft answer <draft> --from spec\|owner [--key <key>] < answer`, `flow draft resume [<draft>] [--auto]`, `flow draft show\|list\|cancel [<draft>]` | The draft engine behind `/flow:draft`: start a draft from a committed skeleton (its engine is a `run` job; it refuses unless `claude_permission_mode` is `auto` or `bypassPermissions`, a dirty tree, a failing skeleton check, a plan that names no spec, and any run or draft here that hasn't ended; a drafts directory an ended draft of the plan names is moved aside to `<dir>.<draft>`, any other with files is refused), wait with no cap until it parks on a question or ends (as `flow run wait` does), answer the question in the form it takes (a decision, or `stop`, `accept`, `continue`; `continue` on a moved tree takes only the plan file changed, and the last round of a question the engine asked in rounds, its fifth, takes only `stop` or `continue`, whatever its kind), queue a lost engine again (`--auto` is the daemon's, once per loss), or cancel the draft: its engine and every agent run in flight, the drafts and the plan file left as they are; `show` prints each story's row and, once the draft has ended, its summary |
 | `flow gates start (--story <commits>… \| --final)`, `flow gates wait [<run>] [secs]`, `flow gates cancel [<run>]` | Queue a story's gates or the final gates as a chain of jobs, wait for the run inside a turn and print each step's verdict (0: passed, 1: failed, 75: not ended, or the daemon still away after a restart), or cancel it; a start or wait that loses the daemon mid-submit joins it again and queues no gate twice |
-| `flow guard` | Loom's PreToolUse hook: the git guard for flow's developers and drafter (reads the hook's JSON on stdin) |
+| `flow guard` | Loom's PreToolUse hook: the guard for flow's developers (no sweeping or history-rewriting git), drafter (read-only git, writes under its drafts directory) and manager (read-only git, writes to the plan file alone); reads the hook's JSON on stdin |
 | `flow path <file>` | The absolute path of a file in this session's copy of the plugin (`docs/dispatch.md`, …); inside a session only |
 | `flow import <checkout>` | Copy a standalone flow checkout's run records into `~/.loom/flow/records` (an identical one is skipped, a differing one refused and listed: exit 1) and print where each of its profiles belongs |
 

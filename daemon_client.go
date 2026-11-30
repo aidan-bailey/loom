@@ -219,7 +219,9 @@ func rejoinWith(link daemonLink, spawn bool) (*rpc.Client, error) {
 }
 
 // replaceGuard refuses to replace a daemon whose tmux server is daemonTmux
-// from inside loom: from a loom-managed tmux session (loom_* or
+// from a loom the daemon started (LOOM_DAEMON_CHILD set, whatever TMUX says:
+// after an in-place rebuild it may be the newer build), and from inside
+// loom: from a loom-managed tmux session (loom_* or
 // claudesquad_*) on that server (compared with tmux.SameServer), or on any
 // server when the daemon did not name its own, unless LOOM_GLOBAL_DIR is
 // set. A loom built from a worktree and run in an agent's pane would
@@ -232,6 +234,9 @@ func rejoinWith(link daemonLink, spawn bool) (*rpc.Client, error) {
 // enclosing are the process's environment and tmux.EnclosingSessionName,
 // for tests.
 func replaceGuard(getenv func(string) string, enclosing func() (string, error), daemonTmux string) error {
+	if getenv(config.EnvDaemonChild) != "" {
+		return errors.New("this loom was started by the daemon, which it must not replace")
+	}
 	tmuxEnv := getenv("TMUX")
 	if tmuxEnv == "" {
 		return nil

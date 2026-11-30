@@ -481,3 +481,28 @@ Snapshot.terminal: boolean
 TerminalState.enabled: boolean
 event terminal data=TerminalState
 GET /api/v1/sessions/{id}/terminal ok=101 page
+FlowQuestion.ask: string
+FlowQuestion.free: boolean
+FlowQuestion.paths: string[] | null
+FlowQuestion.reading: string
+FlowQuestion.recommend: string
+FlowQuestion.words: string[] | null
+union FlowQuestionKind "commit-failed"
+union FlowQuestionKind "engine-lost"
+union FlowStepKind "mgr"
+FlowAnswerBody.answer?: string
+FlowAnswerBody.key?: string
+FlowAnswerBody.run?: string
+FlowResumeBody.run?: string
+POST /api/v1/sessions/{id}/flow/answer body=FlowAnswerBody resp=Notices ok=200
+POST /api/v1/sessions/{id}/flow/resume body=FlowResumeBody resp=Notices ok=200
+FlowQuestion.run: string
+FlowSummary.kind: FlowKind
+union FlowKind ""
+union FlowKind "draft"
+union FlowKind "run"
+union FlowQuestionKind "form"
+union FlowQuestionKind "open-finding"
+union FlowQuestionKind "plan-check"
+union FlowQuestionKind "settle"
+union FlowQuestionKind "triage"

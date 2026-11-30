@@ -11,7 +11,9 @@ export type FileStatus = "A" | "M" | "D" | "R" | "C";
 
 export type FlowCell = "todo" | "running" | "passed" | "failed" | "asks" | "skipped";
 
-export type FlowQuestionKind = "needs-context" | "blocked-decision" | "design-finding" | "premise-design" | "unresolved-findings" | "gate-failure" | "agent-failed" | "tree-moved" | "docs-strayed" | "usage-limit" | "lane" | "";
+export type FlowKind = "run" | "draft" | "";
+
+export type FlowQuestionKind = "needs-context" | "blocked-decision" | "design-finding" | "premise-design" | "unresolved-findings" | "gate-failure" | "agent-failed" | "tree-moved" | "docs-strayed" | "usage-limit" | "lane" | "commit-failed" | "settle" | "triage" | "plan-check" | "form" | "open-finding" | "engine-lost" | "";
 
 export type FlowStageName = "design" | "spec" | "draft" | "run" | "record";
 
@@ -19,7 +21,7 @@ export type FlowStageState = "done" | "now" | "todo" | "unreadable";
 
 export type FlowStatus = "designing" | "designed" | "drafting" | "drafted" | "supervised" | "running" | "parked" | "done" | "stopped" | "cancelled" | "lost" | "";
 
-export type FlowStepKind = "premise" | "dev" | "gates" | "review" | "fix" | "docs";
+export type FlowStepKind = "premise" | "dev" | "gates" | "review" | "fix" | "docs" | "mgr";
 
 export type ItemKind = "text" | "thinking" | "steps" | "compacted" | "note";
 
@@ -163,6 +165,12 @@ export interface Flow {
   costs: FlowCosts;
 }
 
+export interface FlowAnswerBody {
+  run?: string;
+  key?: string;
+  answer?: string;
+}
+
 export interface FlowCosts {
   spent: number;
   by_story: Record<string, number> | null;
@@ -210,10 +218,21 @@ export interface FlowParams {
 }
 
 export interface FlowQuestion {
+  run: string;
   key: string;
   kind: FlowQuestionKind;
   story: string;
   text: string;
+  paths: string[] | null;
+  ask: string;
+  reading: string;
+  recommend: string;
+  words: string[] | null;
+  free: boolean;
+}
+
+export interface FlowResumeBody {
+  run?: string;
 }
 
 export interface FlowStage {
@@ -261,6 +280,7 @@ export interface FlowSummary {
   part: string;
   stage: FlowStageName;
   status: FlowStatus;
+  kind: FlowKind;
   run: string;
   done: number;
   total: number;
@@ -637,6 +657,8 @@ export interface Client {
   flow(id: number, query?: Partial<FlowParams>): Promise<Outcome<Flow>>;
   flowDoc(id: number, query?: Partial<FlowDocParams>): Promise<Outcome<FlowDoc>>;
   flows(): Promise<Outcome<Flows>>;
+  flowAnswer(id: number, body: FlowAnswerBody): Promise<Outcome<Notices>>;
+  flowResume(id: number, body: FlowResumeBody): Promise<Outcome<Notices>>;
   jobControl(id: number, job: number, action: string): Promise<Outcome<Notices>>;
   answer(id: number, ask: string, body: AnswerBody): Promise<Outcome<Notices>>;
   create(body: CreateBody): Promise<Outcome<Created>>;
@@ -680,6 +702,8 @@ export function createClient(t: Transport): Client {
     flow: (id, query) => t.send<Flow>("GET", `/api/v1/sessions/${id}/flow`, queryOf(query), undefined),
     flowDoc: (id, query) => t.send<FlowDoc>("GET", `/api/v1/sessions/${id}/flow/doc`, queryOf(query), undefined),
     flows: () => t.send<Flows>("GET", "/api/v1/flows", undefined, undefined),
+    flowAnswer: (id, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/flow/answer`, undefined, body),
+    flowResume: (id, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/flow/resume`, undefined, body),
     jobControl: (id, job, action) => t.send<Notices>("POST", `/api/v1/sessions/${id}/jobs/${job}/${encodeURIComponent(action)}`, undefined, undefined),
     answer: (id, ask, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/asks/${encodeURIComponent(ask)}/answer`, undefined, body),
     create: (body) => t.send<Created>("POST", "/api/v1/sessions", undefined, body),

@@ -1,13 +1,23 @@
-import { act, render, renderHook, screen, within, type RenderResult } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+  type RenderResult,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Flow, Session } from "@/api/gen";
 import { flowKey, useFlow } from "@/api/reads";
+import { api } from "@/api/request";
 import { panelFor, type PanelProps } from "@/app/panels";
 import { hrefFor } from "@/app/routes";
 import { PanelHost, SessionTabs } from "@/app/shell";
-import { resetFleet, seed } from "@/commands/testkit";
+import "@/commands";
+import { noticesOk, resetFleet, seed } from "@/commands/testkit";
 import { fixtureFlow, fixtureSnapshot } from "@/fixtures";
 import { allSessions } from "@/fleet/groups";
 import "@/panels";
@@ -312,6 +322,55 @@ describe("FlowBody boxes", () => {
     if (found === undefined) throw new Error(`no row ${id}`);
     return found;
   };
+  it("a draft's phase line is its phase, with the status only when it is not running", () => {
+    const draft = (status: string, phase: string): Flow =>
+      board((f) => {
+        f.question = null;
+        f.summary.kind = "draft";
+        f.summary.run = "p-draft";
+        f.summary.phase = phase;
+        f.summary.status = status as Flow["summary"]["status"];
+        f.start = new Date(NOW - 100_000).toISOString();
+        f.end = "";
+      });
+    const view = show({ flow: draft("running", "drafting 4 of 9") });
+    expect(screen.getByText("drafting 4 of 9 · 1m 40s")).toBeInTheDocument();
+    expect(screen.queryByText(/running · drafting 4 of 9/)).toBeNull();
+    view.unmount();
+
+    show({ flow: draft("stopped", "checking") });
+    expect(screen.getByText("stopped · checking · 1m 40s")).toBeInTheDocument();
+  });
+
+  it("a draft's stage strip draws run with no count, and a run's keeps its count", () => {
+    const view = show({
+      flow: board((f) => {
+        f.summary.kind = "draft";
+        f.summary.run = "p-draft";
+        f.summary.total = 9;
+        f.summary.done = 0;
+      }),
+    });
+    expect(stageLinks()[3]?.textContent).toBe("run");
+    view.unmount();
+
+    show({ flow: board() });
+    expect(stageLinks()[3]?.textContent).toBe("run 2/5");
+  });
+
+  it("a lost draft's line names loom flow draft resume", () => {
+    show({
+      flow: board((f) => {
+        f.summary.kind = "draft";
+        f.summary.status = "lost";
+        f.summary.run = "p-draft";
+      }),
+    });
+    expect(
+      screen.getByText("The draft's engine has ended without it: loom flow draft resume p-draft"),
+    ).toBeInTheDocument();
+  });
+
   const meta = (id: string): string => row(id).querySelector(".ml-auto")?.textContent ?? "";
   const cells = (id: string): HTMLElement[] =>
     Array.from(row(id).querySelectorAll<HTMLElement>("[aria-label]"));
@@ -378,25 +437,209 @@ describe("FlowBody boxes", () => {
     expect(first).not.toHaveClass("text-working");
   });
 
-  it("the question box: the kind and story, the text, and the way to the manager's conversation", () => {
+  it("the question card: the legend, the ask, the question, the reading and the recommendation", () => {
     const flow = board();
+    const q = flow.question;
+    if (q === null) throw new Error("the canned board holds no question");
     const view = show({ flow });
     expect(screen.getByText("parked · blocked-decision · story 3")).toBeInTheDocument();
-    expect(screen.getByText(flow.question?.text ?? "")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "open manager ›" })).toHaveAttribute("href", "#/s/6");
+    expect(screen.getByText(q.ask)).toBeInTheDocument();
+    expect(screen.getByText(q.text)).toBeInTheDocument();
+    expect(screen.getByText("the spec says")).toBeInTheDocument();
+    expect(screen.getByText(q.reading)).toBeInTheDocument();
+    expect(screen.getByText("recommended")).toBeInTheDocument();
+    expect(screen.getByText(q.recommend)).toBeInTheDocument();
     view.unmount();
 
-    const noStory = show({
+    show({
       flow: board((f) => {
         if (f.question !== null) f.question.story = "";
       }),
     });
     expect(screen.getByText("parked · blocked-decision")).toBeInTheDocument();
-    noStory.unmount();
+  });
 
+  it("the question card draws the text alone when the manager gave no ask, and no empty labels", () => {
+    const flow = board((f) => {
+      if (f.question === null) return;
+      f.question.ask = "";
+      f.question.reading = "";
+      f.question.recommend = "";
+    });
+    show({ flow });
+    expect(screen.getByText(flow.question?.text ?? "")).toBeInTheDocument();
+    expect(screen.queryByText("the spec says")).toBeNull();
+    expect(screen.queryByText("recommended")).toBeNull();
+    expect(screen.queryByText("question")).toBeNull();
+  });
+
+  it("the question card lists its paths and no list for none", () => {
+    const view = show({
+      flow: board((f) => {
+        if (f.question !== null) f.question.paths = ["a.go", "b.go"];
+      }),
+    });
+    expect(
+      within(screen.getByRole("list", { name: "paths" })).getAllByRole("listitem"),
+    ).toHaveLength(2);
+    expect(screen.getByText("a.go")).toBeInTheDocument();
+    expect(screen.getByText("b.go")).toBeInTheDocument();
+    view.unmount();
+
+    show({
+      flow: board((f) => {
+        if (f.question !== null) f.question.paths = [];
+      }),
+    });
+    expect(screen.queryByRole("list", { name: "paths" })).toBeNull();
+  });
+
+  it("a word is a button that answers the question it was drawn for", async () => {
+    const flowAnswer = vi.spyOn(api, "flowAnswer").mockResolvedValue(noticesOk());
+    const flow = board((f) => {
+      if (f.question !== null) {
+        f.question.words = ["retry", "stop"];
+        // The card names the run it asks about; the board's own may be another.
+        f.question.run = "the-carded-run";
+      }
+    });
+    show({ flow });
+    const words = within(screen.getByRole("group", { name: "answers" })).getAllByRole("button");
+    expect(words.map((b) => b.textContent)).toEqual(["retry", "stop"]);
+    await userEvent.click(screen.getByRole("button", { name: "stop" }));
+    expect(flowAnswer).toHaveBeenCalledOnce();
+    expect(flowAnswer).toHaveBeenCalledWith(6, {
+      run: "the-carded-run",
+      key: flow.question?.key,
+      answer: "stop",
+    });
+  });
+
+  it("a card that takes text draws a field whose send carries the typed answer", async () => {
+    const flowAnswer = vi.spyOn(api, "flowAnswer").mockResolvedValue(noticesOk());
+    show({
+      flow: board((f) => {
+        if (f.question !== null) f.question.free = true;
+      }),
+    });
+    const send = screen.getByRole("button", { name: "Send" });
+    const field = screen.getByRole("textbox", { name: "Your answer" });
+    expect(send).toBeDisabled();
+    await userEvent.type(field, "   ");
+    expect(send).toBeDisabled();
+    await userEvent.clear(field);
+    await userEvent.type(field, "  use the kind  ");
+    expect(send).toBeEnabled();
+    await userEvent.click(send);
+    expect(flowAnswer).toHaveBeenCalledOnce();
+    expect(flowAnswer.mock.calls[0]?.[1]).toMatchObject({ answer: "use the kind" });
+    expect(field).toHaveValue("");
+
+    fireEvent.change(field, { target: { value: "x".repeat(48 * 1024) } });
+    expect(send).toBeEnabled();
+    fireEvent.change(field, { target: { value: "x".repeat(48 * 1024 + 1) } });
+    expect(send).toBeDisabled();
+  });
+
+  it("a refused answer keeps the typed text for another try", async () => {
+    const flowAnswer = vi
+      .spyOn(api, "flowAnswer")
+      .mockResolvedValueOnce({ kind: "refused", status: 409, message: "The question changed." })
+      .mockResolvedValueOnce(noticesOk());
+    show({
+      flow: board((f) => {
+        if (f.question !== null) f.question.free = true;
+      }),
+    });
+    const field = screen.getByRole("textbox", { name: "Your answer" });
+    await userEvent.type(field, "use the kind");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(flowAnswer).toHaveBeenCalledTimes(1);
+    expect(field).toHaveValue("use the kind");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(flowAnswer).toHaveBeenCalledTimes(2);
+    expect(field).toHaveValue("");
+  });
+
+  it("a card that takes no text draws no field", () => {
+    show({
+      flow: board((f) => {
+        if (f.question !== null) f.question.free = false;
+      }),
+    });
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("a new question starts with an empty field", async () => {
+    const free = (key: string): Flow =>
+      board((f) => {
+        if (f.question === null) return;
+        f.question.free = true;
+        f.question.key = key;
+      });
+    const view = show({ flow: free("k1") });
+    await userEvent.type(screen.getByRole("textbox", { name: "Your answer" }), "half an answer");
+    vi.mocked(useFlow).mockReturnValue({ flow: free("k2"), error: "", loading: false });
+    view.rerender(<FlowBody sessionId={6} params={{ id: "6" }} search={{}} />);
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("");
+  });
+
+  it("a draft's question card answers through flow.answer with the draft's id", async () => {
+    const flowAnswer = vi.spyOn(api, "flowAnswer").mockResolvedValue(noticesOk());
+    const flowResume = vi.spyOn(api, "flowResume").mockResolvedValue(noticesOk());
+    const flow = board((f) => {
+      f.summary.kind = "draft";
+      f.summary.run = "p-draft";
+      if (f.question === null) return;
+      f.question.kind = "settle";
+      f.question.story = "";
+      f.question.run = "p-draft";
+      f.question.words = ["continue", "stop"];
+      f.question.free = true;
+    });
+    show({ flow });
+    expect(screen.getByText("parked · settle")).toBeInTheDocument();
+    const words = within(screen.getByRole("group", { name: "answers" })).getAllByRole("button");
+    expect(words.map((b) => b.textContent)).toEqual(["continue", "stop"]);
+    expect(screen.getByRole("textbox")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "continue" }));
+    expect(flowAnswer).toHaveBeenCalledOnce();
+    expect(flowAnswer).toHaveBeenCalledWith(6, {
+      run: "p-draft",
+      key: flow.question?.key,
+      answer: "continue",
+    });
+    expect(flowResume).not.toHaveBeenCalled();
+  });
+
+  it("an engine-lost card offers one resume button that resumes the run", async () => {
+    const flowAnswer = vi.spyOn(api, "flowAnswer").mockResolvedValue(noticesOk());
+    const flowResume = vi.spyOn(api, "flowResume").mockResolvedValue(noticesOk());
+    const flow = board((f) => {
+      if (f.question === null) return;
+      f.question.kind = "engine-lost";
+      f.question.story = "";
+      f.question.words = ["resume"];
+      f.question.run = "the-carded-run";
+      f.question.free = false;
+      f.question.paths = ["/logs/7.log"];
+    });
+    show({ flow });
+    expect(screen.getByText("parked · engine lost")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByText("/logs/7.log")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "resume" }));
+    expect(flowResume).toHaveBeenCalledOnce();
+    expect(flowResume).toHaveBeenCalledWith(6, { run: "the-carded-run" });
+    expect(flowAnswer).not.toHaveBeenCalled();
+  });
+
+  it("no question, no box, and no link to a manager", () => {
+    const view = show({ flow: board() });
+    expect(screen.queryByRole("link", { name: "open manager ›" })).toBeNull();
+    view.unmount();
     show({ flow: board((f) => (f.question = null)) });
     expect(screen.queryByText(/^parked · blocked-decision/)).toBeNull();
-    expect(screen.queryByRole("link", { name: "open manager ›" })).toBeNull();
   });
 
   it("the stories box: the premise row, the stories and the final row, each a link to its row", () => {

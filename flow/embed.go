@@ -125,6 +125,10 @@ const (
 	// Drafter checks every Bash, Write and Edit call, with
 	// git_guard.py --drafter.
 	Drafter Mode = "drafter"
+	// Manager checks every Bash, Write and Edit call, with
+	// git_guard.py --manager: Bash is held to the drafter's read-only git,
+	// and a write lands only on the plan file LOOM_FLOW_PLAN names.
+	Manager Mode = "manager"
 )
 
 // Guards reports whether m checks a call to tool.
@@ -132,7 +136,7 @@ func (m Mode) Guards(tool string) bool {
 	switch m {
 	case Developer:
 		return tool == "Bash"
-	case Drafter:
+	case Drafter, Manager:
 		return tool == "Bash" || tool == "Write" || tool == "Edit"
 	}
 	return false
@@ -157,8 +161,8 @@ func parseGuarded(fsys fs.FS) (map[string]Mode, error) {
 			continue
 		}
 		f := strings.Fields(line)
-		if len(f) != 2 || (Mode(f[1]) != Developer && Mode(f[1]) != Drafter) {
-			return nil, fmt.Errorf("flow: guarded-agents.txt:%d: want `<agent> developer|drafter`, got %q", n, line)
+		if len(f) != 2 || (Mode(f[1]) != Developer && Mode(f[1]) != Drafter && Mode(f[1]) != Manager) {
+			return nil, fmt.Errorf("flow: guarded-agents.txt:%d: want `<agent> developer|drafter|manager`, got %q", n, line)
 		}
 		out[f[0]] = Mode(f[1])
 	}

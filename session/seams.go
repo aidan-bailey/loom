@@ -73,3 +73,12 @@ func (s *Storage) UpdateInstanceForTest(instance *Instance) error {
 
 	return s.writeLocked(data)
 }
+
+// SetFlowEnvForTest sets the environment FlowEnv returns, as a launch with
+// flow would have it, so core's tests can run a flow command for a session
+// without launching one.
+func (i *Instance) SetFlowEnvForTest(env []string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.flowEnvVars = env
+}

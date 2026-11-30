@@ -229,9 +229,15 @@ type terminalStateJSON struct {
 // groupOf says which of the app's four groups a session is listed under and
 // what it is called there. Prompting needs the person; a started Ready is
 // their turn; Running, Loading and Deleting are the agent's; the rest wait.
-// A status this build does not know is listed last under its own name, never
+// A session with a flow card (a run parked on a question for the owner) is
+// listed under needs-you as "Flow asks" whatever its status but Deleting,
+// whose row keeps its status's group, as core's NeedsYou leaves it out. A
+// status this build does not know is listed last under its own name, never
 // as one it might be.
 func groupOf(v core.InstanceView) (group sessionGroup, label string) {
+	if v.Status != session.Deleting && v.HasFlowCard() {
+		return groupNeedsYou, "Flow asks"
+	}
 	switch v.Status {
 	case session.Prompting:
 		return groupNeedsYou, "Needs you"

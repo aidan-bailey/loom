@@ -49,6 +49,46 @@ FORMED = (
 )
 
 
+# The draft engine's Design stage line: no session, and the manager's, recon's and premise checks' figures beside the
+# reviews'. Its forms hold the stories' drafters and fixers alone.
+DRAFT_STAGE = ("- Design stage: draft run plan-draft, 2026-11-26T09:00:00Z to 2026-11-26T10:00:00Z UTC: $20.00 logged, "
+               "$20.50 with estimated thinking; 10,000 plan lines, $2.00 per 1,000 lines; skeleton review $1.50; "
+               "risk review $2.50; manager $1.00; recon $0.50; premise $0.25; budget $25; forms: full 2 stories $9.00, brief 1 story $3.00; "
+               "loom flow roster aaaaaaaaaaaa.\n")
+
+
+class DraftRunStageTest(unittest.TestCase):
+    def test_a_draft_run_line_gives_each_figure(self):
+        m = plan_measures.measure("r", RECORD.replace(STAGE, DRAFT_STAGE), 40.0)
+        self.assertEqual(m.draft_copy, "aaaaaaaaaaaa")
+        self.assertEqual(m.plan_lines, 10000)
+        self.assertEqual(m.draft_usd, 20.0)
+        self.assertEqual(m.skeleton_usd, 1.5)
+        self.assertEqual(m.review_usd, 2.5)
+        self.assertTrue(m.risk_only)
+        self.assertEqual(m.manager_usd, 1.0)
+        self.assertEqual((m.recon_usd, m.premise_usd), (0.5, 0.25))
+        self.assertEqual(plan_measures.overhead(m), 1.75)
+        self.assertEqual(m.forms_draft, {"full": (2, 9.0), "brief": (1, 3.0)})
+
+    def test_the_session_shape_has_no_manager_figure(self):
+        self.assertIsNone(plan_measures.measure("r", RECORD, 40.0).manager_usd)
+        text = RECORD.replace("; plan review $6.00;", "; skeleton review $1.50; risk review $2.50;")
+        self.assertIsNone(plan_measures.measure("r", text, 40.0).manager_usd)
+        m = plan_measures.measure("r", RECORD, 40.0)
+        self.assertEqual((m.recon_usd, m.premise_usd, plan_measures.overhead(m)), (None, None, 0.0),
+                         "a session-shape line has no overhead term: its forms spread those rows")
+
+    def test_without_forms_the_drafting_is_less_the_manager_recon_and_premise_too(self):
+        stage = DRAFT_STAGE.replace("budget $25; forms: full 2 stories $9.00, brief 1 story $3.00; ", "")
+        m = plan_measures.measure("r", RECORD.replace(STAGE, stage), 40.0)
+        self.assertEqual(plan_measures.draft_by_form(m), {"full": (3, 14.25)})
+
+    def test_a_draft_run_line_with_forms_is_taken_as_it_is(self):
+        m = plan_measures.measure("r", RECORD.replace(STAGE, DRAFT_STAGE), 40.0)
+        self.assertEqual(plan_measures.draft_by_form(m), {"full": (2, 9.0), "brief": (1, 3.0)})
+
+
 class FormMeasureTest(unittest.TestCase):
     def test_a_record_gives_its_budget_and_forms(self):
         m = plan_measures.measure("r", FORMED, 40.0)

@@ -127,6 +127,26 @@ Every session's flows and the host's past runs: `{live, past}`, a live one `{ses
 - Client: `flows`
 - Response: `Flows`
 
+### `POST /api/v1/sessions/{id}/flow/answer`
+
+`{run, key, answer}`: the owner's answer to the open question `key` of the flow run `run`, as `loom flow run answer` takes it for a run and `loom flow draft answer` for a draft, by the engine the flow shows. A missing or empty field is 400, and the model's refusal (a run that is not the session's, a question that is no longer open, a command that failed) is the model's 409 with its words.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `flowAnswer`
+- Body: `FlowAnswerBody`
+- Response: `Notices`
+
+### `POST /api/v1/sessions/{id}/flow/resume`
+
+`{run}`: queues the engine of a flow run whose engine is lost again, as `loom flow run resume` does for a run and `loom flow draft resume` for a draft. An empty `run` is 400 and the model's refusal 409.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `flowResume`
+- Body: `FlowResumeBody`
+- Response: `Notices`
+
 ### `POST /api/v1/sessions/{id}/jobs/{job}/{action}`
 
 A control of one of the session's jobs (the job controls spec): `action` is `start` (start a queued job now, past the queue's fit), `park` or `unpark` (a waiting job), `pause` or `resume` (a running one). Any other action is 404 (`no such action`), a malformed `job` 400, and a refusal, a job that is not the session's included, the model's 409.
@@ -384,6 +404,12 @@ A WebSocket upgrade, not a page, to the session's worktree shell, which the mode
 - `others`: `FlowOther[] | null`
 - `costs`: `FlowCosts`
 
+### `FlowAnswerBody`
+
+- `run?`: `string`
+- `key?`: `string`
+- `answer?`: `string`
+
 ### `FlowCosts`
 
 - `spent`: `number`
@@ -432,10 +458,21 @@ A WebSocket upgrade, not a page, to the session's worktree shell, which the mode
 
 ### `FlowQuestion`
 
+- `run`: `string`
 - `key`: `string`
 - `kind`: `FlowQuestionKind`
 - `story`: `string`
 - `text`: `string`
+- `paths`: `string[] | null`
+- `ask`: `string`
+- `reading`: `string`
+- `recommend`: `string`
+- `words`: `string[] | null`
+- `free`: `boolean`
+
+### `FlowResumeBody`
+
+- `run?`: `string`
 
 ### `FlowStage`
 
@@ -483,6 +520,7 @@ A WebSocket upgrade, not a page, to the session's worktree shell, which the mode
 - `part`: `string`
 - `stage`: `FlowStageName`
 - `status`: `FlowStatus`
+- `kind`: `FlowKind`
 - `run`: `string`
 - `done`: `number`
 - `total`: `number`
@@ -833,9 +871,13 @@ A WebSocket upgrade, not a page, to the session's worktree shell, which the mode
 
 `"todo"`, `"running"`, `"passed"`, `"failed"`, `"asks"`, `"skipped"`
 
+### `FlowKind`
+
+`"run"`, `"draft"`, `""`
+
 ### `FlowQuestionKind`
 
-`"needs-context"`, `"blocked-decision"`, `"design-finding"`, `"premise-design"`, `"unresolved-findings"`, `"gate-failure"`, `"agent-failed"`, `"tree-moved"`, `"docs-strayed"`, `"usage-limit"`, `"lane"`, `""`
+`"needs-context"`, `"blocked-decision"`, `"design-finding"`, `"premise-design"`, `"unresolved-findings"`, `"gate-failure"`, `"agent-failed"`, `"tree-moved"`, `"docs-strayed"`, `"usage-limit"`, `"lane"`, `"commit-failed"`, `"settle"`, `"triage"`, `"plan-check"`, `"form"`, `"open-finding"`, `"engine-lost"`, `""`
 
 ### `FlowStageName`
 
@@ -851,7 +893,7 @@ A WebSocket upgrade, not a page, to the session's worktree shell, which the mode
 
 ### `FlowStepKind`
 
-`"premise"`, `"dev"`, `"gates"`, `"review"`, `"fix"`, `"docs"`
+`"premise"`, `"dev"`, `"gates"`, `"review"`, `"fix"`, `"docs"`, `"mgr"`
 
 ### `ItemKind`
 

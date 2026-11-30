@@ -33,6 +33,7 @@ type flowSummaryJSON struct {
 	Part       string           `json:"part"`
 	Stage      flowStageName    `json:"stage"`
 	Status     flowStatus       `json:"status"`
+	Kind       flowKind         `json:"kind"`
 	Run        string           `json:"run"`
 	Done       int              `json:"done"`
 	Total      int              `json:"total"`
@@ -46,9 +47,14 @@ type flowSummaryJSON struct {
 
 func flowSummaryOf(f core.FlowSummary) flowSummaryJSON {
 	s := flowSummaryJSON{
-		Plan: f.Plan, Spec: f.Spec, Title: f.Title, Part: f.Part, Stage: flowStageName(f.Stage), Status: flowStatus(f.Status), Run: f.Run,
+		Plan: f.Plan, Spec: f.Spec, Title: f.Title, Part: f.Part, Stage: flowStageName(f.Stage), Status: flowStatus(f.Status), Kind: flowKind(f.Kind), Run: f.Run,
 		Done: f.Done, Total: f.Total, Drafted: f.Drafted, Asks: flowQuestionKind(f.Asks), Phase: f.Phase,
 		Updated: stamp(f.Updated), Unreadable: f.Unreadable,
+	}
+	if f.Card != nil {
+		// An engine-lost card has no open question in the summary, so its
+		// kind is what the flow tab's dot and the "Flow asks" list read.
+		s.Asks = flowQuestionKind(f.Card.Kind)
 	}
 	if f.Lost {
 		s.Status = flowLost
@@ -122,12 +128,21 @@ type flowStoryJSON struct {
 	Steps      []flowStepJSON      `json:"steps"`
 }
 
-// flowQuestionJSON is a parked run's open question.
+// flowQuestionJSON is the card of a parked run or a lost engine
+// (core.FlowCard): the question, the manager's words about it, and the
+// answer's form (the words that answer it, and whether a typed text does).
 type flowQuestionJSON struct {
-	Key   string           `json:"key"`
-	Kind  flowQuestionKind `json:"kind"`
-	Story string           `json:"story"`
-	Text  string           `json:"text"`
+	Run       string           `json:"run"`
+	Key       string           `json:"key"`
+	Kind      flowQuestionKind `json:"kind"`
+	Story     string           `json:"story"`
+	Text      string           `json:"text"`
+	Paths     []string         `json:"paths"`
+	Ask       string           `json:"ask"`
+	Reading   string           `json:"reading"`
+	Recommend string           `json:"recommend"`
+	Words     []string         `json:"words"`
+	Free      bool             `json:"free"`
 }
 
 // flowOtherJSON is another run of the plan.
@@ -173,10 +188,10 @@ type flowJSON struct {
 	Costs    flowCostsJSON     `json:"costs"`
 }
 
-func flowOf(v core.FlowView, lost bool) flowJSON {
+func flowOf(v core.FlowView, lost bool, card *core.FlowCard) flowJSON {
 	d := v.Detail
 	f := flowJSON{
-		Summary: flowSummaryOf(core.FlowSummary{Summary: d.Summary, Lost: lost, Spent: v.Costs.Spent, Priced: v.Costs.Error == "" && d.Run != ""}),
+		Summary: flowSummaryOf(core.FlowSummary{Summary: d.Summary, Lost: lost, Card: card, Spent: v.Costs.Spent, Priced: v.Costs.Error == "" && d.Run != ""}),
 		Stages:  make([]flowStageJSON, 0, len(d.Stages)), Base: d.Base, Start: d.Start, End: d.End,
 		Stories: make([]flowStoryJSON, 0, len(d.Stories)), Kept: make([]string, 0, len(d.Kept)), Others: make([]flowOtherJSON, 0, len(d.Others)),
 		Costs: costsOf(v.Costs),
@@ -195,8 +210,12 @@ func flowOf(v core.FlowView, lost bool) flowJSON {
 		p := storyOf(*d.Final, v.Times)
 		f.Final = &p
 	}
-	if q := d.Question; q != nil {
-		f.Question = &flowQuestionJSON{Key: q.Key, Kind: flowQuestionKind(q.Kind), Story: q.Story, Text: q.Text}
+	if card != nil {
+		f.Question = &flowQuestionJSON{
+			Run: card.Run, Key: card.Key, Kind: flowQuestionKind(card.Kind), Story: card.Story, Text: card.Text,
+			Paths: listOf(card.Paths), Ask: card.Ask, Reading: card.Reading, Recommend: card.Recommend,
+			Words: listOf(card.Words), Free: card.FreeText,
+		}
 	}
 	for _, k := range d.Kept {
 		f.Kept = append(f.Kept, k.String())
@@ -205,6 +224,14 @@ func flowOf(v core.FlowView, lost bool) flowJSON {
 		f.Others = append(f.Others, flowOtherJSON{ID: o.ID, Status: o.Status, Start: o.Start, Unreadable: o.Unreadable})
 	}
 	return f
+}
+
+// listOf is s as a list that encodes as [], never null.
+func listOf(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return slices.Clone(s)
 }
 
 func storyOf(s flowview.StoryView, times map[sched.JobID]core.JobTimes) flowStoryJSON {
@@ -317,6 +344,19 @@ type flowDocJSON struct {
 	Cut    bool      `json:"cut"`
 }
 
+// flowAnswerBody is POST …/flow/answer: the owner's answer to the open
+// question key of the flow run run.
+type flowAnswerBody struct {
+	Run    string `json:"run"`
+	Key    string `json:"key"`
+	Answer string `json:"answer"`
+}
+
+// flowResumeBody is POST …/flow/resume: the run whose engine is lost.
+type flowResumeBody struct {
+	Run string `json:"run"`
+}
+
 // flowParams is GET …/flow's query, and flowDocParams GET …/flow/doc's.
 type flowParams struct {
 	Plan string `query:"plan"`
@@ -349,15 +389,23 @@ func (l *Layer) readFlow(c *call, p flowParams) (flowJSON, error) {
 	if err != nil {
 		return flowJSON{}, err
 	}
-	lost := false
+	var lost bool
+	var card *core.FlowCard
 	if v, ok := l.client.View(id); ok {
-		for _, f := range v.Flows {
-			if f.Plan == reply.Flow.Detail.Plan {
-				lost = f.Lost
-			}
+		lost, card = flowStateOf(v, reply.Flow.Detail.Plan)
+	}
+	return flowOf(reply.Flow, lost, card), nil
+}
+
+// flowStateOf is the Lost flag and the card of the flow of v whose plan is
+// plan: false and nil for no flow of that plan.
+func flowStateOf(v core.InstanceView, plan string) (lost bool, card *core.FlowCard) {
+	for _, f := range v.Flows {
+		if f.Plan == plan {
+			return f.Lost, f.Card
 		}
 	}
-	return flowOf(reply.Flow, lost), nil
+	return false, nil
 }
 
 // readFlows answers GET /api/v1/flows: every session's flows and the
@@ -390,4 +438,35 @@ func (l *Layer) readFlowDoc(c *call, p flowDocParams) (flowDocJSON, error) {
 	}
 	blocks, cut := buildTreeLimit(reply.FlowDoc.Text, flowview.DocLimit, docTreeNodes, true)
 	return flowDocJSON{Path: reply.FlowDoc.Path, Blocks: blocks, Cut: cut || reply.FlowDoc.Cut}, nil
+}
+
+// answerFlow answers POST /api/v1/sessions/{id}/flow/answer: the owner's
+// answer to a flow run's open question. A field that is empty is 400; the
+// run, the key and the answer are the model's to check (core.AnswerFlow),
+// and its refusal is 409 with its words.
+func (l *Layer) answerFlow(c *call, body flowAnswerBody) (noticesJSON, error) {
+	id, err := c.session()
+	if err != nil {
+		return noticesJSON{}, err
+	}
+	for _, f := range []struct{ name, value string }{{"run", body.Run}, {"key", body.Key}, {"answer", body.Answer}} {
+		if f.value == "" {
+			return noticesJSON{}, &statusError{http.StatusBadRequest, "bad request: the answer route takes its " + f.name}
+		}
+	}
+	return c.act(func(req core.ReqID) { l.client.AnswerFlow(id, body.Run, body.Key, body.Answer, req) })
+}
+
+// resumeFlow answers POST /api/v1/sessions/{id}/flow/resume: queues the
+// engine of a flow run whose engine is lost again. An empty run is 400; the
+// model's refusal is 409 with its words.
+func (l *Layer) resumeFlow(c *call, body flowResumeBody) (noticesJSON, error) {
+	id, err := c.session()
+	if err != nil {
+		return noticesJSON{}, err
+	}
+	if body.Run == "" {
+		return noticesJSON{}, &statusError{http.StatusBadRequest, "bad request: the resume route takes its run"}
+	}
+	return c.act(func(req core.ReqID) { l.client.ResumeFlow(id, body.Run, req) })
 }

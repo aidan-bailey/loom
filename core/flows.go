@@ -57,6 +57,14 @@ const flowPriceEvery = 30 * time.Second
 // flowCostsTimeout bounds one run of the pricer.
 const flowCostsTimeout = 60 * time.Second
 
+// loomExecutable is the binary loomFlow runs: this one. A test swaps it.
+var loomExecutable = os.Executable
+
+// flowWaitDelay is how long loomFlow waits, once its command has ended or its
+// timeout has killed it, for a process it left holding stdout or stderr open
+// (a git hook, a helper) before it gives up on the output. A test swaps it.
+var flowWaitDelay = 5 * time.Second
+
 // flowState is what the model keeps of one instance's flows.
 type flowState struct {
 	sums    []flowview.Summary
@@ -66,6 +74,13 @@ type flowState struct {
 	jobsKey string // flowJobKeys' entry at the last look
 	priced  map[string]pricedRun
 	design  map[string]float64 // by spec, once its plan is committed
+	// resumed is the engine jobs the daemon started its automatic resume for
+	// (by id), so it runs once per engine job (core/flow_cards.go).
+	resumed map[int64]bool
+	// lost is the engine jobs whose automatic resume did not queue them
+	// again (by id): each is an engine-lost card while a look shows its run
+	// running on it.
+	lost map[int64]engineCard
 }
 
 // pricedRun is a run's last pricing: the key it was priced at (each agent
@@ -161,6 +176,8 @@ func (m *Model) deliverFlowLook(r flowLookResult) {
 		log.DebugKV("core.flows.find_failed", "instance", r.inst.Title, "err", r.err.Error())
 	} else {
 		fs.sums = r.sums
+		fs.forgetEngines()
+		m.resumeLostEngines(r.inst, fs)
 	}
 	if fs.dirty {
 		fs.dirty = false
@@ -208,7 +225,7 @@ func (m *Model) maybeFlowLooks() {
 }
 
 // flowSummaries is id's flows for its view: a copy of the last look's,
-// with what only the model knows (Lost, Spent).
+// with what only the model knows (Lost, Spent, Card).
 func (m *Model) flowSummaries(id InstanceID) []FlowSummary {
 	fs := m.flows[id]
 	if fs == nil || len(fs.sums) == 0 {
@@ -216,7 +233,7 @@ func (m *Model) flowSummaries(id InstanceID) []FlowSummary {
 	}
 	out := make([]FlowSummary, 0, len(fs.sums))
 	for _, s := range fs.sums {
-		f := FlowSummary{Summary: s, Lost: m.engineLost(s)}
+		f := FlowSummary{Summary: s, Lost: m.engineLost(s), Card: fs.cardOf(s)}
 		if pr, ok := fs.priced[s.Run]; ok && s.Run != "" && pr.p != nil && pr.err == "" {
 			f.Spent, f.Priced = pr.p.Total.USD, true
 		}
@@ -366,6 +383,12 @@ func readFlowJob(id InstanceID, in flowReadInput) any {
 // priceKey is the run's agent runs with their statuses, which a pricing is
 // good for, and whether any of them runs.
 func priceKey(d flowview.FlowDetail) (string, bool) {
+	if d.Kind == flowview.KindDraft {
+		// A draft's detail has no agent rows: its pricing is good for the
+		// phase, the rows and the status it was taken at, and while it runs
+		// for flowPriceEvery.
+		return strings.Join([]string{d.Status, d.Phase, strconv.Itoa(d.Drafted)}, "|"), d.Status == flowrun.Running
+	}
 	var parts []string
 	running := false
 	for _, s := range allSteps(d) {
@@ -409,16 +432,18 @@ func stepTimes(d flowview.FlowDetail, times map[sched.JobID]JobTimes) map[sched.
 	return out
 }
 
-// priceRun runs `loom flow costs run <run> --json` in the worktree under
-// the session's account, naming each running agent's session that its job
-// log gives and its record doesn't yet; the error is its first stderr line.
+// priceRun runs `loom flow costs <kind> <run> --json` in the worktree under
+// the session's account (kind: the detail's, run or draft), naming each
+// running agent's session that its job log gives and its record doesn't yet
+// (a run's only: a draft's detail has no agent rows); the error is its first
+// stderr line.
 func priceRun(in flowReadInput, d flowview.FlowDetail) (*flowview.Priced, string) {
 	if in.envErr != nil {
 		return nil, "the session's account: " + in.envErr.Error()
 	}
-	args := []string{"run", d.Run, "--json"}
+	args := []string{d.Kind, d.Run, "--json"}
 	for _, s := range allSteps(d) {
-		if s.Session != "" || s.Status != flowrun.AgentRunning || len(s.Jobs) == 0 {
+		if d.Kind != flowview.KindRun || s.Session != "" || s.Status != flowrun.AgentRunning || len(s.Jobs) == 0 {
 			continue
 		}
 		if path, ok := in.logs[s.Jobs[len(s.Jobs)-1]]; ok {
@@ -502,25 +527,66 @@ func initSession(path string) string {
 // added to the daemon's environment, and returns its stdout; an error
 // carries its first stderr line.
 func loomFlowCosts(dir string, env []string, args ...string) ([]byte, error) {
-	bin, err := os.Executable()
+	return loomFlow(dir, env, flowCostsTimeout, "", append([]string{"flow", "costs"}, args...)...)
+}
+
+// loomFlow runs this binary with args in dir for at most timeout, with env
+// added to the daemon's environment (a later entry wins over the daemon's
+// own) and config.EnvDaemonChild set, so its join never replaces the daemon
+// that runs it, and stdin as its input (none when empty), and returns its
+// stdout. The daemon's own variables that tie a process to a Claude session
+// (flowrun.ScrubbedVar: a daemon started from a Claude pane has the pane's
+// CLAUDE_CODE_SESSION_ID) are left out, so an owner's answer is no manager
+// session of the run. An error carries the command's own refusal (its first
+// stderr line that is no join's or notice's "loom: " line).
+func loomFlow(dir string, env []string, timeout time.Duration, stdin string, args ...string) ([]byte, error) {
+	bin, err := loomExecutable()
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), flowCostsTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, append([]string{"flow", "costs"}, args...)...)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); !flowrun.ScrubbedVar(name) {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(append(cmd.Env, config.EnvDaemonChild+"=1"), env...)
+	cmd.WaitDelay = flowWaitDelay
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		line, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
+		line := refusalLine(stderr.String())
 		if line == "" {
 			line = err.Error()
 		}
 		return nil, errors.New(line)
 	}
 	return stdout.Bytes(), nil
+}
+
+// refusalLine is the command's own error in its stderr: the first line that
+// is no "loom: " line, which is how a command's join (using an older daemon
+// as it is, replacing one) and the daemon's notices speak before the command
+// fails; when every line is one, the last. "" for no output.
+func refusalLine(stderr string) string {
+	var last string
+	for _, line := range strings.Split(strings.TrimSpace(stderr), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "loom: ") {
+			return line
+		}
+		last = line
+	}
+	return last
 }
 
 // deliverFlowRead keeps what a ReadFlow priced; its Reply carries the

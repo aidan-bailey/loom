@@ -285,6 +285,7 @@ Installed as a global at engine construction (`script/api.go`).
 | `cs.actions.show_help()` | — | | `ShowHelpIntent` |
 | `cs.actions.open_workspace_picker()` | — | | `WorkspacePickerIntent` |
 | `cs.actions.open_settings()` | — | | `SettingsIntent` |
+| `cs.actions.answer_flow_card()` | — | | `AnswerFlowCardIntent` |
 | `cs.actions.inline_attach_agent()` | — | | `InlineAttachIntent{Pane: Agent}` |
 | `cs.actions.inline_attach_terminal()` | — | | `InlineAttachIntent{Pane: Terminal}` |
 | `cs.actions.fullscreen_attach_agent()` | — | | `FullscreenAttachIntent{Pane: Agent}` |

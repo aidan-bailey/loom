@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,8 +12,12 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowdraft"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/sched"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -114,7 +119,13 @@ func runFixture(t *testing.T, stories ...flowrun.Story) (*testDaemon, string, st
 	for _, name := range []string{"plan.md", "2026-11-06-the-plan.md"} {
 		require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", name), []byte("# A plan\n\n**Design stage:** 1 session, 20 minutes\n"), 0o600))
 	}
-	for _, args := range [][]string{{"init", "-q"}, {"add", "docs"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base"}} {
+	// The spec fakeRunTools.CheckPlan names, committed at the base as a
+	// production run's is: the real Answers reads it, and the manager's prefix
+	// is its text at the base.
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", "spec.md"), []byte("# A spec\n"), 0o600))
+	// The repository has an identity of its own: the engine commits an owner's
+	// answer to the spec, and a record's copy, with whatever the repository holds.
+	for _, args := range [][]string{{"init", "-q"}, {"config", "user.name", "t"}, {"config", "user.email", "t@t"}, {"add", "docs"}, {"commit", "-q", "-m", "base"}} {
 		require.NoError(t, exec.Command("git", append([]string{"-C", repo}, args...)...).Run())
 	}
 	t.Chdir(repo)
@@ -189,8 +200,18 @@ func TestFlowRun_EndToEnd(t *testing.T) {
 
 	st, err := flowrun.Load(filepath.Join(state, "runs", id+".json"))
 	require.NoError(t, err)
+	var built []string
+	managerSteps := 0
+	for _, name := range st.Agents {
+		if strings.Contains(name, "-mgr-") {
+			managerSteps++
+			continue
+		}
+		built = append(built, name)
+	}
+	assert.Equal(t, 1, managerSteps, "story 2's NEEDS_CONTEXT went to the manager first")
 	assert.Equal(t, []string{id + "-s1-dev1", id + "-s1-review1", id + "-s1-fix1", id + "-s1-review2", id + "-s1-docs1",
-		id + "-s2-dev1", id + "-s2-review1", id + "-s2-docs1", id + "-final-review1"}, st.Agents)
+		id + "-s2-dev1", id + "-s2-review1", id + "-s2-docs1", id + "-final-review1"}, built)
 	assert.Equal(t, []string{id + "-s1-gates1", id + "-s1-gates2", id + "-s1-gates3", id + "-s2-gates1", id + "-final-gates1"}, st.Gates,
 		"the fix and the doc pass were gated again")
 	assert.True(t, st.Docs, "start switches the doc pass on when the profile prints its block")
@@ -204,7 +225,7 @@ func TestFlowRun_EndToEnd(t *testing.T) {
 	assert.Contains(t, text, "- Manager: claude-fake m1")
 	assert.Contains(t, text, "COST of "+id)
 	assert.Contains(t, text, "| 1 | intermediate-dev | deep | full | 3 | done | 1 | 0 | 0 | 1/0/0 | no | 1 | 0 |")
-	assert.Contains(t, text, "- Questions: 1; answered from the spec: 0; by the owner: 1.")
+	assert.Contains(t, text, "- Questions: 1; answered by the manager: 0; from the spec: 0; by the owner: 1.")
 	assert.Contains(t, text, "- Asked (needs-context, Story 2): Which colour?\n  Answered by the owner: Blue.")
 	require.Len(t, st.Answers, 1)
 	assert.Equal(t, flowrun.FromOwner, st.Answers[0].From)
@@ -457,7 +478,7 @@ func TestTakenHead(t *testing.T) {
 	gitIn(t, repo, "add", ".")
 	gitIn(t, repo, "commit", "-q", "-m", "base")
 	at := gitIn(t, repo, "rev-parse", "HEAD")
-	st := &flowrun.State{Plan: "plan.md", Spec: "spec.md", Question: &flowrun.Question{At: at}}
+	st := &flowrun.State{Common: flowrun.Common{Plan: "plan.md", Spec: "spec.md", Question: &flowrun.Question{At: at}}}
 	fx := &runFX{cwd: repo}
 	edit := func(f string) {
 		require.NoError(t, os.WriteFile(filepath.Join(repo, f), []byte("v2\n"), 0o600))
@@ -482,7 +503,7 @@ func TestTakenHead(t *testing.T) {
 	edit("plan.md")
 	assert.Empty(t, takenHead(fx, st), "a HEAD that doesn't descend from the recorded one")
 
-	assert.Empty(t, takenHead(fx, &flowrun.State{Plan: "plan.md", Question: &flowrun.Question{}}), "a question parked before At was recorded")
+	assert.Empty(t, takenHead(fx, &flowrun.State{Common: flowrun.Common{Plan: "plan.md", Question: &flowrun.Question{}}}), "a question parked before At was recorded")
 }
 
 func TestFlowRun_ARestartedEngineFollowsWhatItQueued(t *testing.T) {
@@ -630,4 +651,353 @@ func TestPartLine(t *testing.T) {
 	assert.Equal(t, "2 of 3", partLine("**Part:** 2 of 3.\n"))
 	assert.Empty(t, partLine("# P\n\n**Spec:** `s.md`\n"))
 	assert.Empty(t, partLine("# P\n\n## Story 1: x\n\n**Part:** 2 of 3\n"), "a line inside a story is not the plan's")
+}
+
+// The judge names its manager step in the run's state before any agent
+// exists, so a parked run's last step may have no record: cancel leaves it
+// alone and ends the run.
+func TestFlowRun_CancelSkipsALastStepWithNoRecord(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("2", "intermediate-dev"))
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "engine", "plan")
+	require.NoError(t, err)
+	path := filepath.Join(state, "runs", "plan.json")
+	st, err := flowrun.Load(path)
+	require.NoError(t, err)
+	require.NotEmpty(t, st.Agents)
+	last := st.Agents[len(st.Agents)-1]
+	require.Contains(t, last, "-mgr-", "the judge's manager step is the run's last, and started no agent")
+	require.NoFileExists(t, flowrun.AgentPath(filepath.Join(state, "agents"), last))
+
+	out, _, err := runRun(t, "", "cancel", "plan")
+
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "cancelled plan\n")
+	st, err = flowrun.Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, flowrun.Cancelled, st.Status)
+}
+
+// A last step that has a record is still cancelled: the guard skips only a
+// step with none.
+func TestFlowRun_CancelCancelsALastStepThatHasARecord(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("2", "intermediate-dev"))
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "engine", "plan")
+	require.NoError(t, err)
+	path := filepath.Join(state, "runs", "plan.json")
+	agents := filepath.Join(state, "agents")
+	st, err := flowrun.Load(path)
+	require.NoError(t, err)
+	st.Agents = append(st.Agents, "plan-s2-review1")
+	require.NoError(t, flowrun.Save(path, st))
+	require.NoError(t, flowrun.SaveAgent(agents, &flowrun.AgentRecord{Schema: flowrun.AgentSchema, ID: "plan-s2-review1", Role: "story-reviewer",
+		Jobs: []flowrun.AgentRecordJob{{ID: 7}}, Status: flowrun.AgentRunning}))
+
+	out, _, err := runRun(t, "", "cancel", "plan")
+
+	require.NoError(t, err, out)
+	rec, err := flowrun.LoadAgent(agents, "plan-s2-review1")
+	require.NoError(t, err)
+	assert.Equal(t, flowrun.AgentCancelled, rec.Status, "the last step had a record, so cancel marked its run cancelled")
+}
+
+// A state dir's lock names the command whose refusal it is and its own file,
+// is taken by one holder at a time, and is free again once released.
+func TestLockStateDir_NamesItsCommandAndItsFile(t *testing.T) {
+	dir := t.TempDir()
+	old := runLockWait
+	runLockWait = 50 * time.Millisecond
+	t.Cleanup(func() { runLockWait = old })
+
+	unlock, err := lockStateDir(dir, "drafts.lock", engineDraft)
+	require.NoError(t, err)
+	_, err = lockStateDir(dir, "drafts.lock", engineDraft)
+	assert.Equal(t, exitNotRun, exitCode(t, err))
+	assert.ErrorContains(t, err, "loom flow draft: another command or an engine holds "+filepath.Join(dir, "drafts.lock"))
+	other, err := lockStateDir(dir, "runs.lock", engineRun)
+	require.NoError(t, err, "another file in the dir is another lock")
+	other()
+
+	unlock()
+	again, err := lockStateDir(dir, "drafts.lock", engineDraft)
+	require.NoError(t, err, "released")
+	again()
+
+	held, err := lockRunState(dir)
+	require.NoError(t, err)
+	_, err = lockRunState(dir)
+	assert.ErrorContains(t, err, "loom flow run: another command or an engine holds "+filepath.Join(dir, "runs.lock"), "the run's own words are as they were")
+	held()
+}
+
+// The mode check refuses every mode but auto and bypassPermissions, in the
+// words of the command that asked.
+func TestCheckAgentMode_NamesItsCommand(t *testing.T) {
+	before := agentPermissionMode()
+	t.Cleanup(func() { setPermissionMode(t, before) })
+	for _, mode := range []string{"auto", "bypassPermissions"} {
+		setPermissionMode(t, mode)
+		assert.NoError(t, checkAgentMode(engineRun), mode)
+		assert.NoError(t, checkAgentMode(engineDraft), mode)
+	}
+	setPermissionMode(t, "acceptEdits")
+	err := checkAgentMode(engineDraft)
+	assert.Equal(t, exitUsage, exitCode(t, err))
+	assert.ErrorContains(t, err, `loom flow draft: the draft's agents would run headless in claude_permission_mode "acceptEdits"`)
+	err = checkAgentMode(engineRun)
+	assert.Equal(t, exitUsage, exitCode(t, err))
+	assert.ErrorContains(t, err, `loom flow run: the run's agents would run headless in claude_permission_mode "acceptEdits"`)
+}
+
+// An engine job is a run job named for its command and its id, in the
+// submitter's environment less the Claude session's variables and the mark
+// the engine sets for itself; a refused submit is exit 125 saying so.
+func TestQueueEngineJob_QueuesARunJobNamedForItsCommand(t *testing.T) {
+	flowJobsDaemon(t)
+	t.Setenv(envFlowRun, "7")
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("LOOM_FLOWJOB_KEPT", "yes")
+	var queued []sched.Submit
+	old := submitFlowJob
+	submitFlowJob = func(c *client, sub sched.Submit) (sched.JobID, error) {
+		queued = append(queued, sub)
+		return old(c, sub)
+	}
+	t.Cleanup(func() { submitFlowJob = old })
+	dir := t.TempDir()
+
+	var job sched.JobID
+	err := flowDaemon(&cobra.Command{}, func(c *client) error {
+		var err error
+		job, err = c.queueEngineJob(engineDraft, "p-draft", []string{"true"}, dir)
+		return err
+	})
+	require.NoError(t, err)
+	require.Len(t, queued, 1)
+	sub := queued[0]
+	assert.Equal(t, sched.JobID(1), job)
+	assert.Equal(t, sched.KindRun, sub.Kind)
+	assert.Equal(t, "flow draft p-draft", sub.Description)
+	assert.Equal(t, []string{"true"}, sub.Argv)
+	assert.Equal(t, dir, sub.Cwd)
+	assert.Contains(t, sub.Env, "LOOM_FLOWJOB_KEPT=yes", "the rest of the environment passes")
+	assert.NotContains(t, sub.Env, envFlowRun+"=7", "the engine marks its own jobs")
+	assert.NotContains(t, sub.Env, "CLAUDECODE=1", "the session's variables stay out")
+
+	submitFlowJob = func(*client, sched.Submit) (sched.JobID, error) { return 0, errors.New("the queue is full") }
+	err = flowDaemon(&cobra.Command{}, func(c *client) error {
+		_, err := c.queueEngineJob(engineRun, "plan", []string{"true"}, dir)
+		return err
+	})
+	assert.Equal(t, exitNotRun, exitCode(t, err))
+	assert.ErrorContains(t, err, "loom flow run: the engine was not queued: the queue is full")
+}
+
+// saveDraftState writes a draft state with the status to <state>/drafts/id.json.
+func saveDraftState(t *testing.T, state, id, status string) {
+	t.Helper()
+	dir := filepath.Join(state, "drafts")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	st := &flowdraft.State{}
+	st.Schema, st.ID, st.Status = flowdraft.Schema, id, status
+	require.NoError(t, flowdraft.Save(filepath.Join(dir, id+".json"), st))
+}
+
+// One engine runs in a worktree: a run starts only when no draft is live, as
+// a draft starts only when no run is. A state that can't be read is an
+// error, never passed over.
+func TestFlowRun_StartRefusesWhileADraftHasNotEnded(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	runState := filepath.Join(state, "runs", "plan.json")
+	for _, status := range []string{flowcore.Running, flowcore.Parked} {
+		saveDraftState(t, state, "plan-draft", status)
+		_, _, err := runRun(t, "", "start", "docs/plan.md")
+		assert.Equal(t, exitUsage, exitCode(t, err), status)
+		assert.ErrorContains(t, err, "loom flow run: draft plan-draft hasn't ended here (loom flow draft show plan-draft)")
+		assert.NoFileExists(t, runState, "nothing written or queued")
+	}
+	for _, status := range []string{flowcore.Done, flowcore.Stopped, flowcore.Cancelled} {
+		saveDraftState(t, state, "plan-draft", status)
+		out, _, err := runRun(t, "", "start", "docs/plan.md")
+		require.NoError(t, err, status)
+		assert.Regexp(t, `^started plan, job \d+\n$`, out, status)
+		require.NoError(t, os.Remove(runState))
+	}
+
+	require.NoError(t, os.Remove(filepath.Join(state, "drafts", "plan-draft.json")))
+	require.NoError(t, os.WriteFile(filepath.Join(state, "drafts", "bad.json"), []byte("{"), 0o600))
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	assert.Equal(t, exitNotRun, exitCode(t, err), "a draft state it can't read")
+	assert.NoFileExists(t, runState)
+	require.NoError(t, os.Remove(filepath.Join(state, "drafts", "bad.json")))
+
+	_, _, err = runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "start", "docs/plan.md")
+	assert.Equal(t, exitUsage, exitCode(t, err), "a run not ended still refuses, in its own words")
+	assert.ErrorContains(t, err, "loom flow run: run plan hasn't ended here (loom flow run show plan)")
+}
+
+// A start checks under both locks: a draft engine holds drafts.lock for its
+// life, so a start can't go past it to write a state beside the draft's.
+func TestFlowRun_StartTakesTheDraftsLock(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	drafts := filepath.Join(state, "drafts")
+	require.NoError(t, os.MkdirAll(drafts, 0o700))
+	old := runLockWait
+	runLockWait = 100 * time.Millisecond
+	t.Cleanup(func() { runLockWait = old })
+
+	unlock, err := lockDraftState(drafts)
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "start", "docs/plan.md")
+	assert.Equal(t, exitNotRun, exitCode(t, err), "a draft engine holds the lock")
+	assert.ErrorContains(t, err, "loom flow run: another command or an engine holds "+filepath.Join(drafts, "drafts.lock"))
+	assert.NoFileExists(t, filepath.Join(state, "runs", "plan.json"))
+	unlock()
+
+	_, _, err = runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err, "released")
+}
+
+// A run's id is free only when no draft state holds it either: a run of
+// plan-draft.md would take the id of plan.md's draft, and the two would share
+// step names in the agents dir.
+func TestFlowRun_StartSkipsAnIdADraftHolds(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	require.NoError(t, os.WriteFile(filepath.Join("docs", "plan-draft.md"), []byte("# A plan\n\n**Design stage:** 1 session, 20 minutes\n"), 0o600))
+	gitIn(t, ".", "add", "docs/plan-draft.md") // a start refuses a tree that isn't clean
+	gitIn(t, ".", "commit", "-q", "-m", "the plan")
+	saveDraftState(t, state, "plan-draft", flowcore.Done)
+
+	out, _, err := runRun(t, "", "start", "docs/plan-draft.md")
+	require.NoError(t, err)
+	assert.Regexp(t, `^started plan-draft-2, job \d+\n$`, out)
+	assert.FileExists(t, filepath.Join(state, "runs", "plan-draft-2.json"))
+	assert.NoFileExists(t, filepath.Join(state, "runs", "plan-draft.json"))
+}
+
+// stateHeld sees a run state, a draft state, and neither; a path it can't
+// look at is an error, never "free".
+func TestStateHeld(t *testing.T) {
+	root := t.TempDir()
+	dirs := &runDirs{runs: filepath.Join(root, "runs"), drafts: filepath.Join(root, "drafts")}
+	require.NoError(t, os.MkdirAll(dirs.runs, 0o700))
+	require.NoError(t, os.MkdirAll(dirs.drafts, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dirs.runs, "a-run.json"), []byte("{}"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dirs.drafts, "a-draft.json"), []byte("{}"), 0o600))
+
+	for id, want := range map[string]bool{"a-run": true, "a-draft": true, "neither": false} {
+		held, err := stateHeld(dirs, id)
+		require.NoError(t, err, id)
+		assert.Equal(t, want, held, id)
+	}
+
+	file := filepath.Join(root, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	_, err := stateHeld(&runDirs{runs: dirs.runs, drafts: file}, "neither")
+	assert.Error(t, err, "a drafts dir that is a file can't be looked in")
+}
+
+// errPrintedStop is what a test's stop function returns in place of printing
+// a parked or ended state.
+var errPrintedStop = errors.New("the state was printed as it stands")
+
+// draftView writes a draft state with the status and engine job to
+// <state>/drafts/p-draft.json and is a load function over it, as waitEngine
+// and engineLost read a state.
+func draftView(t *testing.T, state, status string, engine int64) func() (engineView, error) {
+	t.Helper()
+	dir := filepath.Join(state, "drafts")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	path := filepath.Join(dir, "p-draft.json")
+	st := &flowdraft.State{}
+	st.Schema, st.ID, st.Status, st.Engine = flowdraft.Schema, "p-draft", status, engine
+	require.NoError(t, flowdraft.Save(path, st))
+	return func() (engineView, error) {
+		got, err := flowdraft.Load(path)
+		if err != nil {
+			return engineView{}, err
+		}
+		return engineView{running: got.Status == flowcore.Running, engine: sched.JobID(got.Engine), stop: func() error { return errPrintedStop }}, nil
+	}
+}
+
+// The line for a lost engine names the command that carries it on.
+func TestLostEngine_NamesItsCommand(t *testing.T) {
+	assert.Equal(t, "lost p-draft: the engine (job 3) is no longer in the queue; loom flow draft resume p-draft carries on",
+		lostEngine(engineDraft, "p-draft", 3, core.JobView{}, false))
+	assert.Equal(t, "lost plan: the engine (job 3) is no longer in the queue; loom flow run resume plan carries on",
+		lostEngine(engineRun, "plan", 3, core.JobView{}, false))
+}
+
+// A wait on a state whose engine's job has ended says the engine is lost,
+// unless the state stopped running meanwhile: then it prints the state.
+func TestWaitEngine_AnEndedEngineIsLostUnlessItParked(t *testing.T) {
+	d, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	_, _, err := runRun(t, "", "start", "docs/plan.md") // queues job 1, which ends at once
+	require.NoError(t, err)
+	d.waitFinished(t, 1)
+	wait := func(load func() (engineView, error)) (string, error) {
+		var out strings.Builder
+		err := flowDaemon(&cobra.Command{}, func(c *client) error { return c.waitEngine(&out, engineDraft, "p-draft", load) })
+		return out.String(), err
+	}
+
+	out, err := wait(draftView(t, state, flowcore.Running, 1))
+	assert.Equal(t, 1, exitCode(t, err))
+	assert.Equal(t, "lost p-draft: the engine (job 1) ended done without parking; loom flow draft resume p-draft carries on\n", out)
+
+	out, err = wait(draftView(t, state, flowcore.Parked, 1))
+	assert.ErrorIs(t, err, errPrintedStop, "a parked draft is printed as it stands")
+	assert.Empty(t, out)
+}
+
+// show asks whether a running state's engine is lost: a running state whose
+// job has ended is, a parked one and one with no engine job yet are not.
+func TestEngineLost_OnlyARunningStateWhoseJobEndedIsLost(t *testing.T) {
+	d, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	d.waitFinished(t, 1)
+
+	line, err := engineLost(&cobra.Command{}, engineDraft, "p-draft", draftView(t, state, flowcore.Running, 1))
+	require.NoError(t, err)
+	assert.Equal(t, "lost p-draft: the engine (job 1) ended done without parking; loom flow draft resume p-draft carries on", line)
+	line, err = engineLost(&cobra.Command{}, engineDraft, "p-draft", draftView(t, state, flowcore.Parked, 1))
+	require.NoError(t, err)
+	assert.Empty(t, line, "a parked state's engine has ended by design")
+	line, err = engineLost(&cobra.Command{}, engineDraft, "p-draft", draftView(t, state, flowcore.Running, 0))
+	require.NoError(t, err)
+	assert.Empty(t, line, "a start that has queued no engine yet")
+}
+
+// liveEngine finds a job the queue holds that has not ended, and nothing for
+// one that has ended or that the queue does not know.
+func TestLiveEngine_AJobThatHasNotEnded(t *testing.T) {
+	d, _, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	_, _, err := runRun(t, "", "start", "docs/plan.md") // job 1 is `true`
+	require.NoError(t, err)
+	d.waitFinished(t, 1)
+	engineArgv = func(string) ([]string, error) { return []string{"sh", "-c", "echo up; sleep 30"}, nil } // runFixture restores it
+	out, _, err := runRun(t, "", "resume", "plan")
+	require.NoError(t, err, out)
+	assert.Equal(t, "resumed plan: engine job 2\n", out)
+	d.waitLog(t, 2, "up")
+
+	live := func(job sched.JobID) bool {
+		var ok bool
+		_ = flowDaemon(&cobra.Command{}, func(c *client) error {
+			c.events()
+			_, ok = c.liveEngine(job)
+			return nil
+		})
+		return ok
+	}
+	assert.False(t, live(1), "a job that has ended")
+	assert.True(t, live(2), "a job that runs")
+	assert.False(t, live(99), "a job the queue does not know")
 }

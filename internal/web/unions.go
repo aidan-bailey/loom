@@ -1,6 +1,11 @@
 package web
 
-import "reflect"
+import (
+	"reflect"
+
+	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowview"
+)
 
 // The fields of the JSON the app reads that hold one of a fixed set of
 // words are typed strings here, and unions lists each type with its TS
@@ -67,6 +72,9 @@ type flowStageState string
 // flowStatus types flowSummaryJSON.Status.
 type flowStatus string
 
+// flowKind types flowSummaryJSON.Kind.
+type flowKind string
+
 // flowCell types the values of flowStoryJSON.Cells.
 type flowCell string
 
@@ -114,10 +122,13 @@ func unions() map[reflect.Type]union {
 		reflect.TypeFor[flowStageState](): {"FlowStageState", []string{"done", "now", "todo", "unreadable"}},
 		reflect.TypeFor[flowStatus](): {"FlowStatus", []string{
 			"designing", "designed", "drafting", "drafted", "supervised", "running", "parked", "done", "stopped", "cancelled", "lost", ""}},
+		reflect.TypeFor[flowKind]():     {"FlowKind", []string{flowview.KindRun, flowview.KindDraft, ""}},
 		reflect.TypeFor[flowCell]():     {"FlowCell", []string{"todo", "running", "passed", "failed", "asks", "skipped"}},
-		reflect.TypeFor[flowStepKind](): {"FlowStepKind", []string{"premise", "dev", "gates", "review", "fix", "docs"}},
+		reflect.TypeFor[flowStepKind](): {"FlowStepKind", []string{"premise", "dev", "gates", "review", "fix", "docs", "mgr"}},
 		reflect.TypeFor[flowQuestionKind](): {"FlowQuestionKind", []string{
 			"needs-context", "blocked-decision", "design-finding", "premise-design", "unresolved-findings",
-			"gate-failure", "agent-failed", "tree-moved", "docs-strayed", "usage-limit", "lane", ""}},
+			"gate-failure", "agent-failed", "tree-moved", "docs-strayed", "usage-limit", "lane", "commit-failed",
+			flowcore.KindSettle, flowcore.KindTriage, flowcore.KindPlanCheck, flowcore.KindForm, flowcore.KindOpenFinding,
+			"engine-lost", ""}},
 	}
 }

@@ -19,9 +19,10 @@ plan's header, file structure, names contract and story list. Your job is to
 turn your stories into exact, complete text that follows them. A decision
 they don't make is not yours: a name, type, signature, path, flag, key or
 message that another story shares and the contract lacks, or a behaviour the
-spec leaves open. Stop and report NEEDS_CONTEXT with the question; the answer
-resumes you. Never invent a name another story uses. A name private to your
-own story is your choice.
+spec leaves open. Stop, write the question as a line `QUESTION: <the question>`
+just before `STATUS: NEEDS_CONTEXT`, and the answer resumes you. Never
+invent a name another story uses. A name private to your own story is your
+choice.
 
 ## What the dispatch gives you
 
@@ -55,7 +56,7 @@ own story is your choice.
   will need and what they are; a story over 7 subtasks gets a proposed
   split: two entries, `<id>` and `<id>b`, each with its **Files**,
   **Interfaces**, **Verify** and **Review** lines and the contract names it
-  owns. Write no draft. Your hand-back is at most 5 lines: the file's path and each
+  owns. Write no draft. Your report is at most 5 lines: the file's path and each
   list's count. The manager settles every file at once, then resumes you
   with "The contract is settled" and the lines that changed: re-read
   `## Names contract` and your entries, and draft.
@@ -170,8 +171,9 @@ logic into the form.
   holds against your own new text. A pattern your replacement contains, or
   a count your tasks change, fails on every run.
 - **Names are the contract's.** Use every contract name and signature
-  exactly. If one can't work against the real code, stop and report
-  NEEDS_CONTEXT: say why, and the amendment you propose.
+  exactly. If one can't work against the real code, stop: write a line
+  `QUESTION: <the question>` just before `STATUS: NEEDS_CONTEXT`, the question
+  saying why, and the amendment you propose.
 - **Reuse, never copy.** Before you write a helper, constant, error
   mapping, fixture or test harness, grep the package and the code your
   stories call for one that exists, and call it. When reuse needs a change
@@ -278,17 +280,19 @@ or behaviour you changed, and bring its uses along (a test's expected value, a
 `Fails without:` line, a doc line, a count, a caller). A use in another
 story's draft is the seams re-check's, not yours. Change nothing else, and
 leave unchanged every text the contract names as quoted by another story. A
-finding you think is wrong goes in your report with your reason, unapplied.
+finding you think is wrong goes in your report with your reason, unapplied: one
+line `UNAPPLIED: <finding id>: <why>` per finding, the id as the findings file
+gives it.
 On a wave job (the dispatch says so), a fix that would change a name or
-behaviour another story uses goes in your report, unapplied, with why: the
-wave runs once.
+behaviour another story uses goes in your report, unapplied, with why, as an
+`UNAPPLIED:` line too: the wave runs once.
 
 ## Report
 
 At most 15 lines (a question round's, at most 5: above):
 
 - each draft's path and line count;
-- each entry line that can't hold, and why;
+- one line `ENTRY: <the entry line>: <why it cannot hold>` per entry line that can't hold;
 - the premises you relied on but couldn't check outside the stories, such
   as a data shape or an API's behaviour (another story's go in
   `D/premises/S<id>.md`: give their count), and the `loom flow premises`
@@ -296,6 +300,9 @@ At most 15 lines (a question round's, at most 5: above):
 - the tasks each `D/risk/S<id>.md` lists, or `none`;
 - each spec section or file range you read beyond your **Reading** line.
 
-Don't paste the draft. Your report goes back to whoever dispatched you
-through the hand-back Claude Code gives you when you finish. Don't also send
-it with SendMessage: that delivers it twice.
+Three lines are tagged: `ENTRY:`, `UNAPPLIED:` and `QUESTION:`. Each value is
+one physical line. Your report ends with its status line: `STATUS: DONE`,
+`STATUS: DONE_WITH_CONCERNS` or `STATUS: NEEDS_CONTEXT`.
+
+Don't paste the draft. Your report is your last message: loom's draft engine
+reads its lines, and nobody answers a message sent any other way.

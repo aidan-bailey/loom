@@ -92,6 +92,10 @@ type WorkspacePickerIntent struct{}
 // SettingsIntent opens the settings overlay for editing config.json fields.
 type SettingsIntent struct{}
 
+// AnswerFlowCardIntent opens the answer overlay on the selected session's
+// first flow card (the question its run parked on for the owner).
+type AnswerFlowCardIntent struct{}
+
 // InlineAttachIntent asks the app to inline-attach to the named pane
 // (keystrokes route to tmux until the user detaches with ctrl+q).
 type InlineAttachIntent struct{ Pane AttachPane }
@@ -160,6 +164,7 @@ func (NewInstanceIntent) intent()        {}
 func (ShowHelpIntent) intent()           {}
 func (WorkspacePickerIntent) intent()    {}
 func (SettingsIntent) intent()           {}
+func (AnswerFlowCardIntent) intent()     {}
 func (InlineAttachIntent) intent()       {}
 func (FullscreenAttachIntent) intent()   {}
 func (QuickInputIntent) intent()         {}

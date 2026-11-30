@@ -4,9 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/aidan-bailey/loom/internal/flowcore"
 )
 
 // Review is a review report's lines (spec §5.6).
@@ -19,58 +20,6 @@ type Review struct {
 // findingRE reads a FINDING line's value; `design` may come bracketed, as a
 // reviewer copying the notation writes it (part 3b's probe, 2026-11-06).
 var findingRE = regexp.MustCompile(`^(Critical|Important|Minor)\s+(\[?design\]?\s+)?(\S+?):(\d+)(?:-\d+)?\s+(.+)$`)
-
-// TagLine is line's value after tag ("FINDING:"), if line starts with it,
-// with markdown's wrapper taken off: the run of `*` and backticks opening
-// the line, closed right after the tag (**FINDING:** …) or at the line's
-// end (**FINDING: …**), and a pair around the whole value (QUESTION:
-// `Which?`). A code span inside the value stays whole; trimming every
-// marker off both ends cut a PLAN line's closing backtick, and left a bold
-// tag's value a leading space no FINDING or VERDICT read (feedback thread
-// 18).
-func TagLine(line, tag string) (string, bool) {
-	line = strings.TrimSpace(line)
-	open := markers(line)
-	v, ok := strings.CutPrefix(line[len(open):], tag)
-	if !ok {
-		return "", false
-	}
-	v = strings.TrimSpace(v)
-	if closing := reversed(open); closing != "" {
-		if after, ok := strings.CutPrefix(v, closing); ok {
-			v = after
-		} else {
-			v = strings.TrimSuffix(v, closing)
-		}
-	}
-	return unwrapped(strings.TrimSpace(v)), true
-}
-
-// markers is s's leading run of markdown's `*` and backticks.
-func markers(s string) string { return s[:len(s)-len(strings.TrimLeft(s, "*`"))] }
-
-// reversed is the marker run s backwards, the run that closes it.
-func reversed(s string) string {
-	b := []byte(s)
-	slices.Reverse(b)
-	return string(b)
-}
-
-// unwrapped is v without a marker pair around the whole of it (`all of
-// it`, **all of it**); a value with markers inside keeps them all, since
-// its ends belong to spans of its own (`a` and `b`).
-func unwrapped(v string) string {
-	open := markers(v)
-	closing := reversed(open)
-	if open == "" || len(v) <= 2*len(open) || !strings.HasSuffix(v, closing) {
-		return v
-	}
-	inner := v[len(open) : len(v)-len(closing)]
-	if strings.ContainsAny(inner, "*`") {
-		return v
-	}
-	return strings.TrimSpace(inner)
-}
 
 // ParseReview reads a review's FINDING, PLAN and VERDICT lines. A review
 // with no VERDICT line, or a FINDING line it can't read, is an error.
@@ -194,70 +143,28 @@ func Deviations(text string) int {
 	return n
 }
 
-// PremiseGroup is the flagged sections of up to three stories, for one
-// premise-check.
-type PremiseGroup struct {
-	Stories []string
-	Text    string
-}
+// The premise-check parsers and the manager's verdict are flowcore's; the
+// types are aliases and the functions forward.
+type (
+	// PremiseGroup is flowcore.PremiseGroup.
+	PremiseGroup = flowcore.PremiseGroup
+	// PremiseVerdict is flowcore.PremiseVerdict.
+	PremiseVerdict = flowcore.PremiseVerdict
+	// Verdict is flowcore.Verdict.
+	Verdict = flowcore.Verdict
+)
 
-var premiseHeadRE = regexp.MustCompile(`^(Preamble|Story (\S+)) \(plan:\d+\): \d+ premises, (\d+) flagged$`)
+// TagLine is flowcore.TagLine.
+func TagLine(line, tag string) (string, bool) { return flowcore.TagLine(line, tag) }
 
-// PremiseGroups splits plan_premises.py's output into groups of up to per
-// flagged sections, keeping each section's header and flag lines.
-func PremiseGroups(out string, per int) []PremiseGroup {
-	var groups []PremiseGroup
-	var cur *PremiseGroup
-	keep := false
-	for _, line := range strings.Split(out, "\n") {
-		if m := premiseHeadRE.FindStringSubmatch(line); m != nil {
-			keep = m[3] != "0"
-			if !keep {
-				continue
-			}
-			if cur == nil || len(cur.Stories) == per {
-				groups = append(groups, PremiseGroup{})
-				cur = &groups[len(groups)-1]
-			}
-			id := m[2]
-			if id == "" {
-				id = "preamble"
-			}
-			cur.Stories = append(cur.Stories, id)
-			cur.Text += line + "\n"
-			continue
-		}
-		if keep && strings.HasPrefix(line, "  plan:") {
-			cur.Text += line + "\n"
-		} else if !strings.HasPrefix(line, "  ") {
-			keep = false
-		}
-	}
-	return groups
-}
+// PremiseGroups is flowcore.PremiseGroups.
+func PremiseGroups(out string, per int) []PremiseGroup { return flowcore.PremiseGroups(out, per) }
 
-// PremiseVerdict is one premise-check report line.
-type PremiseVerdict struct {
-	Line    int
-	Verdict string // HOLDS, MOVED, RENAMED, STALE, CLASH or UNSURE
-	Class   string // COSMETIC, DESIGN or "-"
-	Fix     string
-	Text    string // the line as reported
-}
+// PremiseVerdicts is flowcore.PremiseVerdicts.
+func PremiseVerdicts(text string) []PremiseVerdict { return flowcore.PremiseVerdicts(text) }
 
-var verdictRE = regexp.MustCompile(`^plan:(\d+)\s*\|\s*([A-Z]+)\s*\|\s*([A-Z-]+)\s*\|([^|]*)\|?(.*)$`)
+// ScrubbedVar is flowcore.ScrubbedVar.
+func ScrubbedVar(name string) bool { return flowcore.ScrubbedVar(name) }
 
-// PremiseVerdicts reads a premise-check report's verdict lines.
-func PremiseVerdicts(text string) []PremiseVerdict {
-	var out []PremiseVerdict
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.Trim(strings.TrimSpace(line), "`")
-		m := verdictRE.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		n, _ := strconv.Atoi(m[1])
-		out = append(out, PremiseVerdict{Line: n, Verdict: m[2], Class: m[3], Fix: strings.TrimSpace(m[5]), Text: line})
-	}
-	return out
-}
+// ParseVerdict is flowcore.ParseVerdict with no host tags.
+func ParseVerdict(report string) (Verdict, error) { return flowcore.ParseVerdict(report, nil) }

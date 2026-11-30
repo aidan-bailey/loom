@@ -168,8 +168,9 @@ func (s *Sandbox) Env() []string {
 // launched it: its mod socket, its launch and its job. A sandbox started from
 // a loom pane must not pass them on, or an agent the sandbox launches without
 // the mod (fakeagent) says hello to the host's daemon as the pane's session
-// and takes its mod's place.
-var hostLinks = []string{claudemod.EnvSocket, claudemod.EnvLaunch, sched.EnvJob}
+// and takes its mod's place. config.EnvDaemonChild, the mark of a command the
+// daemon runs, would keep the sandbox's loom from replacing its own daemon.
+var hostLinks = []string{claudemod.EnvSocket, claudemod.EnvLaunch, sched.EnvJob, config.EnvDaemonChild}
 
 // Environ is os.Environ() less the host launch's links (hostLinks), with
 // Env() appended; os/exec uses the last value of a duplicated key, so the
