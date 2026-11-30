@@ -37,8 +37,9 @@ check code written into plans goes.
    story's form and the owner edits it, as now.
 2. **Brief is enforced** by `check-plan` and `plan-review --select`, below.
 3. **Cross-story behaviour lives in the names contract** and is checked by the skeleton reviewer before
-   drafting and by the developer against the landed code during the run. The seams packet, its recon,
-   re-check and wave fix jobs are removed.
+   drafting and by the developer against the landed code during the run. The seams packet, its recon and
+   its re-check are removed. The fix wave stays: it also carries the findings fixers left, which the manager
+   sends to it, and the drafts its `FIX:` amendments make wrong.
 4. **One drafting path.** `/flow:draft` only starts `loom flow draft`; the changes land in the engine, the
    shared drafter prompt, `dispatch.md` and the skill's wording.
 5. **Success is cheaper at the same quality** (the owner's choice A), measured over the next two to three
@@ -76,9 +77,9 @@ are one line each ("README: the new `--remote` flag"); the per-story doc pass wr
 ### Drafting engine (`internal/flowdraft`)
 
 - `reviewStep` no longer takes the seams packet or dispatches the seams recon; the risk reviewers run alone.
-- `fixRound` drops `seamsRecheck` and `fixWave`: `fixStage`, `checkStep`, `riskRecheck`, `askOpen`, `commit`.
-- The `WAVE:` triage tag, `FindingWave`, the Summary's `WaveJobs`, `SeamsFull` and `SeamsNames` and their
-  text, and the "after the wave" wording of the open-finding question go.
+- `fixRound` drops `seamsRecheck`: `fixStage`, `checkStep`, `fixWave`, `checkStep`, `riskRecheck`, `askOpen`.
+- The Summary's `SeamsFull` and `SeamsNames` and their text go; `WaveJobs` stays. The leftover question no
+  longer says the wave runs after the seams re-check.
 - Kept: the question round, the premises check (it finds next to nothing in a brief story and dispatches
   premise-check only on a flag), the risk review, its re-check and the `reviewing/` and `rechecking/`
   snapshots it diffs, `Drafts after` (the guidance says brief stories don't need it).
@@ -89,8 +90,10 @@ are one line each ("README: the new `--remote` flag"); the per-story doc pass wr
 
 - `plan_packet.py` and `loom flow packet` are removed: the seams recon is the packet's only consumer.
 - `check_plan.py`:
-  - a brief story fails on any fenced block, and over `[brief] line_cap` lines (`estimates.toml`, 250 to
-    start);
+  - a brief story warns on any fenced block, and over `[brief] line_cap` lines (`estimates.toml`, 250 to
+    start). Warnings, not failures: `loom flow run` re-checks a parked run's plan, so a FAIL would park runs
+    of plans drafted before this change for good, and the draft engine already sends each warning to its
+    story's fix job;
   - in the `Fails without:` lint, a name the story's own Tests list declares counts as held.
 - `plan_review.py --select` reviews a brief story whose risk file isn't `none`, and fails it when a task the
   file lists has no Sketch or its Sketch lacks Invariants or Failure paths. Mechanical stories are never
@@ -102,7 +105,7 @@ are one line each ("README: the new `--remote` flag"); the per-story doc pass wr
 ### Agents and skills (`flow/plugin`)
 
 - `drafter.md`: the brief shape above; doc changes as one-line pointers; a Behaviour sentence for each name it
-  defines in the question round; the `D/premises/S<id>.md` duty and the wave-job paragraph go.
+  defines in the question round; the `D/premises/S<id>.md` duty goes.
 - `risk-reviewer.md`: for a brief story, it reviews each listed task's Sketch: whether the steps' order holds,
   whether each invariant survives each failure path, and whether a test pins each. Cross-story checks are the
   skeleton review's. `plan:<n>` citations are unchanged.
@@ -153,15 +156,15 @@ failed. `/flow:retro` reads every figure from the records.
 ## Testing
 
 - `bash flow/lib/test.sh`:
-  - `check_plan`: a brief story's fenced block fails; a brief story over the cap fails; a test name declared in
+  - `check_plan`: a brief story's fenced block warns; a brief story over the cap warns; a test name declared in
     a brief story's Tests list counts as held for `Fails without:`; a full story's fences still pass.
   - `plan_review`: a brief story with a risk file is selected; one whose listed task lacks a Sketch, Invariants
     or Failure paths fails; a brief story whose risk file is `none` is not selected; a mechanical one never.
   - `plan_estimate`: brief stories dated before `since` don't count toward the pooled figures.
   - `plan_packet`'s tests go with it; the agent lint passes on the edited prompts.
 - Go:
-  - `internal/flowdraft`: the review step dispatches no seams recon; the fix round runs no seams re-check or
-    wave; a draft state from the old build, with seams steps memoized, resumes and commits.
+  - `internal/flowdraft`: the review step dispatches no seams recon; the fix round runs no seams re-check and
+    still runs the wave; a draft state from the old build, with seams steps memoized, resumes and commits.
   - `internal/flowrun`: the brief review golden; the record's `CONTRACT` count, both sides (a `CONTRACT`
     question counted, another `NEEDS_CONTEXT` not).
 - Gates: `CGO_ENABLED=0 go test ./...`, the race detector, `go run ./tools/claudemd`, and
@@ -177,6 +180,7 @@ failed. `/flow:retro` reads every figure from the records.
 
 - Removing `full` or `mechanical`, `loom flow premises`, premise-check, `conformance` or `Drafts after`: each
   still serves full or mechanical stories, and none costs a brief story anything.
+- Removing the fix wave: it serves leftover findings and the manager's amendments, not only the seams.
 - A new question kind for contract mismatches.
 - Measuring defects that escape to main (fix commits on flow-built features after merge): worth doing, its own
   change.
