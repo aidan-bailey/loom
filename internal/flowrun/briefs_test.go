@@ -83,3 +83,13 @@ func TestDeveloperBlock_ALightStoryLosesItsLandmineNotes(t *testing.T) {
 	got := developerBlock(st, s)
 	assert.Equal(t, "Prefix for every build and test command: none\nServices: none\nLandmine notes (deep stories only): none (a light story)", got)
 }
+
+// A brief story's review checks the names contract's Behaviour sentences
+// (the brief-default spec, 2026-11-30); a full story's gets no form note.
+func TestFormNote_ABriefStorysReviewChecksTheContractsBehaviour(t *testing.T) {
+	note := formNote(&Story{Form: "brief"}, "b", "h")
+	assert.Contains(t, note, "honours its Behaviour sentence in the names contract")
+	assert.Contains(t, note, "a test pins it")
+	assert.Contains(t, note, "no `CONTRACT` question")
+	assert.Empty(t, formNote(&Story{Form: "full"}, "b", "h"))
+}

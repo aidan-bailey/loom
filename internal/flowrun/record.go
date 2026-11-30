@@ -105,6 +105,7 @@ func Record(st *State, in RecordInputs) string {
 		}
 		fmt.Fprintf(&b, "- Questions: %d; answered by the manager: %d; from the spec: %d; by the owner: %d.\n", len(st.Answers), manager, spec, len(st.Answers)-manager-spec)
 	}
+	fmt.Fprintf(&b, "- Contract questions: %d.\n", contractQuestions(st.Answers))
 	for _, a := range st.Answers {
 		where := ""
 		if a.Story != "" {
@@ -205,4 +206,19 @@ func rulesLine(rules []AgentRules) string {
 	kb := func(b float64) string { return strconv.FormatFloat(b/1024, 'f', 1, 64) }
 	return fmt.Sprintf("- Package rules: %d of %d agent runs pre-loaded rules, %s KB a run, most %s KB (%s, %s)",
 		n, len(rules), kb(float64(total)/float64(n)), kb(float64(most.Bytes)), most.Name, most.Role)
+}
+
+// contractQuestions counts the run's needs-context questions that a developer
+// opened with `CONTRACT <item>:`: the landed code of an earlier story departs
+// from a Behaviour sentence of the names contract (the brief-default spec,
+// 2026-11-30, whose Wrong-if reads this line). Every record writes it, 0
+// included, so a retro can tell a record from before it.
+func contractQuestions(answers []Answer) int {
+	n := 0
+	for _, a := range answers {
+		if a.Kind == KindNeedsContext && strings.HasPrefix(strings.TrimSpace(a.Text), "CONTRACT ") {
+			n++
+		}
+	}
+	return n
 }

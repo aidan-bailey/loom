@@ -4,7 +4,7 @@ The developer's report, with its deviations, is /state/agents/r-s2-dev1/report.m
 Its Interfaces line: exposes `Run`
 The Interfaces lines of the earlier stories it uses are in the plan.
 
-Its Form is brief: the plan gives its behaviour and its tests, not its code, so loom flow conformance covers none of it. Judge the code against the story's text, the names contract and the spec.
+Its Form is brief: the plan gives its behaviour and its tests, not its code, so loom flow conformance covers none of it. Judge the code against the story's text, the names contract and the spec. Check that each item the story exposes to a later story honours its Behaviour sentence in the names contract, and that a test pins it; behaviour that departs from the contract with no `CONTRACT` question in the developer's report is a finding.
 
 [reviewer]
 Prefix: none

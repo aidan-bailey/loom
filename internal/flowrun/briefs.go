@@ -132,7 +132,10 @@ func formNote(s *Story, base, head string) string {
 			"lines that are not moves.\n", base, head)
 	case "brief":
 		return "\nIts Form is brief: the plan gives its behaviour and its tests, not its code, so loom flow conformance " +
-			"covers none of it. Judge the code against the story's text, the names contract and the spec.\n"
+			"covers none of it. Judge the code against the story's text, the names contract and the spec. Check that each " +
+			"item the story exposes to a later story honours its Behaviour sentence in the names contract, and that a test " +
+			"pins it; behaviour that departs from the contract with no `CONTRACT` question in the developer's report is a " +
+			"finding.\n"
 	}
 	return ""
 }
