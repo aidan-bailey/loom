@@ -75,6 +75,8 @@ type claimFlags struct {
 	after         int64
 	noRequeue     bool
 	locks         []string
+	local, remote bool
+	env           []string
 }
 
 // add registers the flags on c.
@@ -88,6 +90,9 @@ func (f *claimFlags) add(c *cobra.Command) {
 	fl.Int64Var(&f.after, "after", 0, "Run after job N ends done: held until then, and cancelled if it ends any other way")
 	fl.BoolVar(&f.noRequeue, "no-requeue", false, "Never requeue the job when memory runs short; pause it instead")
 	fl.StringArrayVar(&f.locks, "lock", nil, "Hold a named lock while it runs, such as port:4300: jobs naming the same lock take turns (repeatable)")
+	fl.BoolVar(&f.local, "local", false, "Run on this host even when the workspace sends its build jobs to a remote worker")
+	fl.BoolVar(&f.remote, "remote", false, "Ask for a remote worker even when the workspace hasn't turned remote jobs on")
+	fl.StringArrayVar(&f.env, "env", nil, "Pass the environment variable NAME from this shell to a remote worker's job: a name, never NAME=VALUE (repeatable)")
 }
 
 // claim is the claim the flags ask for. The daemon applies the default claim
@@ -123,6 +128,16 @@ func (f *claimFlags) submission(c *cobra.Command, args []string, notify bool, ta
 	if c.Flags().Changed("after") && f.after < 1 {
 		return sched.Submit{}, fmt.Errorf("--after is %d: it must be a job ID", f.after)
 	}
+	if f.local && f.remote {
+		return sched.Submit{}, errors.New("--local and --remote can't both be given")
+	}
+	placement := ""
+	switch {
+	case f.local:
+		placement = sched.PlaceLocal
+	case f.remote:
+		placement = sched.PlaceRemote
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return sched.Submit{}, fmt.Errorf("the working directory: %w", err)
@@ -135,6 +150,7 @@ func (f *claimFlags) submission(c *cobra.Command, args []string, notify bool, ta
 		Argv: slices.Clone(args), Cwd: cwd, Env: os.Environ(), Description: desc, Claim: claim,
 		Notify: notify, Tail: tail, Launch: os.Getenv(claudemod.EnvLaunch), After: sched.JobID(f.after),
 		NoRequeue: f.noRequeue, Locks: slices.Clone(f.locks),
+		Placement: placement, RemoteEnv: slices.Clone(f.env),
 	}, nil
 }
 

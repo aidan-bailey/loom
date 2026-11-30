@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/log"
+	"github.com/aidan-bailey/loom/sched"
 )
 
 // WebHost is the model as the web layer (internal/web) reaches it, beside the
@@ -64,6 +65,30 @@ type WebHost interface {
 	// not: WebView.Serving, Addr and Error. A non-nil err also raises a
 	// Notice, once per distinct error, which waits for the next TUI.
 	WebServing(addr string, err error)
+	// RedeemEnrollment trades a remote worker's enrollment token for a worker
+	// and its credential, which is returned once: 32 random bytes as unpadded
+	// base64url, kept only as the SHA-256 of those bytes. The token is spent;
+	// the credential lives WorkerMaxAge. The errors are ErrEnrollmentInvalid
+	// (unknown, spent or expired; logged, and it voids nothing: no count of
+	// wrong tokens locks redeeming), ErrWorkerArch (the worker's arch,
+	// GOOS/GOARCH, is not the daemon's; the token is kept) and
+	// ErrTooManyWorkers (the token is kept).
+	RedeemEnrollment(token string, build string, arch string) (worker string, credential string, err error)
+	// WorkerByCredential finds the worker whose credential hashes to hash,
+	// the SHA-256 of the 32 raw bytes the bearer's text decodes to; false for
+	// an unknown, revoked or expired credential. While remote.json is left
+	// alone it answers ErrRemoteLeftAlone: the store could not be read, which
+	// is no revocation.
+	WorkerByCredential(hash [32]byte) (worker string, ok bool, err error)
+	// EnrollmentPending reports whether an unexpired enrollment token hashes to
+	// hash. It spends nothing.
+	EnrollmentPending(hash [32]byte) bool
+	// WorkerSource is the path of part ("bundle" or "patch") of the snapshot
+	// the model took for job at attempt, which only the worker the job runs
+	// on may have: ErrWorkerSource for any other worker or attempt, a job
+	// whose snapshot is not done, a part the job does not have and a file that
+	// is gone. After Stop it answers ErrUnavailable.
+	WorkerSource(worker string, job sched.JobID, attempt int, part string) (path string, err error)
 }
 
 // NotifyChange changes a device's notification settings; a nil field is left

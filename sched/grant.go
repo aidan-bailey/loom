@@ -107,7 +107,7 @@ func Grant(dec Decision, jobs []Record, p Policy, holds map[JobID]Need, belief f
 	}
 	agent := map[JobID]bool{}
 	for _, r := range jobs {
-		if Unclaimed(r.Kind) {
+		if claimsNothing(r) {
 			agent[r.ID] = true
 		}
 	}

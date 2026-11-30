@@ -91,6 +91,9 @@ func (m *Model) admitJobs() {
 		m.resizeQueued(policy)
 		m.refreshHolds(policy, now)
 		q.pruneLimits(now)
+		// Remote-eligible jobs go to idle workers first; one with no worker
+		// becomes a plain queued job in the walk below, in this same pass.
+		m.dispatchRemote(now)
 		// A queued record whose lock could not be tested stays out of the
 		// walk (a shim may be behind it, and it would run the command again
 		// after it): it claims nothing and starts nothing.
@@ -170,6 +173,7 @@ func (m *Model) tickQueue() {
 	if !q.ready() {
 		return
 	}
+	m.tendWorkers(time.Now())
 	m.sampleHostCPU(time.Now())
 	if q.hasQueued() {
 		if time.Since(q.lastPass) >= queueInterval {

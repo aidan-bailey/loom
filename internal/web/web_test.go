@@ -275,6 +275,57 @@ func TestGuard_AnUnsafeMethodMustCarryTheOrigin(t *testing.T) {
 	}
 }
 
+// sendGuardedAt is sendGuarded for a request to path.
+func sendGuardedAt(h http.Handler, method, path, host string, origins []string, body io.Reader) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, body)
+	req.Host = host
+	if origins != nil {
+		req.Header["Origin"] = origins
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestGuard_AWorkerPathSkipsTheOriginCheckAndNothingElse(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		method  string
+		path    string
+		host    string
+		origins []string
+		status  int
+	}{
+		{"a worker POST with no Origin", http.MethodPost, "/api/v1/worker/join", "loom.example.com", nil, http.StatusOK},
+		{"a worker POST from another site", http.MethodPost, "/api/v1/worker/join", "loom.example.com", []string{"https://evil.example"}, http.StatusOK},
+		{"a worker POST from the origin", http.MethodPost, "/api/v1/worker/join", "loom.example.com", []string{guardOrigin}, http.StatusOK},
+		{"a worker DELETE with no Origin", http.MethodDelete, "/api/v1/worker/jobs/1/source", "loom.example.com", nil, http.StatusOK},
+		{"a worker POST to a Host that is not the origin's", http.MethodPost, "/api/v1/worker/join", "evil.example", nil, http.StatusMisdirectedRequest},
+		{"a POST to another route with no Origin", http.MethodPost, "/api/v1/pair", "loom.example.com", nil, http.StatusForbidden},
+		{"a path that climbs out of the worker's", http.MethodPost, "/api/v1/worker/../pair", "loom.example.com", nil, http.StatusForbidden},
+		{"an encoded climb the mux does not clean", http.MethodPost, "/api/v1/sessions/..%2F..%2F..%2Fapi%2Fv1%2Fworker%2Fx/kill", "loom.example.com", nil, http.StatusForbidden},
+		{"the worker's directory without its slash", http.MethodPost, "/api/v1/worker", "loom.example.com", nil, http.StatusForbidden},
+		{"a sibling that starts the same", http.MethodPost, "/api/v1/workers/join", "loom.example.com", nil, http.StatusForbidden},
+		{"the prefix further down a path", http.MethodPost, "/x/api/v1/worker/join", "loom.example.com", nil, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := sendGuardedAt(guardedBy(t, guardOrigin), tc.method, tc.path, tc.host, tc.origins, nil)
+			assert.Equal(t, tc.status, rec.Code)
+		})
+	}
+}
+
+func TestGuard_AWorkerPathKeepsTheBodyCapAndTheHeaders(t *testing.T) {
+	h := guardedBy(t, guardOrigin)
+
+	rec := sendGuardedAt(h, http.MethodPost, "/api/v1/worker/join", "loom.example.com", nil, strings.NewReader(strings.Repeat("a", maxBody)))
+	assert.Equal(t, http.StatusOK, rec.Code, "a body of exactly the cap")
+	assert.NotEmpty(t, rec.Header().Get("Content-Security-Policy"))
+
+	rec = sendGuardedAt(h, http.MethodPost, "/api/v1/worker/join", "loom.example.com", nil, strings.NewReader(strings.Repeat("a", maxBody+1)))
+	assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, "one byte more")
+}
+
 func TestGuard_EveryAnswerCarriesTheSecurityHeaders(t *testing.T) {
 	h := guardedBy(t, guardOrigin)
 	for _, tc := range []struct {
@@ -375,8 +426,19 @@ func newWebStack(t *testing.T) *webStack { return newWebStackIn(t, t.TempDir()) 
 // newWebStackIn boots a model over dir, which a test may seed first.
 func newWebStackIn(t *testing.T, dir string) *webStack {
 	t.Helper()
+	return newWebStackWith(t, dir, core.Options{CmdExec: deadMachine()}, nil)
+}
+
+// newWebStackWith is newWebStackIn with the model's options o, and a tune
+// that reaches the model between New and Boot (a runner for its jobs, say);
+// nil tunes nothing.
+func newWebStackWith(t *testing.T, dir string, o core.Options, tune func(*core.Model)) *webStack {
+	t.Helper()
 	t.Setenv(config.EnvGlobalDir, dir)
-	model := core.New(core.Options{CmdExec: deadMachine()})
+	model := core.New(o)
+	if tune != nil {
+		tune(model)
+	}
 	model.Boot()
 	s := &webStack{loop: core.Start(model)}
 	s.srv = rpc.NewServer(s.loop)

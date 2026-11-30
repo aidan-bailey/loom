@@ -14,6 +14,11 @@ const waitOver = "over this host's caps"
 // WaitParked is why a parked job waits (job controls spec §5.2).
 const WaitParked = "parked by you"
 
+// claimsNothing reports whether running job r takes nothing from this host's
+// caps and forecast: an agent or run job (Unclaimed), or a job a worker holds
+// (Remote), which uses none of this host's memory or cores.
+func claimsNothing(r Record) bool { return Unclaimed(r.Kind) || r.Remote() }
+
 // Decision is the outcome of one admission pass.
 type Decision struct {
 	Start   []JobID          // in the order to start them; nil when none
@@ -181,13 +186,15 @@ func admitWith(jobs []Record, p Policy, now time.Time, f fitter, limits AccountL
 			running[r.AccountKey]++
 		case r.Kind == KindAgent && r.State == Queued:
 			agents = append(agents, r)
+		case r.Remote():
+			// A job a worker holds takes nothing from this host's caps.
 		case r.State == Running:
 			f.count(r)
 		case r.State == Queued:
 			queued = append(queued, r)
 		}
 	}
-	byOrder := func(a, b Record) int { return cmp.Or(cmp.Compare(a.Order, b.Order), cmp.Compare(a.ID, b.ID)) }
+	byOrder := queueOrder
 	// Run jobs (flow in loom part 3b, spec §5.2) start at once while
 	// admission has a usable policy, and are never a head.
 	slices.SortFunc(runs, byOrder)
@@ -295,6 +302,11 @@ func admitWith(jobs []Record, p Policy, now time.Time, f fitter, limits AccountL
 		d.Start = append(d.Start, r.ID)
 	}
 	return d
+}
+
+// queueOrder orders records as the queue does: by Order, then by ID.
+func queueOrder(a, b Record) int {
+	return cmp.Or(cmp.Compare(a.Order, b.Order), cmp.Compare(a.ID, b.ID))
 }
 
 // locks maps each lock a running job, or one a pass starts, holds to that

@@ -92,6 +92,15 @@ type queueState struct {
 	// shows the shim alive, and drops the entry once the shim is gone (or after
 	// silentLimit). In memory only.
 	silent map[sched.JobID]silentShim
+	// remoteCancels is when each cancelled remote job's cancel was asked
+	// for, in memory: a job with no entry (the request came before a
+	// restart) starts its grace at the first tick that finds it.
+	// forgetRunning drops an entry.
+	remoteCancels map[sched.JobID]time.Time
+	// bootAt is when this daemon loaded the queue: the start of the grace
+	// period a worker has to reconnect after a restart, since the registry
+	// is memory and a remote job's worker has no entry until it does.
+	bootAt time.Time
 	// cpuMarks is each running job's CPU time at the last sample.
 	cpuMarks map[sched.JobID]cpuMark
 	// traces is each running job's samples since its start (past-peak holds
@@ -308,6 +317,8 @@ func (m *Model) loadQueue(cfgDir string, host sched.Host) {
 	m.resolveHeld()
 	m.probeConfinerAtBoot()
 	m.adoptJobs()
+	q.bootAt = time.Now()
+	m.adoptRemote(q.bootAt)
 	m.admitJobs()
 	m.resumeAsks()
 }
@@ -515,7 +526,7 @@ func (m *Model) reprobeHeld() {
 func (m *Model) adoptJobs() {
 	q := m.queue
 	for i := range q.store.Jobs {
-		if q.store.Jobs[i].State == sched.Running {
+		if q.store.Jobs[i].State == sched.Running && !q.store.Jobs[i].Remote() {
 			q.store.Jobs[i].PeakRSSKB = 0
 			q.store.Jobs[i].Adopted = true
 		}

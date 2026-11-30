@@ -472,7 +472,13 @@ func (s *Server) sendLocked(events []core.Event) {
 		// The web layer and CLI commands get it without its diff text,
 		// encoded once for all of them.
 		var lean *Frame
+		_, order := ev.(core.WorkerOrder)
 		for c := range s.conns {
+			if order && !c.web {
+				// An offer's argv and environment are for the web layer, which
+				// holds the workers' connections, and no other client.
+				continue
+			}
 			out := f
 			if !c.readsDiffText() {
 				if lean == nil {

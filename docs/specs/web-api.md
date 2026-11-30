@@ -263,7 +263,38 @@ The page the session's brainstorm companion serves now, as HTML under `mockupCSP
 A WebSocket upgrade, not a page, to the session's worktree shell, which the model starts when it is not there: binary frames carry terminal bytes, and the app's first text frame `{"resize":{"cols":n,"rows":n}}` opens the attach. Refused before the upgrade, as JSON: 426 not a WebSocket upgrade, 400 for a handshake without version 13 and one 16-byte key, 403 without one accepted `Origin` or while the terminal is off, 404 no such session, 429 past 4 a device or 16 in all, 503 stopping or device unread, 409 with the model's words, 504 no answer, 500 no shell. An ending is a close frame, 4001 to 4007 or 1001.
 
 - Auth: the device cookie
-- Page: HTML for the app's iframe; the generated client builds its URL as `terminalURL`.
+- WebSocket: an upgrade with no response body; the generated client builds its URL as `terminalURL`.
+
+### `POST /api/v1/worker/join`
+
+`{token, build, arch}`: a worker trades its single-use enrollment token for its ID and credential, `{worker, credential}`; every later worker route takes the credential as `Authorization: Bearer`. Served with no cookie and no Origin check. A wrong, used or expired token is 401 `the enrollment token is not valid` (any number of wrong tokens, since a wrong token locks nothing), a platform the daemon has no binary for (`arch`, GOOS/GOARCH) 400 with the daemon's own, 8 workers already enrolled 409, a store left alone (fixed text, the cause in the log) or a stopping daemon 503, a field over 256 bytes 400, and any other failure a fixed 500.
+
+- Auth: none (open)
+- Success: 200
+- Client: `joinWorker`
+- Body: `JoinRequest`
+- Response: `JoinResponse`
+
+### `GET /api/v1/worker/binary`
+
+A download, not a page: the daemon's own running binary as `application/octet-stream`, for a worker to install before or after it joins. Served with no cookie; the handler takes `Authorization: Bearer` with an enrolled worker's credential or a pending enrollment token. A request with the device cookie is 400, one with no such bearer 401, and a daemon that does not run on Linux answers 501 `workers need a Linux daemon`.
+
+- Auth: none (open)
+- Download: a file, not a page; the generated client builds its URL as `workerBinaryURL`.
+
+### `GET /api/v1/worker/jobs/{job}/source`
+
+A download, not a page: one part of the source of a job the model offered this worker, `?attempt=<n>&part=bundle|patch`, as `application/octet-stream`. Takes the worker's `Authorization: Bearer` credential, never the cookie: a request with the cookie is 400 and one with no enrolled credential 401. A malformed `job`, `attempt` or `part` is 400, and a job not running on this worker at that attempt, a snapshot not yet done or a part that does not exist is 404, and a stopping daemon 503.
+
+- Auth: the worker's credential (`Authorization: Bearer`), never the cookie
+- Download: a file, not a page; the generated client builds its URL as `workerSourceURL`.
+
+### `GET /api/v1/worker/connect`
+
+A WebSocket upgrade, not a page: a worker's control channel of JSON text frames (`remote/wire`, at most 1 MiB). Takes the worker's `Authorization: Bearer` credential, never the cookie, and checks no `Origin`. The first frame is its `hello` within 10 s; each later frame is reported to the model, whose answer and orders (offer, cancel, drain) come back on the channel. Refused before the upgrade, as JSON: 426 not an upgrade, 400 a bad handshake or the cookie, 401 no enrolled credential, 429 past 8 workers, 503 stopping. A second connection of a worker replaces the first. Endings are close codes: 4101 no hello, 4102 replaced, 4103 bad frame, 4104 credential revoked, 4105 daemon stopping.
+
+- Auth: the worker's credential (`Authorization: Bearer`), never the cookie
+- WebSocket: an upgrade with no response body; the generated client builds its URL as `workerConnectURL`.
 
 ## Stream events
 
@@ -586,6 +617,17 @@ A WebSocket upgrade, not a page, to the session's worktree shell, which the mode
 ### `JobLogParams`
 
 - `after`: `string`
+
+### `JoinRequest`
+
+- `token?`: `string`
+- `build?`: `string`
+- `arch?`: `string`
+
+### `JoinResponse`
+
+- `worker`: `string`
+- `credential`: `string`
 
 ### `LaunchDefaults`
 

@@ -24,7 +24,8 @@ import (
 type spec struct {
 	method string // "GET", "POST", "PUT" or "DELETE"
 	path   string // the ServeMux pattern's path
-	open   bool   // served without authed: only POST /api/v1/pair
+	open   bool   // served without authed: the pair route and the worker's join and binary, which authenticate themselves
+	worker bool   // served behind workerAuthed, not authed: a worker's bearer credential, never the cookie
 	log    string // the action its log line names, "" when the handler logs for itself
 	client string // the generated TS function's name, lowerCamelCase, unique in the table
 	ok     int    // the success status: 200, 201 or 204, or 101 for a WebSocket upgrade (a page entry)
@@ -381,18 +382,44 @@ func (l *Layer) routes() []route {
 			method: http.MethodGet, path: "/api/v1/sessions/{id}/terminal", log: "terminal", client: "terminal", ok: http.StatusSwitchingProtocols,
 			doc: "A WebSocket upgrade, not a page, to the session's worktree shell, which the model starts when it is not there: binary frames carry terminal bytes, and the app's first text frame `{\"resize\":{\"cols\":n,\"rows\":n}}` opens the attach. Refused before the upgrade, as JSON: 426 not a WebSocket upgrade, 400 for a handshake without version 13 and one 16-byte key, 403 without one accepted `Origin` or while the terminal is off, 404 no such session, 429 past 4 a device or 16 in all, 503 stopping or device unread, 409 with the model's words, 504 no answer, 500 no shell. An ending is a close frame, 4001 to 4007 or 1001.",
 		}, l.terminal),
+		typed(l, spec{
+			method: http.MethodPost, path: "/api/v1/worker/join", open: true, log: "worker_join", client: "joinWorker", ok: http.StatusOK,
+			doc: "`{token, build, arch}`: a worker trades its single-use enrollment token for its ID and credential, `{worker, credential}`; every later worker route takes the credential as `Authorization: Bearer`. Served with no cookie and no Origin check. A wrong, used or expired token is 401 `the enrollment token is not valid` (any number of wrong tokens, since a wrong token locks nothing), a platform the daemon has no binary for (`arch`, GOOS/GOARCH) 400 with the daemon's own, 8 workers already enrolled 409, a store left alone (fixed text, the cause in the log) or a stopping daemon 503, a field over 256 bytes 400, and any other failure a fixed 500.",
+		}, l.joinWorker),
+		page(l, spec{
+			method: http.MethodGet, path: "/api/v1/worker/binary", open: true, log: "worker_binary", client: "workerBinary", ok: http.StatusOK,
+			doc: "A download, not a page: the daemon's own running binary as `application/octet-stream`, for a worker to install before or after it joins. Served with no cookie; the handler takes `Authorization: Bearer` with an enrolled worker's credential or a pending enrollment token. A request with the device cookie is 400, one with no such bearer 401, and a daemon that does not run on Linux answers 501 `workers need a Linux daemon`.",
+		}, l.workerBinary),
+		page(l, spec{
+			method: http.MethodGet, path: "/api/v1/worker/jobs/{job}/source", worker: true, log: "worker_source", client: "workerSource", ok: http.StatusOK,
+			doc: "A download, not a page: one part of the source of a job the model offered this worker, `?attempt=<n>&part=bundle|patch`, as `application/octet-stream`. Takes the worker's `Authorization: Bearer` credential, never the cookie: a request with the cookie is 400 and one with no enrolled credential 401. A malformed `job`, `attempt` or `part` is 400, and a job not running on this worker at that attempt, a snapshot not yet done or a part that does not exist is 404, and a stopping daemon 503.",
+		}, l.workerSource),
+		page(l, spec{
+			method: http.MethodGet, path: "/api/v1/worker/connect", worker: true, log: "worker_connect", client: "workerConnect", ok: http.StatusSwitchingProtocols,
+			doc: "A WebSocket upgrade, not a page: a worker's control channel of JSON text frames (`remote/wire`, at most 1 MiB). Takes the worker's `Authorization: Bearer` credential, never the cookie, and checks no `Origin`. The first frame is its `hello` within 10 s; each later frame is reported to the model, whose answer and orders (offer, cancel, drain) come back on the channel. Refused before the upgrade, as JSON: 426 not an upgrade, 400 a bad handshake or the cookie, 401 no enrolled credential, 429 past 8 workers, 503 stopping. A second connection of a worker replaces the first. Endings are close codes: 4101 no hello, 4102 replaced, 4103 bad frame, 4104 credential revoked, 4105 daemon stopping.",
+		}, l.workerConnect),
 	}
 }
 
-// registerRoutes mounts every entry of the table on m at its method and
-// path, wrapped in authed unless the entry is open, which is served with no
-// device.
+// registerRoutes mounts every entry of the table on m (mountRoutes).
 func (l *Layer) registerRoutes(m *http.ServeMux) {
-	for _, rt := range l.routes() {
+	l.mountRoutes(m, l.routes())
+}
+
+// mountRoutes mounts routes on m at their method and path, each wrapped in
+// the authentication its kind names: workerAuthed for a worker route, no
+// wrapper for an open one (served with no device, which authenticates itself
+// or needs nothing), and authed for every other, so a route declared without
+// either flag is a browser's.
+func (l *Layer) mountRoutes(m *http.ServeMux, routes []route) {
+	for _, rt := range routes {
 		var h http.Handler
-		if rt.spec.open {
+		switch {
+		case rt.spec.open:
 			h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { rt.serve(w, r, "") })
-		} else {
+		case rt.spec.worker:
+			h = l.workerAuthed(rt.serve)
+		default:
 			h = l.authed(rt.serve)
 		}
 		m.Handle(rt.spec.method+" "+rt.spec.path, h)

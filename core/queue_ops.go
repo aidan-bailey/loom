@@ -44,7 +44,8 @@ func (m *Model) jobOwner(launch string) (owner InstanceID, unknown bool) {
 // signature's belief (smart scheduler spec §5.4), writes spec.json and
 // jobs.json, marks the belief seen, and runs an admission pass. It replies only once both files are
 // written; a failed write refuses the request with the error and changes
-// nothing. warning is the unknown launch's text.
+// nothing. It sets the record's placement and env names (placeJob). warning
+// is the unknown launch's text, then placeJob's, joined by "; ".
 func (m *Model) submitJob(s sched.Submit) (id sched.JobID, warning string, err error) {
 	q := m.queue
 	switch {
@@ -101,6 +102,9 @@ func (m *Model) submitJob(s sched.Submit) (id sched.JobID, warning string, err e
 		Notify: s.Notify, Tail: s.Tail, State: sched.Queued, Submitted: now, Ready: now, NoRequeue: s.NoRequeue,
 		Asked: s.Claim, Unsized: unsized, Checkout: checkout, Kind: s.Kind, Locks: slices.Clone(s.Locks), Key: s.Key,
 	}
+	placement, remoteEnv, remoteWarn := m.placeJob(s)
+	rec.Placement, rec.RemoteEnv = placement, remoteEnv
+	rec.RemoteForced = placement == sched.PlaceRemote && s.Placement == sched.PlaceRemote
 	if s.Kind == sched.KindAgent {
 		rec.AccountKey = envValue(s.Env, "CLAUDE_CONFIG_DIR")
 	}
@@ -190,6 +194,9 @@ func (m *Model) submitJob(s sched.Submit) (id sched.JobID, warning string, err e
 	if unknown {
 		warning = fmt.Sprintf("this shell's loom session (launch %s) isn't one the daemon serves: job %d has no owner, so no message will come", s.Launch, id)
 	}
+	if remoteWarn != "" {
+		warning = strings.Join(slices.DeleteFunc([]string{warning, remoteWarn}, func(w string) bool { return w == "" }), "; ")
+	}
 	m.admitJobs()
 	return id, warning, nil
 }
@@ -232,6 +239,11 @@ func (m *Model) cancelJob(id sched.JobID, reason string) error {
 	if waiting {
 		m.settledJob(i)
 		m.afterSettle()
+		return nil
+	}
+	if rec.Remote() {
+		// No shim holds it for gateQueue to signal: the worker is told.
+		m.cancelRemote(i)
 		return nil
 	}
 	m.gate(gateQueue).request()

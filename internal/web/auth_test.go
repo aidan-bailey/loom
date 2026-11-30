@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/sched"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -39,6 +41,42 @@ type scriptedHost struct {
 
 	// WebServing remembers each report the layer made.
 	serving []servingCall
+
+	// workerMu guards the worker fields below, which a connection's
+	// goroutine reads while a test holds the host.
+	workerMu sync.Mutex
+
+	// WorkerByCredential and EnrollmentPending look a hash up in workers (a
+	// worker's ID by the SHA-256 of its credential's 32 bytes; holdWorker
+	// fills it) and in enrollments (holdEnrollment fills it), and remember
+	// each hash they were asked.
+	workers          map[[32]byte]string
+	workerErr        error // WorkerByCredential's error, when set
+	enrollments      map[[32]byte]bool
+	askedCredentials [][32]byte
+	askedEnrollments [][32]byte
+
+	// RedeemEnrollment answers these and remembers what it was asked.
+	redeemWorker     string
+	redeemCredential string
+	redeemErr        error
+	redeemCalls      []redeemCall
+
+	// WorkerSource answers these and remembers what it was asked.
+	sourcePath  string
+	sourceErr   error
+	sourceCalls []sourceCall
+}
+
+// redeemCall is one RedeemEnrollment the layer made.
+type redeemCall struct{ token, build, arch string }
+
+// sourceCall is one WorkerSource the layer made.
+type sourceCall struct {
+	worker  string
+	job     sched.JobID
+	attempt int
+	part    string
 }
 
 // servingCall is one WebServing report: the address and the error.
@@ -73,6 +111,60 @@ func (h *scriptedHost) DeviceByToken(hash [32]byte) (string, bool) {
 }
 
 func (h *scriptedHost) TouchDevice(name string) { h.touched = append(h.touched, name) }
+
+// holdWorker makes the host know the worker called worker by the credential
+// deviceToken(seed), as the model does: by the SHA-256 of its 32 bytes.
+func (h *scriptedHost) holdWorker(worker string, seed byte) {
+	h.workerMu.Lock()
+	defer h.workerMu.Unlock()
+	if h.workers == nil {
+		h.workers = map[[32]byte]string{}
+	}
+	h.workers[deviceTokenHash(seed)] = worker
+}
+
+// holdEnrollment makes the host hold a pending enrollment whose token is
+// deviceToken(seed).
+func (h *scriptedHost) holdEnrollment(seed byte) {
+	h.workerMu.Lock()
+	defer h.workerMu.Unlock()
+	if h.enrollments == nil {
+		h.enrollments = map[[32]byte]bool{}
+	}
+	h.enrollments[deviceTokenHash(seed)] = true
+}
+
+func (h *scriptedHost) WorkerByCredential(hash [32]byte) (string, bool, error) {
+	h.workerMu.Lock()
+	defer h.workerMu.Unlock()
+	h.askedCredentials = append(h.askedCredentials, hash)
+	if h.workerErr != nil {
+		return "", false, h.workerErr
+	}
+	worker, ok := h.workers[hash]
+	return worker, ok, nil
+}
+
+func (h *scriptedHost) EnrollmentPending(hash [32]byte) bool {
+	h.workerMu.Lock()
+	defer h.workerMu.Unlock()
+	h.askedEnrollments = append(h.askedEnrollments, hash)
+	return h.enrollments[hash]
+}
+
+func (h *scriptedHost) RedeemEnrollment(token, build, arch string) (string, string, error) {
+	h.workerMu.Lock()
+	defer h.workerMu.Unlock()
+	h.redeemCalls = append(h.redeemCalls, redeemCall{token, build, arch})
+	return h.redeemWorker, h.redeemCredential, h.redeemErr
+}
+
+func (h *scriptedHost) WorkerSource(worker string, job sched.JobID, attempt int, part string) (string, error) {
+	h.workerMu.Lock()
+	defer h.workerMu.Unlock()
+	h.sourceCalls = append(h.sourceCalls, sourceCall{worker, job, attempt, part})
+	return h.sourcePath, h.sourceErr
+}
 
 // deviceToken is a device token as the model makes one: 32 bytes (all seed)
 // as unpadded base64url, which is the text the cookie holds.
@@ -141,6 +233,12 @@ func TestDeviceCookie(t *testing.T) {
 // serveAuthed runs one GET carrying cookies through authed on a layer whose
 // host is host, and returns the answer and the devices the handler served.
 func serveAuthed(host *scriptedHost, cookies ...*http.Cookie) (*httptest.ResponseRecorder, []string) {
+	return serveAuthedWith(host, nil, cookies...)
+}
+
+// serveAuthedWith is serveAuthed for a request that also carries the given
+// Authorization header values (none when nil).
+func serveAuthedWith(host *scriptedHost, authorization []string, cookies ...*http.Cookie) (*httptest.ResponseRecorder, []string) {
 	l := &Layer{host: host}
 	var served []string
 	h := l.authed(func(w http.ResponseWriter, r *http.Request, device string) {
@@ -148,6 +246,9 @@ func serveAuthed(host *scriptedHost, cookies ...*http.Cookie) (*httptest.Respons
 		writeJSON(w, http.StatusOK, map[string]string{"device": device})
 	})
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/x", nil)
+	if authorization != nil {
+		req.Header["Authorization"] = authorization
+	}
 	for _, c := range cookies {
 		req.AddCookie(c)
 	}
@@ -361,4 +462,37 @@ func TestAuthed_RevokingADeviceRefusesOnlyItsCookie(t *testing.T) {
 	status, device = s.whoAmI(tablet)
 	assert.Equal(t, http.StatusNoContent, status, "another device's cookie still works")
 	assert.Equal(t, "iPad", device)
+}
+
+func TestAuthed_ABearerHeaderIsRefusedWithoutAskingTheHost(t *testing.T) {
+	for name, header := range map[string][]string{
+		"a bearer token":                  {"Bearer " + deviceToken(7)},
+		"the scheme in lower case":        {"bearer x"},
+		"the scheme alone":                {"Bearer"},
+		"a bearer beside another header":  {"Basic abc", "Bearer x"},
+		"a worker's credential as bearer": {"Bearer " + deviceToken(5)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := &scriptedHost{}
+			host.hold("iPhone", 7)
+
+			rec, served := serveAuthedWith(host, header, &http.Cookie{Name: cookieName, Value: deviceToken(7)})
+
+			assert.Equal(t, http.StatusBadRequest, rec.Code, "a browser route takes no bearer, though its cookie is good")
+			assert.Equal(t, "a browser route takes no bearer token", apiErrorOf(t, rec.Body.Bytes()))
+			assert.Empty(t, served, "the handler never runs")
+			assert.Empty(t, host.asked, "the cookie is never looked up")
+			assert.Empty(t, host.touched, "no device is touched")
+		})
+	}
+}
+
+func TestAuthed_AnotherAuthorizationSchemeLeavesAGoodCookieServed(t *testing.T) {
+	host := &scriptedHost{}
+	host.hold("iPhone", 7)
+
+	rec, served := serveAuthedWith(host, []string{"Basic dXNlcjpwYXNz"}, &http.Cookie{Name: cookieName, Value: deviceToken(7)})
+
+	assert.Equal(t, http.StatusOK, rec.Code, "only a bearer header is refused")
+	assert.Equal(t, []string{"iPhone"}, served)
 }

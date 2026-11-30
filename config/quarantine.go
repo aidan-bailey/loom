@@ -25,3 +25,11 @@ func quarantineCorruptFile(path string) string {
 	}
 	return quarantine
 }
+
+// QuarantineCorruptFile is quarantineCorruptFile for a file another package
+// owns (core's remote.json), which that package reads itself: it moves path
+// aside and returns where it went, or "" when it could not, and the file is
+// then still where it was.
+func QuarantineCorruptFile(path string) string {
+	return quarantineCorruptFile(path)
+}

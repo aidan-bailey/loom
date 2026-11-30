@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/remote"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -206,4 +207,102 @@ func TestWorkspaceStatus_CountsTheDaemonsSessions(t *testing.T) {
 
 	_, err = runWorkspace(t, "status", "nope")
 	assert.Error(t, err)
+}
+
+// runWorkspaceRemote runs `loom workspace remote` as a command of its own, with
+// flags of its own: a repeatable flag on a shared command would keep the
+// values of the run before.
+func runWorkspaceRemote(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	c := newWorkspaceRemoteCmd()
+	var out bytes.Buffer
+	c.SetOut(&out)
+	c.SetErr(&out)
+	c.SetArgs(args)
+	err := c.Execute()
+	return out.String(), err
+}
+
+// defaultSecrets is the line the defaults print as.
+var defaultSecrets = strings.Join(remote.DefaultSecretPatterns, ", ")
+
+// `workspace remote` shows the daemon's setting for a workspace, and sets it
+// through the daemon: the lists a command doesn't name stay as they were.
+func TestWorkspaceRemote_SetsAndShowsTheSetting(t *testing.T) {
+	isolateWorkspaces(t)
+	registered(t, "ws-a", "")
+	serveDaemon(t, "true")
+
+	out, err := runWorkspaceRemote(t, "ws-a")
+	require.NoError(t, err)
+	assert.Equal(t, "Remote jobs: off\nEnv: none\nSecret patterns: "+defaultSecrets+"\n", out, "a workspace with no setting is off")
+
+	out, err = runWorkspaceRemote(t, "ws-a", "on", "--env", "RUST_LOG", "--env", "CI", "--secret", "*.token")
+	require.NoError(t, err)
+	assert.Equal(t, "Remote jobs: on\nEnv: RUST_LOG, CI\nSecret patterns: "+defaultSecrets+", *.token\n", out, "the defaults, then the workspace's")
+
+	again, err := runWorkspaceRemote(t, "ws-a")
+	require.NoError(t, err)
+	assert.Equal(t, out, again, "kept by the daemon")
+
+	out, err = runWorkspaceRemote(t, "ws-a", "off")
+	require.NoError(t, err)
+	assert.Equal(t, "Remote jobs: off\nEnv: RUST_LOG, CI\nSecret patterns: "+defaultSecrets+", *.token\n", out, "off alone keeps both lists")
+
+	out, err = runWorkspaceRemote(t, "ws-a", "on", "--env", "CI")
+	require.NoError(t, err)
+	assert.Equal(t, "Remote jobs: on\nEnv: CI\nSecret patterns: "+defaultSecrets+", *.token\n", out, "a list flag replaces its list and leaves the other")
+
+	out, err = runWorkspaceRemote(t, "ws-a", "--env", "", "--secret", "")
+	require.NoError(t, err)
+	assert.Equal(t, "Remote jobs: on\nEnv: none\nSecret patterns: "+defaultSecrets+"\n", out, "list flags alone change the lists and keep on or off; an empty value empties one")
+}
+
+func TestWorkspaceRemote_PrintsTheDaemonsRefusalAndKeepsTheSetting(t *testing.T) {
+	isolateWorkspaces(t)
+	registered(t, "ws-a", "")
+	serveDaemon(t, "true")
+	_, err := runWorkspaceRemote(t, "ws-a", "on", "--env", "CI")
+	require.NoError(t, err)
+
+	_, err = runWorkspaceRemote(t, "ws-a", "off", "--env", "A=b")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--env takes a variable's name, not NAME=VALUE")
+
+	_, err = runWorkspaceRemote(t, "ws-a", "--secret", "[")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "syntax error in pattern")
+
+	out, err := runWorkspaceRemote(t, "ws-a")
+	require.NoError(t, err)
+	assert.Equal(t, "Remote jobs: on\nEnv: CI\nSecret patterns: "+defaultSecrets+"\n", out, "a refused set changed nothing")
+
+	_, err = runWorkspaceRemote(t, "nope")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `workspace "nope" not found`)
+
+	_, err = runWorkspaceRemote(t, "ws-a", "maybe")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `"maybe" is not on or off`)
+}
+
+func TestWorkspaceRemote_WritesTheDaemonsRemoteFileUnderTheRealPath(t *testing.T) {
+	isolateWorkspaces(t)
+	repo, err := filepath.EvalSymlinks(gitRepo(t))
+	require.NoError(t, err)
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink(repo, link))
+	registeredAt(t, "ws-a", link, "") // registered through a symlinked spelling
+	serveDaemon(t, "true")
+
+	_, err = runWorkspaceRemote(t, "ws-a", "on")
+	require.NoError(t, err)
+
+	dir, err := config.GetGlobalConfigDir()
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(dir, "remote.json"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"`+repo+`"`, "kept by the workspace's real path")
+	assert.NotContains(t, string(data), link, "not by the spelling it was registered under")
+	assert.Contains(t, string(data), `"remote_jobs": true`)
 }

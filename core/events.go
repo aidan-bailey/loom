@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/aidan-bailey/loom/feedback"
+	"github.com/aidan-bailey/loom/remote/wire"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session/buildsweep"
 	"github.com/aidan-bailey/loom/session/git"
@@ -252,6 +253,18 @@ type Reply struct {
 	// shell, tmux.ToLoomTmuxName(tmux.TerminalSessionName(title)); empty on
 	// every other reply and on a refusal.
 	Terminal string
+	// Enrollment is EnrollWorker's answer: the single-use token, when it
+	// expires and the origin the worker dials; zero on every other reply and
+	// on a refusal.
+	Enrollment WorkerEnrollment
+	// WorkspaceRemote is SetWorkspaceRemote's and GetWorkspaceRemote's
+	// answer: the workspace's setting as kept; zero on every other reply and
+	// on a refusal.
+	WorkspaceRemote WorkspaceRemote
+	// WorkerFrames is WorkerConnected's and WorkerReport's answer: the frames
+	// the web layer sends the worker after the request, in order; empty on
+	// every other reply and on a refusal.
+	WorkerFrames []wire.Frame
 }
 
 // FlowDocView is one of a flow's documents (flowview.ReadDoc): its path,
@@ -277,6 +290,20 @@ type Answered struct {
 
 func (Answered) coreEvent() {}
 
+// WorkerOrder is an order for a remote job worker: Frame (an offer, a cancel,
+// a drain or an ack) is to be sent on Worker's connection. The model
+// publishes it for the web layer, which holds the connections; a server
+// enqueues it only to a web connection, so no TUI or CLI command is sent an
+// offer's argv and environment. It names no request, is never coalesced, and
+// has no TUI applier. Each order is idempotent, keyed by its job and attempt:
+// the model sends the assignment again at every connect.
+type WorkerOrder struct {
+	Worker string
+	Frame  wire.Frame
+}
+
+func (WorkerOrder) coreEvent() {}
+
 // EventTypes returns a zero value of every concrete Event type: what a
 // codec decodes events into, by type name. TestAllEventsListsEveryEvent
 // keeps it complete.
@@ -285,6 +312,6 @@ func EventTypes() []Event {
 		AccountsChanged{}, Alive{}, Answered{}, ClientsStale{}, GitHubChanged{},
 		HealthChecked{}, InstancesChanged{}, ModelChanged{}, Notice{},
 		QueueChanged{}, FeedbackChanged{}, Reactivated{}, Recovered{}, Reply{}, SessionLaunched{}, Started{},
-		StatusesChanged{}, ViewsChanged{}, WorkspacesChanged{},
+		StatusesChanged{}, ViewsChanged{}, WorkerOrder{}, WorkspacesChanged{},
 	}
 }

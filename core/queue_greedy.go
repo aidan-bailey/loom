@@ -42,8 +42,9 @@ func (m *Model) greedyInputs(p sched.Policy, now time.Time) (sched.Greedy, bool)
 	for i := range q.store.Jobs {
 		rec := q.store.Jobs[i]
 		// The fit counts no agent or run job, so their memory, already gone
-		// from MemAvailable, is no room either.
-		if rec.State != sched.Running || sched.Unclaimed(rec.Kind) {
+		// from MemAvailable, is no room either; nor a job a worker holds,
+		// which uses none of this host's.
+		if rec.State != sched.Running || sched.Unclaimed(rec.Kind) || rec.Remote() {
 			continue
 		}
 		used += q.usage[rec.ID].RSSKB

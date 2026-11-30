@@ -757,13 +757,21 @@ func (m *model) webAPI() ([]byte, error) {
 			b.WriteString(r.Doc + "\n\n")
 		}
 		auth := "the device cookie"
-		if r.Open {
+		switch {
+		case r.Open:
 			auth = "none (open)"
+		case r.Worker:
+			auth = "the worker's credential (`Authorization: Bearer`), never the cookie"
 		}
 		fmt.Fprintf(&b, "- Auth: %s\n", auth)
-		if r.Page {
+		switch {
+		case r.Page && r.OK == 101:
+			fmt.Fprintf(&b, "- WebSocket: an upgrade with no response body; the generated client builds its URL as `%sURL`.\n", r.Client)
+		case r.Page && (r.Worker || r.Open):
+			fmt.Fprintf(&b, "- Download: a file, not a page; the generated client builds its URL as `%sURL`.\n", r.Client)
+		case r.Page:
 			fmt.Fprintf(&b, "- Page: HTML for the app's iframe; the generated client builds its URL as `%sURL`.\n", r.Client)
-		} else {
+		default:
 			fmt.Fprintf(&b, "- Success: %d\n- Client: `%s`\n", r.OK, r.Client)
 		}
 		for _, ref := range refs(r) {
@@ -855,6 +863,9 @@ func (m *model) fieldLines() ([]string, error) {
 		}
 		if r.Open {
 			parts = append(parts, "open")
+		}
+		if r.Worker {
+			parts = append(parts, "worker")
 		}
 		if r.Page {
 			parts = append(parts, "page")

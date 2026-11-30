@@ -1,5 +1,7 @@
 package core
 
+import "github.com/aidan-bailey/loom/sched"
+
 // The WebHost methods of Loop: each runs its namesake on the model, on the
 // loop's goroutine. They are not Core methods: only the daemon's web layer
 // calls them, in process, and nothing about them crosses the wire. A call
@@ -88,6 +90,35 @@ func (l *Loop) VAPIDKey() (key VAPIDKey, err error) {
 // WebServing runs Model.WebServing on the loop.
 func (l *Loop) WebServing(addr string, err error) {
 	l.webCall(func(m *Model) bool { return m.WebServing(addr, err) })
+}
+
+// RedeemEnrollment runs Model.RedeemEnrollment on the loop. After Stop it
+// answers ErrUnavailable: the loop runs nothing, and a nil error would read as
+// a worker.
+func (l *Loop) RedeemEnrollment(token string, build string, arch string) (worker string, credential string, err error) {
+	err = ErrUnavailable
+	l.do(func(m *Model) { worker, credential, err = m.RedeemEnrollment(token, build, arch) })
+	return worker, credential, err
+}
+
+// WorkerByCredential runs Model.WorkerByCredential on the loop. After Stop it
+// answers ("", false, nil), so a caller treats a stopped loop like no worker.
+func (l *Loop) WorkerByCredential(hash [32]byte) (worker string, ok bool, err error) {
+	l.do(func(m *Model) { worker, ok, err = m.WorkerByCredential(hash) })
+	return worker, ok, err
+}
+
+// EnrollmentPending runs Model.EnrollmentPending on the loop.
+func (l *Loop) EnrollmentPending(hash [32]byte) bool {
+	return get(l, func(m *Model) bool { return m.EnrollmentPending(hash) })
+}
+
+// WorkerSource runs Model.WorkerSource on the loop. After Stop it answers
+// ErrUnavailable: the loop runs nothing, and a nil error would read as a path.
+func (l *Loop) WorkerSource(worker string, job sched.JobID, attempt int, part string) (path string, err error) {
+	err = ErrUnavailable
+	l.do(func(m *Model) { path, err = m.WorkerSource(worker, job, attempt, part) })
+	return path, err
 }
 
 // webCall runs f on the loop and wakes the client when f says it changed the

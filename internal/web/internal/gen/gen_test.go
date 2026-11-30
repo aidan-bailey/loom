@@ -28,7 +28,7 @@ func TestContract_ReadsTheTablesAndUnions(t *testing.T) {
 		assert.NotEmpty(t, r.Client, r.Method+" "+r.Path)
 		assert.NotEmpty(t, r.Doc, r.Method+" "+r.Path)
 	}
-	assert.Equal(t, []string{"POST /api/v1/pair"}, open, "the table's open set")
+	assert.Equal(t, []string{"POST /api/v1/pair", "POST /api/v1/worker/join", "GET /api/v1/worker/binary"}, open, "the table's open set")
 
 	var events []string
 	for _, e := range c.Events {
@@ -432,6 +432,60 @@ func TestWebAPI_ListsEveryRouteEventTypeAndUnion(t *testing.T) {
 	assert.Contains(t, md, "- `extra?`: `string[]`\n")
 	assert.Contains(t, md, "- `trio`: `number[]`\n- `pair`: `(Badge | null)[]`\n", "an array is written as T[], never a tuple")
 	assert.Contains(t, md, "### `Level`\n\n`\"low\"`, `\"high\"`, `\"\"`\n")
+}
+
+// workerSample is a contract with a worker route (a page, as the source
+// route is) beside a browser's page route and an open route.
+func workerSample() web.ContractSpec {
+	return web.ContractSpec{
+		Routes: []web.ContractRoute{
+			{Method: "GET", Path: "/api/v1/w/{job}/part", Client: "part", OK: 200, Doc: "A worker's part.", Page: true, Worker: true},
+			{Method: "GET", Path: "/api/v1/b/{id}/view", Client: "view", OK: 200, Doc: "A browser's page.", Page: true},
+			{Method: "GET", Path: "/api/v1/o/binary", Client: "binary", OK: 200, Doc: "An open download.", Page: true, Open: true},
+		},
+		Events: []web.ContractEvent{{Name: "notice", Data: reflect.TypeFor[noticeJSON]()}},
+	}
+}
+
+func TestWebAPI_AWorkerRouteNamesItsCredentialNotTheCookie(t *testing.T) {
+	m, err := build(workerSample())
+	require.NoError(t, err)
+	out, err := m.webAPI()
+	require.NoError(t, err)
+	md := string(out)
+
+	assert.Contains(t, md, "### `GET /api/v1/w/{job}/part`\n\nA worker's part.\n\n- Auth: the worker's credential (`Authorization: Bearer`), never the cookie\n- Download: a file, not a page; the generated client builds its URL as `partURL`.\n")
+	assert.Contains(t, md, "### `GET /api/v1/b/{id}/view`\n\nA browser's page.\n\n- Auth: the device cookie\n- Page: HTML for the app's iframe; the generated client builds its URL as `viewURL`.\n", "a browser route still says the cookie and is a page")
+	assert.Contains(t, md, "### `GET /api/v1/o/binary`\n\nAn open download.\n\n- Auth: none (open)\n- Download: a file, not a page; the generated client builds its URL as `binaryURL`.\n", "an open route still says none")
+}
+
+func TestWebAPI_AWebSocketRouteIsNeitherADownloadNorAPage(t *testing.T) {
+	spec := web.ContractSpec{
+		Routes: []web.ContractRoute{
+			{Method: "GET", Path: "/api/v1/s/{id}/socket", Client: "socket", OK: 101, Doc: "An upgrade.", Page: true},
+			{Method: "GET", Path: "/api/v1/w/connect", Client: "connect", OK: 101, Doc: "A worker's upgrade.", Page: true, Worker: true},
+		},
+		Events: []web.ContractEvent{{Name: "notice", Data: reflect.TypeFor[noticeJSON]()}},
+	}
+	m, err := build(spec)
+	require.NoError(t, err)
+	out, err := m.webAPI()
+	require.NoError(t, err)
+	md := string(out)
+
+	assert.Contains(t, md, "- Auth: the device cookie\n- WebSocket: an upgrade with no response body; the generated client builds its URL as `socketURL`.\n")
+	assert.Contains(t, md, "- Auth: the worker's credential (`Authorization: Bearer`), never the cookie\n- WebSocket: an upgrade with no response body; the generated client builds its URL as `connectURL`.\n")
+	assert.NotContains(t, md, "Download:")
+	assert.NotContains(t, md, "Page:")
+}
+
+func TestGenerate_AWorkerRouteCarriesAWorkerFlag(t *testing.T) {
+	out, err := Generate(workerSample(), nil)
+	require.NoError(t, err)
+
+	assert.Contains(t, out.Fields, "GET /api/v1/w/{job}/part ok=200 worker page")
+	assert.Contains(t, out.Fields, "GET /api/v1/b/{id}/view ok=200 page", "a browser route carries no flag")
+	assert.Contains(t, out.Fields, "GET /api/v1/o/binary ok=200 open page")
 }
 
 func TestGenerate_WritesTheFieldLines(t *testing.T) {

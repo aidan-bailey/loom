@@ -27,14 +27,14 @@ func CheckCommand(argv, env []string, cwd string) error {
 		if _, err := os.Stat(path); err == nil {
 			return nil
 		}
-	} else if _, err := resolveCommand(word, env, cwd); err == nil {
+	} else if _, err := ResolveCommand(word, env, cwd); err == nil {
 		return nil
 	}
 	return fmt.Errorf("the command is one word with spaces (%q): pass its words as separate arguments (-- %s), or run it through a shell (-- sh -c '…')",
 		word, strings.Join(strings.Fields(word), " "))
 }
 
-// resolveCommand finds the executable argv0 names the way a shell holding
+// ResolveCommand finds the executable argv0 names the way a shell holding
 // env would. A name with a slash is taken as it is (a relative one is
 // relative to the job's folder, which exec.Cmd does). Any other is looked for
 // along env's PATH, the last PATH entry of env winning; an empty element is
@@ -42,7 +42,7 @@ func CheckCommand(argv, env []string, cwd string) error {
 // consulted: it is the daemon's, and the job must run the program its
 // submitter's shell would have run. A name found nowhere is an exec.Error
 // wrapping exec.ErrNotFound.
-func resolveCommand(argv0 string, env []string, cwd string) (string, error) {
+func ResolveCommand(argv0 string, env []string, cwd string) (string, error) {
 	if strings.Contains(argv0, "/") {
 		return argv0, nil
 	}

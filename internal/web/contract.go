@@ -13,6 +13,7 @@ type ContractRoute struct {
 	Method string
 	Path   string
 	Open   bool
+	Worker bool
 	Client string
 	OK     int
 	Doc    string
@@ -55,6 +56,7 @@ func Contract() ContractSpec {
 			Method: r.spec.method,
 			Path:   r.spec.path,
 			Open:   r.spec.open,
+			Worker: r.spec.worker,
 			Client: r.spec.client,
 			OK:     r.spec.ok,
 			Doc:    r.spec.doc,

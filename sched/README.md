@@ -5,12 +5,13 @@ The work scheduler's package. This file covers the logic half: the job types, th
 ## Files
 
 - `doc.go` — the package comment.
-- `job.go` — `JobID`, `State` (with `Held`, `State.Finished` and `State.Waiting`), `Claim`, `Caps`, `Need`, `Host`, `Policy`, `Notice` (with `NoticeCarried`), `Record` (with `Record.QueuedSince`), `Exit` and `Submit`, with `Claim.Need`, `Submit.Validate` and `CheckClaim`.
+- `job.go` — `JobID`, `State` (with `Held`, `State.Finished` and `State.Waiting`), `Claim`, `Caps`, `Need`, `Host`, `Policy`, `Notice` (with `NoticeCarried`), `Record` (with `Record.QueuedSince` and `Record.Remote`), `Exit` and `Submit`, with `Claim.Need`, `Submit.Validate`, `CheckClaim`, the placements `PlaceLocal` and `PlaceRemote`, `MaxRemoteEnv` and `ValidEnvName`.
 - `policy.go` — `Resolve`: a `config.SchedulerSettings` and a `Host` in, a `Policy` or an error out.
 - `admit.go` — `Admit` and its `Decision`.
+- `remote.go` — `RemotePick` and `PickRemote`: which queued remote-eligible jobs go to which idle workers.
 - `hints.go` — `Hints`.
 - `store.go` — `Store`, `LoadStore`, `SaveStore` and `ErrNewerStore`.
-- `files.go` — the file names, `JobDir`, `CreateJobDir`, `RemoveJobDir`, and the codecs of `Spec`, `Started` and `Exit`.
+- `files.go` — the file names, `JobDir`, `CreateJobDir`, `RemoveJobDir`, and the codecs of `Spec`, `Started` and `Exit`, and `WriteExit` (the shim's atomic `exit.json` writer, which the model also uses to settle a remote job).
 - `command.go` — `CheckCommand`, and the command lookup on the submitter's `PATH` that the shim and the check share.
 - `signature.go` — `SignatureID`, `Signature`, `AfterNone`, `NewSignature`, `Normalize`, `RepoName`.
 - `repo.go` — `FindRepo`: the repository, the folder within it and the checkout.
@@ -79,6 +80,14 @@ When greed loses ([cgroup spec](../docs/superpowers/specs/2026-11-05-cgroup-gree
 ## Borrowing
 
 With `Policy.Borrow` ([memory borrowing spec](../docs/superpowers/specs/2026-11-06-memory-borrowing-design.md)), `Borrow` runs after `AdmitGreedy` on its `Decision`, whose `OnMemory` names the jobs it left waiting on its memory fit alone (`greedyFit.gate` holds the other checks). It starts each that `MayBorrow` (not `NoRequeue`, exclusive or an agent job, below `MaxRequeues`, not `NoBorrow`), names no lock a running job, one of the decision's starts or an earlier borrower holds (a job waiting on memory took no lock in the walk), and passes the gates when the firm jobs at their measured use (`Greedy.Used`, plus the margin; at their prediction before a sample) and every borrower, lent ones included, at its prediction fit the budget; nothing borrows while `Greedy.Tight`, under a holdoff, or while a job is lent. Whatever `Borrow` says, it names in `Firm` the unlent borrowers today's fit now holds for. `GiveBack` is the pure pass beside `Ladder`: while `Tight` (headroom under the reserve plus 2 GB) it gives back the most recently started unlent borrower, one every 10 s, by `ActRequeue` under a 2-minute stake (time lent aside), when a freeze failed (`NoLend`), with no bus, or when `SwapFreeKB` is under its working set, else by `ActLend`; when not tight it resumes (`ActResume`) the earliest lent job whose `BorrowFits` holds, once lent 30 s. `CgroupReclaim` writes `memory.reclaim` (`<bytes> swappiness=200`, retried without the argument on EINVAL, EAGAIN no error) and shares `CgroupKill`'s refusal of anything but a job's scope; `ReadSwapFreeKB` reads `SwapFree`. A record keeps `Borrower`, `LentAt`, `LentSecs`, `GaveBack`, `GivingBack` and `NoBorrow`; `LentFor` is its time lent in this attempt.
+## Remote jobs
+
+- A `Record` has `Placement` (`""` for local, `PlaceRemote` for remote-eligible: waiting, or running on `Worker`), `Worker`, `RemoteNote` (why a remote-eligible job ran locally), `RemoteEnv` (the environment names its offer passes on) and the snapshot's `RemoteCommit`, `RemoteBundle` and `RemoteStarted`; a `Submit` has `Placement` (`""`, `PlaceLocal` or `PlaceRemote`) and `RemoteEnv`. `Record.Remote()` is `Worker != ""` and `Running`: a job a worker holds, which has no shim and no `run.lock`.
+- `Submit.Validate` refuses a placement that isn't local or remote (`placement must be local or remote`), `PlaceRemote` on an agent or run job (`an agent or run job can't run on a worker`), more than `MaxRemoteEnv` (64) names (`at most 64 --env names`) and a name that isn't a valid environment-variable name (`--env takes a variable's name, not NAME=VALUE`).
+- `PickRemote(jobs, idle)` is pure: in queue order it takes each queued, ready remote-eligible job that no running job's lock (nor an earlier pick's) blocks and gives it an idle worker, the one its `After` prerequisite ran on first when idle; a job whose `After` prerequisite ran locally, and a job with no idle worker left, go in the list for local. A remote pick may take a named lock ahead of a local job queued before it, even one local admission would favour (a forced job or a starved head), because `PickRemote` runs before local admission and looks only at running jobs' locks and earlier picks; the local job's turn comes once the remote job ends, since part 1 has no wait. A parked or sizing job is in neither list.
+- `Admit`, `AdmitGreedy`, `Grant` and `Borrow` treat a `Remote()` record as claiming nothing, as an `Unclaimed` kind claims nothing.
+- A remote job's snapshot is written by the model under `<jobs>/<id>/source/<attempt>/` (`head.bundle`, `changes.patch`); nothing here removes it except `RemoveJobDir`.
+
 ## Signatures, beliefs and sizing
 
 The smart scheduler's half ([spec](../docs/superpowers/specs/2026-11-05-smart-scheduler-design.md)): what each command measured, and the claim that follows.
@@ -110,6 +119,7 @@ Everything is under `<globalDir>/jobs/`, in directories of mode 0700 and files o
 | `<id>/run.lock` | the shim's lock, held while the job runs |
 | `<id>/started.json` | `Started`: the shim's pid and start time, and the scope it joined with the cgroup it landed in (`unit`, `cgroup`), or why it runs uncontained (`uncontained`) |
 | `<id>/attempt-<n>/` | a requeued attempt's `output.log`, `started.json` and `exit.json` (`ArchiveAttempt`) |
+| `<id>/source/<attempt>/` | a remote job's snapshot: `head.bundle` and `changes.patch`, written by the model; nothing here removes it except `RemoveJobDir` |
 | `<id>/exit.json` | `Exit`: the exit code or signal, the end time, the command's max RSS, its CPU seconds, on Linux the bytes it read and wrote (from `/proc/self/io` after the shim reaps it), and the start error if the exec failed |
 
 `JobDir(dir, id)` is `<dir>/<id>`, `CreateJobDir` makes it only if it does not exist (a submit never writes into a directory it did not create), and `RemoveJobDir` removes it when retention drops a finished job.

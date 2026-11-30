@@ -10,6 +10,7 @@ import (
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/feedback"
 	"github.com/aidan-bailey/loom/log"
+	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/github"
 )
@@ -215,6 +216,20 @@ type Model struct {
 	// and the web layer's WebHost. The zero value is off, with no devices.
 	// Loop-goroutine only.
 	web webState
+
+	// remote is remote job workers' state (remote.json): the workspaces'
+	// opt-ins, the pending enrollments and the enrolled workers. Loaded by
+	// Boot (initRemote) and changed by the requests and WebHost calls of
+	// worker_enroll.go and the stories after it. The zero value holds
+	// nothing. Loop-goroutine only.
+	remote remoteState
+
+	// workers is the remote job workers the web layer has connected, by
+	// worker ID: made at a worker's first hello, kept after it disconnects
+	// (worker_dispatch.go). snapshots holds the cancel of each snapshot in
+	// flight, by job. Loop-goroutine only.
+	workers   map[string]*workerEntry
+	snapshots map[sched.JobID]snapshotRun
 
 	// ids is each reported instance's ID (idOf), and idHolders the instance
 	// each ID is cached for. An instance no loaded workspace holds is
@@ -529,6 +544,8 @@ func (m *Model) Deliver(msg any) {
 		m.deliverQueuePass(msg)
 	case jobStarted:
 		m.deliverJobStarted(msg)
+	case workerSnapshot:
+		m.deliverWorkerSnapshot(msg)
 	case confinerProbed:
 		m.deliverConfinerProbed(msg)
 	case ladderDone:

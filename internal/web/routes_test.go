@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/remote/wire"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -547,11 +548,21 @@ func concretePath(path string) string {
 func TestRoutes_OnlyPairIsOpen(t *testing.T) {
 	var open []string
 	for _, rt := range (&Layer{}).routes() {
-		if rt.spec.open {
+		if rt.spec.open && !strings.HasPrefix(rt.spec.path, workerPathPrefix) {
 			open = append(open, rt.spec.method+" "+rt.spec.path)
 		}
 	}
-	assert.Equal(t, []string{"POST /api/v1/pair"}, open, "an open route is served to anyone: the pairing route, and only it, must be")
+	assert.Equal(t, []string{"POST /api/v1/pair"}, open, "an open browser route is served to anyone: the pairing route, and only it, must be (the worker's own open routes are TestRoutes_TheWorkersOpenRoutesAreJoinAndBinary's)")
+}
+
+func TestRoutes_TheWorkersOpenRoutesAreJoinAndBinary(t *testing.T) {
+	var open []string
+	for _, rt := range (&Layer{}).routes() {
+		if rt.spec.open && strings.HasPrefix(rt.spec.path, workerPathPrefix) {
+			open = append(open, rt.spec.method+" "+rt.spec.path)
+		}
+	}
+	assert.Equal(t, []string{"POST /api/v1/worker/join", "GET /api/v1/worker/binary"}, open, "a worker has no credential when it joins, and the binary's handler checks its own bearer: no other worker route is open")
 }
 
 func TestRoutes_EveryClosedRouteRefusesAnUnpairedDevice(t *testing.T) {
@@ -568,7 +579,7 @@ func TestRoutes_EveryClosedRouteRefusesAnUnpairedDevice(t *testing.T) {
 	}
 	closed := 0
 	for _, rt := range l.routes() {
-		if rt.spec.open {
+		if rt.spec.open || rt.spec.worker {
 			continue
 		}
 		closed++
@@ -942,6 +953,10 @@ func TestRoutes_TheTableHoldsExactlyTheRoutesOfTheAPI(t *testing.T) {
 		"POST /api/v1/device/push postPush",
 		"DELETE /api/v1/device/push deletePush",
 		"DELETE /api/v1/device deleteDevice",
+		"POST /api/v1/worker/join joinWorker",
+		"GET /api/v1/worker/binary workerBinary",
+		"GET /api/v1/worker/jobs/{job}/source workerSource",
+		"GET /api/v1/worker/connect workerConnect",
 	}
 	var got []string
 	for _, rt := range (&Layer{}).routes() {
@@ -995,4 +1010,129 @@ func TestRoutes_TheOpenEntryIsServedToARequestWithNoCookie(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, []string{"k7qm-2xpa"}, host.redeemed, "the pair handler ran, with no cookie and so no device")
 	assert.JSONEq(t, `{"device":"iPhone"}`, rec.Body.String())
+}
+
+func TestRoutes_TheWorkerJoinIsAnOpenTypedRoute(t *testing.T) {
+	requireRows(t, []tableRow{
+		{http.MethodPost, "/api/v1/worker/join", "joinWorker", http.StatusOK, nil, reflect.TypeFor[wire.JoinRequest](), reflect.TypeFor[wire.JoinResponse]()},
+	})
+	rt := routeOf(t, &Layer{}, http.MethodPost, "/api/v1/worker/join")
+	assert.True(t, rt.spec.open, "a worker has no credential until it joins")
+	assert.False(t, rt.spec.worker, "and open wins over the worker kind")
+	assert.Equal(t, "worker_join", rt.spec.log)
+}
+
+func TestRoutes_TheWorkerBinaryIsAnOpenPageEntryForADownload(t *testing.T) {
+	rt := routeOf(t, &Layer{}, http.MethodGet, "/api/v1/worker/binary")
+	assert.True(t, rt.page, "the generated client builds its URL and no more")
+	assert.True(t, rt.spec.open, "a worker fetches it before it has a credential: the handler authenticates the bearer itself")
+	assert.False(t, rt.spec.worker, "workerAuthed takes no pending enrollment token")
+	assert.Equal(t, "workerBinary", rt.spec.client)
+	assert.Equal(t, "worker_binary", rt.spec.log)
+	assert.Equal(t, http.StatusOK, rt.spec.ok)
+	assert.Contains(t, rt.spec.doc, "A download, not a page", "the generated reference prints every page entry as an iframe's HTML: the doc must say what this one is")
+	for _, status := range []string{"400", "401", "501"} {
+		assert.Contains(t, rt.spec.doc, status, "the doc lists every refusal")
+	}
+	assert.Nil(t, rt.resp)
+	assert.Nil(t, rt.query)
+	assert.Nil(t, rt.body)
+}
+
+func TestRoutes_TheWorkerSourceIsAWorkerPageEntryForADownload(t *testing.T) {
+	rt := routeOf(t, &Layer{}, http.MethodGet, "/api/v1/worker/jobs/{job}/source")
+	assert.True(t, rt.page, "the generated client builds its URL and no more")
+	assert.True(t, rt.spec.worker, "a worker's credential, never the cookie")
+	assert.False(t, rt.spec.open)
+	assert.Equal(t, "workerSource", rt.spec.client)
+	assert.Equal(t, "worker_source", rt.spec.log)
+	assert.Equal(t, http.StatusOK, rt.spec.ok)
+	assert.Contains(t, rt.spec.doc, "A download, not a page")
+	for _, status := range []string{"400", "401", "404"} {
+		assert.Contains(t, rt.spec.doc, status, "the doc lists every refusal")
+	}
+	assert.Nil(t, rt.resp)
+	assert.Nil(t, rt.query, "the page handler reads its own query")
+	assert.Nil(t, rt.body)
+}
+
+func TestRoutes_NoRouteIsBothOpenAndWorker(t *testing.T) {
+	for _, rt := range (&Layer{}).routes() {
+		assert.False(t, rt.spec.open && rt.spec.worker, "%s %s: open wins in mountRoutes, so a worker flag beside it authenticates nothing", rt.spec.method, rt.spec.path)
+	}
+}
+
+func TestRoutes_EveryWorkerRouteRefusesACookieAndAnUnenrolledWorker(t *testing.T) {
+	host := &scriptedHost{}
+	host.hold("iPhone", 7)
+	host.holdWorker("w-1", 5)
+	l := &Layer{host: host}
+	m := http.NewServeMux()
+	l.registerRoutes(m)
+	cases := []struct {
+		name          string
+		authorization string
+		cookie        *http.Cookie
+		status        int
+	}{
+		{"no credential", "", nil, http.StatusUnauthorized},
+		{"a credential no worker holds", "Bearer " + deviceToken(9), nil, http.StatusUnauthorized},
+		{"a device's token as the bearer", "Bearer " + deviceToken(7), nil, http.StatusUnauthorized},
+		{"a paired device's cookie", "", &http.Cookie{Name: cookieName, Value: deviceToken(7)}, http.StatusBadRequest},
+		{"a good credential beside the cookie", "Bearer " + deviceToken(5), &http.Cookie{Name: cookieName, Value: deviceToken(7)}, http.StatusBadRequest},
+	}
+	workers := 0
+	for _, rt := range l.routes() {
+		if !rt.spec.worker {
+			continue
+		}
+		workers++
+		for _, tc := range cases {
+			req := httptest.NewRequest(rt.spec.method, concretePath(rt.spec.path), strings.NewReader(`{}`))
+			if tc.authorization != "" {
+				req.Header.Set("Authorization", tc.authorization)
+			}
+			if tc.cookie != nil {
+				req.AddCookie(tc.cookie)
+			}
+			rec := httptest.NewRecorder()
+
+			// The layer has no client, so a worker route behind no
+			// authentication reaches a handler that panics on the model:
+			// report that as this route's failure.
+			func() {
+				defer func() {
+					if p := recover(); p != nil {
+						t.Errorf("%s %s with %s ran without an enrolled worker and panicked: %v", rt.spec.method, rt.spec.path, tc.name, p)
+					}
+				}()
+				m.ServeHTTP(rec, req)
+				assert.Equal(t, tc.status, rec.Code, "%s %s with %s", rt.spec.method, rt.spec.path, tc.name)
+			}()
+		}
+	}
+	assert.NotZero(t, workers)
+	assert.Empty(t, host.touched, "no device was touched")
+	assert.Empty(t, host.asked, "no worker route looks a cookie up")
+	assert.Empty(t, host.sourceCalls, "no handler ran")
+}
+
+func TestRoutes_TheWorkerConnectIsAWorkerPageEntryForAWebSocket(t *testing.T) {
+	rt := routeOf(t, &Layer{}, http.MethodGet, "/api/v1/worker/connect")
+	assert.True(t, rt.page, "the generated client builds its URL and no more: the worker opens the WebSocket itself")
+	assert.True(t, rt.spec.worker, "a worker's credential, never the cookie")
+	assert.False(t, rt.spec.open)
+	assert.Equal(t, "workerConnect", rt.spec.client)
+	assert.Equal(t, "worker_connect", rt.spec.log)
+	assert.Equal(t, http.StatusSwitchingProtocols, rt.spec.ok)
+	assert.Contains(t, rt.spec.doc, "WebSocket upgrade", "the generated reference prints every page entry as an iframe's HTML: the doc must say what this one is")
+	for _, status := range []string{"426", "400", "401", "429", "503"} {
+		assert.Contains(t, rt.spec.doc, status, "the doc lists every refusal before the upgrade")
+	}
+	for _, code := range []string{"4101", "4102", "4103", "4104", "4105"} {
+		assert.Contains(t, rt.spec.doc, code, "and every ending")
+	}
+	assert.Nil(t, rt.resp)
+	assert.Nil(t, rt.query)
+	assert.Nil(t, rt.body)
 }

@@ -43,6 +43,18 @@ type actionLog struct {
 	device    string
 	name      string
 	sessionID core.InstanceID
+	worker    string
+}
+
+// attrs are the log line's attributes for an action that ended as result:
+// the device, the action, the session and the result, and the worker's ID
+// when the action is a worker's (never a token).
+func (a actionLog) attrs(result string) []any {
+	attrs := []any{"device", a.device, "action", a.name, "session", uint64(a.sessionID), "result", result}
+	if a.worker != "" {
+		attrs = append(attrs, "worker", a.worker)
+	}
+	return attrs
 }
 
 // record logs the action with how it ended: the HTTP status it answered and
@@ -56,7 +68,7 @@ func (l *Layer) record(a actionLog, status int, what string) {
 		l.onAction(a, result)
 		return
 	}
-	log.For("web").Info("web.action", "device", a.device, "action", a.name, "session", uint64(a.sessionID), "result", result)
+	log.For("web").Info("web.action", a.attrs(result)...)
 }
 
 // refuse records the action's refusal and answers it with msg.

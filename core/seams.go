@@ -346,6 +346,22 @@ func (l *Loop) HookTickForTest() {
 	l.do(func(m *Model) { m.HookTick() })
 }
 
+// TendWorkersForTest runs the model's timers for remote jobs (tendWorkers)
+// on the loop as of now, as the queue's tick would at that instant.
+func (l *Loop) TendWorkersForTest(now time.Time) {
+	l.do(func(m *Model) { m.tendWorkers(now) })
+}
+
+// IdleWorkersForTest is the workers a job could be offered now, longest idle
+// first (idleWorkers, the list dispatchRemote takes): a test in another
+// package can't see the model's registry, and waits on this for its workers to
+// say idle before it submits a job, which would otherwise run here.
+func (l *Loop) IdleWorkersForTest() []string {
+	var ids []string
+	l.do(func(m *Model) { ids = m.idleWorkers(time.Now()) })
+	return ids
+}
+
 // SelectedForTest returns the instances the probe refreshes the full diff
 // of (SetSelected, SetSelection).
 func (m *Model) SelectedForTest() []InstanceID { return slices.Clone(m.selected) }

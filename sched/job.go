@@ -277,6 +277,39 @@ type Record struct {
 	// Key is the submission's idempotency key (Submit.Key), "" for none.
 	Key string `json:"key,omitempty"`
 
+	// Remote workers (spec 2026-11-28-remote-job-workers): Placement is
+	// PlaceRemote for a job that may run on a worker, waiting or running,
+	// and "" for a local one.
+	Placement string `json:"placement,omitempty"`
+
+	// Worker is the worker running the job now, or the one that ran it to
+	// its end. Every return to local (a refusal, a failed snapshot, an offer
+	// not accepted, a loss, a requeue) clears it, so a job running locally is
+	// never Remote().
+	Worker string `json:"worker,omitempty"`
+
+	// RemoteNote is why a remote-eligible job ran locally.
+	RemoteNote string `json:"remote_note,omitempty"`
+
+	// RemoteEnv is the environment names its offer passes on beyond the
+	// allowlist's prefixes.
+	RemoteEnv []string `json:"remote_env,omitempty"`
+
+	// RemoteCommit and RemoteBundle are the current attempt's snapshot
+	// commit and whether it holds a bundle, set once the snapshot has
+	// finished: RemoteCommit "" on a Remote() record means its source is not
+	// complete. RemoteStarted is when the worker reported started for the
+	// attempt.
+	RemoteCommit  string    `json:"remote_commit,omitempty"`
+	RemoteBundle  bool      `json:"remote_bundle,omitempty"`
+	RemoteStarted time.Time `json:"remote_started,omitzero"`
+
+	// RemoteForced is set when the submission asked for a worker (--remote)
+	// rather than getting one from its workspace's opt-in: dispatch re-checks
+	// the opt-in of a job that is not forced, and ships a forced one whatever
+	// its workspace says now.
+	RemoteForced bool `json:"remote_forced,omitempty"`
+
 	// Job controls (spec 2026-11-16-job-controls §4): the owner started it
 	// past the queue (start now), parked it, or paused it. Unparked is its
 	// last unpark (QueuedSince); PausedAt is set while it is paused and
@@ -312,6 +345,12 @@ func (r Record) QueuedSince() time.Time {
 
 // Paused reports whether the owner has r paused (job controls spec §5.3).
 func (r Record) Paused() bool { return !r.PausedAt.IsZero() }
+
+// Remote reports whether a worker holds r now: it is running with a worker
+// named. A queued or ended job that still names one, and a remote-eligible
+// job no worker holds yet, are not Remote; a worker's job has no run.lock,
+// so the local machinery must leave a Remote job alone.
+func (r Record) Remote() bool { return r.Worker != "" && r.State == Running }
 
 // PausedFor is how long r has been paused in this attempt as of now: its
 // PausedSecs, plus the current pause while it is paused.
@@ -362,6 +401,15 @@ const KindRun = "run"
 // parallelism hints.
 func Unclaimed(kind string) bool { return kind == KindAgent || kind == KindRun }
 
+// A job's placement (spec 2026-11-28-remote-job-workers): PlaceLocal asks
+// for the host's own machinery and PlaceRemote for a worker's. A Record
+// holds "" for a local job and PlaceRemote for a remote-eligible one,
+// never PlaceLocal.
+const (
+	PlaceLocal  = "local"
+	PlaceRemote = "remote"
+)
+
 // Submit is what a client sends to queue a job.
 type Submit struct {
 	Argv        []string `json:"argv"`
@@ -381,6 +429,14 @@ type Submit struct {
 	// answer and nothing is queued. A client that lost the daemon mid-submit
 	// sends the same submission again; "" for none.
 	Key string `json:"key,omitempty"`
+
+	// Placement is where the submitter wants the job to run: "" to follow
+	// the workspace's setting, PlaceLocal, or PlaceRemote (--remote).
+	Placement string `json:"placement,omitempty"`
+
+	// RemoteEnv is the environment names (--env NAME) a remote run passes on
+	// beyond the allowlist's prefixes: names, never values.
+	RemoteEnv []string `json:"remote_env,omitempty"`
 }
 
 // totalBytes is the summed length of items.
@@ -400,7 +456,9 @@ func totalBytes(items []string) int {
 // key is at most 200 bytes; the folder is absolute; the prerequisite is not
 // negative (0 is none); an agent or run job claims nothing and runs after
 // nothing, and no other kind is known; at most maxLocks locks, each a lock
-// name (ValidLockName) given once, and none on an agent or run job. It does
+// name (ValidLockName) given once, and none on an agent or run job; a
+// placement that is "", PlaceLocal or PlaceRemote, and never PlaceRemote on
+// an agent or run job; at most MaxRemoteEnv env names, each a ValidEnvName. It does
 // not check that the folder exists, or that the prerequisite does, which the
 // model does. It changes nothing: the caller stores the trimmed description.
 func (s Submit) Validate() error {
@@ -449,7 +507,62 @@ func (s Submit) Validate() error {
 	case s.Kind == KindRun && (s.Claim != Claim{} || s.After != 0):
 		return errors.New("a run job claims nothing and runs after nothing")
 	}
-	return checkLocks(s.Locks, s.Kind)
+	if err := checkLocks(s.Locks, s.Kind); err != nil {
+		return err
+	}
+	return checkRemote(s)
+}
+
+// MaxRemoteEnv is how many --env names one submission may carry, and
+// maxEnvNameBytes how long one name may be.
+const (
+	MaxRemoteEnv    = 64
+	maxEnvNameBytes = 256
+)
+
+// checkRemote is Validate's check of a submission's placement and of the
+// environment names it passes on to a worker.
+func checkRemote(s Submit) error {
+	switch s.Placement {
+	case "", PlaceLocal:
+	case PlaceRemote:
+		if Unclaimed(s.Kind) {
+			return errors.New("an agent or run job can't run on a worker")
+		}
+	default:
+		return errors.New("placement must be local or remote")
+	}
+	if len(s.RemoteEnv) > MaxRemoteEnv {
+		return fmt.Errorf("at most %d --env names", MaxRemoteEnv)
+	}
+	for _, name := range s.RemoteEnv {
+		if err := ValidEnvName(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidEnvName reports whether name is an environment variable's name: a
+// letter or underscore, then letters, digits and underscores, at most
+// maxEnvNameBytes. The error is the one --env gives, which names the usual
+// mistake (an assignment) so a value never reaches a flag that takes names.
+func ValidEnvName(name string) error {
+	ok := name != "" && len(name) <= maxEnvNameBytes
+	for i := 0; ok && i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c == '_', c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z':
+		case c >= '0' && c <= '9':
+			ok = i > 0
+		default:
+			ok = false
+		}
+	}
+	if !ok {
+		return errors.New("--env takes a variable's name, not NAME=VALUE")
+	}
+	return nil
 }
 
 // maxLocks is how many locks one job may name, and maxLockChars how long a

@@ -317,14 +317,7 @@ func (t *terminals) tmuxOpen(name string) termOpen {
 // never logged.
 func (l *Layer) terminal(w http.ResponseWriter, r *http.Request, device string) {
 	a := actionLog{device: device, name: "terminal"}
-	if !isWebSocketUpgrade(r) {
-		w.Header().Set("Upgrade", "websocket")
-		l.refuse(w, a, http.StatusUpgradeRequired, "this route is a WebSocket upgrade")
-		return
-	}
-	if !validHandshake(r) {
-		w.Header().Set("Sec-WebSocket-Version", "13")
-		l.refuse(w, a, http.StatusBadRequest, "this route needs WebSocket version 13 and one Sec-WebSocket-Key of 16 bytes")
+	if l.refuseHandshake(w, r, a) {
 		return
 	}
 	rule := l.rule.Load()
@@ -376,6 +369,25 @@ func (l *Layer) terminal(w http.ResponseWriter, r *http.Request, device string) 
 	// connection, and run returns when it ends.
 	end := conn.run(context.Background())
 	t.lg.Info("web.terminal_close", "device", device, "session", uint64(id), "reason", closeReason(end))
+}
+
+// refuseHandshake answers, as JSON and before any upgrade, a request that is
+// not a WebSocket upgrade (426) or whose handshake websocket.Accept would
+// refuse (400), and reports whether it did. A WebSocket route calls it first
+// of all, so neither takes a slot, checks an origin or asks the model for
+// anything.
+func (l *Layer) refuseHandshake(w http.ResponseWriter, r *http.Request, a actionLog) bool {
+	if !isWebSocketUpgrade(r) {
+		w.Header().Set("Upgrade", "websocket")
+		l.refuse(w, a, http.StatusUpgradeRequired, "this route is a WebSocket upgrade")
+		return true
+	}
+	if !validHandshake(r) {
+		w.Header().Set("Sec-WebSocket-Version", "13")
+		l.refuse(w, a, http.StatusBadRequest, "this route needs WebSocket version 13 and one Sec-WebSocket-Key of 16 bytes")
+		return true
+	}
+	return false
 }
 
 // isWebSocketUpgrade reports whether r asks for a WebSocket upgrade: a GET

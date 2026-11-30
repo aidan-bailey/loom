@@ -4,6 +4,7 @@ import (
 	"github.com/aidan-bailey/loom/account"
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/feedback"
+	"github.com/aidan-bailey/loom/remote/wire"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/buildsweep"
@@ -179,6 +180,50 @@ type Core interface {
 	// It never bumps WebView.Rev, so the layer neither rebinds nor ends its
 	// streams; the layer follows WebView.Terminal.
 	SetWebTerminal(on bool) error
+	// EnrollWorker makes a single-use token for a remote job worker the owner
+	// starts by hand and answers with it in the Reply's Enrollment: the token,
+	// when it expires, and the web origin the worker dials. The token is
+	// the one secret the reply carries; the model keeps only its hash. Refused
+	// (ErrRefused) while the web has no origin, while MaxPendingEnrollments
+	// tokens wait, and while MaxWorkers workers are enrolled. The ReqID must
+	// be set: nobody else could receive the token.
+	EnrollWorker(req ReqID)
+	// SetWorkspaceRemote sets the remote-jobs setting of the registered
+	// workspace called name, whole (set replaces what was kept), and writes
+	// remote.json; the Reply's WorkspaceRemote is what is stored. Refused
+	// (ErrRefused) for an unknown name, more than sched.MaxRemoteEnv env
+	// names or remote.MaxPatterns patterns, a name sched.ValidEnvName
+	// refuses, a pattern remote.ValidPattern refuses, and while remote.json is
+	// left alone.
+	SetWorkspaceRemote(name string, set WorkspaceRemote, req ReqID)
+	// GetWorkspaceRemote answers with the setting of the registered
+	// workspace called name in the Reply's WorkspaceRemote: the zero one (off,
+	// no lists) when none is kept. Refused for an unknown name and while
+	// remote.json is left alone.
+	GetWorkspaceRemote(name string, req ReqID)
+	// WorkerConnected is the web layer reporting that a remote job worker's
+	// connection, numbered conn (the layer's serial, unique within a daemon
+	// run), has said hello. The Reply's WorkerFrames are what the layer sends
+	// the worker next, in order: the welcome, a drain when the worker's build
+	// is not the daemon's, then the worker's assignment again (an ack for the
+	// job it holds, the offer for one it has not started, a cancel for one it
+	// holds that the daemon does not). Refused (ErrRefused) for a worker that
+	// is not enrolled, whose credential has expired, or whose current
+	// connection is newer than conn: the older one changes nothing.
+	WorkerConnected(worker string, conn uint64, hello wire.Hello, req ReqID)
+	// WorkerReport hands the model a frame the worker sent after its hello on
+	// connection conn; the Reply's WorkerFrames answer it. A frame that names
+	// a job and attempt the worker does not run now changes nothing and is
+	// answered with a cancel for that attempt. Refused for a worker that said
+	// no hello, a conn older than the worker's current connection (it changes
+	// nothing), a frame that is invalid or no report, and an exit the model
+	// could not record.
+	WorkerReport(worker string, conn uint64, frame wire.Frame, req ReqID)
+	// WorkerDisconnected reports that connection conn of the worker has ended.
+	// It starts the worker's grace period, unless conn is no longer the
+	// worker's current connection: a newer one replaced it. It changes no
+	// published state.
+	WorkerDisconnected(worker string, conn uint64) // rpc:cast
 
 	// The work queue (package sched, owned by the model): its published
 	// state, which a replica answers, and the requests that change it. Each

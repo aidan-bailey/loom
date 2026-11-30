@@ -67,6 +67,7 @@ func (q *queueState) forgetRunning(id sched.JobID) {
 	delete(q.cgroupLogged, id)
 	delete(q.waiting, id)
 	delete(q.starting, id)
+	delete(q.remoteCancels, id)
 }
 
 // finishJob ends job i of the store in state and settles it.
@@ -192,7 +193,8 @@ func (m *Model) maybeQueue() bool {
 // start has landed and, at boot (withQueued), the queued ones too, since a
 // start whose save failed leaves a running shim behind a queued record. It
 // adds the shims of failed starts that are still owed a SIGKILL, and drops
-// those owed for silentLimit.
+// those owed for silentLimit. It leaves out a job a worker holds (Remote): it
+// has no shim and no lock to test, and a pass would settle it as gone.
 func (m *Model) queuePassFor(withQueued bool) queuePass {
 	q := m.queue
 	p := queuePass{dir: q.dir, cgroupRoot: q.cgroupRoot, now: time.Now(), escalate: q.escalateAfter()}
@@ -207,6 +209,9 @@ func (m *Model) queuePassFor(withQueued bool) queuePass {
 	for i := range q.store.Jobs {
 		rec := &q.store.Jobs[i]
 		switch {
+		case rec.Remote():
+			// A worker holds it: there is no run.lock for the pass to find
+			// free, and nothing here to sample or signal.
 		case rec.State == sched.Running && !q.starting[rec.ID]:
 			p.jobs = append(p.jobs, passJob{id: rec.ID, cgroup: rec.Cgroup, pid: rec.PID, cancelled: rec.CancelReason != "", signalledAt: rec.SignalledAt})
 		case withQueued && rec.State == sched.Queued:
