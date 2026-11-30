@@ -285,6 +285,31 @@ class JsonTest(unittest.TestCase):
         self.assertEqual(stories[0]["files"], ["a/store.rs", "a/tests/store.rs"], "the Files line's paths, sorted")
         self.assertEqual(stories[1]["files"], ["ui/panel.ts"])
 
+    def test_gives_the_header_blocks(self):
+        head = ("**Spec:** `docs/spec.md`, approved.\n\n## Global Constraints\n\n- MSRV 1.80.\n\n"
+                "## Review Focus\n\n- an empty name → refused (Story 1)\n- a huge id → refused,\n  never wrapped (Story 1)\n\n")
+        code, out = run(GOOD.replace("**Spec:** `docs/spec.md`, approved.\n\n", head), as_json=True)
+        self.assertEqual(code, 0, out)
+        got = json.loads(out)
+        self.assertIs(got["constraints"], True)
+        self.assertEqual(got["stories"][0]["focus"], ["an empty name → refused", "a huge id → refused, never wrapped"])
+        self.assertNotIn("focus", got["stories"][1])
+
+    def test_none_blocks_give_nothing(self):
+        head = "**Spec:** `docs/spec.md`, approved.\n\n## Global Constraints\n\nNone.\n\n## Review Focus\n\nNone.\n\n"
+        code, out = run(GOOD.replace("**Spec:** `docs/spec.md`, approved.\n\n", head), as_json=True)
+        self.assertEqual(code, 0, out)
+        got = json.loads(out)
+        self.assertNotIn("constraints", got)
+        self.assertFalse(any("focus" in s for s in got["stories"]))
+
+    def test_a_plan_without_the_blocks_gives_todays_object(self):
+        code, out = run(GOOD, as_json=True)
+        self.assertEqual(code, 0, out)
+        got = json.loads(out)
+        self.assertEqual(set(got), {"spec", "stories"})
+        self.assertFalse(any("focus" in s for s in got["stories"]))
+
     def test_a_story_ends_before_a_later_h2(self):
         code, out = run(GOOD + "\n## Execution notes\n\nlater\n", as_json=True)
         self.assertEqual(code, 0, out)
@@ -562,6 +587,14 @@ SKELETON_TEXT = textwrap.dedent(
 
     **Spec:** `docs/spec.md`
 
+    ## Global Constraints
+
+    None.
+
+    ## Review Focus
+
+    None.
+
     ## Names contract
 
     - `pub fn get(id: u32) -> Row` (Story 1).
@@ -608,8 +641,8 @@ class SkeletonCliTest(unittest.TestCase):
         code, out, _ = run_skeleton(SKELETON_TEXT.replace("get(id: u32)", "get(id)").replace("  - **Reading:** spec §1\n", ""))
         self.assertEqual(code, 1)
         self.assertEqual(out.splitlines(), [
-            "FAIL [skeleton] PLAN: Story 1 entry (line 11): no **Reading:** line: the drafter reads what it names",
-            "FAIL [skeleton] PLAN: line 7: `pub fn get(id) -> Row` gives its parameter `id` no type",
+            "FAIL [skeleton] PLAN: Story 1 entry (line 19): no **Reading:** line: the drafter reads what it names",
+            "FAIL [skeleton] PLAN: line 15: `pub fn get(id) -> Row` gives its parameter `id` no type",
         ])
 
     def test_skeleton_takes_one_plan(self):

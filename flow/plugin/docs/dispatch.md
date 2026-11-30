@@ -155,6 +155,18 @@ It holds, in order:
   which `/flow:draft`'s Design stage line and the run's record measure each
   stage against;
 - the file structure;
+- `## Global Constraints`: the spec's project-wide rules (version floors,
+  dependency limits, naming and copy rules, platform requirements), values
+  copied verbatim, or `None.`. Every story's drafter and developer and every
+  review read it;
+- `## Review Focus`: at most five inputs or conditions the spec implies but
+  no test would otherwise exercise, each
+  `- <input> → <what a reasonable user expects> (Story <id>)`, owned by the
+  story that pins it with a test, or `None.` (writing-plans v6+ carries both
+  blocks; upstream added this one after every implementer in its evals
+  shipped the same crash on an input the spec implied). The owning story's
+  drafter writes the test, its review checks it, and the final review checks
+  every line;
 - the names contract: every name, type and signature one story defines for
   another, such as functions and their signatures, types and their fields,
   file paths, CLI flags, configuration keys and the messages tests match.
@@ -187,7 +199,10 @@ it. It also fails a skeleton listing more stories than the profile's
 `[size] plan` (15 when unset) unless a `**Size:**` line says why it stays one
 plan, and a `**Part:**` line that disagrees with the spec's `## Delivery`
 list, or is missing when the spec has one, and a **Drafts after:** line that
-names no listed story, its own story, or a circle of stories. Story count predicts a plan's size
+names no listed story, its own story, or a circle of stories. It fails a
+skeleton without either header block, or with one below `## Names contract`,
+and a Review Focus that holds more than five lines, prose, or a line that
+names no listed story or more than one. Story count predicts a plan's size
 well (r = 0.82 over 51 past plans), and plans over 15 stories mostly ran at
 $9 to $10 a story against $3 to $4 for the three parts of a split spec.
 

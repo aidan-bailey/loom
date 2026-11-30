@@ -66,7 +66,10 @@ tier, its form when that isn't full and the landmine markers its code holds, the
 that may run at once: disjoint files and at most one exclusive build. With --json, a plan that passes
 prints one JSON object instead: its spec and each story's id, first and last plan lines, developer,
 tier, form, landmines, Interfaces and Verify lines, which loom flow run reads (flow in loom part 3b),
-and `part`, `[N, M]`, when the plan has a `**Part:** N of M` line; a failing one prints its FAIL lines.
+and `part`, `[N, M]`, when the plan has a `**Part:** N of M` line; `constraints`, true, when its
+`## Global Constraints` block holds more than `None.`; and on each story that owns lines of its
+`## Review Focus` block, their text as `focus`, less the `(Story <id>)` owner (the superpowers v7 design, §4). A
+failing one prints its FAIL lines.
 Exit 0 when every plan passes, 1 when any fails, 2 on a usage error.
 """
 
@@ -130,6 +133,15 @@ BUDGET_LABEL_RE = re.compile(r"^\*\*Budget:\*\*")
 USD = r"\$([0-9][0-9,]*(?:\.[0-9]+)?)"
 BUDGET_VALUE_RE = re.compile(r"^draft " + USD + r"; run " + USD + r" \(estimate (\d{4}-\d{2}-\d{2})\)$")
 TASK_ID_RE = re.compile(r"^###\s+(Task\s+[^\s:]+)")
+# writing-plans' two header blocks a skeleton carries (the superpowers v7 design, §4): the spec's project-wide
+# rules, and at most FOCUS_MAX inputs the spec implies but no test would exercise, each `(Story <id>)`-owned.
+CONSTRAINTS_HEADING = "## Global Constraints"
+FOCUS_HEADING = "## Review Focus"
+FOCUS_MAX = 5
+OWNED_RE = re.compile(r"\(Story ([^\s)]+)\)")
+# plan_join.MARKER's start: plan_join imports this module, so this one can't import it.
+JOIN_MARKER_START = "<!-- plan_join:"
+
 # The mechanical cap's file, beside this script: loom writes lib/ whole into each session's flow copy.
 ESTIMATES = Path(__file__).resolve().with_name("estimates.toml")
 
@@ -774,8 +786,67 @@ def pair_problems(stories: list[Story], pairs: list[tuple[str, str]], exclusive:
     return problems
 
 
-def story_json(story: Story, markers: Sequence[str], lane: bool = False) -> dict:
-    """A story as `--json` gives it, for loom flow run (flow in loom part 3b); a laned story carries `"lane": true`."""
+def head_lines(text: str) -> list[tuple[int, str]]:
+    """The plan's lines outside fences above its join marker, or above its first `## Story` heading, as (line number, line)."""
+    out: list[tuple[int, str]] = []
+    fenced = False
+    for i, line in enumerate(text.split("\n")):
+        if FENCE_RE.match(line):
+            fenced = not fenced
+        elif not fenced:
+            if line.startswith(JOIN_MARKER_START) or STORY_RE.match(line):
+                break
+            out.append((i + 1, line))
+    return out
+
+
+def block(head: list[tuple[int, str]], heading: str) -> list[tuple[int, str]] | None:
+    """The numbered lines under a `##` heading up to the next one; None without the heading."""
+    out: list[tuple[int, str]] | None = None
+    for n, line in head:
+        if line.rstrip() == heading:
+            out = []
+        elif H2_RE.match(line):
+            if out is not None:
+                break
+        elif out is not None:
+            out.append((n, line))
+    return out
+
+
+def items(lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """Each `- ` bullet at column 0, its indented continuation lines joined on with a space, as (its first line, text)."""
+    out: list[tuple[int, str]] = []
+    for n, line in lines:
+        if line.startswith("- "):
+            out.append((n, line[2:].strip()))
+        elif out and line.strip() and line[0] in " \t":
+            out[-1] = (out[-1][0], f"{out[-1][1]} {line.strip()}")
+    return out
+
+
+def is_none(lines: list[tuple[int, str]]) -> bool:
+    """Whether a block's body is the single line `None.`."""
+    return [line.strip() for _, line in lines if line.strip()] == ["None."]
+
+
+def head_blocks(text: str) -> tuple[bool, dict[str, list[str]]]:
+    """Whether the plan has a Global Constraints block with a body other than `None.`, and the text of each Review
+    Focus line owned by exactly one story, by its story id, less its `(Story <id>)`."""
+    head = head_lines(text)
+    constraints = block(head, CONSTRAINTS_HEADING) or []
+    present = any(line.strip() for _, line in constraints) and not is_none(constraints)
+    focus: dict[str, list[str]] = {}
+    for _, item in items(block(head, FOCUS_HEADING) or []):
+        owners = OWNED_RE.findall(item)
+        if len(owners) == 1:
+            focus.setdefault(owners[0], []).append(OWNED_RE.sub("", item).strip())
+    return present, focus
+
+
+def story_json(story: Story, markers: Sequence[str], lane: bool = False, focus: Sequence[str] = ()) -> dict:
+    """A story as `--json` gives it, for loom flow run (flow in loom part 3b); a laned story carries `"lane": true`,
+    and one that owns Review Focus lines their text as `focus`."""
     out = {
         "id": story.sid, "line": story.line, "end": story.end,
         "developer": story.fields["Developer"].strip("` ").removeprefix("flow:"),
@@ -786,6 +857,8 @@ def story_json(story: Story, markers: Sequence[str], lane: bool = False) -> dict
     }
     if lane:
         out["lane"] = True
+    if focus:
+        out["focus"] = list(focus)
     return out
 
 
@@ -879,7 +952,10 @@ def main(argv: list[str]) -> int:
             continue
         if as_json:
             laned = {b for _, b in pairs}
-            out = {"spec": spec, "stories": [story_json(s, profile.markers, s.sid in laned) for s in stories]}
+            constraints, focus = head_blocks(text)
+            out = {"spec": spec, "stories": [story_json(s, profile.markers, s.sid in laned, focus.get(s.sid, ())) for s in stories]}
+            if constraints:
+                out["constraints"] = True
             part = plan_part(text)
             if part:
                 out["part"] = list(part)

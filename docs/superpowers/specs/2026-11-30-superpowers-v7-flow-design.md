@@ -146,8 +146,10 @@ plan written by hand for `/flow:run` needs neither; the engine uses them when pr
 
 **Checks** (`flow/lib/plan_skeleton.py`, through `loom flow check-plan --skeleton`): FAIL when either heading
 is missing, or sits below `## Names contract`; when a Review Focus line names no listed story or more than
-one; when Review Focus has more than five lines. `check_plan.py --json` gains `constraints` (the block's first
-and last plan line, absent without the block) and `focus` (one `{line, story}` object a Review Focus line).
+one; when Review Focus has more than five lines. `check_plan.py --json` gains `constraints` (`true` when the plan
+has a Global Constraints block whose body isn't `None.`) and, on each story object, `focus` (the text of the
+Review Focus lines it owns). The briefs name the sections by heading, so a mid-run plan edit moves nothing but
+the stories' `focus`, which `State.Restory` carries with `Interfaces` (a refinement made in the plan).
 
 **Who reads them:**
 
@@ -159,8 +161,8 @@ and last plan line, absent without the block) and `focus` (one `{line, story}` o
 | per-story review | `ReviewBrief` names the Global Constraints range, and asks that each Review Focus line the story owns is pinned by a test that exercises it. |
 | final review | `AntiSeamBrief` asks that every Review Focus line is pinned by a passing test and that the constraints hold across story boundaries. |
 
-The run engine's `State` stores `constraints` and `focus` from `check-plan --json`; a run saved before this
-change has neither, and its briefs read as today.
+The run engine's `State` stores `constraints` and each story's `focus` from `check-plan --json`; a run saved
+before this change has neither, and its briefs read as today.
 
 ## §5 Spikes, the brainstorm guide and the docs
 

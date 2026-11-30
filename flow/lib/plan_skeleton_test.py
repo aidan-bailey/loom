@@ -37,11 +37,16 @@ def entry(sid, files="`a.py`", extra=()):
     ]
 
 
-def skeleton(contract, stories=None, head=("# Plan", "", "**Spec:** `docs/spec.md`", "")):
-    """A skeleton around contract lines, with Stories 1 to 5 unless `stories` gives the list's lines."""
+# The two blocks writing-plans' header gives (the superpowers v7 design, §4), empty.
+BLOCKS = ("## Global Constraints", "", "None.", "", "## Review Focus", "", "None.", "")
+
+
+def skeleton(contract, stories=None, head=("# Plan", "", "**Spec:** `docs/spec.md`", ""), blocks=BLOCKS):
+    """A skeleton around contract lines, with Stories 1 to 5 unless `stories` gives the list's lines, and the two
+    header blocks (`blocks`) between the head and the contract."""
     if stories is None:
         stories = [line for sid in "12345" for line in entry(sid)]
-    return "\n".join([*head, "## Names contract", "", *contract, "", "## Stories", "", *stories, "", MARKER]) + "\n"
+    return "\n".join([*head, *blocks, "## Names contract", "", *contract, "", "## Stories", "", *stories, "", MARKER]) + "\n"
 
 
 def lint(text, spec=True, spec_text="# Spec\n", profile=None):
@@ -476,6 +481,52 @@ class BudgetTest(unittest.TestCase):
     def test_a_profile_the_flow_refuses_is_a_problem_not_a_crash(self):
         problems = lint(skeleton([]), profile="schema = 1\n[size]\nplan = 0\n")
         self.assertTrue(any("the profile can't be read" in p and "positive integer" in p for p in problems), problems)
+
+
+class HeaderBlocksTest(unittest.TestCase):
+    """`## Global Constraints` and `## Review Focus` (the superpowers v7 design, §4)."""
+
+    CONTRACT = ["- `pub fn get(id: u32) -> Row` (Story 1)."]
+
+    def focus(self, *lines):
+        """lint's problems for a skeleton whose Review Focus holds `lines`."""
+        blocks = ("## Global Constraints", "", "- MSRV 1.80.", "", "## Review Focus", "", *lines, "")
+        return lint(skeleton(self.CONTRACT, blocks=blocks))
+
+    def test_both_blocks_none_pass(self):
+        self.assertEqual(lint(skeleton(self.CONTRACT)), [])
+
+    def test_owned_lines_pass_and_a_wrapped_line_finds_its_owner(self):
+        self.assertEqual(self.focus("- an empty name → refused (Story 1)", "- a name of 300 bytes → refused,",
+                                    "  not truncated (Story 2)", "- two writers at once → the second waits (Story 3)"), [])
+
+    def test_a_missing_heading_fails(self):
+        no_constraints = ("## Review Focus", "", "None.", "")
+        self.assertIn("no ## Global Constraints heading: the spec's project-wide rules sit under it, above ## Names contract "
+                      "(None. when it has none)", lint(skeleton(self.CONTRACT, blocks=no_constraints)))
+        no_focus = ("## Global Constraints", "", "None.", "")
+        self.assertIn("no ## Review Focus heading: the inputs the spec implies sit under it, above ## Names contract "
+                      "(None. when it has none)", lint(skeleton(self.CONTRACT, blocks=no_focus)))
+
+    def test_a_block_below_the_contract_fails(self):
+        text = skeleton(self.CONTRACT, blocks=("## Global Constraints", "", "None.", "")).replace(
+            "## Stories", "## Review Focus\n\nNone.\n\n## Stories")
+        self.assertIn("the ## Review Focus section must sit above ## Names contract", lint(text))
+
+    def test_more_than_five_lines_fail(self):
+        problems = self.focus(*(f"- input {n} → refused (Story 1)" for n in range(6)))
+        self.assertIn("## Review Focus has 6 lines, at most 5", problems)
+
+    def test_a_line_must_name_one_listed_story(self):
+        lines = self.focus("- an empty name → refused", "- a huge name → refused (Story 9)",
+                           "- two writers → one waits (Story 1) (Story 2)")
+        nameless = [p for p in lines if p.endswith("a Review Focus line names no listed story: end it with (Story <id>)")]
+        self.assertEqual(len(nameless), 2, lines)
+        self.assertTrue(any(p.endswith("a Review Focus line names 2 stories; one story owns and pins it") for p in lines), lines)
+
+    def test_prose_under_review_focus_fails(self):
+        problems = self.focus("Inputs worth a test:", "- an empty name → refused (Story 1)")
+        self.assertTrue(any(p.endswith("## Review Focus holds - lines, or None.") for p in problems), problems)
 
 
 if __name__ == "__main__":
