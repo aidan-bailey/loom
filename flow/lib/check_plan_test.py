@@ -643,9 +643,14 @@ class SkeletonCliTest(unittest.TestCase):
         self.assertIn("usage", err)
 
 
-def lint_plan(story_body: str, tracked: dict[str, str] | None = None, form: str | None = None) -> list[str]:
-    """The lint warnings of a one-story plan that otherwise passes, in a repo holding `tracked`, its Form line `form`."""
+def lint_plan(story_body: str, tracked: dict[str, str] | None = None, form: str | None = None,
+              risk: str | None = None) -> list[str]:
+    """The lint warnings of a one-story plan that otherwise passes, in a repo holding `tracked`, its Form line `form`
+    and, when `risk` is given, its drafter's risk file in the plan's drafts directory."""
     with tempfile.TemporaryDirectory() as tmp:
+        if risk is not None:
+            Path(tmp, ".flow", "drafts", "plan", "risk").mkdir(parents=True)
+            Path(tmp, ".flow", "drafts", "plan", "risk", "S1.md").write_text(risk)
         subprocess.run(["git", "-C", tmp, "init", "-q"], check=True, capture_output=True, env=CLEAN_ENV)
         Path(tmp, "docs").mkdir()
         Path(tmp, "docs", "spec.md").write_text("# Spec\n")
@@ -738,6 +743,38 @@ class FailsWithoutLintTest(unittest.TestCase):
         problems = lint_plan(self.BRIEF)
         self.assertEqual(len(problems), 1)
         self.assertIn("a_refused_mint_keeps_the_token", problems[0])
+
+    SKETCH = """\
+        **Sketch:**
+
+        1. Save the old setting, then write the new one.
+
+        **Invariants:** the old setting is back on disk when the write fails.
+
+        **Failure paths:** a failed write restores the old setting and returns the error.
+        """
+
+    def test_a_risky_brief_task_without_a_sketch_warns_on_its_heading(self):
+        problems = lint_plan("Behaviour.\n", form="brief", risk="- Task 1.1: writes the setting\n")
+        self.assertEqual(
+            problems,
+            ["Story 1: line 13: Task 1.1 is on its drafter's risk list and has no **Sketch:**: "
+             "give it a Sketch with its Invariants and Failure paths"],
+        )
+
+    def test_a_risky_brief_task_whose_sketch_lacks_failure_paths_warns(self):
+        body = self.SKETCH.replace("**Failure paths:**", "Failure paths:")
+        problems = lint_plan(body, form="brief", risk="- Task 1.1: writes the setting\n")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("has no **Failure paths:**", problems[0])
+
+    def test_a_sketched_brief_task_or_one_the_reason_names_draws_no_warning(self):
+        self.assertEqual(lint_plan(self.SKETCH, form="brief", risk="- Task 1.1: writes the setting\n"), [])
+        self.assertEqual(lint_plan("Behaviour.\n", form="brief (Task 1.1 only reads the setting)",
+                                   risk="- Task 1.1: reads the setting\n"), [])
+        self.assertEqual(lint_plan("Behaviour.\n", form="brief", risk="none\n"), [])
+        self.assertEqual(lint_plan("Behaviour.\n", form="brief"), [], "no drafts, no risk list")
+        self.assertEqual(lint_plan("Behaviour.\n", risk="- Task 1.1: writes the setting\n"), [], "full is not judged")
 
     def test_a_brief_storys_fails_without_line_alone_does_not_hold_its_name(self):
         problems = lint_plan("Fails without: `a_refused_mint_keeps_the_token`: the early return.\n", form="brief")

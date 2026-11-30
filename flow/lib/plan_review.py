@@ -51,7 +51,7 @@ import check_plan  # noqa: E402
 from flowconf import FlowError, load_profile  # noqa: E402
 from plan_join import drafts_dir  # noqa: E402
 
-RISK_DIR = "risk"
+RISK_DIR = check_plan.RISK_DIR
 
 
 class ReviewError(Exception):
@@ -73,19 +73,9 @@ def drafted(text: str, drafts: Path) -> list[check_plan.Story]:
 
 
 def risk_file(path: Path) -> tuple[str | None, list[str]]:
-    """What a drafter's risk file says: a problem that sends its story to review, else the tasks it lists.
-
-    The file is the single line `none`, or one `- Task <x.y>: <what it invents>` line a task; blank
-    lines don't count. A missing file, or one that is neither, is a problem.
-    """
-    if not path.is_file():
-        return "no risk file", []
-    lines = [entry.strip() for entry in path.read_text(encoding="utf-8").splitlines() if entry.strip()]
-    if lines == ["none"]:
-        return None, []
-    if not lines or not all(entry.startswith("- ") for entry in lines):
-        return "risk file is neither `none` nor a list", []
-    return None, [entry[2:].split(":", 1)[0].strip() for entry in lines]
+    """What a drafter's risk file says (check_plan.risk_tasks): a problem that sends its story to review, else the
+    tasks it lists."""
+    return check_plan.risk_tasks(path)
 
 
 def risk_reason(path: Path) -> str | None:
@@ -96,40 +86,6 @@ def risk_reason(path: Path) -> str | None:
     return "risk: " + ", ".join(tasks) if tasks else None
 
 
-def unnamed(tasks: list[str], reason: str) -> list[str]:
-    """The tasks a Form reason doesn't name; `Task 1.1` is not named by `Task 1.10`."""
-    return [task for task in tasks if not re.search(re.escape(task) + r"(?![\w.])", reason)]
-
-
-SKETCH_LABELS = ("**Sketch:**", "**Invariants:**", "**Failure paths:**")
-
-
-def task_text(lines: list[str], story: check_plan.Story, task: str) -> list[str] | None:
-    """The plan lines of a story's task, from its `### Task` heading to the next heading or the story's end."""
-    heads = story.task_heads
-    for i, (start, heading) in enumerate(heads):
-        found = check_plan.TASK_ID_RE.match(heading)
-        if found and found.group(1) == task:
-            stop = heads[i + 1][0] if i + 1 < len(heads) else story.end + 1
-            return lines[start - 1:stop - 1]
-    return None
-
-
-def unsketched(lines: list[str], story: check_plan.Story, tasks: list[str]) -> list[str]:
-    """A problem for each listed task of a brief story that lacks one of the sketch's labels."""
-    problems = []
-    for task in tasks:
-        body = task_text(lines, story, task) or []
-        for label in SKETCH_LABELS:
-            if not any(line.lstrip().startswith(label) for line in body):
-                problems.append(
-                    f"Story {story.sid} is brief and lists {task} (risky logic) with no {label}: "
-                    "give it a Sketch with its Invariants and Failure paths, or make the story full"
-                )
-                break
-    return problems
-
-
 def selection(text: str, drafts: Path, markers: tuple[str, ...]) -> list[tuple[str, list[str], str]]:
     """Each story's id, the reasons the plan review reads it (none: skip it) and its form, in plan order.
 
@@ -138,18 +94,24 @@ def selection(text: str, drafts: Path, markers: tuple[str, ...]) -> list[tuple[s
     """
     chosen: list[tuple[str, list[str], str]] = []
     hidden: list[str] = []
-    lines = text.splitlines()
     for story in drafted(text, drafts):
         if story.form == "brief":
             problem, tasks = risk_file(drafts / RISK_DIR / f"S{story.sid}.md")
-            left = unnamed(tasks, story.form_reason)
-            hidden += unsketched(lines, story, left)
+            left = check_plan.unnamed_tasks(tasks, story.form_reason)
+            for task in left:
+                label = check_plan.sketch_gap(story, task)
+                if label:
+                    hidden.append(
+                        f"Story {story.sid} is brief but its drafter lists {task} (risky logic) with no {label}: "
+                        "give it a Sketch with its Invariants and Failure paths, make it full, or name the task in the "
+                        "Form line's reason"
+                    )
             reasons = [problem] if problem else (["risk: " + ", ".join(left)] if left else [])
             chosen.append((story.sid, reasons, story.form))
             continue
         if story.form != "full":
             _problem, tasks = risk_file(drafts / RISK_DIR / f"S{story.sid}.md")
-            left = unnamed(tasks, story.form_reason)
+            left = check_plan.unnamed_tasks(tasks, story.form_reason)
             if left:
                 hidden.append(
                     f"Story {story.sid} is {story.form} but its drafter lists {', '.join(left)} (risky logic): "

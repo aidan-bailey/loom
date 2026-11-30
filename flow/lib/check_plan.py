@@ -26,7 +26,10 @@ its Form reason does; a mechanical story's task whose fenced code passes `estima
 `[mechanical] code_cap` draws a lint warning, and so does each fenced block of a brief story and a brief
 story longer than `[brief] line_cap` lines (the brief-default spec, 2026-11-30: a brief story gives its
 behaviour, contract names and tests, never code or doc text). A brief story's `Fails without:` name is
-held when another of its prose lines (its Tests list) names it. The run gives every story the full review.
+held when another of its prose lines (its Tests list) names it, and a task its drafter's risk file
+(D/risk/S<id>.md, when the plan's drafts exist) lists warns, on its heading line, unless it carries the
+sketch's `**Sketch:**`, `**Invariants:**` and `**Failure paths:**` labels or the Form reason names it: the
+draft engine gives each warning to its story's fix job. The run gives every story the full review.
 
 A plan drafted before 2026-11-20 may carry a `**Plan review:**` line before its first story, which then
 gave the stories it listed a narrower first review in the run. The owner removed that path that day, so
@@ -585,7 +588,7 @@ def lint_warnings(stories: list[Story], plan: Path) -> list[str]:
     and a heuristic must not park it for good; /flow:draft sends each to its story's fix job."""
     root = repo_root(plan)
     return (fails_without_problems(stories, root) + private_link_problems(stories, root) + cap_warnings(stories)
-            + brief_warnings(stories))
+            + brief_warnings(stories) + sketch_warnings(stories, plan))
 
 
 def mechanical_cap(path: Path) -> int:
@@ -660,6 +663,81 @@ def brief_warnings(stories: list[Story], estimates: Path = ESTIMATES) -> list[st
                 "a brief story gives behaviour, contract names and tests, not code or doc text"
             )
     return warnings
+
+# The labels a brief task's sketch carries, each opening a prose line (the brief-default spec, 2026-11-30).
+SKETCH_LABELS = ("**Sketch:**", "**Invariants:**", "**Failure paths:**")
+# A drafter's risk files, under the plan's drafts directory: D/risk/S<id>.md.
+RISK_DIR = "risk"
+
+
+def risk_tasks(path: Path) -> tuple[str | None, list[str]]:
+    """What a drafter's risk file says: a problem that sends its story to review, else the tasks it lists.
+
+    The file is the single line `none`, or one `- Task <x.y>: <what it invents>` line a task; blank
+    lines don't count. A missing file, or one that is neither, is a problem.
+    """
+    if not path.is_file():
+        return "no risk file", []
+    lines = [entry.strip() for entry in path.read_text(encoding="utf-8").splitlines() if entry.strip()]
+    if lines == ["none"]:
+        return None, []
+    if not lines or not all(entry.startswith("- ") for entry in lines):
+        return "risk file is neither `none` nor a list", []
+    return None, [entry[2:].split(":", 1)[0].strip() for entry in lines]
+
+
+def unnamed_tasks(tasks: list[str], reason: str) -> list[str]:
+    """The tasks a Form reason doesn't name; `Task 1.1` is not named by `Task 1.10`."""
+    return [task for task in tasks if not re.search(re.escape(task) + r"(?![\w.])", reason)]
+
+
+def task_head(story: Story, task: str) -> tuple[int, int] | None:
+    """The plan lines a story's task spans, its `### Task` heading to the line before the next, or None."""
+    heads = story.task_heads
+    for i, (start, heading) in enumerate(heads):
+        found = TASK_ID_RE.match(heading)
+        if found and found.group(1) == task:
+            return start, (heads[i + 1][0] - 1 if i + 1 < len(heads) else story.end)
+    return None
+
+
+def sketch_gap(story: Story, task: str) -> str | None:
+    """The first sketch label a story's task lacks among its prose lines, None when it carries all three."""
+    span = task_head(story, task)
+    body = [line for n, line in story.prose if span and span[0] <= n <= span[1]]
+    for label in SKETCH_LABELS:
+        if not any(line.lstrip().startswith(label) for line in body):
+            return label
+    return None
+
+
+def sketch_warnings(stories: list[Story], plan: Path) -> list[str]:
+    """A warning for each task a brief story's drafter lists as risky whose sketch lacks a label.
+
+    It reads the risk files beside the plan's drafts, so it says nothing of a plan with none; placed on the task's
+    heading line, the draft engine gives the warning to the story's fix job. A task the Form reason names is waived.
+    """
+    brief = [story for story in stories if story.form == "brief"]
+    if not brief:
+        return []
+    root = repo_root(plan)
+    try:
+        drafts = flowconf.drafts_dir(root, flowconf.optional_profile(root)) / plan.stem
+    except FlowError:
+        return []
+    warnings: list[str] = []
+    for story in brief:
+        _problem, tasks = risk_tasks(drafts / RISK_DIR / f"S{story.sid}.md")
+        for task in unnamed_tasks(tasks, story.form_reason):
+            label = sketch_gap(story, task)
+            if label:
+                span = task_head(story, task)
+                warnings.append(
+                    f"Story {story.sid}: line {span[0] if span else story.line}: {task} is on its drafter's risk list "
+                    f"and has no {label}: give it a Sketch with its Invariants and Failure paths"
+                )
+    return warnings
+
 
 def parallel_safe(stories: list[Story], exclusive: Sequence[str]) -> list[tuple[str, str]]:
     """Pairs of stories with disjoint files of which at most one holds an exclusive build."""

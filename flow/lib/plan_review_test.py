@@ -211,8 +211,8 @@ class PlanReviewTest(unittest.TestCase):
         result = r.run(SCRIPT, "--select")
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertIn(
-            "Story 2 is brief and lists Task 2.1 (risky logic) with no **Sketch:**: "
-            "give it a Sketch with its Invariants and Failure paths, or make the story full",
+            "Story 2 is brief but its drafter lists Task 2.1 (risky logic) with no **Sketch:**: "
+            "give it a Sketch with its Invariants and Failure paths, make it full, or name the task in the Form line's reason",
             result.stderr,
         )
 
@@ -222,7 +222,7 @@ class PlanReviewTest(unittest.TestCase):
         r.risk("1", "- Task 1.1: writes the setting\n")
         result = r.run(SCRIPT, "--select")
         self.assertEqual((result.returncode, result.stdout), (1, ""))
-        self.assertIn("Story 1 is brief and lists Task 1.1 (risky logic) with no **Invariants:**", result.stderr)
+        self.assertIn("Story 1 is brief but its drafter lists Task 1.1 (risky logic) with no **Invariants:**", result.stderr)
 
     def test_select_fails_a_brief_story_whose_sketch_lacks_failure_paths(self):
         body = [line for line in self.SKETCH if not line.startswith("**Failure paths:**")]
@@ -230,14 +230,14 @@ class PlanReviewTest(unittest.TestCase):
         r.risk("1", "- Task 1.1: writes the setting\n")
         result = r.run(SCRIPT, "--select")
         self.assertEqual((result.returncode, result.stdout), (1, ""))
-        self.assertIn("Story 1 is brief and lists Task 1.1 (risky logic) with no **Failure paths:**", result.stderr)
+        self.assertIn("Story 1 is brief but its drafter lists Task 1.1 (risky logic) with no **Failure paths:**", result.stderr)
 
     def test_select_finds_a_tasks_sketch_only_within_that_task(self):
         r = self.repo([("1", None, None, "brief", [["Behaviour."], self.SKETCH])])
         r.risk("1", "- Task 1.1: writes the setting\n")
         result = r.run(SCRIPT, "--select")
         self.assertEqual((result.returncode, result.stdout), (1, ""))
-        self.assertIn("Story 1 is brief and lists Task 1.1 (risky logic) with no **Sketch:**", result.stderr)
+        self.assertIn("Story 1 is brief but its drafter lists Task 1.1 (risky logic) with no **Sketch:**", result.stderr)
 
     def test_select_fails_a_mechanical_story_hiding_risky_logic(self):
         r = self.repo([("1", None, None, "mechanical"), ("2", None, None, "mechanical (Task 2.1 only moves the lock)")])
