@@ -93,3 +93,28 @@ func TestFormNote_ABriefStorysReviewChecksTheContractsBehaviour(t *testing.T) {
 	assert.Contains(t, note, "no `CONTRACT` question")
 	assert.Empty(t, formNote(&Story{Form: "full"}, "b", "h"))
 }
+
+// The plan's Global Constraints and a story's Review Focus lines reach its
+// developer, its review and the final review (the superpowers v7 design,
+// §4); a state without them gives today's briefs, which TestBriefs pins.
+func TestBriefs_ReadTheHeaderBlocks(t *testing.T) {
+	st, s := briefState()
+	st.Constraints = true
+	s.Focus = []string{"an empty name → refused", "a name of 300 bytes → refused, never truncated"}
+	dev := DeveloperBrief(st, s)
+	assert.Contains(t, dev, "The plan's `## Global Constraints` section binds every story: read it.\n")
+	golden(t, "developer-blocks.golden", dev)
+	review := ReviewBrief(st, s, "h1", "h4", "/state/runs/r/conformance-2-h4.txt", "/state/agents/r-s2-dev1/report.md")
+	assert.Contains(t, review, "Review Focus lines this story owns, each to be pinned by a test that exercises it:\n- an empty name → refused\n")
+	golden(t, "review-blocks.golden", review)
+	final := AntiSeamBrief(st, "h9")
+	assert.Contains(t, final, "Check that every line of the plan's `## Review Focus` section is pinned by a test that exercises it and passes, and that the plan's `## Global Constraints` hold across story boundaries.\n")
+	golden(t, "anti-seam-blocks.golden", final)
+
+	st.Constraints = false
+	assert.NotContains(t, DeveloperBrief(st, s), "Global Constraints")
+	assert.Contains(t, AntiSeamBrief(st, "h9"), "pinned by a test that exercises it and passes.\n", "focus alone")
+	s.Focus = nil
+	assert.NotContains(t, ReviewBrief(st, s, "h1", "h4", "c", "r"), "Review Focus")
+	assert.NotContains(t, AntiSeamBrief(st, "h9"), "Review Focus")
+}

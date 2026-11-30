@@ -2,6 +2,7 @@ package flowrun
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -32,6 +33,7 @@ func DeveloperBrief(st *State, s *Story) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Build Story %s of the plan %s: its section is plan lines %d-%d. Read those lines; the tasks are there, not here.\n", s.ID, st.Plan, s.Line, s.End)
 	fmt.Fprintf(&b, "The spec is %s.\n", st.Spec)
+	b.WriteString(constraintsNote(st))
 	if len(s.Row.Corrections) > 0 {
 		b.WriteString("\nCorrections to the plan's premises (checked against the base commit):\n")
 		for _, c := range s.Row.Corrections {
@@ -114,6 +116,8 @@ func ReviewBrief(st *State, s *Story, base, head, conformance, devReport string)
 	fmt.Fprintf(&b, "The output of loom flow conformance for it is in %s.\n", conformance)
 	fmt.Fprintf(&b, "The developer's report, with its deviations, is %s.\n", devReport)
 	fmt.Fprintf(&b, "Its Interfaces line: %s\nThe Interfaces lines of the earlier stories it uses are in the plan.\n", s.Interfaces)
+	b.WriteString(constraintsNote(st))
+	b.WriteString(focusNote(s))
 	b.WriteString(formNote(s, base, head))
 	fmt.Fprintf(&b, "\n[reviewer]\n%s\n", st.Blocks.Reviewer)
 	return b.String()
@@ -159,8 +163,49 @@ func AntiSeamBrief(st *State, head string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Review the whole implementation of the plan %s, %s..%s, for its seams: contracts between stories, values one story produces that no other reads, units or limits that disagree across a boundary. The spec is %s.\n", st.Plan, st.Base, head, st.Spec)
 	b.WriteString("Docs the run changed that contradict the code are findings too, each at the doc's file:line.\n")
+	b.WriteString(finalBlocksNote(st))
 	fmt.Fprintf(&b, "\n[reviewer]\n%s\n", st.Blocks.Reviewer)
 	return b.String()
+}
+
+// constraintsNote is what a story's developer and review briefs add for a
+// plan whose Global Constraints bind every story (the superpowers v7
+// design, §4): the section by its heading, which a plan edit doesn't move.
+func constraintsNote(st *State) string {
+	if !st.Constraints {
+		return ""
+	}
+	return "The plan's `## Global Constraints` section binds every story: read it.\n"
+}
+
+// focusNote is what a story's review brief adds for the Review Focus lines
+// the story owns: inputs the spec implies, each for its tests to pin.
+func focusNote(s *Story) string {
+	if len(s.Focus) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Review Focus lines this story owns, each to be pinned by a test that exercises it:\n")
+	for _, line := range s.Focus {
+		fmt.Fprintf(&b, "- %s\n", line)
+	}
+	b.WriteString("A line no test exercises is a finding.\n")
+	return b.String()
+}
+
+// finalBlocksNote is what the whole-implementation review adds when the
+// plan has Review Focus lines or Global Constraints.
+func finalBlocksNote(st *State) string {
+	focus := slices.ContainsFunc(st.Stories, func(s Story) bool { return len(s.Focus) > 0 })
+	switch {
+	case focus && st.Constraints:
+		return "Check that every line of the plan's `## Review Focus` section is pinned by a test that exercises it and passes, and that the plan's `## Global Constraints` hold across story boundaries.\n"
+	case focus:
+		return "Check that every line of the plan's `## Review Focus` section is pinned by a test that exercises it and passes.\n"
+	case st.Constraints:
+		return "Check that the plan's `## Global Constraints` hold across story boundaries.\n"
+	}
+	return ""
 }
 
 // SentFinding is a Critical or Important finding a review sent to a fix
