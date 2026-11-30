@@ -98,6 +98,12 @@ was deleted), show the raw key.
   after, at about the same drafting cost a story), and per 1,000 lines it
   looks dearer and its defects denser than it is. Count a plan whose run
   was stopped and run again once: its stories once, its design stage once.
+- **The brief default** (2026-11-30, `flow/PROVENANCE.md`'s drafter entry):
+  brief stories drafted from `estimates.toml`'s `[brief] since` on hold no
+  code and are not the brief stories before it, so read them apart. Judge
+  its three Wrong-if bars over the plans drafted since: drafting plus run a
+  story, the final reviews' behaviour bugs, and the records' `Contract
+  questions` lines (a record without the line is from before it).
 
 With `dry-run` as the argument, stop here: show the tables and this reading,
 and propose nothing.

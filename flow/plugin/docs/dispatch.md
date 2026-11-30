@@ -49,10 +49,10 @@ quotes of the tree: the files its tasks modify and the lines they name, every
 "current" block a step replaces, and the items a step adds beside existing ones.
 It prints only what fails, and `flow:premise-check` (Haiku) settles each flag by
 reading the flagged plan lines and the code they name. What no script checks
-goes two ways: the contracts between stories and the files outside the plan
-that must change with it go to the design stage's
-[seams check](#the-seams-check), and behaviour the plan's code gets wrong goes
-to the per-story and final reviews. For the developer tiers, see [Picking a
+goes two ways: the contracts between stories go to the skeleton review, which
+checks the names contract's Behaviour sentences, and to the run's developers,
+who check the code an earlier story landed against them; behaviour the plan
+gets wrong goes to the per-story and final reviews. For the developer tiers, see [Picking a
 developer](#picking-a-developer).
 
 The tiers spend each model where it pays. In a run, `flow:manager`, a headless
@@ -107,8 +107,8 @@ skeleton, and the owner clears twice: once before `/flow:draft`, once before
 loom's draft engine runs it ([the draft engine](#the-draft-engine-flowdraft)):
 it checks the skeleton, settles the names contract with the `flow:drafter`s in a
 question round and has them draft ([drafting the stories](#drafting-the-stories)),
-joins and checks the drafts, has one `flow:recon` check the seams between the
-stories ([the seams check](#the-seams-check)), has fresh drafters fix what the
+joins and checks the drafts, has `flow:risk-reviewer` read the risky tasks
+([the plan review](#the-plan-review)), has fresh drafters fix what the
 checks found ([fixing the plan](#fixing-the-plan)), writes the
 `**Design stage:**` line and commits the plan by pathspec; the skill ends with
 "run `/clear`, then `/flow:run <plan>`" for the owner. The engine asks the owner
@@ -208,7 +208,7 @@ its paragraph and six lines are indented below it:
       - **Interfaces:** what it exposes to later stories and uses from earlier ones, or none
       - **Verify:** `the command`
       - **Review:** deep
-      - **Form:** full
+      - **Form:** brief
       - **Reading:** spec §4, §6.2; `lib/b.py:10-80`
 
 An entry may add a **Drafts after:** line, which, like **Reading**, only the
@@ -237,25 +237,35 @@ text.
 ### Story forms
 
 An entry's **Form** line says how its story is written, and the design
-session chooses it, with the owner: a plan that moved code between crates
-paid $61 for drafters to copy 7,766 lines of existing code into it, and $45
-more to review and fix the copies, before anything ran (the owner,
-2026-11-16; the plan treatment spec has the evidence).
+session chooses it, with the owner. Brief is the default for new behaviour
+(the brief-default spec, 2026-11-30): plan code landed as written (23 of 26
+blocks in one story), so the drafters were writing the code twice, blind,
+and drafting cost 1.4 to 2.5 times the run; and a brief story's drafting
+and run cost $7.14 against a full one's $10.71 for one more finding in nine
+stories. Full is for code whose exact bytes are the spec and code that must
+hold a landmine marker. A plan that moved code between crates paid $61 for
+drafters to copy 7,766 lines of it, and $45 more to review and fix the
+copies (the owner, 2026-11-16): moves are mechanical.
 
-| | full | mechanical | brief |
+| | brief | mechanical | full |
 |---|---|---|---|
-| For | logic for store writes or id allocation, transactions, concurrency, outside calls, bounds or auth; a landmine | where code lives or what it is called, not what it does: moves, renames, visibility, import rewiring, dead code | routine new code the gates cover: plumbing a flag or field, a message, docs, tests of existing behaviour |
-| Plan text | the complete code and tests | per task, the items it moves or renames (now, new path, new visibility), the grep that lists their uses, the rewrites, the gate; fenced code only for glue | the behaviour, the contract names, each test by name with what it asserts and its `Fails without:` line; no implementation code |
-| Plan review | when `loom flow plan-review --select` marks it | never | never |
-| First run review | `flow:code-quality-reviewer` | `flow:code-quality-reviewer`, told to read the diff with git's moved-code detection and review only what isn't a move | `flow:code-quality-reviewer`, told the plan holds none of the code |
+| For | new behaviour, risky logic included: store writes and ids, transactions, concurrency, outside calls, bounds, auth | where code lives or what it is called, not what it does: moves, renames, visibility, import rewiring, dead code | code whose exact bytes are the spec (a wire layout, a file format); code that must hold a landmine marker |
+| Plan text | per task: Files and Reading, the behaviour naming its contract items, each test by name with what it asserts and its `Fails without:` line, and for a risk-listed task a `**Sketch:**` (its steps) with `**Invariants:**` and `**Failure paths:**`, each pinned by a test; no fenced block, doc changes as one-line pointers | per task, the items it moves or renames (now, new path, new visibility), the grep that lists their uses, the rewrites, the gate; fenced code only for glue | the complete code and tests |
+| Developer | `flow:intermediate-dev` | as the code needs | as the code needs |
+| Plan review | when its risk file lists tasks (their sketches), or is missing | never | when `loom flow plan-review --select` marks it |
+| First run review | `flow:code-quality-reviewer`, told the plan holds none of the code and to check the story's exposed items against their Behaviour sentences | `flow:code-quality-reviewer`, told to read the diff with git's moved-code detection and review only what isn't a move | `flow:code-quality-reviewer` |
 
-`loom flow check-plan` fails a mechanical or
-brief story whose code holds a landmine marker its Form reason doesn't name,
-and warns on each mechanical task whose fenced code passes the cap in loom's
-`flow/lib/estimates.toml`. `loom flow plan-review --select` fails a
-mechanical or brief story whose drafter's risk file lists a task its Form
-reason doesn't name. Either way the owner decides: make the story full, or
-name the marker or task in the reason.
+`loom flow check-plan` fails a mechanical or brief story whose code holds a
+landmine marker its Form reason doesn't name; warns on each mechanical task
+whose fenced code passes `[mechanical] code_cap` in loom's
+`flow/lib/estimates.toml`, on each fenced block of a brief story, on a brief
+story longer than `[brief] line_cap`, and on a risk-listed brief task without
+its sketch's three labels (the draft engine gives each warning to the
+story's fix job). `loom flow plan-review --select` fails a mechanical story
+whose drafter's risk file lists a task its Form reason doesn't name, and a
+brief story whose listed task still lacks its sketch: the owner decides, make
+the story full (or, for brief, have it sketched), or name the task in the
+reason.
 
 ### Drafting the stories
 
@@ -291,8 +301,9 @@ read code through Bash (7,366 Bash calls to 220 Reads in 66 drafters of
 what the tree has rather than copying it, and a file reuse needs goes in its
 report as an entry line that can't hold, which the manager adds to the
 entry's **Files** line: the Files line is the design session's estimate, not
-a fence. What its draft relies on about another story's code and it couldn't
-check, it writes to `D/premises/S<id>.md`, for the seams recon.
+a fence. What its story exposes to another carries a Behaviour sentence in
+the names contract, and what it relies on from another is that story's
+sentence: a sentence the contract lacks is a question.
 
 The batch drafts in two phases. In the question round, each drafter reads what
 its entries need and writes only `D/questions/S<first id>.md`: the names its
@@ -354,36 +365,19 @@ plan lines and a fixer works in its draft, so `/flow:draft` converts: draft
 line = plan line − the story's `start` in `join.json` + 1. A finding inside a
 story's `entry` lines is the entry's, which the manager amends.
 
-### The seams check
+### Contracts between stories
 
-What the scripts can't check across stories goes to one `flow:recon`.
-`loom flow packet <plan> --seams --rev <REV>`
-writes `D/packets/seams.md`: every name one story's added code defines and
-another story's code uses, cited to the draft lines that define and use it,
-the premises the drafters wrote they couldn't check (`D/premises/S<id>.md`),
-then every story's **Files** line. It refuses a plan that isn't the join of
-its drafts ("the plan is out of date with its drafts; re-run loom flow join"),
-so `/flow:draft` joins after every change before it writes the packet.
-
-The recon reads the packet and the names contract, and answers three questions,
-and a fourth when the plan declares pairs.
-Do the contracts between stories match: is every name a story uses from
-another defined there, with the same type, signature and visibility? Does the
-behaviour across them match: where a story's code or test mocks, documents or
-asserts another story's behaviour (a status and its envelope, an order of
-events, what renders when, what a value means), does that story's code do it,
-starting from the packet's unchecked premises? Names alone passed seams in
-which a mock answered a bare 401 the other story enveloped, and a test
-expected a box another story always renders. Which
-files outside every story's **Files** line list or count what the plan adds or
-changes? Does each declared pair's second story use anything its first
-creates? The packet's Declared pairs section lists the names; files, flags and
-behaviour no name shows are the recon's to find. It starts from the profile's `design.registries`, the places in the
-repo that list or count what stories add: a generated region and the command
-that regenerates it, a route or command table, a test that counts registered
-items, a document that states a count. It doesn't re-check quotes of the tree,
-which `flow:premise-check` settled, or review a story's code on its own. Its report goes to
-`D/findings/seams.md`.
+The seams packet and its `flow:recon` checked, until 2026-11-30, every name
+one story's draft defined and another used, and the behaviour across them.
+They were removed with the brief default (the brief-default spec): a brief
+draft holds no code to cross-check. What crosses a story boundary is the
+names contract's: each item one story exposes to another carries a Behaviour
+sentence (the result and error envelope, the order of events, who owns what
+it writes, its bounds), the skeleton review checks the sentences against the
+entries, and the run's developer checks the code an earlier story landed
+against each sentence its story uses, asking `CONTRACT <item>:` when they
+differ. The files outside the plan that list or count what it adds (the
+profile's `design.registries`) are the drafters' and the reviews' to name.
 
 ### The plan review
 
@@ -403,11 +397,12 @@ drafter writes `D/risk/S<id>.md`, the tasks whose code invents logic for store
 writes, transactions, concurrency, outside calls, bounds or auth, or `none`,
 and `loom flow plan-review --select <plan>` marks a story for review when that
 file lists a task (or is missing) or its code holds a landmine marker. A
-mechanical or brief story ([story forms](#story-forms)) is always skipped,
-since the plan holds none of its code. Every other story is skipped. In the
-same batch as the seams recon, one `flow:risk-reviewer` (Opus @ high) per
-marked story reads the tasks its risk file lists, each task whose code holds
-a marker, or every task when the file is missing, and checks that the logic
+mechanical story ([story forms](#story-forms)) is always skipped, since it
+invents nothing; a brief story is read on its risk file, its listed tasks'
+sketches in place of code. Every other story is skipped. In one batch, one
+`flow:risk-reviewer` (Opus @ high) per marked story reads the tasks its risk
+file lists, each task whose code holds a marker, or every task when the file
+is missing, and checks that the logic
 holds when callers race, a step fails halfway, a service is slow or down, at
 the limits and across users, and that a test fails when it is wrong. It may
 report a `SPEC` finding: code that follows a spec or entry that is itself
@@ -427,7 +422,7 @@ them Critical (the owner, 2026-11-20; loom's `flow/PROVENANCE.md` has the
 evidence).
 
 `/flow:draft` copies every draft to `D/reviewing/` as the review starts, a
-skipped story's too: the seams re-check and the risk re-check diff against it.
+skipped story's too: the risk re-check diffs against it.
 A plan drafted before 2026-11-20 may carry a `**Plan review:**` line:
 `loom flow check-plan` warns that it ignores the line, and the run reviews
 those stories in full too.
@@ -450,8 +445,7 @@ those stories in full too.
    decision left a test that the kept code fails.
 2. **Fix each story in place.** One fresh `flow:drafter` per story with findings
    edits `D/S<id>.md` and nothing else, so no two agents edit one file. It gets
-   its story's findings, as the path of its findings file (the recon's seam
-   findings go to the stories they name), the story's `start` from
+   its story's findings, as the path of its findings file, the story's `start` from
    `D/join.json`, the contract, the spec and the drafter's profile block. A
    finding that states its fix goes to the drafter as it stands. A finding on
    a story's opening lines goes to its entry, which the manager amends; no
@@ -461,25 +455,18 @@ those stories in full too.
    checks the story again (the owner, 2026-10-31; claude-flow's archived `PROVENANCE.md` has the evidence). A
    findings file bundles the story's `flow:premise-check` rows
    still open after the check stage's last run (the check stage runs once more
-   after its own fix jobs: one more check, not a second fix round), the seams
-   findings that name the story, and its plan review's open findings. A fixer
+   after its own fix jobs: one more check, not a second fix round), the
+   skeleton findings that name the story, and its plan review's open findings. A fixer
    also fixes what its fixes make false in its own draft, grepping it for the
    uses of each name whose code or behaviour it changed.
 3. **Join and check again:** `loom flow join`, `loom flow check-plan` and
    `loom flow premises`, with `flow:premise-check` on any new flag. Then the
-   seams re-check: the full seams check when a fix changed the contract, else
-   `loom flow packet <plan> --seams --changed`, which lists only the names one
-   story defines and another uses where a fix since the plan review changed
-   the definition (a body edit counts) or a line that uses it, from each
-   draft's `D/reviewing/` copy; when it lists any, one `flow:recon` checks
-   their contracts and behaviour. Its findings go to one wave of fresh
-   drafters, one per story they name, which runs once: a wave fixer that would
-   change what another story uses reports it instead. The seams check used to
-   re-run only when a fix changed a name, and 2 to 3 of the 11 defects that
-   planning's fixes introduced in the 8 drafted plans of 2026-11-10 to
-   2026-11-13 were behaviour another story relied on. After the wave, join and
-   check once more, and a reviewed story whose draft changed since its plan
-   review gets its one re-check; a skipped one gets none.
+   wave: the findings the manager settled for it (a fixer left them
+   unapplied) and the drafts its `FIX:` amendments make wrong go to one wave
+   of fresh drafters, one per story they name, which runs once: a wave fixer
+   that would change what another story uses reports it instead. After the
+   wave, join and check once more, and a reviewed story whose draft changed
+   since its plan review gets its one re-check; a skipped one gets none.
 4. **One round.** A finding still open after its fix round and the wave goes
    to the owner; there is no further automatic round. Each finding a fixer
    leaves unapplied, and each clash it reports, is settled: closed with a
@@ -540,7 +527,7 @@ nothing, the exclusive builds, the landmine markers and notes, the review
 idioms, the globs of generated files `loom flow conformance` ignores
 (`generated`), the state, record-copy and drafts paths, and the design
 registries: the places outside a story's own files that list or count what
-stories add, which the drafters and the seams check read. Repo rules stay in
+stories add, which the drafters and the reviews read. Repo rules stay in
 the repo's CLAUDE.md, which every subagent loads.
 
 No agent reads the profile. `loom flow run start` runs
@@ -993,8 +980,9 @@ The design session declares a pair only when the second story uses nothing
 the first creates (no type, function, file or flag the first story's
 **Interfaces** exposes) and builds from a fresh checkout: a lane has no
 untracked files. `loom flow check-plan` fails a pair that isn't adjacent,
-shares a file or holds an exclusive build in both stories, and the seams
-check lists what the first story defines that the second uses. A lane left
+shares a file or holds an exclusive build in both stories, and the skeleton
+review checks the contract for what the first story exposes that the second
+uses. A lane left
 dirty, or whose commits don't apply, parks the run at once as a `lane`
 question for the owner (the manager is not asked): `retry` after fixing it by
 hand, `redo` to build the story again in the run's worktree, or `stop`. A
@@ -1008,9 +996,9 @@ and ends. `loom flow draft start` queues an engine, a Go process running as a
 `run` job, that does what the skill's manager session did by hand: it forks one
 `flow:drafter` per story and a `flow:skeleton-reviewer` for the question round,
 asks `flow:manager` to settle the contract, resumes each drafter in waves by
-`Drafts after:`, joins and checks the plan, runs the premise checks, the seams
-recon and the risk reviews, writes each story's findings and runs the fix round,
-the wave and the re-checks, then prices the draft, writes the Design stage line
+`Drafts after:`, joins and checks the plan, runs the premise checks and the
+risk reviews, writes each story's findings and runs the fix round, the wave and
+the re-checks, then prices the draft, writes the Design stage line
 and commits the plan. Every judgement is a question, as the run engine's are:
 the manager answers it from the spec when it can (the plan file it may edit is
 the skeleton), and what only the owner can answer parks the draft as a card the

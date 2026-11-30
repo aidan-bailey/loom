@@ -8,8 +8,8 @@ disable-model-invocation: true
 Start the draft of the plan at `$ARGUMENTS`, a skeleton the design session
 committed beside its spec, with loom's draft engine, tell the owner where to
 watch it, and end your turn. Nothing waits on a session: the engine runs the
-questions, the settlement, the drafting, the join and the checks, the seams
-recon and the plan review, the fix round and the commit, asks `flow:manager`
+questions, the settlement, the drafting, the join and the checks, the plan
+review, the fix round and the commit, asks `flow:manager`
 each judgement the spec and the contract settle, and shows a question only the
 owner can answer as a card on this session. Start from a fresh session (`/clear`
 first), and keep your turns few.
