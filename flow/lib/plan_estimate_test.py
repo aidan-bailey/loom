@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import flowconf  # noqa: E402
+import plan_estimate  # noqa: E402
 import plan_skeleton  # noqa: E402
 
 SCRIPT = Path(__file__).with_name("plan_estimate.py")
@@ -184,6 +185,32 @@ class EstimateTest(unittest.TestCase):
         self.assertIn("mechanical from 3 stories", out)
         # Mechanical: draft (4 + 4) / 3 stories, run (10 + 10 + 15) / 3.
         self.assertIn("| 1 | mechanical | $2.67 | $11.67 |", out)
+
+    def dated(self, r, name, text):
+        directory = r.data / "records" / r.key
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f"{name}.md").write_text(text)
+
+    def test_brief_figures_count_only_records_on_or_after_since(self):
+        r = self.repo(skeleton("brief"))
+        old = record(30.0, 30.0, ["brief"] * 3, forms_draft={"brief": (3, 27.0)})
+        new = record(30.0, 30.0, ["brief"] * 3, forms_draft={"brief": (3, 6.0)})
+        self.dated(r, "2026-11-28-old-brief", old)
+        self.dated(r, "2026-12-02-new-brief", new)
+        self.dated(r, "2026-12-03-full", record(30.0, 15.0, ["full"] * 3))
+        out = r.run().stdout
+        self.assertIn("brief from 3 stories", out)
+        # Only the new record's brief stories: draft $6 over 3, run $30 over 3.
+        self.assertIn("| 1 | brief | $2.00 | $10.00 |", out)
+
+    def test_without_since_every_brief_record_counts(self):
+        runs = [plan_estimate.plan_measures.measure(name, text, 30.0) for name, text in (
+            ("2026-11-28-old-brief", record(30.0, 30.0, ["brief"] * 3, forms_draft={"brief": (3, 27.0)})),
+            ("2026-12-02-new-brief", record(30.0, 30.0, ["brief"] * 3, forms_draft={"brief": (3, 6.0)})),
+        )]
+        self.assertEqual(plan_estimate.pooled_form(runs, "brief", "draft"), (6, 33.0))
+        self.assertEqual(plan_estimate.pooled_form(runs, "brief", "draft", "2026-11-30"), (3, 6.0))
+        self.assertEqual(plan_estimate.pooled_form(runs, "brief", "draft", "2026-12-02"), (3, 6.0))
 
     def test_the_repos_records_win_from_three_runs(self):
         r = self.repo(skeleton(None))

@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass
@@ -89,12 +90,20 @@ def chosen_runs(top: Path, given: list[Path] | None, min_runs: int) -> tuple[lis
     return pooled, f"{len(pooled)} engine runs, pooled"
 
 
-def pooled_form(runs: list[plan_measures.RunMeasures], form: str, stage: str) -> tuple[int, float]:
-    """A form's stories and USD at a stage ("draft" or "run") over the runs. A draft run's forms hold their stories'
-    drafters and fixers alone, so each story also carries an even share of the run's manager, recon and premise
-    figures (plan_measures.overhead): one overhead term a story."""
+# A record's name starts with its run's date (flowrun names it <YYYY-MM-DD>-<plan>); one that doesn't can't be
+# placed before or after a form's `since`, so it counts.
+DATED_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+
+def pooled_form(runs: list[plan_measures.RunMeasures], form: str, stage: str, since: str = "") -> tuple[int, float]:
+    """A form's stories and USD at a stage ("draft" or "run") over the runs, only those whose record is dated on or
+    after `since` (YYYY-MM-DD) when it is given. A draft run's forms hold their stories' drafters and fixers alone, so
+    each story also carries an even share of the run's manager, recon and premise figures (plan_measures.overhead):
+    one overhead term a story."""
     stories, usd = 0, 0.0
     for run in runs:
+        if since and DATED_RE.match(run.name) and run.name[:10] < since:
+            continue
         by_form = plan_measures.draft_by_form(run) if stage == "draft" else run.forms_run
         n, amount = by_form.get(form, (0, 0.0))
         if stage == "draft" and run.forms_draft and run.stories:
@@ -119,7 +128,7 @@ def form_figures(runs: list[plan_measures.RunMeasures], priors: dict) -> tuple[d
         figure: dict[str, float] = {}
         measured: dict[str, int] = {}
         for stage in ("draft", "run"):
-            n, usd = pooled_form(runs, form, stage)
+            n, usd = pooled_form(runs, form, stage, str(priors[form].get("since", "")))
             if n >= min_stories:
                 figure[stage], measured[stage] = usd / n, n
             else:

@@ -17,11 +17,18 @@ outside calls, bounds or auth, or that file is missing or is neither `none` nor 
 from an older flow copy is reviewed). Every other story is skipped (the owner, 2026-11-16); the run gives
 every story the full review, read here or not (the owner, 2026-11-20).
 
-A mechanical or brief story (its `**Form:**` line; the plan treatment spec §4) is skipped whatever its
-markers or risk file say, `Story 2: skip (mechanical)`: the plan holds none of its code to review. But
-when its drafter's risk file lists a task its Form reason doesn't name (`Task 2.1` in the reason), the
-story hides risky logic in a form without plan code, and it fails naming each such story and task: the
-manager takes it to the owner, who makes the story full or names the task in the reason.
+A mechanical story (its `**Form:**` line; the plan treatment spec §4) is skipped whatever its markers
+or risk file say, `Story 2: skip (mechanical)`: it moves code and invents none. But when its drafter's
+risk file lists a task its Form reason doesn't name (`Task 2.1` in the reason), the story hides risky
+logic in a form without plan code, and it fails naming each such story and task: the manager takes it to
+the owner, who makes the story full or names the task in the reason.
+
+A brief story holds no code but carries risky logic as a sketch (the brief-default spec, 2026-11-30). It
+is reviewed as a full story is on its risk file (a missing or unreadable one included), not on markers,
+since it has no code to hold them; a task its Form reason names is waived. Each task its risk file lists
+must carry `**Sketch:**`, `**Invariants:**` and `**Failure paths:**` between its `### Task` heading and the
+next, else the selection fails naming the story, the task and the missing label: the risk reviewer
+attacks the sketch, and a task with none has nothing to review.
 
 --select is required. Without it the script once printed a plan's `**Plan review:**` line, which the
 owner removed on 2026-11-20; it is a usage error now.
@@ -94,14 +101,52 @@ def unnamed(tasks: list[str], reason: str) -> list[str]:
     return [task for task in tasks if not re.search(re.escape(task) + r"(?![\w.])", reason)]
 
 
+SKETCH_LABELS = ("**Sketch:**", "**Invariants:**", "**Failure paths:**")
+
+
+def task_text(lines: list[str], story: check_plan.Story, task: str) -> list[str] | None:
+    """The plan lines of a story's task, from its `### Task` heading to the next heading or the story's end."""
+    heads = story.task_heads
+    for i, (start, heading) in enumerate(heads):
+        found = check_plan.TASK_ID_RE.match(heading)
+        if found and found.group(1) == task:
+            stop = heads[i + 1][0] if i + 1 < len(heads) else story.end + 1
+            return lines[start - 1:stop - 1]
+    return None
+
+
+def unsketched(lines: list[str], story: check_plan.Story, tasks: list[str]) -> list[str]:
+    """A problem for each listed task of a brief story that lacks one of the sketch's labels."""
+    problems = []
+    for task in tasks:
+        body = task_text(lines, story, task) or []
+        for label in SKETCH_LABELS:
+            if not any(line.lstrip().startswith(label) for line in body):
+                problems.append(
+                    f"Story {story.sid} is brief and lists {task} (risky logic) with no {label}: "
+                    "give it a Sketch with its Invariants and Failure paths, or make the story full"
+                )
+                break
+    return problems
+
+
 def selection(text: str, drafts: Path, markers: tuple[str, ...]) -> list[tuple[str, list[str], str]]:
     """Each story's id, the reasons the plan review reads it (none: skip it) and its form, in plan order.
 
-    ReviewError naming each mechanical or brief story whose drafter lists a task its Form reason doesn't name.
+    ReviewError naming each mechanical story whose drafter lists a task its Form reason doesn't name, and each
+    brief story whose listed task has no full sketch.
     """
     chosen: list[tuple[str, list[str], str]] = []
     hidden: list[str] = []
+    lines = text.splitlines()
     for story in drafted(text, drafts):
+        if story.form == "brief":
+            problem, tasks = risk_file(drafts / RISK_DIR / f"S{story.sid}.md")
+            left = unnamed(tasks, story.form_reason)
+            hidden += unsketched(lines, story, left)
+            reasons = [problem] if problem else (["risk: " + ", ".join(left)] if left else [])
+            chosen.append((story.sid, reasons, story.form))
+            continue
         if story.form != "full":
             _problem, tasks = risk_file(drafts / RISK_DIR / f"S{story.sid}.md")
             left = unnamed(tasks, story.form_reason)

@@ -23,7 +23,10 @@ mechanical one's lists what it moves or renames, a brief one's describes its cod
 story without the line is full. A light story whose fenced code holds one of the profile's landmine
 markers fails the check unless its Review reason names the marker, and a mechanical or brief one unless
 its Form reason does; a mechanical story's task whose fenced code passes `estimates.toml`'s
-`[mechanical] code_cap` draws a lint warning. The run gives every story the full review.
+`[mechanical] code_cap` draws a lint warning, and so does each fenced block of a brief story and a brief
+story longer than `[brief] line_cap` lines (the brief-default spec, 2026-11-30: a brief story gives its
+behaviour, contract names and tests, never code or doc text). A brief story's `Fails without:` name is
+held when another of its prose lines (its Tests list) names it. The run gives every story the full review.
 
 A plan drafted before 2026-11-20 may carry a `**Plan review:**` line before its first story, which then
 gave the stories it listed a narrower first review in the run. The owner removed that path that day, so
@@ -378,6 +381,9 @@ def unheld_test_names(story: Story, plan_code: str) -> list[tuple[int, list[str]
     from a description, so it passes.
     """
     code = "\n".join(line for _, line in story.code)
+    if story.form == "brief":
+        # A brief story's code is its Tests list: the names it declares there hold its Fails without lines.
+        code += "\n" + "\n".join(line for _, line in story.prose if not FAILS_WITHOUT_RE.match(line))
     found: list[tuple[int, list[str]]] = []
     for n, line in story.prose:
         named = FAILS_WITHOUT_RE.match(line)
@@ -578,7 +584,8 @@ def lint_warnings(stories: list[Story], plan: Path) -> list[str]:
     """The lints over the stories' text: a WARN each, never a FAIL, since `loom flow run` re-checks a parked run's plan
     and a heuristic must not park it for good; /flow:draft sends each to its story's fix job."""
     root = repo_root(plan)
-    return fails_without_problems(stories, root) + private_link_problems(stories, root) + cap_warnings(stories)
+    return (fails_without_problems(stories, root) + private_link_problems(stories, root) + cap_warnings(stories)
+            + brief_warnings(stories))
 
 
 def mechanical_cap(path: Path) -> int:
@@ -617,6 +624,42 @@ def cap_warnings(stories: list[Story], estimates: Path = ESTIMATES) -> list[str]
                 )
     return warnings
 
+
+
+def brief_cap(path: Path) -> int:
+    """`[brief] line_cap` of an estimates file; ValueError naming what is wrong with it."""
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as err:
+        raise ValueError(f"{path} cannot be read: {err}") from None
+    cap = data.get("brief", {}).get("line_cap") if isinstance(data.get("brief"), dict) else None
+    if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
+        raise ValueError(f"{path} gives no [brief] line_cap as a whole number")
+    return cap
+
+
+def brief_warnings(stories: list[Story], estimates: Path = ESTIMATES) -> list[str]:
+    """A warning for each fenced block of a brief story, and for a brief story longer than the cap."""
+    brief = [story for story in stories if story.form == "brief"]
+    if not brief:
+        return []
+    try:
+        cap = brief_cap(estimates)
+    except ValueError as err:
+        return [f"{err}: the brief cap is unchecked"]
+    warnings: list[str] = []
+    for story in brief:
+        for at, _lang, _lines in story.blocks:
+            warnings.append(
+                f"Story {story.sid}: line {at}: a brief story holds no fenced code: give the behaviour and name the tests"
+            )
+        size = story.end - story.line + 1
+        if size > cap:
+            warnings.append(
+                f"Story {story.sid} has {size} lines, over the brief cap of {cap}: "
+                "a brief story gives behaviour, contract names and tests, not code or doc text"
+            )
+    return warnings
 
 def parallel_safe(stories: list[Story], exclusive: Sequence[str]) -> list[tuple[str, str]]:
     """Pairs of stories with disjoint files of which at most one holds an exclusive build."""
