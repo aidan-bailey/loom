@@ -9,80 +9,9 @@ import (
 	"github.com/aidan-bailey/loom/internal/flowcore"
 )
 
-// The fix round's directory and files, relative to the drafts directory:
-// the copies the risk re-check reads, and the seams re-check's reports.
-const (
-	recheckingDir    = "rechecking"
-	seamsChangedFile = "findings/seams-changed.md"
-	seamsRerunFile   = "findings/seams-rerun.md"
-)
-
-// seamsRecheck is the seams re-check. When the plan above its marker line (the
-// names contract and the entries) differs from the copy saved when the fix
-// round began, memoized as fix:contract, it is the full seams packet and recon
-// again (findings/seams-rerun.md); otherwise the changed-names packet, and a
-// recon only when it lists a name (findings/seams-changed.md). Its findings
-// about a draft are left to the wave; one about an entry stays open for the
-// owner. The summary keeps which it was and how many names changed.
-func (e *engine) seamsRecheck(t *flowcore.Track) error {
-	st := e.st
-	var changed bool
-	if !t.Recall("fix:contract", &changed) {
-		diff, err := e.fx.PlanDiff(fixRoundName(st.ID))
-		if err != nil {
-			return err
-		}
-		changed = diff != ""
-		if err := t.Remember("fix:contract", changed); err != nil {
-			return err
-		}
-	}
-	memo := "fix:packet:changed"
-	if changed {
-		memo = "fix:packet:full"
-	}
-	var pk packetMemo
-	if !t.Recall(memo, &pk) {
-		path, names, err := e.fx.Packet(!changed)
-		if err != nil {
-			return err
-		}
-		pk = packetMemo{Path: path, Names: names}
-		if err := t.Remember(memo, pk); err != nil {
-			return err
-		}
-	}
-	st.Summary.SeamsFull, st.Summary.SeamsNames = changed, 0
-	var brief, file string
-	if changed {
-		pairs, err := e.pairs(t, "rerun")
-		if err != nil {
-			return err
-		}
-		brief, file = reconBrief(st, e.profile, pk.Path, pairs), seamsRerunFile
-	} else {
-		st.Summary.SeamsNames = pk.Names
-		if pk.Names == 0 {
-			return nil
-		}
-		brief, file = reconChangedBrief(st, e.profile, pk.Path), seamsChangedFile
-	}
-	_, r, err := e.shaped(t, SeamsPrefix, "recon", "", brief, flowcore.Scope{}, e.reconShape)
-	if err != nil {
-		return err
-	}
-	n := len(st.Findings)
-	if err := e.seamsFindings(r, file); err != nil {
-		return err
-	}
-	for i := n; i < len(st.Findings); i++ {
-		if f := &st.Findings[i]; !f.Entry {
-			f.State = FindingWave
-		}
-	}
-	e.derive()
-	return nil
-}
+// The fix round's directory, relative to the drafts directory: the copies
+// the risk re-check reads.
+const recheckingDir = "rechecking"
 
 // recheckAsks are the Critical and Important findings of story id's review
 // that are not closed: what its re-check answers FIXED or OPEN.

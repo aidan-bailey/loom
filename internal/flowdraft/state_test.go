@@ -65,6 +65,19 @@ func TestLoad_RefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
+func TestLoad_ReadsAStateWithTheOldSeamsSummary(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "old.json")
+	body := `{"schema": 1, "id": "x", "summary": {"drafted": 2, "seams_names": 3, "seams_full": true, "wave_jobs": 1},
+		"findings": [{"id": "M1", "source": "seams", "severity": "Important", "stories": ["2"], "state": "fixed", "text": "a seam"}]}`
+	require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+	st, err := Load(p)
+	require.NoError(t, err, "a state the build with the seams recon saved still loads")
+	assert.Equal(t, 2, st.Summary.Drafted)
+	assert.Equal(t, 1, st.Summary.WaveJobs)
+	require.Len(t, st.Findings, 1)
+	assert.Equal(t, SourceSeams, st.Findings[0].Source)
+}
+
 func TestAddFinding_NumbersBySource(t *testing.T) {
 	st := &State{}
 	assert.Equal(t, "K1", st.addFinding(Finding{Source: SourceSkeleton, Text: "a"}))

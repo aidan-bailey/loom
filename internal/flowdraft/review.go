@@ -10,13 +10,9 @@ import (
 	"github.com/aidan-bailey/loom/internal/flowcore"
 )
 
-// The files of the drafts directory the reviews write and read, relative to
-// it: the seams recon's report, the copies the reviews and the re-checks
-// diff against, and each story's review and risk file.
-const (
-	seamsFile    = "findings/seams.md"
-	reviewingDir = "reviewing"
-)
+// The directory of the drafts directory the reviews copy the drafts to,
+// relative to it: the risk re-check diffs against the copies.
+const reviewingDir = "reviewing"
 
 // reviewFileOf is story id's findings/review-S<id>.md.
 func reviewFileOf(id string) string { return "findings/review-S" + id + ".md" }
@@ -28,12 +24,6 @@ func riskFile(id string) string { return "risk/S" + id + ".md" }
 // answers the form questions its failure raised.
 const maxSelects = 3
 
-// packetMemo is the seams packet, memoized as chk:packet.
-type packetMemo struct {
-	Path  string `json:"path"`
-	Names int    `json:"names"`
-}
-
 // selectMemo is a `plan-review --select` run, memoized as chk:select:<n>.
 type selectMemo struct {
 	Sel   []Selected `json:"sel"`
@@ -44,14 +34,13 @@ type selectMemo struct {
 // or brief story whose risk file lists a task its Form reason doesn't name.
 var selectOffenderRE = regexp.MustCompile(`Story (\S+) is (?:mechanical|brief) but`)
 
-// reviewStep is the seams and the plan review. It takes the selection (whose
-// form questions can draft a story again), copies every draft to reviewing/
-// (the seams re-check and the risk re-check diff against the copies, so a copy
-// is of the draft the reviewers read), and runs the seams packet's recon and one
-// risk reviewer for each story marked review, all at once (Track.Each). Then,
-// on the main track and in index order, it records the recon's findings
-// (M<n>), each reviewer's (R<story>.<n>) and asks a design-finding question
-// for each SPEC finding. The phase is reviewing.
+// reviewStep is the plan review. It takes the selection (whose form questions
+// can draft a story again), copies every draft to reviewing/ (the risk
+// re-check diffs against the copies, so a copy is of the draft the reviewers
+// read), and runs one risk reviewer for each story marked review, all at once
+// (Track.Each). Then, on the main track and in index order, it records each
+// reviewer's findings (R<story>.<n>) and asks a design-finding question for
+// each SPEC finding. The phase is reviewing.
 func (e *engine) reviewStep(t *flowcore.Track) error {
 	st := e.st
 	st.Phase = PhaseReviewing
@@ -68,21 +57,6 @@ func (e *engine) reviewStep(t *flowcore.Track) error {
 			return err
 		}
 	}
-	var pk packetMemo
-	if !t.Recall("chk:packet", &pk) {
-		path, names, err := e.fx.Packet(false)
-		if err != nil {
-			return err
-		}
-		pk = packetMemo{Path: path, Names: names}
-		if err := t.Remember("chk:packet", pk); err != nil {
-			return err
-		}
-	}
-	pairs, err := e.pairs(t, "review")
-	if err != nil {
-		return err
-	}
 	var reviewed []*Story
 	why := map[string]string{}
 	spans := map[string]Joined{}
@@ -98,14 +72,9 @@ func (e *engine) reviewStep(t *flowcore.Track) error {
 		reviewed = append(reviewed, s)
 		why[s.ID], spans[s.ID] = c.Why, j
 	}
-	reports := make([]flowcore.Report, 1+len(reviewed))
+	reports := make([]flowcore.Report, len(reviewed))
 	err = t.Each(len(reports), func(i int, ft *flowcore.Track) error {
-		if i == 0 {
-			_, r, err := e.shaped(ft, SeamsPrefix, "recon", "", reconBrief(st, e.profile, pk.Path, pairs), flowcore.Scope{}, e.reconShape)
-			reports[0] = r
-			return err
-		}
-		s := reviewed[i-1]
+		s := reviewed[i]
 		ft.Cur = s.ID
 		brief := riskBrief(st, e.profile, s, spans[s.ID], why[s.ID], filepath.Join(st.Drafts, riskFile(s.ID)))
 		_, r, err := e.shaped(ft, RiskPrefix(s.ID), "risk-reviewer", "", brief, flowcore.Scope{}, e.riskShape)
@@ -115,11 +84,8 @@ func (e *engine) reviewStep(t *flowcore.Track) error {
 	if err != nil {
 		return err
 	}
-	if err := e.seamsFindings(reports[0], seamsFile); err != nil {
-		return err
-	}
 	for i, s := range reviewed {
-		if err := e.reviewFindings(t, s, spans[s.ID], reports[i+1]); err != nil {
+		if err := e.reviewFindings(t, s, spans[s.ID], reports[i]); err != nil {
 			return err
 		}
 	}
@@ -191,24 +157,6 @@ func (e *engine) selection(t *flowcore.Track) ([]Selected, error) {
 	}
 }
 
-// reconShape is the shape check of the seams recon: its FINDING lines read,
-// each names only stories the plan has (a finding about another is never given
-// to a fixer, and stays open for good), and it has a COVERAGE line.
-func (e *engine) reconShape(r flowcore.Report) (string, error) {
-	found, _, err := parseSeams(r.Text)
-	if err != nil {
-		return err.Error(), nil
-	}
-	for _, f := range found {
-		for _, id := range f.Stories {
-			if e.story(id) == nil {
-				return fmt.Sprintf("a FINDING line names Story %s, which the plan does not have", id), nil
-			}
-		}
-	}
-	return "", nil
-}
-
 // riskShape is the shape check of a risk review: its FINDING and SPEC lines
 // read and it has a COVERAGE line.
 func (e *engine) riskShape(r flowcore.Report) (string, error) {
@@ -216,35 +164,6 @@ func (e *engine) riskShape(r flowcore.Report) (string, error) {
 		return err.Error(), nil
 	}
 	return "", nil
-}
-
-// seamsFindings records the seams recon's findings (M<n>, open) and writes
-// file (findings/seams.md for the plan review's recon): each finding on a
-// line with its id, then the recon's COVERAGE line.
-func (e *engine) seamsFindings(r flowcore.Report, file string) error {
-	found, coverage, err := parseSeams(r.Text)
-	if err != nil {
-		return err
-	}
-	var b strings.Builder
-	b.WriteString("# The seams recon\n\n")
-	if len(found) == 0 {
-		b.WriteString("FINDING none\n")
-	}
-	for _, f := range found {
-		id := e.st.addFinding(Finding{Source: SourceSeams, Severity: f.Severity, Stories: f.Stories, Entry: f.Entry, Text: f.Text})
-		var ids []string
-		for _, s := range f.Stories {
-			ids = append(ids, "Story "+s)
-		}
-		mark := ""
-		if f.Entry {
-			mark = " ENTRY"
-		}
-		fmt.Fprintf(&b, "%s: FINDING %s %s%s: %s\n", id, f.Severity, strings.Join(ids, ", "), mark, f.Text)
-	}
-	fmt.Fprintf(&b, "\nCOVERAGE %s\n", coverage)
-	return e.fx.Write(file, b.String())
 }
 
 // reviewFindings records story s's risk review (R<story>.<n>, open; a plan

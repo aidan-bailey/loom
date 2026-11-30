@@ -27,7 +27,6 @@ func PhaseDrafting(n, m int) string { return fmt.Sprintf("drafting %d of %d", n,
 const (
 	SkeletonPrefix = "skeleton"
 	PremisePrefix  = "premise"
-	SeamsPrefix    = "seams"
 )
 
 // DraftPrefix is the prefix of a story's drafter steps.

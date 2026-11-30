@@ -1,6 +1,7 @@
 package flowdraft
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
@@ -10,8 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// reviewing runs the seams and the reviews over the harness's state, the plan
-// as the fake joins it.
+// reviewing runs the reviews over the harness's state, the plan as the fake
+// joins it.
 func (h *harness) reviewing(t *testing.T) (*engine, error) {
 	t.Helper()
 	return h.on(t, func(e *engine, tr *flowcore.Track) error {
@@ -35,50 +36,31 @@ func reviewStory3(f *fakeFX) {
 	}
 }
 
-func TestReviewStep_TheReconAlwaysRunsAndItsFindingsAreNumbered(t *testing.T) {
+func TestReviewStep_RunsTheRiskReviewersAloneWithNoSeamsRecon(t *testing.T) {
 	h := newHarness(t, baseSkeleton())
-	h.f.reports["p-draft-seams1"] = say("FINDING Critical Story 2, Story 3: Story 3 calls Judge.Open (D/S3.md:10) that Story 2 defines as Judge.Opened (D/S2.md:8)",
-		"FINDING Important Story 1 ENTRY: its Files line omits a.go", "COVERAGE packet read")
 	_, err := h.reviewing(t)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"p-draft-seams1"}, h.f.submitted(), "no story selected, so the recon alone")
-	assert.Equal(t, []bool{false}, h.f.tools.packets, "the packet is the full one")
+	assert.Empty(t, h.f.submitted(), "no story selected, so no agent: the seams recon is gone")
 	assert.Equal(t, []string{"1", "2", "3"}, h.f.tools.copies["reviewing"], "every draft is copied before the batch, a skipped story's too")
-	brief := h.f.briefs["p-draft-seams1"]
-	assert.Contains(t, brief, "/w/drafts/packets/seams.md")
-	assert.Contains(t, brief, planPath)
-	assert.NotContains(t, brief, "**Parallel:**", "the skeleton declares no pair")
-	assert.Equal(t, []Finding{
-		{ID: "M1", Source: SourceSeams, Severity: "Critical", Stories: []string{"2", "3"}, State: FindingOpen,
-			Text: "Story 3 calls Judge.Open (D/S3.md:10) that Story 2 defines as Judge.Opened (D/S2.md:8)"},
-		{ID: "M2", Source: SourceSeams, Severity: "Important", Stories: []string{"1"}, Entry: true, State: FindingOpen,
-			Text: "its Files line omits a.go"},
-	}, h.st.Findings)
-	file := h.f.files["findings/seams.md"]
-	assert.Contains(t, file, "M1: FINDING Critical Story 2, Story 3: Story 3 calls Judge.Open")
-	assert.Contains(t, file, "M2: FINDING Important Story 1 ENTRY: its Files line omits a.go")
-	assert.Contains(t, file, "COVERAGE packet read")
+	assert.Empty(t, h.st.Findings)
+	assert.NotContains(t, h.f.files, "findings/seams.md")
 	assert.Equal(t, PhaseReviewing, h.st.Phase)
-}
 
-func TestReviewStep_ASkeletonWithPairsAsksTheFourthQuestion(t *testing.T) {
-	sk := baseSkeleton()
-	sk.Parallel = []string{"1+2"}
-	h := newHarness(t, sk)
-	_, err := h.reviewing(t)
+	h = newHarness(t, baseSkeleton())
+	reviewStory3(h.f)
+	_, err = h.reviewing(t)
 	require.NoError(t, err)
-	assert.Contains(t, h.f.briefs["p-draft-seams1"], "1+2")
-	assert.Contains(t, h.f.briefs["p-draft-seams1"], "4. ")
+	assert.Equal(t, []string{"p-draft-s3-risk1"}, h.f.submitted(), "the marked story's reviewer alone")
 }
 
-func TestReviewStep_AMarkedStoryGetsOneRiskReviewerBesideTheRecon(t *testing.T) {
+func TestReviewStep_AMarkedStoryGetsOneRiskReviewer(t *testing.T) {
 	h := newHarness(t, baseSkeleton())
 	reviewStory3(h.f)
 	h.f.reports["p-draft-s3-risk1"] = say("FINDING Critical plan:101: the lock is released before the write lands; hold it across the write",
 		"FINDING Minor plan:110: the test never injects the failure; inject it", "COVERAGE Tasks 3.2 read")
 	_, err := h.reviewing(t)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"p-draft-s3-risk1", "p-draft-seams1"}, h.f.submitted(), "one reviewer for the marked story, none for a skipped one")
+	assert.Equal(t, []string{"p-draft-s3-risk1"}, h.f.submitted(), "one reviewer for the marked story, none for a skipped one")
 	brief := h.f.briefs["p-draft-s3-risk1"]
 	for _, want := range []string{"Story 3", "plan lines 90 to 127", "base0", "Story 3: review (landmines: risky.Call())", "/w/drafts/risk/S3.md", "/w/drafts/profile.md"} {
 		assert.Contains(t, brief, want)
@@ -139,21 +121,10 @@ func TestReviewStep_AReportWithNoCoverageGoesToAFreshReviewer(t *testing.T) {
 	h := newHarness(t, baseSkeleton())
 	reviewStory3(h.f)
 	h.f.reports["p-draft-s3-risk1"] = say("FINDING none")
-	h.f.tools.quietRecon = 1
 	_, err := h.reviewing(t)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"p-draft-s3-risk1", "p-draft-s3-risk2", "p-draft-seams1", "p-draft-seams2"}, h.f.submitted(), "a quiet reviewer and a quiet recon are each replaced once")
+	assert.Equal(t, []string{"p-draft-s3-risk1", "p-draft-s3-risk2"}, h.f.submitted(), "a quiet reviewer is replaced once")
 	assert.Equal(t, h.f.briefs["p-draft-s3-risk1"], h.f.briefs["p-draft-s3-risk2"], "with the same brief")
-	assert.Empty(t, h.f.managers, "a shape miss asks no manager")
-}
-
-func TestReviewStep_AReconFindingThatNamesAStoryThePlanLacksGoesToAFreshRecon(t *testing.T) {
-	h := newHarness(t, baseSkeleton())
-	h.f.reports["p-draft-seams1"] = say("FINDING Important Story 9: its draft calls a function Story 1 never makes", "COVERAGE packet and contract read; files: none")
-	_, err := h.reviewing(t)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"p-draft-seams1", "p-draft-seams2"}, h.f.submitted(), "the report is a shape miss: the recon is replaced")
-	assert.Empty(t, h.st.Findings, "a finding about a story the plan lacks is never recorded, for no fixer would get it")
 	assert.Empty(t, h.f.managers, "a shape miss asks no manager")
 }
 
@@ -206,7 +177,7 @@ func TestReviewStep_ASelectionThatFailsOnAMechanicalStoryIsTheOwnersFormQuestion
 	require.NoError(t, h.st.Answer("full", "", flowcore.FromOwner, ""))
 	_, err = h.reviewing(t)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"p-draft-s1-draft1", "p-draft-seams1"}, h.f.submitted(), "Story 1 is drafted again as a full story, then the selection holds")
+	assert.Equal(t, []string{"p-draft-s1-draft1"}, h.f.submitted(), "Story 1 is drafted again as a full story, then the selection holds")
 	redrafted := slices.Index(h.f.calls, "agent p-draft-s1-draft1 drafter ")
 	copied := slices.Index(h.f.calls, "copy reviewing")
 	require.GreaterOrEqual(t, redrafted, 0)
@@ -232,21 +203,14 @@ func TestReviewStep_TheTerminalSelectionFailureIsNotMemoizedSoAResumeSelectsAgai
 	h.f.tools.sel = nil
 	_, err = h.reviewing(t)
 	require.NoError(t, err, "the owner mended the plan: the resumed draft selects again")
-	assert.Equal(t, []string{"p-draft-seams1"}, h.f.submitted())
-}
-
-func TestReviewStep_APacketThatFailsStopsTheDraft(t *testing.T) {
-	h := newHarness(t, baseSkeleton())
-	h.f.tools.packetFails = "the plan is out of date with its drafts; re-run loom flow join"
-	_, err := h.reviewing(t)
-	assert.ErrorContains(t, err, "out of date")
-	assert.Empty(t, h.f.submitted(), "no recon runs on a plan that is not the join of its drafts")
+	assert.Empty(t, h.f.submitted(), "no story selected: no agent")
+	assert.Contains(t, h.f.calls, "copy reviewing", "the review step ran to its end")
 }
 
 // reviewScript is baselineScript with the checks and the reviews scripted:
 // Story 3b's draft fails a check until its fixer ran, Story 1 has a stale
-// premise row, Story 3 is reviewed, the recon finds a seam and the reviewer
-// a defect and a SPEC finding.
+// premise row, Story 3 is reviewed, and the reviewer finds a defect and a
+// SPEC finding.
 func reviewScript(f *fakeFX) {
 	baselineScript(f)
 	f.tools.check = func(f *fakeFX, jm JoinMap) (string, []string) {
@@ -263,7 +227,6 @@ func reviewScript(f *fakeFX) {
 	}
 	f.reports["p-draft-premise1"] = say("plan:19 | STALE | COSMETIC | a.go:7 | the block moved to line 7", "1 flags: 0 hold, 1 cosmetic, 0 design, 0 unsure")
 	reviewStory3(f)
-	f.reports["p-draft-seams1"] = say("FINDING Important Story 2, Story 3: Story 3 calls Judge.Open that Story 2 defines as Judge.Opened", "COVERAGE packet read")
 	f.reports["p-draft-s3-risk1"] = say("FINDING Important plan:100: the lock is dropped before the write; hold it",
 		"SPEC plan:102: the entry mandates one lock for both stores; use two", "COVERAGE Tasks 3.2 read")
 	f.mgr[mgrName("spec:3:1:1", 1)] = say("ANSWER: use two locks")
@@ -277,14 +240,14 @@ func TestRun_ChecksAndReviewsTheDraft(t *testing.T) {
 	assert.Equal(t, flowcore.Done, st.Status)
 	assert.Equal(t, PhaseCommitted, st.Phase)
 	assert.ElementsMatch(t, []string{"p-draft-s1-draft1", "p-draft-s2-draft1", "p-draft-s3-draft1", "p-draft-s3b-draft1", "p-draft-skeleton1",
-		"p-draft-premise1", "p-draft-s1-fix1", "p-draft-s3b-fix1", "p-draft-seams1", "p-draft-s3-risk1",
-		"p-draft-s2-fix1", "p-draft-s3-fix1", "p-draft-s3-recheck1"}, h.f.submitted(), "the fix round's fixers for Stories 2 and 3 and the re-check of Story 3 come after the review")
+		"p-draft-premise1", "p-draft-s1-fix1", "p-draft-s3b-fix1", "p-draft-s3-risk1",
+		"p-draft-s2-fix1", "p-draft-s3-fix1", "p-draft-s3-recheck1"}, h.f.submitted(), "the fix round's fixers for Stories 2 and 3 and the re-check of Story 3 come after the review, and no seams recon runs")
 	states := map[string]string{}
 	for _, f := range st.Findings {
 		states[f.ID] = f.State
 	}
-	assert.Equal(t, map[string]string{"K1": FindingFixed, "F1": FindingFixed, "P1": FindingFixed, "P2": FindingFixed, "M1": FindingFixed, "R3.1": FindingFixed, "R3.2": FindingFixed}, states,
-		"the checks' findings are fixed by their fix jobs, and the seams and the review's by the fix round's")
+	assert.Equal(t, map[string]string{"K1": FindingFixed, "F1": FindingFixed, "P1": FindingFixed, "P2": FindingFixed, "R3.1": FindingFixed, "R3.2": FindingFixed}, states,
+		"the checks' findings are fixed by their fix jobs, and the review's by the fix round's")
 	assert.Equal(t, []string{"3"}, st.Summary.Reviewed)
 	assert.Equal(t, []string{"1", "2", "3b"}, st.Summary.Skipped)
 	assert.Equal(t, "clean", st.Stories[2].Row.Review, "the re-check found Story 3's Important finding fixed")
@@ -315,16 +278,15 @@ func TestRun_AChecksAndReviewsRestartAtEverySave(t *testing.T) {
 }
 
 // fixScript is reviewScript with the fix round scripted: the triage closes
-// F1 and changes the plan (so the seams re-check is the full recon), Story 2's
-// fixer leaves M1 unapplied (a finding it shares with Story 3, whose fixer
-// applied it), the leftover sends M1 to the wave, and the draft is priced.
+// F1 and changes the plan, Story 3's fixer leaves R3.1 unapplied, the
+// leftover sends R3.1 to the wave, and the draft is priced.
 func fixScript(f *fakeFX) {
 	reviewScript(f)
 	triage := mgrName("triage:1", 1)
 	f.mgr[triage] = say("ANSWER: decided where the key lives", "CLOSE: F1: the key's move needs no fix of its own")
 	f.onMgr[triage] = func() { f.edit(func(sk *Skeleton) { sk.Stories[1].Title = "The judge, decided" }) }
-	f.reports["p-draft-s2-fix1"] = say("UNAPPLIED: M1: it is the contract's to change")
-	f.mgr[mgrName("leftover:1", 1)] = say("ANSWER: wave it", "WAVE: M1: 2")
+	f.reports["p-draft-s3-fix1"] = say("UNAPPLIED: R3.1: the lock's order is the contract's to change")
+	f.mgr[mgrName("leftover:1", 1)] = say("ANSWER: wave it", "WAVE: R3.1: 3")
 	f.tools.priced = Priced{USD: 20, WithThinking: 24, Skeleton: 1.5, Risk: 3, Manager: 4, Forms: []FormCost{{Form: "full", Stories: 4, USD: 11}}}
 }
 
@@ -337,23 +299,21 @@ func TestRun_FixesAndCommitsTheDraft(t *testing.T) {
 	assert.Equal(t, flowcore.Done, st.Status)
 	assert.Equal(t, PhaseCommitted, st.Phase)
 	assert.ElementsMatch(t, []string{"p-draft-s1-draft1", "p-draft-s2-draft1", "p-draft-s3-draft1", "p-draft-s3b-draft1", "p-draft-skeleton1",
-		"p-draft-premise1", "p-draft-s1-fix1", "p-draft-s3b-fix1", "p-draft-seams1", "p-draft-s3-risk1",
-		"p-draft-s2-fix1", "p-draft-s3-fix1", "p-draft-seams2", "p-draft-s2-fix2", "p-draft-s3-recheck1"}, h.f.submitted(),
-		"the fixers, the full recon again (the triage changed the plan), the wave job for the finding left to it, and the re-check")
+		"p-draft-premise1", "p-draft-s1-fix1", "p-draft-s3b-fix1", "p-draft-s3-risk1",
+		"p-draft-s3-fix1", "p-draft-s3-fix2", "p-draft-s3-recheck1"}, h.f.submitted(),
+		"the fixer, the wave job for the finding left to it (no seams re-check before it), and the re-check")
 	assert.ElementsMatch(t, []string{mgrName("settle:1", 1), mgrName("ctx:p-draft-s3-draft1:1:1", 1), mgrName("entry:2:1", 1), mgrName("spec:3:1:1", 1),
 		mgrName("triage:1", 1), mgrName("leftover:1", 1)}, h.f.summary().Managers)
 	states := map[string]string{}
 	for _, f := range st.Findings {
 		states[f.ID] = f.State
 	}
-	assert.Equal(t, map[string]string{"K1": FindingFixed, "F1": FindingClosed, "P1": FindingFixed, "P2": FindingFixed, "M1": FindingFixed, "R3.1": FindingFixed, "R3.2": FindingFixed}, states)
+	assert.Equal(t, map[string]string{"K1": FindingFixed, "F1": FindingClosed, "P1": FindingFixed, "P2": FindingFixed, "R3.1": FindingFixed, "R3.2": FindingFixed}, states)
 	assert.Equal(t, []SourceCount{
 		{Source: SourceSkeleton, Found: 2, Closed: 1, Fixed: 1},
 		{Source: SourcePremises, Found: 2, Fixed: 2},
-		{Source: SourceSeams, Found: 1, Fixed: 1},
 		{Source: SourceReview, Found: 2, Fixed: 2},
 	}, st.Summary.Sources)
-	assert.True(t, st.Summary.SeamsFull)
 	assert.Equal(t, 1, st.Summary.WaveJobs)
 	assert.Equal(t, []string{"3"}, st.Summary.Reviewed)
 	assert.Empty(t, st.Summary.Open)
@@ -361,9 +321,10 @@ func TestRun_FixesAndCommitsTheDraft(t *testing.T) {
 	assert.Equal(t, 4, st.Summary.Drafted)
 	assert.Equal(t, DesignStage(st, h.f.tools.priced, 100, "a71e5c0a4f9b", "2026-11-26T12:30:00Z"), st.DesignStage)
 	assert.Contains(t, h.f.tools.commits, planPath+"|docs(flow): draft p")
-	assert.Contains(t, h.f.files["findings/seams-rerun.md"], "COVERAGE")
-	assert.Contains(t, h.f.files["findings/wave-S2.md"], "M1")
-	assert.Contains(t, h.f.files["findings/S3.md"], "M1")
+	assert.NotContains(t, h.f.files, "findings/seams-rerun.md")
+	assert.NotContains(t, h.f.files, "findings/seams-changed.md")
+	assert.Contains(t, h.f.files["findings/wave-S3.md"], "R3.1")
+	assert.Contains(t, h.f.files["findings/S3.md"], "R3.1")
 	assert.NotEmpty(t, SummaryText(st))
 	assert.Contains(t, StateDoc(st), "## Summary")
 }
@@ -394,5 +355,48 @@ func TestRun_AFixAndCommitRestartAtEverySave(t *testing.T) {
 		assert.Equal(t, base.st.DesignStage, h.st.DesignStage, "save %d", failAt)
 		assert.Equal(t, fmt.Sprint(base.st.Stories), fmt.Sprint(h.st.Stories), "the rows, at save %d", failAt)
 		assert.Contains(t, h.f.tools.commits, planPath+"|docs(flow): draft p", "the plan is committed, at save %d", failAt)
+	}
+}
+
+// A draft that a build with the seams recon saved resumes on this build, from
+// any save: the packet's and the seams re-check's memos and the recon's step
+// are never asked for again, and the draft commits with the steps of one that
+// never had them, each once. (Findings are rebuilt from the memoized reports
+// on every pass, so an old seams finding is not carried; no engine draft ran
+// before the recon was removed.)
+func TestRun_AStateFromBeforeTheSeamsRemovalResumesAndCommits(t *testing.T) {
+	base := newHarness(t, baseSkeleton())
+	fixScript(base.f)
+	presetEnd(t, base)
+	require.NoError(t, base.run())
+	want := base.f.summary()
+	total := base.f.saves
+	old := map[string]string{
+		"chk:packet":         `{"path":"/w/drafts/packets/seams.md","names":4}`,
+		"fix:contract":       `true`,
+		"fix:packet:full":    `{"path":"/w/drafts/packets/seams.md","names":4}`,
+		"fix:packet:changed": `{"path":"/w/drafts/packets/seams-changed.md","names":2}`,
+	}
+	for failAt := 1; failAt <= total; failAt++ {
+		h := newHarness(t, baseSkeleton())
+		fixScript(h.f)
+		presetEnd(t, h)
+		h.f.failAt = failAt
+		require.ErrorIs(t, h.run(), errCrash, "save %d", failAt)
+		h.restart(t)
+		if h.st.Memo == nil {
+			h.st.Memo = map[string]json.RawMessage{}
+		}
+		for k, v := range old {
+			h.st.Memo[k] = json.RawMessage(v)
+		}
+		h.st.Agents = append(h.st.Agents, "p-draft-seams1")
+		require.NoError(t, Save(h.f.path, h.st))
+		h.restart(t)
+		require.NoError(t, h.run(), "save %d", failAt)
+		assert.Equal(t, flowcore.Done, h.st.Status, "save %d", failAt)
+		assert.Equal(t, want, h.f.summary(), "a resumed old draft submits the steps of a new one, each once, at save %d", failAt)
+		assert.NotContains(t, h.f.submitted(), "p-draft-seams2", "save %d", failAt)
+		assert.Equal(t, base.st.Findings, h.st.Findings, "save %d", failAt)
 	}
 }

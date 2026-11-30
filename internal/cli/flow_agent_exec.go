@@ -66,13 +66,6 @@ const drafterPreamble = "Nobody can answer a message, so what you would send goe
 	"per finding of a fix job that you did not apply, each value on one physical line. For a gap you cannot settle, write " +
 	"`QUESTION: <the question>` as the line just before `STATUS: NEEDS_CONTEXT`."
 
-// reconPreamble follows headlessPreamble for a recon's run: a seams review's
-// lines, which the draft engine reads.
-const reconPreamble = "When the brief asks for a seams review, your report is one line per defect, each on one physical line: " +
-	"`FINDING <Critical|Important> Story <id>[, Story <id>]: <the defect, citing both lines>`, with ` ENTRY` after the ids when the finding is an entry's " +
-	"(a file outside every Files line is reported against the story that should edit it); `FINDING none` when there is none; " +
-	"and a last line before your STATUS line that starts `COVERAGE` and states what you checked."
-
 // skeletonReviewerPreamble follows headlessPreamble for a skeleton review's
 // run: the draft engine routes the findings by these lines.
 const skeletonReviewerPreamble = "Before your STATUS line, end your report with one line per defect, each on one physical line: " +
@@ -104,8 +97,6 @@ func rolePreamble(role string) string {
 		return headlessPreamble + " " + docWriterPreamble
 	case "drafter":
 		return headlessPreamble + " " + drafterPreamble
-	case "recon":
-		return headlessPreamble + " " + reconPreamble
 	case "skeleton-reviewer":
 		return headlessPreamble + " " + skeletonReviewerPreamble
 	case "risk-reviewer":

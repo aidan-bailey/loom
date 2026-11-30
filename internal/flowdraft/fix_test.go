@@ -180,6 +180,8 @@ func TestFixStage_AFixerThatLeavesAFindingUnappliedIsAskedAsLeftoverAndAWaveLine
 	require.NoError(t, err)
 	assert.Equal(t, []string{mgrName("triage:1", 1), leftover}, h.f.managers, "triage first, then the leftover, which reads each fixer's reason")
 	assert.Contains(t, h.f.briefs[leftover], "unapplied: it is the contract's to change")
+	assert.Contains(t, h.f.briefs[leftover], "which runs once after the fixers")
+	assert.NotContains(t, h.f.briefs[leftover], "seams re-check", "no seams re-check runs before the wave")
 	m1 := h.st.findingByID("M1")
 	assert.Equal(t, FindingWave, m1.State)
 	assert.Equal(t, []string{"2", "3"}, m1.Stories, "the wave line names the stories whose fix waits")
@@ -271,57 +273,6 @@ func TestFixStage_AnUnappliedFindingOfAnEarlierFixJobIsTriagedAgain(t *testing.T
 	assert.Equal(t, []string{mgrName("triage:1", 1)}, h.f.managers, "the check step's unapplied finding is part of the round's triage")
 	assert.Equal(t, []string{"p-draft-s3-fix1"}, h.f.submitted(), "and goes to a fixer once the contract is settled")
 	assert.Equal(t, FindingFixed, h.st.findingByID("P1").State)
-}
-
-func TestSeamsRecheck_NoChangeAndNoNamesAsksNoRecon(t *testing.T) {
-	h := newHarness(t, baseSkeleton())
-	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
-		require.NoError(t, e.fx.KeepPlan(fixRoundName(e.st.ID)))
-		return e.seamsRecheck(tr)
-	})
-	require.NoError(t, err)
-	assert.Equal(t, []bool{true}, h.f.tools.packets, "the changed-names packet, not the full one")
-	assert.Empty(t, h.f.submitted(), "no shared name changed: no recon")
-	assert.False(t, h.st.Summary.SeamsFull)
-	assert.Zero(t, h.st.Summary.SeamsNames)
-}
-
-func TestSeamsRecheck_ChangedNamesAreOneReconWhoseFindingsGoToTheWave(t *testing.T) {
-	h := newHarness(t, baseSkeleton())
-	h.f.tools.changedNames = 2
-	h.f.reports["p-draft-seams1"] = say("FINDING Important Story 2, Story 3: Story 3 calls Judge.Open that Story 2 renamed",
-		"FINDING Important Story 1 ENTRY: its Files line omits a.go", "COVERAGE packet read")
-	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
-		require.NoError(t, e.fx.KeepPlan(fixRoundName(e.st.ID)))
-		return e.seamsRecheck(tr)
-	})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"p-draft-seams1"}, h.f.submitted())
-	brief := h.f.briefs["p-draft-seams1"]
-	assert.Contains(t, brief, "/w/drafts/packets/seams.md")
-	assert.Contains(t, brief, "still match")
-	assert.NotContains(t, brief, "Which files outside")
-	assert.Equal(t, 2, h.st.Summary.SeamsNames)
-	assert.Contains(t, h.f.files["findings/seams-changed.md"], "M1: FINDING Important Story 2, Story 3")
-	assert.Equal(t, FindingWave, h.st.findingByID("M1").State, "a re-check's finding about a draft is the wave's")
-	assert.Equal(t, FindingOpen, h.st.findingByID("M2").State, "one about an entry is no wave fixer's: it waits for the owner")
-}
-
-func TestSeamsRecheck_AChangedContractIsTheFullReconAgain(t *testing.T) {
-	h := newHarness(t, baseSkeleton())
-	h.f.reports["p-draft-seams1"] = say("FINDING Critical Story 3: Story 3 uses a name the contract no longer has", "COVERAGE packet read")
-	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
-		require.NoError(t, e.fx.KeepPlan(fixRoundName(e.st.ID)))
-		h.f.edit(func(sk *Skeleton) { sk.Stories[2].Title = "The engine, renamed" })
-		return e.seamsRecheck(tr)
-	})
-	require.NoError(t, err)
-	assert.Equal(t, []bool{false}, h.f.tools.packets, "the full packet when the contract changed")
-	assert.Contains(t, h.f.briefs["p-draft-seams1"], "1. Do the contracts", "the full recon's questions")
-	assert.True(t, h.st.Summary.SeamsFull)
-	assert.Zero(t, h.st.Summary.SeamsNames)
-	assert.Contains(t, h.f.files["findings/seams-rerun.md"], "M1: FINDING Critical Story 3")
-	assert.Equal(t, FindingWave, h.st.findingByID("M1").State)
 }
 
 func TestFixWave_RunsOnceOneFixerAStoryWithFindingsLeftToIt(t *testing.T) {

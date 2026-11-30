@@ -305,26 +305,6 @@ func TestScriptTools_LintIsTheWarnLinesOfAPlainRun(t *testing.T) {
 	assert.Empty(t, warns)
 }
 
-// The packet is written for the base commit and the drafts directory, with
-// --changed when asked; plan_packet.py's FAIL lines are an error.
-func TestScriptTools_PacketPassesItsFlags(t *testing.T) {
-	root, calls := stubFlowRoot(t, map[string]stubScript{"plan_packet.py": {out: "wrote /d/packets/seams.md: 40 lines\n"}})
-	tools := scriptTools{root: root}
-	out, err := tools.Packet("docs/p.md", "/d", "abc123", false)
-	require.NoError(t, err)
-	assert.Equal(t, "wrote /d/packets/seams.md: 40 lines\n", out)
-	_, err = tools.Packet("docs/p.md", "/d", "abc123", true)
-	require.NoError(t, err)
-	assert.Equal(t, []string{
-		"plan_packet.py docs/p.md --seams --rev abc123 --drafts /d",
-		"plan_packet.py docs/p.md --seams --rev abc123 --drafts /d --changed",
-	}, calls())
-
-	root, _ = stubFlowRoot(t, map[string]stubScript{"plan_packet.py": {out: "FAIL [packet] docs/p.md: the plan isn't the join of its drafts; re-run loom flow join\n", code: 1}})
-	_, err = scriptTools{root: root}.Packet("docs/p.md", "/d", "abc123", false)
-	assert.ErrorContains(t, err, "the plan isn't the join of its drafts")
-}
-
 // The selection is plan_review.py's lines on exit 0, its stderr as the
 // failure on exit 1, and an error for anything else.
 func TestScriptTools_SelectGivesItsLinesOrItsStderr(t *testing.T) {

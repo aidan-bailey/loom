@@ -62,8 +62,8 @@ func StateDoc(st *State) string {
 // SummaryText is the draft's summary as text, the part of StateDoc after its
 // table, and what `loom flow draft show` prints once the draft has ended: how
 // many stories were drafted, each source's findings and what became of them,
-// which stories the plan review read and which it skipped, the seams
-// re-check, the **Parallel:** pairs dropped, the findings the owner left
+// which stories the plan review read and which it skipped, the wave's jobs,
+// the **Parallel:** pairs dropped, the findings the owner left
 // open, and the cost against the budget. It is never empty.
 func SummaryText(st *State) string {
 	sm := st.Summary
@@ -81,11 +81,7 @@ func SummaryText(st *State) string {
 		fmt.Fprintf(&b, "Findings: %s.\n", strings.Join(found, "; "))
 	}
 	fmt.Fprintf(&b, "Plan review: read %s; skipped %s.\n", storyList(sm.Reviewed), storyList(sm.Skipped))
-	if sm.SeamsFull {
-		fmt.Fprintf(&b, "Seams re-check: full recon, %d wave jobs.\n", sm.WaveJobs)
-	} else {
-		fmt.Fprintf(&b, "Seams re-check: %d shared names changed, %d wave jobs.\n", sm.SeamsNames, sm.WaveJobs)
-	}
+	fmt.Fprintf(&b, "Fix wave: %d wave jobs.\n", sm.WaveJobs)
 	fmt.Fprintf(&b, "Parallel pairs dropped: %s.\n", listOrNone(sm.Dropped))
 	fmt.Fprintf(&b, "Left open by the owner: %s.\n", listOrNone(sm.Open))
 	fmt.Fprintf(&b, "Cost: $%.2f", sm.USD)

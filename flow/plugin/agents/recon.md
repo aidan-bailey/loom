@@ -53,15 +53,6 @@ the controller's working tree and git index.
   explicit negatives ("searched X and Y under Z; no hits for W"). The
   controller must be able to see what your sweep did NOT cover.
 
-## A seams review
-
-When the brief asks for a seams review, the report is one line per defect:
-`FINDING <Critical|Important> Story <id>[, Story <id>]: <the defect, citing both lines>`,
-with ` ENTRY` after the ids when the finding is an entry's (a file outside
-every **Files** line is reported against the story that should edit it).
-Write `FINDING none` when there is none, and end with a last line that starts
-`COVERAGE` and states the names, files and lines checked.
-
 Your report goes back to whoever dispatched you through the hand-back Claude
 Code gives you when you finish. Don't also send it with SendMessage: that
 delivers it twice into the dispatcher's context. A question you can't

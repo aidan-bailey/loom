@@ -85,8 +85,8 @@ const indexFile = "findings/index.md"
 func findingsFileOf(id string) string { return "findings/S" + id + ".md" }
 
 // fixRoundName is the name KeepPlan saves the plan under when the fix round
-// begins: the seams re-check reads whether the round changed the plan above
-// its marker line (the names contract and the entries) from it.
+// begins: the triage reads whether the round changed the plan above its
+// marker line (the names contract and the entries) from it.
 func fixRoundName(id string) string { return id + "-fixround" }
 
 // findingLine is a finding on one line (its text's own lines follow, indented)
@@ -265,8 +265,8 @@ func (e *engine) fixStage(t *flowcore.Track) error {
 // fixed when the triage changed the plan above its marker line, any line of
 // it, the names contract's too (memoized as fix:triaged, the diff from the
 // copy the round saved): the coarseness is chosen, since the join and check
-// and the seams re-check run again after the fixers and bring back as a new
-// finding an entry finding that was not really fixed. When it did not (the
+// run again after the fixers and bring back as a new finding an entry finding
+// that was not really fixed. When it did not (the
 // manager left the entries alone, or the owner continued), the finding stays
 // open for the owner's question. A round with nothing open asks nothing.
 func (e *engine) triage(t *flowcore.Track) error {
@@ -345,7 +345,7 @@ func (e *engine) leftover(t *flowcore.Track) error {
 	for _, f := range left {
 		fmt.Fprintf(&b, "- %s\n", findingLine(f))
 	}
-	b.WriteString("\nSettle each: `CLOSE: <finding id>: <why it is wrong>`, or `WAVE: <finding id>: <story id>[, <story id>]` for the stories whose fix waits for the wave, which runs once after the seams re-check. A finding you settle neither way goes to the owner. A draft an amendment of yours makes wrong needs a `FIX: <story id>: <what changed for it>` line.")
+	b.WriteString("\nSettle each: `CLOSE: <finding id>: <why it is wrong>`, or `WAVE: <finding id>: <story id>[, <story id>]` for the stories whose fix waits for the wave, which runs once after the fixers. A finding you settle neither way goes to the owner. A draft an amendment of yours makes wrong needs a `FIX: <story id>: <what changed for it>` line.")
 	n := len(st.Findings)
 	v, err := e.decide(t, flowcore.Question{Key: "leftover", Kind: flowcore.KindTriage, Text: b.String()})
 	if err != nil {

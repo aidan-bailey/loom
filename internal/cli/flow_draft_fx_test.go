@@ -27,7 +27,6 @@ type fakeDraftTools struct {
 	checkJSON, checkFails   string // check-plan --json's JSON, or its FAIL lines
 	lint                    []string
 	premises                string
-	packet                  string // plan_packet.py's output
 	sel, selFails           string // plan_review.py --select's lines, or its stderr
 	costs                   string
 	calls                   []string
@@ -88,11 +87,6 @@ func (f *fakeDraftTools) Lint(plan string) ([]string, error) {
 func (f *fakeDraftTools) Premises(plan, rev string) (string, error) {
 	f.call("premises %s %s", plan, rev)
 	return f.premises, nil
-}
-
-func (f *fakeDraftTools) Packet(plan, drafts, rev string, changed bool) (string, error) {
-	f.call("packet %s %s %s %v", plan, drafts, rev, changed)
-	return f.packet, nil
 }
 
 func (f *fakeDraftTools) Select(plan string) (string, string, error) {
@@ -503,34 +497,6 @@ func TestDraftFX_PremisesAndRoster(t *testing.T) {
 	roster, err := fx.RosterID()
 	require.NoError(t, err)
 	assert.Equal(t, "loom flow roster 0123456789ab", roster)
-}
-
-// The packet is the file plan_packet.py says it wrote, with the count of
-// names a --changed packet lists, read at the draft's base commit.
-func TestDraftFX_Packet(t *testing.T) {
-	fx, tools, _ := draftFixture(t)
-	tools.packet = "wrote /d/packets/seams.md: 40 lines\n"
-	path, names, err := fx.Packet(false)
-	require.NoError(t, err)
-	assert.Equal(t, "/d/packets/seams.md", path)
-	assert.Zero(t, names)
-
-	tools.packet = "wrote /d/packets/seams-changed.md: 12 lines, 3 shared names changed\n"
-	path, names, err = fx.Packet(true)
-	require.NoError(t, err)
-	assert.Equal(t, "/d/packets/seams-changed.md", path)
-	assert.Equal(t, 3, names)
-	assert.Equal(t, []string{
-		"packet docs/plan.md " + fx.drafts + " " + fx.base + " false",
-		"packet docs/plan.md " + fx.drafts + " " + fx.base + " true",
-	}, tools.calls)
-
-	tools.packet = "wrote /d/packets/seams-changed.md: 12 lines\n"
-	_, _, err = fx.Packet(true)
-	assert.ErrorContains(t, err, "no count of shared names changed")
-	tools.packet = "something else\n"
-	_, _, err = fx.Packet(false)
-	assert.ErrorContains(t, err, "no `wrote` line")
 }
 
 // The selection is a line a story, whose Why is the text after the story's

@@ -17,7 +17,6 @@ func TestPrefixes_MakeTheContractsStepNames(t *testing.T) {
 	assert.Equal(t, "p-draft-s3-recheck1", e.Next(RecheckPrefix("3")))
 	assert.Equal(t, "p-draft-skeleton1", e.Next(SkeletonPrefix))
 	assert.Equal(t, "p-draft-premise1", e.Next(PremisePrefix))
-	assert.Equal(t, "p-draft-seams1", e.Next(SeamsPrefix))
 }
 
 func TestQuestionsName(t *testing.T) {

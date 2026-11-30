@@ -273,13 +273,12 @@ func TestRunFX_ResumeTakesAFinishedRun(t *testing.T) {
 func TestRolePreamble_TheDraftRolesRestateTheirLines(t *testing.T) {
 	own := map[string][]string{
 		"drafter":           {"ENTRY:", "UNAPPLIED:", "QUESTION:"},
-		"recon":             {"FINDING <Critical|Important> Story <id>[, Story <id>]", "FINDING none", "COVERAGE"},
 		"skeleton-reviewer": {"SPEC §", "CONTRACT <name>", "ENTRY Story <id>"},
 		"risk-reviewer":     {"plan:<n>", "FIXED <finding>", "OPEN <finding>"},
 		"premise-check":     {"plan:LINE |"},
 	}
 	foreign := map[string]string{
-		"drafter": "UNAPPLIED:", "recon": "Story <id>[, Story <id>]", "skeleton-reviewer": "CONTRACT <name>",
+		"drafter": "UNAPPLIED:", "skeleton-reviewer": "CONTRACT <name>",
 		"risk-reviewer": "FIXED <finding>", "premise-check": "plan:LINE |",
 	}
 	for role, fragments := range own {
@@ -296,6 +295,7 @@ func TestRolePreamble_TheDraftRolesRestateTheirLines(t *testing.T) {
 		assert.NotContains(t, p, "SETTLED:", role)
 		assert.NotContains(t, p, "RECOMMEND:", role)
 	}
+	assert.Equal(t, headlessPreamble, rolePreamble("recon"), "a recon has no draft lines to restate: the seams review is gone")
 }
 
 func TestRolePreamble_TheManagerListsTheSettlementLines(t *testing.T) {
@@ -331,10 +331,7 @@ func TestShippedDefinitions_NameTheDraftEnginesLines(t *testing.T) {
 	assert.NotContains(t, body, "SendMessage")
 	assert.Regexp(t, `(?m)^tools:.*SendMessage`, front)
 
-	recon := read("recon.md")
-	for _, s := range []string{"FINDING <Critical|Important> Story <id>[, Story <id>]", "FINDING none", "COVERAGE"} {
-		assert.Contains(t, recon, s)
-	}
+	assert.NotContains(t, read("recon.md"), "seams review", "the draft engine runs no seams recon")
 
 	manager := read("manager.md")
 	for _, s := range []string{"the plan or skeleton your brief names", "SETTLED:", "CLOSE:", "SPLIT:", "FIX:", "WAVE:", "first round", "story budget"} {

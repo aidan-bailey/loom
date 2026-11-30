@@ -96,16 +96,14 @@ type Row struct {
 // draft ends. Dropped is the **Parallel:** pairs dropped, Open the ids of
 // the findings the owner accepted open.
 type Summary struct {
-	Drafted    int           `json:"drafted,omitempty"`
-	Sources    []SourceCount `json:"sources,omitempty"`
-	Reviewed   []string      `json:"reviewed,omitempty"`
-	Skipped    []string      `json:"skipped,omitempty"`
-	SeamsNames int           `json:"seams_names,omitempty"`
-	SeamsFull  bool          `json:"seams_full,omitempty"`
-	WaveJobs   int           `json:"wave_jobs,omitempty"`
-	Dropped    []string      `json:"dropped,omitempty"`
-	Open       []string      `json:"open,omitempty"`
-	USD        float64       `json:"usd,omitempty"`
+	Drafted  int           `json:"drafted,omitempty"`
+	Sources  []SourceCount `json:"sources,omitempty"`
+	Reviewed []string      `json:"reviewed,omitempty"`
+	Skipped  []string      `json:"skipped,omitempty"`
+	WaveJobs int           `json:"wave_jobs,omitempty"`
+	Dropped  []string      `json:"dropped,omitempty"`
+	Open     []string      `json:"open,omitempty"`
+	USD      float64       `json:"usd,omitempty"`
 }
 
 // SourceCount is how many findings a source gave and what became of them.

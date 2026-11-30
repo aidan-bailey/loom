@@ -33,7 +33,6 @@ type flowTool struct {
 var flowTools = []flowTool{
 	{name: "conf", script: "flowconf.py", short: "The repo's flow key, profile, role blocks, state, drafts and gates"},
 	{name: "check-plan", script: "check_plan.py", short: "Check that a plan is ready for the supervised option"},
-	{name: "packet", script: "plan_packet.py", short: "Write a plan's seams packet"},
 	{name: "join", script: "plan_join.py", short: "Rebuild a plan's stories from their drafts"},
 	{name: "premises", script: "plan_premises.py", short: "List a plan's premises the tree doesn't bear out"},
 	{name: "estimate", script: "plan_estimate.py", short: "Price a plan skeleton's stories by form, stage by stage, for its Budget line"},
