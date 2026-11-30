@@ -727,7 +727,9 @@ and answers only phones you have paired.
   is on and the session runs, **info**, and **mockup** while the
   brainstorming skill's visual companion runs in the session's worktree
   (marked when its screen changed in the latest turn): the page the
-  companion shows, sandboxed, with a full-screen view. A **flow** tab
+  companion shows, sandboxed, with a full-screen view (loom reads it
+  with the session key the companion writes, which superpowers 6 and
+  later require). A **flow** tab
   shows while the session's worktree holds a flow (a plan with the
   `plan_join` marker or a `**Spec:**` line on its branch, a run of
   `loom flow run`, or a spec still in design), dotted amber while its run

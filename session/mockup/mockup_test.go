@@ -122,7 +122,7 @@ func TestFetch_ReturnsTheCompanionsPage(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(companionPage))
 	})
-	got, err := Fetch(context.Background(), port)
+	got, err := Fetch(context.Background(), port, "")
 	require.NoError(t, err)
 	assert.Equal(t, companionPage, got)
 }
@@ -158,7 +158,7 @@ func TestFetch_RefusesWhatIsNotTheCompanion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			port := serve(t, tc.h)
-			got, err := Fetch(context.Background(), port)
+			got, err := Fetch(context.Background(), port, "")
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
 			assert.Empty(t, got)
@@ -176,7 +176,85 @@ func TestFetch_NothingListeningIsAnError(t *testing.T) {
 	closed, err := strconv.Atoi(u.Port())
 	require.NoError(t, err)
 	srv.Close()
-	_, err = Fetch(context.Background(), closed)
+	_, err = Fetch(context.Background(), closed, "")
 	require.ErrorIs(t, err, ErrNotRunning)
 	assert.Equal(t, fmt.Sprintf("nothing listens on port %d: the brainstorm companion is not running", closed), err.Error())
+}
+
+// setServerInfo rewrites the server-info of <tree>/.superpowers/brainstorm/<name>,
+// keeping its mtime, so a test can give it the fields a companion version writes.
+func setServerInfo(t *testing.T, tree, name, body string) {
+	t.Helper()
+	info := filepath.Join(tree, ".superpowers", "brainstorm", name, "state", "server-info")
+	st, err := os.Stat(info)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(info, []byte(body+"\n"), 0o600))
+	require.NoError(t, os.Chtimes(info, st.ModTime(), st.ModTime()))
+}
+
+// A v6+ companion's server-info carries its session key in its url; a
+// v5.1.0 one has no url; a url that doesn't parse is no companion.
+func TestFind_ReadsTheCompanionsKey(t *testing.T) {
+	at := time.Now().Add(-time.Hour)
+	for _, tc := range []struct {
+		name, info, key string
+		ok              bool
+	}{
+		{"a keyed url", `{"type":"server-started","port":50001,"url":"http://localhost:50001/?key=k123"}`, "k123", true},
+		{"no url", `{"type":"server-started","port":50001}`, "", true},
+		{"a url without a key", `{"type":"server-started","port":50001,"url":"http://localhost:50001/"}`, "", true},
+		{"a garbled url", `{"type":"server-started","port":50001,"url":"::not a url"}`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := t.TempDir()
+			brainstormDir(t, tree, "1", 50001, false, at, "a.html")
+			setServerInfo(t, tree, "1", tc.info)
+			c, ok, err := Find(tree)
+			require.NoError(t, err)
+			assert.Equal(t, tc.ok, ok)
+			assert.Equal(t, tc.key, c.Key)
+		})
+	}
+}
+
+// gated answers like a v6+ companion: 403 unless the request carries the
+// session key as the cookie brainstorm-key-<port>.
+func gated(key, page string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_, port, _ := strings.Cut(r.Host, ":")
+		if c, err := r.Cookie("brainstorm-key-" + port); err != nil || c.Value != key {
+			http.Error(w, "Session key required", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(page))
+	}
+}
+
+func TestFetch_SendsTheKeyAsTheCookie(t *testing.T) {
+	port := serve(t, gated("k123", companionPage))
+	got, err := Fetch(context.Background(), port, "k123")
+	require.NoError(t, err)
+	assert.Equal(t, companionPage, got)
+}
+
+func TestFetch_WithoutTheKeyIsRefused(t *testing.T) {
+	port := serve(t, gated("k123", companionPage))
+	got, err := Fetch(context.Background(), port, "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "answered 403")
+	assert.NotErrorIs(t, err, ErrNotRunning, "a refusal is not a dead companion: its look stays")
+	assert.Empty(t, got)
+}
+
+// A v5.1.0 companion names no key and is sent no cookie.
+func TestFetch_NoKeyNoCookie(t *testing.T) {
+	port := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Empty(t, r.Header.Get("Cookie"))
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(companionPage))
+	})
+	got, err := Fetch(context.Background(), port, "")
+	require.NoError(t, err)
+	assert.Equal(t, companionPage, got)
 }
