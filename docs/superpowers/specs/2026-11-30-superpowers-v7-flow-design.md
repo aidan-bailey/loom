@@ -156,9 +156,9 @@ the stories' `focus`, which `State.Restory` carries with `Interfaces` (a refinem
 | Reader | Change |
 |---|---|
 | `flow:drafter` | Already reads the head. Its prompt adds: a story that owns a Review Focus line writes the test that pins it, in the story's own step style. |
-| `flow:skeleton-reviewer` | A new check: a Review Focus line owned by a story that doesn't own its code, or an input the spec clearly implies that the block misses, is an `ENTRY` finding. |
-| developers | `DeveloperBrief` names the Global Constraints line range as binding every story. Review Focus reaches them through their own story's test step. |
-| per-story review | `ReviewBrief` names the Global Constraints range, and asks that each Review Focus line the story owns is pinned by a test that exercises it. |
+| `flow:skeleton-reviewer` | A new check: a Review Focus line owned by a story that doesn't own its code is an `ENTRY` finding, and an input the spec clearly implies that the block misses a `SPEC` finding. |
+| developers | `DeveloperBrief` names the Global Constraints section, by its heading, as binding every story. Review Focus reaches them through their own story's test step. |
+| per-story review | `ReviewBrief` names the Global Constraints section by its heading, and lists the Review Focus lines the story owns, each to be pinned by a test that exercises it. |
 | final review | `AntiSeamBrief` asks that every Review Focus line is pinned by a passing test and that the constraints hold across story boundaries. |
 
 The run engine's `State` stores `constraints` and each story's `focus` from `check-plan --json`; a run saved
@@ -220,9 +220,13 @@ reader sends the companion's key. `session/CLAUDE.md` is at its budget and gains
 
 ## Rollout
 
-1. Land the loom changes; rebuild the daemon (it serves the mockups and writes the context).
-2. The owner switches superpowers (§1) and runs `TestRealCompanion_FindAndFetch` against v7.0.2's scripts.
-3. The next design session in a flow repo is the live check: approach names, the size recommendation, the
+1. Before the daemon is rebuilt, add `## Global Constraints` and `## Review Focus`, each `None.` or filled, above
+   `## Names contract` in every skeleton not yet drafted and every draft parked in its question round, in every
+   flow repo: the rebuilt check requires both (the owner kept them required, 2026-11-30), and a parked draft's
+   manager verdicts fail it until they're there. The FAIL line names what to add.
+2. Land the loom changes; rebuild the daemon (it serves the mockups and writes the context).
+3. The owner switches superpowers (§1) and runs `TestRealCompanion_FindAndFetch` against v7.0.2's scripts.
+4. The next design session in a flow repo is the live check: approach names, the size recommendation, the
    builder check through `flow:builder-check`, and a skeleton with both blocks passing `check-plan --skeleton`.
 
 ## Out of scope
