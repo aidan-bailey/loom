@@ -71,7 +71,7 @@ type Page struct {
 // v6+ companion writes and every request to it must carry. ok is false on
 // any doubt:
 // no such dir, a server-info that doesn't parse or names no port, a url
-// that doesn't parse, no screen, or a newest screen that is the skill's
+// or url query that doesn't parse, no screen, or a newest screen that is the skill's
 // waiting screen
 // (waiting*.html, "Continuing in terminal…"). err is set only for an I/O
 // error other than not-exist.
@@ -129,7 +129,13 @@ func Find(worktree string) (c Companion, ok bool, err error) {
 		if err != nil {
 			return Companion{}, false, nil
 		}
-		key = u.Query().Get("key")
+		// Query() drops a malformed query silently, which would fetch a v6+
+		// companion keyless; a query that doesn't parse is no companion.
+		q, err := url.ParseQuery(u.RawQuery)
+		if err != nil {
+			return Companion{}, false, nil
+		}
+		key = q.Get("key")
 	}
 	screen, changed, err := newestScreen(filepath.Join(dir, "content"))
 	if err != nil || screen == "" || strings.HasPrefix(screen, "waiting") {

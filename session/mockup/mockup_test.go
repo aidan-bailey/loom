@@ -204,6 +204,7 @@ func TestFind_ReadsTheCompanionsKey(t *testing.T) {
 		{"no url", `{"type":"server-started","port":50001}`, "", true},
 		{"a url without a key", `{"type":"server-started","port":50001,"url":"http://localhost:50001/"}`, "", true},
 		{"a garbled url", `{"type":"server-started","port":50001,"url":"::not a url"}`, "", false},
+		{"a garbled query", `{"type":"server-started","port":50001,"url":"http://localhost:50001/?key=%zz"}`, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree := t.TempDir()
