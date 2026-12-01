@@ -24,6 +24,10 @@ only the estimate beyond it is booked. It reads files only and costs no model to
     agent_costs.py draft DRAFT [--json]
     agent_costs.py design SPEC [--plan PLAN] [--json]
     agent_costs.py epic SPEC
+    agent_costs.py reprice [--write] [FILE ...]
+
+`reprice` prices the starting session of each run record whose cost comment left it unpriced, when that
+session ran on one model `prices.toml` prices now (Fable 5.2 before 2026-11-30): a dry run unless --write.
 
 `session` prints markdown tables and closes with an `<!-- agent-costs {...} -->`
 comment carrying the same totals as JSON. SESSION is a session id, a session
@@ -1022,7 +1026,94 @@ def record_path(arg: str) -> str:
     return str(stored) if stored.exists() else arg
 
 
+def reprice_entry(entry: dict, model: str) -> tuple[float, float] | None:
+    """An unpriced cost-comment entry's (usd, usd_thinking) at model's current prices, from its token counts; None
+    when the entry isn't wholly unpriced, the model has no price, or it has a long-prompt tier, which totals can't
+    place a request in. Requests are priced at the standard geography: totals don't say which ran US-only."""
+    requests, unpriced = entry.get("requests", 0), entry.get("unpriced", 0)
+    priced = price_of(model)
+    if not requests or unpriced != requests or priced is None or priced[0] in LONG_PROMPT:
+        return None
+    p_in, p_5m, p_1h, p_read, p_out = priced[1]
+    usd = (entry.get("input", 0) * p_in + entry.get("write_5m", 0) * p_5m + entry.get("write_1h", 0) * p_1h
+           + entry.get("cache_read", 0) * p_read + entry.get("output", 0) * p_out) / 1e6
+    return usd, entry.get("thinking", 0) * p_out / 1e6
+
+
+def reprice_record(text: str, today: str) -> tuple[str, list[str], list[str]]:
+    """A run record's text with each cost comment's `main` entry priced when its requests were all unpriced and the
+    sessions that started the run (its agent-costs-managers comment) ran on one model now priced; the comment is
+    marked `repriced` and a note above it says so, while the cost table keeps the figures of the day it was written.
+    Also the changes made and the unpriced entries left as written."""
+    models: set[str] = set()
+    for comment in MANAGERS_RE.finditer(text):
+        for names in json.loads(comment.group(1)).values():
+            models |= set(names)
+    changes: list[str] = []
+    left: list[str] = []
+
+    def one(match: re.Match) -> str:
+        data = json.loads(match.group(1))
+        changed = False
+        for kind, entry in sorted((data.get("by_type") or {}).items()):
+            if not entry.get("unpriced"):
+                continue
+            got = reprice_entry(entry, next(iter(models))) if kind == "main" and len(models) == 1 else None
+            if got is None:
+                left.append(f"{kind}, {entry.get('unpriced')} of {entry.get('requests')} requests unpriced, models "
+                            f"{', '.join(sorted(models)) or 'unnamed'}: left as written")
+                continue
+            usd, thinking = got
+            total = data.setdefault("total", {})
+            total["usd"] = total.get("usd", 0.0) + usd
+            total["usd_thinking"] = total.get("usd_thinking", 0.0) + thinking
+            total["unpriced"] = total.get("unpriced", 0) - entry["unpriced"]
+            changes.append(f"{kind}, {next(iter(models))}, {entry['requests']} requests, ${usd:,.2f} "
+                           f"(${usd + thinking:,.2f} with estimated thinking)")
+            entry.update(usd=usd, usd_thinking=thinking, unpriced=0)
+            changed = True
+        if not changed:
+            return match.group(0)
+        data["repriced"] = today
+        note = (f"Repriced {today}: the starting session's {next(iter(models))} requests had no price when this "
+                f"record was written; the comment below prices them at flow/lib/prices.toml, and the cost table "
+                f"keeps the figures of the day it was written.\n\n")
+        return note + f"<!-- agent-costs {json.dumps(data, sort_keys=True)} -->"
+
+    return COMMENT_RE.sub(one, text), changes, left
+
+
+def reprice_report(paths: list[str], write: bool) -> tuple[str, int]:
+    """`reprice`: each record whose starting session is now priced, and with write, each such record rewritten."""
+    from datetime import date  # noqa: PLC0415
+    lines: list[str] = []
+    count = 0
+    for name in paths:
+        path = Path(name)
+        text = read_text(path)
+        if not text:
+            return f"agent_costs: {name}: no such record", 1
+        new, changes, left = reprice_record(text, date.today().isoformat())
+        lines += [f"{name}: {c}" for c in changes] + [f"{name}: {x}" for x in left]
+        if changes:
+            count += 1
+            if write:
+                tmp = path.with_name(path.name + ".reprice")
+                tmp.write_text(new, encoding="utf-8")
+                os.replace(tmp, path)
+    if not count:
+        lines.append("no record needs repricing")
+    elif write:
+        lines.append(f"repriced {count} record{'s' if count != 1 else ''}")
+    else:
+        lines.append(f"{count} record{'s' if count != 1 else ''} would be repriced; run again with --write to rewrite them")
+    return "\n".join(lines), 0
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["reprice"] and "--" not in argv[1:] and not {"-h", "--help"} & set(argv[1:]):
+        # Record names begin with '-' (see records below): every argument but --write is a file.
+        argv = ["reprice", *(["--write"] if "--write" in argv[1:] else []), "--", *[a for a in argv[1:] if a != "--write"]]
     if argv[:1] == ["records"] and "--" not in argv[1:] and not {"-h", "--help"} & set(argv[1:]):
         # A record's key is a path with its slashes as dashes, so every name begins with '-', which argparse
         # reads as an option; records takes none, so every argument is a file (feedback thread 21).
@@ -1050,7 +1141,15 @@ def main(argv: list[str]) -> int:
     design.add_argument("--json", action="store_true", help="one JSON object")
     epic = sub.add_parser("epic", help="price an epic part by part: design, /flow:draft and run")
     epic.add_argument("spec", help="the epic's spec, from the top level")
+    reprice = sub.add_parser("reprice", help="price run records' starting sessions that ran on a model priced later "
+                                             "(default: every record in the home store; a dry run without --write)")
+    reprice.add_argument("--write", action="store_true", help="rewrite the records")
+    reprice.add_argument("files", nargs="*")
     args = parser.parse_args(argv)
+    if args.command == "reprice":
+        text, code = reprice_report([record_path(arg) for arg in args.files] or home_records(), args.write)
+        print(text, file=sys.stderr if code else sys.stdout)
+        return code
     if args.command == "session":
         print(session_report(find_session(args.session), parse_time(args.since), parse_time(args.until), args.plan))
         return 0

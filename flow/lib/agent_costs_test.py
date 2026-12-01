@@ -1126,3 +1126,96 @@ class FormsSegmentTest(unittest.TestCase):
             self.assertTrue(out.rstrip().endswith("-->"), "the agent-costs comment stays last")
             code, out, _ = run("session", str(main))
             self.assertNotIn("Cost by form", out)
+
+
+SID = "b6548d34-3b15-4051-8d2b-e8ec5458f8fa"
+
+
+def engine_record(main, managers, total_usd=10.0):
+    """A run record as the engine writes it: the header, a cost comment whose main entry is main, and the managers'
+    models comment."""
+    total = {"requests": main["requests"] + 5, "usd": total_usd, "usd_thinking": 0.5, "unpriced": main["unpriced"],
+             "input": 0, "output": 0, "cache_read": 0, "write_5m": 0, "write_1h": 0, "thinking": 0}
+    costs = {"by_type": {"main": main, "intermediate-dev": {"requests": 5, "usd": total_usd, "unpriced": 0}},
+             "run": "r", "session": "r", "total": total}
+    return (f"# Run: r\n\n- Plan: p.md (1 stories)\n- Started from: {', '.join(managers)} {SID}\n\n"
+            f"| Agent | Type |\n|---|---|\n| session b6548d34 | main |\n\n"
+            f"<!-- agent-costs {json.dumps(costs, sort_keys=True)} -->\n"
+            f"<!-- agent-costs-managers {json.dumps({SID: managers})} -->\n")
+
+
+def unpriced_main(requests=73, unpriced=73):
+    return {"agents": 1, "requests": requests, "unpriced": unpriced, "usd": 0.0, "usd_thinking": 0.0, "input": 170,
+            "output": 28258, "cache_read": 8270351, "write_5m": 0, "write_1h": 1134408, "thinking": 5482}
+
+
+class RepriceTest(unittest.TestCase):
+    """`reprice`: a record whose starting session ran on a model priced only later gets that session priced."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def write(self, name, text):
+        path = Path(self.tmp.name, name)
+        path.write_text(text)
+        return path
+
+    def test_a_dry_run_names_the_change_and_writes_nothing(self):
+        path = self.write("-repo-a.md", engine_record(unpriced_main(), ["claude-fable-5-2"]))
+        before = path.read_text()
+        code, out, err = run("reprice", str(path))
+        self.assertEqual(code, 0, err)
+        self.assertIn("main, claude-fable-5-2, 73 requests", out)
+        self.assertIn("--write", out)
+        self.assertEqual(path.read_text(), before)
+
+    def test_write_prices_the_entry_adds_it_to_the_total_and_says_so(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        import agent_costs
+        p_in, p_5m, p_1h, p_read, p_out = agent_costs.tier_prices("claude-fable-5-2", False)
+        main = unpriced_main()
+        usd = (main["input"] * p_in + main["write_1h"] * p_1h + main["cache_read"] * p_read + main["output"] * p_out) / 1e6
+        thinking = main["thinking"] * p_out / 1e6
+        path = self.write("-repo-a.md", engine_record(main, ["claude-fable-5-2"]))
+        code, out, err = run("reprice", "--write", str(path))
+        self.assertEqual(code, 0, err)
+        text = path.read_text()
+        data = json.loads(re.search(r"<!-- agent-costs (\{.*?\}) -->", text).group(1))
+        self.assertAlmostEqual(data["by_type"]["main"]["usd"], usd)
+        self.assertAlmostEqual(data["by_type"]["main"]["usd_thinking"], thinking)
+        self.assertEqual(data["by_type"]["main"]["unpriced"], 0)
+        self.assertAlmostEqual(data["total"]["usd"], 10.0 + usd)
+        self.assertAlmostEqual(data["total"]["usd_thinking"], 0.5 + thinking)
+        self.assertEqual(data["total"]["unpriced"], 0)
+        self.assertRegex(data["repriced"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertIn("Repriced ", text)
+        self.assertIn("<!-- agent-costs-managers", text, "the managers comment stays")
+        code, out, err = run("reprice", "--write", str(path))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(path.read_text(), text, "a second run changes nothing")
+
+    def test_an_entry_only_partly_unpriced_is_left_and_said(self):
+        path = self.write("-repo-a.md", engine_record(unpriced_main(requests=14, unpriced=3), ["claude-fable-5-2", "claude-opus-5-5"]))
+        before = path.read_text()
+        code, out, err = run("reprice", "--write", str(path))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(path.read_text(), before)
+        self.assertIn("left as written", out)
+
+    def test_a_model_still_unpriced_is_left(self):
+        path = self.write("-repo-a.md", engine_record(unpriced_main(), ["claude-nonesuch-9"]))
+        before = path.read_text()
+        code, out, err = run("reprice", "--write", str(path))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(path.read_text(), before)
+        self.assertIn("left as written", out)
+
+    def test_the_header_reads_under_either_label(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        import agent_costs
+        new = self.write("new.md", engine_record(unpriced_main(), ["claude-fable-5-2"]).replace(
+            "<!-- agent-costs-managers", "<!-- x"))
+        old = self.write("old.md", new.read_text().replace("- Started from:", "- Manager:"))
+        self.assertEqual(agent_costs.record_managers(new), {SID})
+        self.assertEqual(agent_costs.record_managers(old), {SID})
