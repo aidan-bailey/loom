@@ -21,7 +21,10 @@ A record has four parts.
    - `- Plan:` the plan's path, with its story count;
    - `- Spec:` the spec's path;
    - `- Commits:` the range `BASE_SHA..HEAD`, with its commit count;
-   - `- Manager:` the manager's model and session id, or ids;
+   - `- Started from:` the model and session id, or ids, of the session that
+     started the run; records before 2026-12-01 say `- Manager:`, from when
+     that session also answered the run's questions (the `flow:manager` judge
+     is an agent run, priced by its role);
    - `- Start:` the run's start time, and `End:` its end time, UTC;
    - `- Definitions:` `loom flow roster <12 hex>`, as `loom flow conf roster`
      prints it at the start of the run: the first 12 hex digits of the SHA-256

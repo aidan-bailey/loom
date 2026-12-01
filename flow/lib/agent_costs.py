@@ -457,7 +457,7 @@ def run_inputs(run: str, hints: dict[str, str] | None = None, kind: str = "runs"
         if path is None:
             print(f"agent_costs: no transcript for manager session {sid}", file=sys.stderr)
             continue
-        label = f"manager {sid[:8]}"
+        label = f"session {sid[:8]}"  # the session that started the run; the flow:manager judge is an agent run
         managers.append((label, sid, [("main", label, path, True), *subagent_entries(path)]))
     agents: list[tuple[str, str, Path | None, str]] = []
     for name in st.get("agents") or []:
@@ -567,7 +567,9 @@ LOGGED_RE = re.compile(r"\$([0-9][0-9,]*(?:\.[0-9]+)?) logged")
 PLAN_LINES_RE = re.compile(r"([0-9][0-9,]*) plan lines")
 RECORD_SPEC_RE = re.compile(r"^- Spec: (.*)$", re.M)
 RECORD_PART_RE = re.compile(r"^- Part: (\d+) of (\d+)", re.M)
-RECORD_MANAGER_RE = re.compile(r"^- Manager: (.*)$", re.M)
+# The header line naming the sessions that started a run: "Started from" since 2026-12-01, "Manager" before, when
+# that session also answered the run's questions.
+RECORD_MANAGER_RE = re.compile(r"^- (?:Started from|Manager): (.*)$", re.M)
 MANAGERS_RE = re.compile(r"<!-- agent-costs-managers (\{.*?\}) -->", re.S)
 DELIVERY_ITEM_RE = re.compile(r"^(\d+)\.\s+\*\*Part\s+(\d+):", re.M)
 
@@ -614,7 +616,8 @@ def epic_records(top: Path, spec: str) -> dict[int, list[Path]]:
 
 
 def record_managers(path: Path) -> set[str]:
-    """The manager session ids a run record names: its Manager line and its agent-costs-managers comment."""
+    """The ids of the sessions that started a run, as its record names them: its Started from (or older Manager)
+    line and its agent-costs-managers comment."""
     text = read_text(path)
     ids = set()
     line = RECORD_MANAGER_RE.search(text)

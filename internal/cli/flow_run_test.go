@@ -227,7 +227,7 @@ func TestFlowRun_EndToEnd(t *testing.T) {
 	assert.Contains(t, st.Record, filepath.Join("records", "-the-repo", st.Start[:10]+"-the-plan.md"))
 	assert.Contains(t, text, "- Plan: docs/2026-11-06-the-plan.md (2 stories)")
 	assert.Contains(t, text, "- Design stage: 1 session, 20 minutes")
-	assert.Contains(t, text, "- Manager: claude-fake m1")
+	assert.Contains(t, text, "- Started from: claude-fake m1")
 	assert.Contains(t, text, "COST of "+id)
 	assert.Contains(t, text, "| 1 | intermediate-dev | deep | full | 3 | done | 1 | 0 | 0 | 1/0/0 | no | 1 | 0 |")
 	assert.Contains(t, text, "- Questions: 1; answered by the manager: 0; from the spec: 0; by the owner: 1.")

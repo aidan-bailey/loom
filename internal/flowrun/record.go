@@ -44,7 +44,9 @@ func Record(st *State, in RecordInputs) string {
 			managers = append(managers, id)
 		}
 	}
-	fmt.Fprintf(&b, "- Manager: %s\n", strings.Join(managers, "; "))
+	// The sessions that started the run. Records before 2026-12-01 call them Manager, from when that
+	// session also answered the run's questions; the flow:manager judge is an agent run, priced by role.
+	fmt.Fprintf(&b, "- Started from: %s\n", strings.Join(managers, "; "))
 	fmt.Fprintf(&b, "- Start: %s, End: %s\n", st.Start, st.End)
 	roster := st.Roster
 	if in.RosterEnd != "" && in.RosterEnd != st.Roster {
