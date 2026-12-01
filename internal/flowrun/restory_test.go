@@ -96,3 +96,17 @@ func baseRanges(st *State) [][2]int {
 	}
 	return out
 }
+
+// A mid-run plan edit to a story's Review Focus lines reaches its next
+// briefs, as an edit to its Interfaces does.
+func TestRestory_MovesTheReviewFocus(t *testing.T) {
+	st := newState(story("1", "intermediate-dev"), story("2", "junior-dev"))
+	st.Stories[1].Focus = []string{"an empty name → refused"}
+	fresh := []Story{story("1", "intermediate-dev"), story("2", "junior-dev")}
+	fresh[0].Focus = []string{"a huge id → refused"}
+	kept, err := st.Restory(fresh)
+	require.NoError(t, err)
+	assert.Empty(t, kept)
+	assert.Equal(t, []string{"a huge id → refused"}, st.Stories[0].Focus)
+	assert.Empty(t, st.Stories[1].Focus, "a line moved off a story leaves it")
+}

@@ -100,7 +100,7 @@ func readMockupJob(inst *session.Instance, worktree string) Job {
 			res.err = fmt.Errorf("%s %s: no brainstorm companion is running in this session's worktree", opReadMockup, title)
 			return res
 		}
-		html, err := mockup.Fetch(context.Background(), look.c.Port)
+		html, err := mockup.Fetch(context.Background(), look.c.Port, look.c.Key)
 		if err != nil {
 			if errors.Is(err, mockup.ErrNotRunning) {
 				res.look = &mockupLook{}

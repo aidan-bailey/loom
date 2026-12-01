@@ -63,9 +63,10 @@ esac
 // fakeRunTools is runTools with a fixed plan of stories, whose check-plan
 // fails with fails when it is set.
 type fakeRunTools struct {
-	stories   []flowrun.Story
-	fails     string
-	generated string // the supervisor block's Generated line's list, when set
+	stories     []flowrun.Story
+	fails       string
+	generated   string // the supervisor block's Generated line's list, when set
+	constraints bool   // check-plan's `constraints`: the plan has a Global Constraints block
 }
 
 func (f fakeRunTools) Doctor() (string, bool, error) { return "OK: everything", true, nil }
@@ -73,7 +74,11 @@ func (f fakeRunTools) CheckPlan(string) ([]byte, string, error) {
 	if f.fails != "" {
 		return nil, f.fails, nil
 	}
-	b, err := json.Marshal(map[string]any{"spec": "docs/spec.md", "stories": f.stories})
+	out := map[string]any{"spec": "docs/spec.md", "stories": f.stories}
+	if f.constraints {
+		out["constraints"] = true
+	}
+	b, err := json.Marshal(out)
 	return b, "", err
 }
 func (f fakeRunTools) Show() (string, error) {

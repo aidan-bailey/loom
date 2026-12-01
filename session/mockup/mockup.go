@@ -23,6 +23,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -47,6 +48,9 @@ var ErrNotRunning = errors.New("the brainstorm companion is not running")
 // Companion is a running companion found in a worktree.
 type Companion struct {
 	Port int
+	// Key is the companion's session key, "" for a companion that names
+	// none (before superpowers v6, the companion took no key).
+	Key string
 	// Screen is the newest content/*.html, a base name, and Changed its
 	// mtime: the page the companion serves.
 	Screen  string
@@ -62,10 +66,13 @@ type Page struct {
 
 // Find looks in <worktree>/.superpowers/brainstorm/*/ for the session dir
 // whose state/server-info is newest, with state/server.pid beside it and no
-// state/server-stopped, and returns its port and its newest screen. ok is
-// false on any doubt:
-// no such dir, a server-info that doesn't parse or names no port, no
-// screen, or a newest screen that is the skill's waiting screen
+// state/server-stopped, and returns its port, its session key and its
+// newest screen. The key is the `key` query of server-info's url, which a
+// v6+ companion writes and every request to it must carry. ok is false on
+// any doubt:
+// no such dir, a server-info that doesn't parse or names no port, a url
+// or url query that doesn't parse, no screen, or a newest screen that is the skill's
+// waiting screen
 // (waiting*.html, "Continuing in terminal…"). err is set only for an I/O
 // error other than not-exist.
 func Find(worktree string) (c Companion, ok bool, err error) {
@@ -110,16 +117,31 @@ func Find(worktree string) (c Companion, ok bool, err error) {
 		return Companion{}, false, ignoreNotExist(err)
 	}
 	var info struct {
-		Port int `json:"port"`
+		Port int    `json:"port"`
+		URL  string `json:"url"`
 	}
 	if json.Unmarshal(raw, &info) != nil || info.Port < 1 || info.Port > 65535 {
 		return Companion{}, false, nil
+	}
+	var key string
+	if info.URL != "" {
+		u, err := url.Parse(info.URL)
+		if err != nil {
+			return Companion{}, false, nil
+		}
+		// Query() drops a malformed query silently, which would fetch a v6+
+		// companion keyless; a query that doesn't parse is no companion.
+		q, err := url.ParseQuery(u.RawQuery)
+		if err != nil {
+			return Companion{}, false, nil
+		}
+		key = q.Get("key")
 	}
 	screen, changed, err := newestScreen(filepath.Join(dir, "content"))
 	if err != nil || screen == "" || strings.HasPrefix(screen, "waiting") {
 		return Companion{}, false, ignoreNotExist(err)
 	}
-	return Companion{Port: info.Port, Screen: screen, Changed: changed}, true, nil
+	return Companion{Port: info.Port, Key: key, Screen: screen, Changed: changed}, true, nil
 }
 
 // newestScreen is the .html file in dir with the latest mtime ("" for none).
@@ -159,18 +181,28 @@ var client = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+// keyCookie prefixes the cookie a v6+ companion reads its session key
+// from; the companion names it after its bound port.
+const keyCookie = "brainstorm-key-"
+
 // Fetch GETs http://127.0.0.1:<port>/ and returns the page. The host is
-// fixed, so a server-info can name only a loopback port. It refuses a
+// fixed, so a server-info can name only a loopback port. A non-empty key
+// goes as the cookie brainstorm-key-<port>, not as ?key=, which a v6+
+// companion answers with its bootstrap page rather than the screen; a
+// companion that names no key is sent no cookie. It refuses a
 // status but 200, a type but text/html, a body over 1 MiB and a body
 // without the companion's marker (a stale server-info's port, taken by
 // another process), with an error that names why and never carries the
 // body.
-func Fetch(ctx context.Context, port int) (string, error) {
+func Fetch(ctx context.Context, port int, key string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/", nil)
 	if err != nil {
 		return "", err
+	}
+	if key != "" {
+		req.AddCookie(&http.Cookie{Name: keyCookie + strconv.Itoa(port), Value: key})
 	}
 	resp, err := client.Do(req)
 	if err != nil {

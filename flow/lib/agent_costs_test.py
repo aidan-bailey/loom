@@ -947,6 +947,37 @@ class DesignTest(unittest.TestCase):
                                             env={**env, "CLAUDE_CONFIG_DIR": str(cfg)}).stdout)
             self.assertGreater(one["total"]["usd"], out["total"]["usd"], "without a plan, every request counts")
 
+    def test_prices_the_builder_check_apart_from_the_sessions(self):
+        """A design session's flow:builder-check subagent is its own figure; other subagents and the total are untouched."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            (repo / "docs").mkdir(parents=True)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+            spec = repo / "docs" / "x-design.md"
+            write = {"type": "tool_use", "name": "Write", "input": {"file_path": str(spec), "content": "# x"}}
+            cfg = root / "cfg"
+            top = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+            project = cfg / "projects" / re.sub(r"[^A-Za-z0-9]", "-", top)
+            subagents = project / "writer" / "subagents"
+            subagents.mkdir(parents=True)
+            same = dict(input_tokens=1000, output_tokens=100)
+            (project / "writer.jsonl").write_text(reply("w1", "claude-opus-5-5", "2026-11-09T11:00:00Z", write, **same))
+            for n, kind in ((1, "flow:builder-check"), (2, "flow:recon")):
+                (subagents / f"agent-{n}.jsonl").write_text(reply(f"a{n}", "claude-opus-5-5", "2026-11-09T11:05:00Z", write, **same))
+                (subagents / f"agent-{n}.meta.json").write_text(json.dumps({"agentType": kind}))
+            result = subprocess.run([sys.executable, str(SCRIPT), "design", "docs/x-design.md", "--json"],
+                                    capture_output=True, text=True, cwd=repo, env={**env, "CLAUDE_CONFIG_DIR": str(cfg)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out = json.loads(result.stdout)
+            self.assertGreater(out["builder_check"]["usd"], 0)
+            self.assertEqual(out["builder_check"]["usd"], out["total"]["usd"],
+                             "the builder check alone, priced like the one main request it matches; the total is the main transcripts'")
+            text = subprocess.run([sys.executable, str(SCRIPT), "design", "docs/x-design.md"],
+                                  capture_output=True, text=True, cwd=repo, env={**env, "CLAUDE_CONFIG_DIR": str(cfg)}).stdout
+            self.assertIn("builder check: $", text)
+
 
 import flowconf  # noqa: E402
 
