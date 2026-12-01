@@ -83,7 +83,9 @@ The 3,000 and 10,000 thresholds are the table's; the estimator's records retune 
 **The flow context.** `session/loom_context_flow.md` names the three approaches and points at the rule in the
 dispatch guide; it replaces the v7 sentences on the choice rather than adding to them. It reaches every subagent,
 whose context Claude passes inline only under 10,000 characters (`TestSubagentContext_FitsClaudesInlineCap`), so
-the fragment grows by at most 400 bytes net. Upstream's Subagent-driven is not offered in a repo with a flow profile.
+the fragment grows by at most 400 bytes net. Upstream's Subagent-driven is not offered in a repo with a flow profile,
+and the fragment says so in those words. `TestLoomContext_TheFlowFragmentNamesTheApproaches` pins Native, Lean and
+Supervised, and the coupling guide's approach-names row lists them.
 
 ## §2 The plan
 
@@ -96,9 +98,13 @@ Interfaces blocks, decisions rather than code bodies), plus:
 - **Parts.** A plan of more than 15 tasks is split into ordered parts of at most 15, each its own `## Part <n>`
   section, built and landed one after another (§4). A part may depend on an earlier one.
 
-`loom flow check-plan --lean <plan>` checks the head lines, a Risk line in every task, the categories' names, and
-the part sizes, and prints `--json` with each task's line range, risk categories and part. A plan without the Lean
-lines is still a valid writing-plans plan for Native.
+`loom flow check-plan --lean <plan>` reads the plan as writing-plans v7.0.2 writes it: a task is a
+`### Task <n>: <name>` heading, with a `**Files:**` list (`Create:`, `Modify:`, `Test:` lines) and an
+`**Interfaces:**` block. It fails closed: FAIL when it finds no task, when a `### ` heading starting with "Task"
+doesn't parse, and on a missing Size line, a task without a Risk line, an unknown category or a part over 15 tasks.
+`--json` gives each task's line range, files, risk categories, part, and the tasks its Interfaces block names
+("Task <n>"), which the routing's coupling test (§1) and the dispatch (§4) read. A plan without the Lean lines is still
+a valid writing-plans plan for Native. `docs/claude/superpowers-coupling.md` gains a row for this format.
 
 ## §3 The risk review
 
@@ -110,7 +116,18 @@ No risky task, no review.
 ## §4 Execution: `/flow:lean <plan> [part]`
 
 An owner-started skill in a fresh session on Sonnet at high. If a skill can pin the session's model and effort, the
-skill does; if not, it refuses to start on any other model and says which `/model` to use.
+skill does; if not, it refuses to start on any other model and says which `/model` to use. The plan's first task
+probes which. The controller is the main session, unguarded by loom's git guard as every design session is; the
+agents it dispatches are guarded as in a run.
+
+**Starting and resuming.** Without a part, the skill takes the first part with no record. It requires a clean tree.
+Run again on the same part, it resumes from the ledger: a task the ledger marks done whose commits are on HEAD is
+skipped.
+
+**A task's commits.** The controller notes HEAD before and after each dispatch; the task's commits are the commits
+between the two, which `loom flow gates start --story` takes. A dirty tree before a dispatch stops the task with a
+ruling. Files a gate run rewrites (a regenerated file) are committed as the engine commits them (feedback thread 22),
+through a `loom flow` command that exposes that step.
 
 The controller keeps the plan as the record of truth and a ledger at `<git-dir>/flow/lean/<plan>/ledger.md`, and per
 task, in order:
@@ -128,7 +145,8 @@ task, in order:
 **Questions.** A developer's `NEEDS_CONTEXT` or a plan defect is decided by the controller from the spec and the
 plan, and recorded as `Ruling: <what> — <why> — <what it costs if wrong>`; it stops and asks the owner only for an
 irreversible or destructive step, a security-sensitive one, or a decision the spec contradicts. The owner reads the
-rulings at the end.
+rulings at the end. A slice an intermediate-dev has failed twice goes to `flow:senior-dev` with the controller's
+ruling in its brief, as in the engine.
 
 **The end of a part, or of the plan.** One `flow:doc-writer` pass over the whole diff; the final gates
 (`loom flow gates start --final`); a whole-branch review by `flow:code-quality-reviewer`; one fix round and a
@@ -140,10 +158,14 @@ number of tasks, not with their size.
 
 ## §5 The record
 
-A run record in flow's format under `$FLOW_DATA/records/<repo key>/`, with `- Lane: lean` in its head: the commit
-range, a row a task (developer, tier, risk categories, gate verdict, review findings, fix rounds), the rulings, and
-the `agent-costs` comment over the controller session and its agents. `loom flow costs records` and `/flow:retro`
-read Lean records beside the engine's, with the lane as a column, so a retro compares them on the same terms.
+`loom flow lean record <plan> [part]`, which the skill runs last, writes a run record in flow's format under
+`$FLOW_DATA/records/<repo key>/` from the ledger and the controller's transcripts: `- Approach: lean` in its head,
+the commit range, a row a task (developer, tier, risk categories, gate verdict, review findings, fix rounds), the
+rulings, and the `agent-costs` comment over the controller session and its agents, priced as `agent_costs.py
+session` prices a session. A record without an Approach line reads as Supervised. "Approach", not "lane": the engine
+already says lane for a parallel pair's worktree. A Lean record carries no `Part:` line, so the epic readers skip it.
+It must total in `loom flow costs records`, and `/flow:retro` reads it beside the engine's with the approach as a
+column, so a retro compares them on the same terms.
 
 ## §6 The estimate
 
@@ -157,9 +179,21 @@ read Lean records beside the engine's, with the lane as a column, so a retro com
 
 The Native and Supervised rates per size band are this spec's table, held in `estimates.toml` as priors and
 restated by a retro; no record holds a Native feature's cost. Until three Lean records exist in the home store, the
-Lean figures come from the engine records' per-role averages (intermediate-dev $1.04, junior-dev $0.16, first review
-$1.38, fix and re-review about $0.63 a reviewed story) and a controller prior of $0.70 a task, also in
-`estimates.toml`.
+Lean figures are priors in `estimates.toml`, each marked with its source:
+
+| Item | Prior | Source |
+|---|---|---|
+| intermediate-dev, a task | $1.04 | engine records, per agent |
+| junior-dev, a task | $0.16 | engine records, per agent |
+| first review of a risky task | $1.38 | engine records, code-quality-reviewer per agent |
+| its fixes and re-review | $0.63 | retro 2026-11-20, story fix and re-review per reviewed story |
+| controller, a task | $0.70 | a guess |
+| risk review, a risky task | the existing plan-review prior | `estimates.toml` |
+| doc pass, a part | $1.50 | a guess (the engine's pass is $0.30 a story) |
+| final review, a part | $3.67 | retro 2026-11-20, 17 final reviews |
+| final fix and re-review, a part | $1.60 | retro 2026-11-20 and 2026-11-11 (final re-review $1.15, final fix $0.44) |
+
+A task's developer for the estimate is junior-dev when its Files list names one or two files, else intermediate-dev.
 
 ## §7 Measurement and Wrong-if
 
@@ -175,21 +209,42 @@ Over Lean's first 3 to 5 features of 3,000 to 10,000 code lines, measured as in 
 When the cost bar fails, the first suspects are the controller's share and unreviewed tasks' rework at the final
 review; when the robustness bar fails, risky tasks the Risk line missed.
 
+## Calls made in the builder check
+
+The builder check (2026-12-01) asked eight questions; each was settled without the owner, as below. The owner's
+approval of this spec adopts them.
+
+- A tool writes the record (`loom flow lean record`), not the controller by hand, so retros can parse it (§5).
+- The record field is `Approach`, not `Lane`, which the engine uses for parallel pairs (§5).
+- A task's commits are the commits between the HEADs noted around its dispatch; a dirty tree stops the task; gate
+  rewrites are committed as the engine commits them (§4).
+- `/flow:lean` resumes a part from its ledger, and starts at the first part without a record (§4).
+- A slice failed twice goes to `flow:senior-dev`, as in the engine (§4).
+- The plan parser reads writing-plans v7.0.2's task format and fails closed on what it can't parse (§2).
+- The priors for every estimated item are listed with their sources; two are marked as guesses (§6).
+- Whether a skill can pin its session's model is probed by the plan's first task (§4).
+
 ## What's left to the builder
 
 - How the design session estimates code lines from a spec and from a plan (the records calibrate it).
-- The ledger's exact layout, and how the controller tells a task's commits apart.
+- The ledger's exact layout, within §4's contract (done tasks, their before and after HEADs, verdicts, findings,
+  rulings).
 - Whether `flow:junior-dev`'s, `flow:intermediate-dev`'s and `flow:risk-reviewer`'s prompts need a Lean paragraph
   to read a writing-plans task (they were written for drafted stories and the draft's risk files).
-- How `/flow:retro` lays out the lane column.
+- How `/flow:retro` lays out the approach column.
 
 ## Testing
 
 - `flow/lib/check_plan_test.py`: `--lean` passes a plan with the head and Risk lines; fails a missing Size line, a
-  task without a Risk line, an unknown category, a part over 15 tasks; `--json` carries ranges, risks and parts.
+  task without a Risk line, an unknown category, a part over 15 tasks, a plan with no task, and a `### Task` heading
+  that doesn't parse; `--json` carries ranges, files, risks, parts and the tasks each Interfaces block names.
 - `flow/lib/plan_estimate_test.py`: `--lean` prices from priors with no Lean records and from records once three
-  exist; Native and Supervised by size band.
-- `flow/lib/agent_costs_test.py` and the records reader: a `Lane: lean` record totals beside engine records.
+  exist; a task's developer by its Files count; Native and Supervised by size band.
+- `loom flow lean record`: a record from a fixture ledger and transcripts carries the Approach line, the commit range,
+  a row a task, the rulings and the agent-costs comment, and no Part line.
+- `flow/lib/agent_costs_test.py` and the records reader: an `Approach: lean` record totals beside engine records, and
+  a record without the line reads as Supervised.
+- The command that commits a gate's rewrites: commits a regenerated file, and leaves a tree with no rewrite alone.
 - `session/loom_context_test.go`: the flow fragment names Native, Lean and Supervised;
   `TestSubagentContext_FitsClaudesInlineCap` holds.
 - `flow/lib/check-agents.sh` lints the new skill.
@@ -201,7 +256,7 @@ review; when the robustness bar fails, risky tasks the Risk line missed.
    superpowers switch.
 2. Land this; rebuild the daemon (it writes the context and the plugin copy).
 3. The next design session that sizes a project of 3,000 to 10,000 lines is the live check: the two-step choice, the
-   prices, the risk review, `/flow:lean`, and a record with `Lane: lean`.
+   prices, the risk review, `/flow:lean`, and a record with `Approach: lean`.
 4. `flow/PROVENANCE.md` gains a `## Lean lane` entry with this date, the controller's model and effort, and the bars.
 
 ## Out of scope
