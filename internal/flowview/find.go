@@ -23,6 +23,7 @@ import (
 
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
 	"github.com/aidan-bailey/loom/internal/flowdraft"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 )
 
@@ -60,6 +61,28 @@ type Summary struct {
 	// mtime), zero for no run: the daemon resumes a lost engine on its own
 	// only for a run written recently (core/flow_cards.go).
 	RunWritten time.Time
+	// Pipeline is the plan's live pipeline record, else its newest by Submitted
+	// (a tie: the later file name), nil for none: as stored, never moved (the
+	// daemon runs flowpipe.Move); a newer record is here as decoded. A record
+	// that fails to load is never here: it is a summary of its own.
+	Pipeline *flowpipe.Record
+	// PipelinePath is that record's file, absolute; set whenever Pipeline is,
+	// and on an unreadable record's own summary.
+	PipelinePath string
+	// PipelineDraft and PipelineRun are the newest readable draft and run state
+	// of the plan whose Pipeline is the record's id, nil for none and whenever
+	// Pipeline is nil.
+	PipelineDraft, PipelineRun *flowpipe.Seen
+	// EnginePipeline is the Pipeline of the engine state this summary shows
+	// (Run), "" when it shows none or that state names none.
+	EnginePipeline string
+	// PipelineErr is one line: Load's error on an unreadable record's own
+	// summary, or flowpipe.Move's ErrEngineGone text for a record whose engine
+	// state is gone; "" otherwise, and for a newer record.
+	PipelineErr string
+	// GateText is the body of the record's gate card as plain lines, "" when it
+	// shows none.
+	GateText string
 }
 
 // runFile is one run state of the state dir.
@@ -114,6 +137,10 @@ type flow struct {
 	stateDir string
 	profErr  error
 	updated  time.Time
+
+	rec     *flowpipe.Record // the plan's chosen pipeline record, nil for none
+	recPath string           // its file, absolute
+	recMod  time.Time        // its file's mtime, zero when the file was gone
 }
 
 // run is f's shown run: its newest run state, nil for none.
@@ -204,6 +231,7 @@ func summaryOf(f *flow, stages []Stage) Summary {
 	if r := f.run(); kind == KindRun && r != nil && r.st != nil {
 		s.Kind = KindRun
 		s.Run, s.Engine, s.Phase, s.Total = r.st.ID, r.st.Engine, runPhase(r.st), len(r.st.Stories)
+		s.EnginePipeline = r.st.Pipeline
 		s.RunWritten = r.mod
 		for _, st := range r.st.Stories {
 			if st.Row.Status == "done" {
@@ -218,6 +246,7 @@ func summaryOf(f *flow, stages []Stage) Summary {
 	} else if d := f.draft(); kind == KindDraft && d != nil && d.st != nil {
 		s.Kind = KindDraft
 		s.Run, s.Engine, s.Phase, s.Total = d.st.ID, d.st.Engine, d.st.Phase, len(d.st.Stories)
+		s.EnginePipeline = d.st.Pipeline
 		s.RunWritten = d.mod
 		s.Drafted = draftedRows(d.st)
 		if d.st.Status == flowrun.Parked && d.st.Question != nil {
@@ -231,6 +260,7 @@ func summaryOf(f *flow, stages []Stage) Summary {
 		s.Drafted, s.Phase = f.drafted, f.draftPhase
 	}
 	s.Unreadable = f.unreadable()
+	f.pipelineFields(&s)
 	return s
 }
 
@@ -300,6 +330,12 @@ func gather(top, base, recordsDir string) ([]*flow, error) {
 
 	runs, torn := readRuns(top, state)
 	drafts, tornDrafts := readDraftStates(top, state)
+	var records map[string][]pipeRec
+	if profErr == nil {
+		if records, _, err = readPipelines(top, state); err != nil {
+			return nil, err
+		}
+	}
 
 	byPlan := map[string]*flow{}
 	var order []string
@@ -336,6 +372,9 @@ func gather(top, base, recordsDir string) ([]*flow, error) {
 		planned[plan] = true
 	}
 	for plan := range drafts {
+		planned[plan] = true
+	}
+	for plan := range records {
 		planned[plan] = true
 	}
 	for _, plan := range slices.Sorted(maps.Keys(planned)) {
@@ -389,6 +428,10 @@ func gather(top, base, recordsDir string) ([]*flow, error) {
 		f.committed = committed[f.plan]
 		f.runs = runs[f.plan]
 		f.drafts = drafts[f.plan]
+		if recs := records[f.plan]; len(recs) > 0 {
+			best := pickRecord(recs)
+			f.rec, f.recPath, f.recMod = best.rec, best.path, best.mod
+		}
 		f.readSpec(top, committed)
 		f.readSupervised()
 		f.readDrafts(top, draftsRel)
@@ -586,6 +629,9 @@ func (f *flow) newest() time.Time {
 		if info, err := os.Stat(p); err == nil && info.ModTime().After(t) {
 			t = info.ModTime()
 		}
+	}
+	if f.recMod.After(t) {
+		t = f.recMod
 	}
 	for _, r := range f.runs {
 		if r.mod.After(t) {

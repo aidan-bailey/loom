@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -306,6 +307,8 @@ func TestFind_LeavesTheWorktreeAsItWas(t *testing.T) {
 	stem := strings.TrimSuffix(filepath.Base(planP), ".md")
 	writeFile(t, repo, ".flow/drafts/"+stem+"/STATE.md", "**Phase:** x\n")
 	writeRun(t, flowStateDir(t, repo), runState("r", flowrun.Running, flowrun.Story{ID: "1"}))
+	saveRec(t, flowStateDir(t, repo), "p", flowpipe.StateDrafting, nil)
+	require.NoError(t, os.WriteFile(filepath.Join(flowpipe.Dir(flowStateDir(t, repo)), "bad.json"), []byte("{"), 0o600))
 	snapshot := func() (string, map[string]time.Time) {
 		files := map[string]time.Time{}
 		require.NoError(t, filepath.WalkDir(repo, func(p string, d fs.DirEntry, err error) error {
