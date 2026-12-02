@@ -112,20 +112,19 @@ func TestSubmitFlow_RefusesBeforeAnyJob(t *testing.T) {
 		name   string
 		submit FlowSubmit
 		want   string
-		prefix bool
 	}
 	rows := []row{
-		{"no launch", with(func(s *FlowSubmit) { s.Launch = "" }), "no launch: loom flow submit runs inside a session loom launched ($LOOM_LAUNCH)", false},
-		{"unknown launch", with(func(s *FlowSubmit) { s.Launch = "L9" }), "the launch is no served session's", false},
-		{"wrong worktree", with(func(s *FlowSubmit) { s.Worktree = foreign }), foreign + " is not owner's worktree", false},
-		{"relative worktree", with(func(s *FlowSubmit) { s.Worktree = "rel/tree" }), "rel/tree is not owner's worktree", false},
-		{"terminal", FlowSubmit{Launch: "L2", Worktree: term.GetWorktreePath(), Plan: "docs/plan.md", Spec: "docs/spec.md"}, "term is not a session the board shows flows for: it is a workspace terminal", false},
-		{"no base commit", FlowSubmit{Launch: "L3", Worktree: bare.GetWorktreePath(), Plan: "docs/plan.md", Spec: "docs/spec.md"}, "bare is not a session the board shows flows for: ", true},
+		{"no launch", with(func(s *FlowSubmit) { s.Launch = "" }), "no launch: loom flow submit runs inside a session loom launched ($LOOM_LAUNCH)"},
+		{"unknown launch", with(func(s *FlowSubmit) { s.Launch = "L9" }), "the launch is no served session's"},
+		{"wrong worktree", with(func(s *FlowSubmit) { s.Worktree = foreign }), foreign + " is not owner's worktree"},
+		{"relative worktree", with(func(s *FlowSubmit) { s.Worktree = "rel/tree" }), "rel/tree is not owner's worktree"},
+		{"terminal", FlowSubmit{Launch: "L2", Worktree: term.GetWorktreePath(), Plan: "docs/plan.md", Spec: "docs/spec.md"}, "term is not a session the board shows flows for: it is a workspace terminal"},
+		{"no base commit", FlowSubmit{Launch: "L3", Worktree: bare.GetWorktreePath(), Plan: "docs/plan.md", Spec: "docs/spec.md"}, "bare is not a session the board shows flows for: it has no worktree with a base commit"},
 	}
 	for _, p := range []string{"", "/abs.md", "docs/../plan.md", "../plan.md", "docs//plan.md"} {
 		rows = append(rows,
-			row{"plan " + p, with(func(s *FlowSubmit) { s.Plan = p }), sprintBad("plan", p), false},
-			row{"spec " + p, with(func(s *FlowSubmit) { s.Spec = p }), sprintBad("spec", p), false})
+			row{"plan " + p, with(func(s *FlowSubmit) { s.Plan = p }), sprintBad("plan", p)},
+			row{"spec " + p, with(func(s *FlowSubmit) { s.Spec = p }), sprintBad("spec", p)})
 	}
 	for _, r := range rows {
 		m.SubmitFlow(r.submit, 7)
@@ -135,11 +134,7 @@ func TestSubmitFlow_RefusesBeforeAnyJob(t *testing.T) {
 		require.Len(t, rs, 1, r.name)
 		assert.ErrorIs(t, rs[0].Err, ErrRefused, r.name)
 		assert.Equal(t, ReqID(7), rs[0].Req, r.name)
-		if r.prefix {
-			assert.True(t, strings.HasPrefix(rs[0].Err.Error(), r.want), r.name+": "+rs[0].Err.Error())
-		} else {
-			assert.EqualError(t, rs[0].Err, r.want, r.name)
-		}
+		assert.EqualError(t, rs[0].Err, r.want, r.name)
 		assert.False(t, m.flowSubmitting, r.name)
 	}
 
