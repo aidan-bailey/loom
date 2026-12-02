@@ -1008,7 +1008,7 @@ func TestFlowRun_StartPipelineStoresTheIdAndShowPrintsIt(t *testing.T) {
 	d, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
 	// The daemon holds the launch, as approve's would have: a job under a
 	// pipeline launch it does not hold is refused.
-	launch := d.loop.PipelineLaunchForTest("design", "plan")
+	launch := d.loop.PipelineLaunchForTest("design", t.TempDir(), "plan")
 	t.Setenv(claudemod.EnvLaunch, launch)
 	savePipelineRecord(t, state, flowpipe.StateDrafted, func(r *flowpipe.Record) { r.Launch = launch })
 

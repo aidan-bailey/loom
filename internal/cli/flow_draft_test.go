@@ -1178,7 +1178,7 @@ func TestFlowDraft_StartPipelineStoresTheIdAndShowPrintsIt(t *testing.T) {
 	env := draftStartFixture(t)
 	// The daemon holds the launch, as approve's would have: a job under a
 	// pipeline launch it does not hold is refused.
-	launch := env.d.loop.PipelineLaunchForTest("design", "plan")
+	launch := env.d.loop.PipelineLaunchForTest("design", t.TempDir(), "plan")
 	t.Setenv(claudemod.EnvLaunch, launch)
 	savePipelineRecord(t, env.state, flowpipe.StateSubmitted, func(r *flowpipe.Record) { r.Launch = launch })
 

@@ -1,7 +1,6 @@
 package core
 
 import (
-	"os"
 	"slices"
 	"time"
 
@@ -309,24 +308,25 @@ func (l *Loop) SpawnForTest(job Job, background bool) {
 	})
 }
 
-// PipelineLaunchForTest serves a Recoverable stand-in session titled title in
-// the first served workspace, holds a launch of its pipeline pipe in its table
-// of pipeline launches, as approve does, and returns that launch. A
-// Recoverable session has no look, so a job submitted under the launch is
-// queued at once, owned by the session. It runs on the loop.
-func (l *Loop) PipelineLaunchForTest(title, pipe string) string {
+// PipelineLaunchForTest serves a Recoverable stand-in session titled title,
+// whose path, repository and worktree are dir, in the first served
+// workspace, holds a launch of its pipeline pipe in its table of pipeline
+// launches, as approve does, and returns that launch. A Recoverable session
+// has no look, so a job submitted under the launch is queued at once, owned
+// by the session. It runs on the loop.
+func (l *Loop) PipelineLaunchForTest(title, dir, pipe string) string {
 	var launch string
 	l.do(func(m *Model) {
 		inst, err := session.FromInstanceData(session.InstanceData{
 			SchemaVersion: session.CurrentSchemaVersion,
 			Title:         title,
-			Path:          os.TempDir(),
+			Path:          dir,
 			Branch:        "u/" + title,
 			Status:        session.Recoverable,
 			Worktree: session.GitWorktreeData{
-				RepoPath: os.TempDir(), WorktreePath: os.TempDir(), BranchName: "u/" + title, IsExistingBranch: true,
+				RepoPath: dir, WorktreePath: dir, BranchName: "u/" + title, IsExistingBranch: true,
 			},
-		}, os.TempDir())
+		}, dir)
 		if err != nil {
 			panic(err)
 		}
