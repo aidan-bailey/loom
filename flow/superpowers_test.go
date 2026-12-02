@@ -2,8 +2,10 @@ package flow
 
 import (
 	"bufio"
+	"encoding/json"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -277,4 +279,115 @@ func TestSuperpowers_DispatchesNameTheirAgents(t *testing.T) {
 	} {
 		assert.NotContains(t, read(t, p), "general-purpose", "%s still dispatches a general-purpose subagent for a pinned agent's job", p)
 	}
+}
+
+// hookRun runs superpowers' SessionStart hook as Claude does: the event on
+// stdin, CLAUDE_PLUGIN_ROOT the plugin and CLAUDE_PROJECT_DIR the project. It
+// returns the injected context, "" when the hook printed nothing.
+func hookRun(t *testing.T, source, project string, env ...string) string {
+	t.Helper()
+	bash, err := exec.LookPath("bash")
+	require.NoError(t, err)
+	root, err := filepath.Abs("superpowers")
+	require.NoError(t, err)
+	cmd := exec.Command(bash, filepath.Join(root, "hooks", "session-start"))
+	cmd.Stdin = strings.NewReader(`{"session_id":"s","hook_event_name":"SessionStart","source":"` + source + `"}`)
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "CLAUDE_PLUGIN_ROOT=" + root, "CLAUDE_PROJECT_DIR=" + project}, env...)
+	out, err := cmd.Output()
+	require.NoError(t, err, "the hook exits 0")
+	if strings.TrimSpace(string(out)) == "" {
+		return ""
+	}
+	var got struct {
+		HookSpecificOutput struct {
+			HookEventName     string `json:"hookEventName"`
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	require.NoError(t, json.Unmarshal(out, &got), "the hook prints JSON: %s", out)
+	assert.Equal(t, "SessionStart", got.HookSpecificOutput.HookEventName)
+	return got.HookSpecificOutput.AdditionalContext
+}
+
+// gitRepo is a fresh repository with a ledger per plan name, each holding its
+// first line, and returns its resolved root.
+func gitRepo(t *testing.T, ledgers map[string]string) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, exec.Command("git", "-C", dir, "init", "-q").Run())
+	for name, first := range ledgers {
+		p := filepath.Join(dir, ".superpowers", "sdd", name, "progress.md")
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
+		require.NoError(t, os.WriteFile(p, []byte(first+"\nTask 1: complete\n"), 0o600))
+	}
+	return dir
+}
+
+func ledgerLine(plan, ledger string) string {
+	root, _ := filepath.Abs("superpowers")
+	return "SDD in flight: plan " + plan + ", ledger " + ledger + ". If you are executing that plan, read the ledger and " +
+		root + "/skills/subagent-driven-development/references/resuming.md before your next dispatch or task."
+}
+
+const bootstrap = "You have superpowers"
+
+func TestSuperpowersSessionStart_StartupAndClearInjectOnlyTheBootstrap(t *testing.T) {
+	repo := gitRepo(t, map[string]string{"a": "# SDD ledger — plan: docs/a.md"})
+	for _, source := range []string{"startup", "clear"} {
+		got := hookRun(t, source, repo)
+		assert.Contains(t, got, bootstrap, source)
+		assert.NotContains(t, got, "SDD in flight", "%s lists no ledger", source)
+	}
+}
+
+func TestSuperpowersSessionStart_CompactListsEachLedger(t *testing.T) {
+	repo := gitRepo(t, map[string]string{"a": "# SDD ledger — plan: docs/a.md", "b": "# SDD ledger — plan: docs/b.md"})
+	got := hookRun(t, "compact", repo)
+	assert.Contains(t, got, bootstrap)
+	assert.Contains(t, got, ledgerLine("docs/a.md", filepath.Join(repo, ".superpowers/sdd/a/progress.md")))
+	assert.Contains(t, got, ledgerLine("docs/b.md", filepath.Join(repo, ".superpowers/sdd/b/progress.md")))
+}
+
+func TestSuperpowersSessionStart_ResumeListsLedgersWithoutTheBootstrap(t *testing.T) {
+	repo := gitRepo(t, map[string]string{"a": "# SDD ledger — plan: docs/a.md"})
+	got := hookRun(t, "resume", repo)
+	assert.Contains(t, got, ledgerLine("docs/a.md", filepath.Join(repo, ".superpowers/sdd/a/progress.md")))
+	assert.NotContains(t, got, bootstrap, "the resumed transcript already holds it")
+
+	assert.Empty(t, hookRun(t, "resume", gitRepo(t, nil)), "nothing to inject, nothing printed")
+}
+
+func TestSuperpowersSessionStart_ALedgerThatNamesNoPlan(t *testing.T) {
+	repo := gitRepo(t, map[string]string{"stray": "notes"})
+	got := hookRun(t, "compact", repo)
+	assert.Contains(t, got, ledgerLine("(unnamed)", filepath.Join(repo, ".superpowers/sdd/stray/progress.md")))
+}
+
+func TestSuperpowersSessionStart_UnreadableLedger(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	repo := gitRepo(t, map[string]string{"a": "# SDD ledger — plan: docs/a.md"})
+	ledger := filepath.Join(repo, ".superpowers/sdd/a/progress.md")
+	require.NoError(t, os.Chmod(ledger, 0))
+	got := hookRun(t, "compact", repo)
+	assert.Contains(t, got, "SDD ledger unreadable: "+ledger+".")
+	assert.Contains(t, got, bootstrap)
+}
+
+func TestSuperpowersSessionStart_NotARepo(t *testing.T) {
+	got := hookRun(t, "compact", t.TempDir())
+	assert.Contains(t, got, bootstrap)
+	assert.NotContains(t, got, "SDD")
+}
+
+// A SessionStart:startup hook can run with a broken PATH
+// (anthropics/claude-code#43127): no git means no ledger lines, and the
+// bootstrap still lands.
+func TestSuperpowersSessionStart_NoGitOnPath(t *testing.T) {
+	repo := gitRepo(t, map[string]string{"a": "# SDD ledger — plan: docs/a.md"})
+	got := hookRun(t, "compact", repo, "PATH="+t.TempDir())
+	assert.Contains(t, got, bootstrap)
+	assert.NotContains(t, got, "SDD")
 }

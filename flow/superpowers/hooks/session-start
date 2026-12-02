@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# SessionStart hook for superpowers, Claude Code only: injects the
-# using-superpowers skill as the session's additional context.
+# SessionStart hook for superpowers, Claude Code only. On startup, clear and
+# compact it injects the using-superpowers skill as the session's additional
+# context (a resumed transcript already holds it). On compact and resume it
+# also names each plan whose subagent-driven-development ledger is in flight
+# in the project's repository (a plan's workspace is deleted when it
+# finishes), since a compacted session has forgotten it was running one.
 
 set -euo pipefail
 
@@ -25,8 +29,16 @@ if [ -r "$skill_md" ]; then
   done
 fi
 
+# The event, from stdin: its source is startup, resume, clear or compact.
+input=""
+IFS= read -r -d '' -t 5 input || true
+source="startup"
+if [[ $input =~ \"source\"[[:space:]]*:[[:space:]]*\"([a-z]+)\" ]]; then
+  source="${BASH_REMATCH[1]}"
+fi
+
 # Escape a string for JSON embedding with bash parameter substitution, into
-# using_superpowers_escaped (no subshell).
+# escaped (no subshell).
 escape_for_json() {
     local s="$1"
     s="${s//\\/\\\\}"
@@ -34,11 +46,47 @@ escape_for_json() {
     s="${s//$'\n'/\\n}"
     s="${s//$'\r'/\\r}"
     s="${s//$'\t'/\\t}"
-    using_superpowers_escaped="$s"
+    escaped="$s"
 }
 
-escape_for_json "$using_superpowers_content"
-session_context="<EXTREMELY_IMPORTANT>\nYou have superpowers.\n\n**Below is the full content of your 'superpowers:using-superpowers' skill - your introduction to using skills. For all other skills, use the 'Skill' tool:**\n\n${using_superpowers_escaped}\n</EXTREMELY_IMPORTANT>"
+session_context=""
+if [[ $source != resume ]]; then
+  escape_for_json "$using_superpowers_content"
+  session_context="<EXTREMELY_IMPORTANT>\nYou have superpowers.\n\n**Below is the full content of your 'superpowers:using-superpowers' skill - your introduction to using skills. For all other skills, use the 'Skill' tool:**\n\n${escaped}\n</EXTREMELY_IMPORTANT>"
+fi
+
+# The in-flight ledgers, on compact and resume. No git (a broken PATH, or a
+# project outside a repository) means no lines.
+ledger_lines=""
+if [[ $source == compact || $source == resume ]]; then
+  plugin_root="${CLAUDE_PLUGIN_ROOT:-$PLUGIN_ROOT}"
+  if repo_root="$(git -C "${CLAUDE_PROJECT_DIR:-$PWD}" rev-parse --show-toplevel 2>/dev/null)"; then
+    for ledger in "$repo_root"/.superpowers/sdd/*/progress.md; do
+      [[ -e $ledger ]] || continue
+      if [[ ! -r $ledger ]]; then
+        ledger_lines+="SDD ledger unreadable: ${ledger}."$'\n'
+        continue
+      fi
+      first=""
+      IFS= read -r first < "$ledger" || true
+      plan="(unnamed)"
+      if [[ $first == "# SDD ledger — plan: "* ]]; then
+        plan="${first#"# SDD ledger — plan: "}"
+      fi
+      ledger_lines+="SDD in flight: plan ${plan}, ledger ${ledger}. If you are executing that plan, read the ledger and ${plugin_root}/skills/subagent-driven-development/references/resuming.md before your next dispatch or task."$'\n'
+    done
+  fi
+fi
+if [[ -n $ledger_lines ]]; then
+  escape_for_json "${ledger_lines%$'\n'}"
+  if [[ -n $session_context ]]; then
+    session_context+="\n\n"
+  fi
+  session_context+="$escaped"
+fi
+if [[ -z $session_context ]]; then
+  exit 0
+fi
 
 # printf, not a heredoc (bash 5.3+ heredoc hang, obra/superpowers#571). A
 # closed stdout is not an error worth a startup diagnostic: SIGPIPE is

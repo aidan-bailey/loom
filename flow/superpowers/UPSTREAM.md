@@ -47,3 +47,7 @@ Each change loom made to upstream, with the spec section that asks for it.
    example output as "What comes back"), brainstorming's builder check and executing-plans' final review
    dispatch the agents by `superpowers:<name>`. Brainstorming's and executing-plans' "without a subagent tool"
    fallbacks went with the templates they read (spec §5.2).
+4. **The SessionStart hook re-orients a compacted or resumed session (spec §4.2).** `hooks.json` matches
+   `startup|resume|clear|compact`; `session-start` reads the event's `source`, skips the bootstrap on resume,
+   and on compact and resume adds one line per `.superpowers/sdd/*/progress.md` in the project's repository:
+   the plan its first line names, the ledger, and `references/resuming.md` to read first.
