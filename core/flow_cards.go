@@ -244,8 +244,9 @@ const flowAutoResumeWithin = 24 * time.Hour
 // `State.AutoResumed`, which the engine clears when a step ends). A run whose
 // state was written longer ago than flowAutoResumeWithin, and a session the
 // daemon can never act for, run nothing, and their job's result says why. A
-// session it can't act for yet (errLaunchNotAdopted) and a worktree no look
-// can read any more are left to the next look, and not marked tried.
+// session it can't act for yet (errLaunchNotAdopted), a pipeline whose git dir
+// no look has read yet (errGitDirUnknown) and a worktree no look can read any
+// more are left to the next look, and not marked tried.
 func (m *Model) autoResume(inst *session.Instance, fs *flowState, s flowview.Summary) {
 	if s.Kind == "" {
 		// No subcommand to resume through (`flowCommand` refuses the same
@@ -262,9 +263,9 @@ func (m *Model) autoResume(inst *session.Instance, fs *flowState, s flowview.Sum
 		why = errors.New("the daemon did not resume the run: its state was last written more than 24 hours ago")
 	} else {
 		var err error
-		env, err = m.flowCommandEnv(inst)
+		env, err = m.flowEnvFor(inst, s)
 		switch {
-		case errors.Is(err, errLaunchNotAdopted):
+		case errors.Is(err, errLaunchNotAdopted) || errors.Is(err, errGitDirUnknown):
 			return
 		case err != nil:
 			why = fmt.Errorf("the daemon did not resume the run: %w", err)
@@ -424,7 +425,7 @@ func (m *Model) flowCommand(op requestOp, id InstanceID, run string, lost bool, 
 	case lost && !m.engineLost(s):
 		return refuse(fmt.Sprintf("the engine of %q is not lost (its run isn't running, or its engine job hasn't ended)", run))
 	}
-	env, err := m.flowCommandEnv(inst)
+	env, err := m.flowEnvFor(inst, s)
 	if err != nil {
 		return refuse(err.Error())
 	}

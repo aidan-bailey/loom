@@ -477,9 +477,13 @@ type pipeFix struct {
 // pipeFixture builds a pipeFix with the record p saved: state drafting, its
 // launch LaunchOf(session, "p"), the session's id as its Session. The
 // fixture has already looked once, at summaries with no pipeline.
-func pipeFixture(t *testing.T) *pipeFix {
+func pipeFixture(t *testing.T) *pipeFix { return pipeFixtureOf(t, true, true) }
+
+// pipeFixtureOf is pipeFixture over an act fixture that is hooked (has a
+// launch id) and has flow files (withRoot), or not.
+func pipeFixtureOf(t *testing.T, hooked, withRoot bool) *pipeFix {
 	t.Helper()
-	f := &pipeFix{actFixture: newActFixture(t, true, true), state: t.TempDir(), gitDir: t.TempDir()}
+	f := &pipeFix{actFixture: newActFixture(t, hooked, withRoot), state: t.TempDir(), gitDir: t.TempDir()}
 	swap(t, &lookGitDir, func(string) (string, error) {
 		f.gitCalls++
 		if f.gitErr != nil {

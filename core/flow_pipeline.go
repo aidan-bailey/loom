@@ -743,3 +743,24 @@ func (m *Model) deliverCopyRemove(r copyRemoveResult) {
 		log.For("core").Warn("flow.pipeline_copy_failed", "id", r.id, "err", r.err)
 	}
 }
+
+// flowEnvFor is the environment added to the daemon's for a flow command run
+// for summary s of inst: the live pipeline's (pipelineEnv) when s shows that
+// pipeline's own engine (its EnginePipeline is the record's id), with the one
+// stat flowCommandEnv makes, on the loop, that proves its flow copy is still a
+// flow root; every other summary's, a run started by hand after a pipeline was
+// cancelled or ended among them, is the session's (flowCommandEnv).
+func (m *Model) flowEnvFor(inst *session.Instance, s flowview.Summary) ([]string, error) {
+	rec := s.Pipeline
+	if rec == nil || !rec.Live() || rec.Newer() || s.EnginePipeline != rec.ID {
+		return m.flowCommandEnv(inst)
+	}
+	env, err := m.pipelineEnv(inst, rec)
+	if err != nil {
+		return nil, err
+	}
+	if root := envValue(env, flow.EnvRoot); !flow.IsRoot(root) {
+		return nil, fmt.Errorf("the pipeline's flow files are gone (%s is no flow root)", root)
+	}
+	return env, nil
+}
