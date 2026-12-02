@@ -63,9 +63,10 @@ esac
 // fakeRunTools is runTools with a fixed plan of stories, whose check-plan
 // fails with fails when it is set.
 type fakeRunTools struct {
-	stories   []flowrun.Story
-	fails     string
-	generated string // the supervisor block's Generated line's list, when set
+	stories     []flowrun.Story
+	fails       string
+	generated   string // the supervisor block's Generated line's list, when set
+	constraints bool   // check-plan's `constraints`: the plan has a Global Constraints block
 }
 
 func (f fakeRunTools) Doctor() (string, bool, error) { return "OK: everything", true, nil }
@@ -73,7 +74,11 @@ func (f fakeRunTools) CheckPlan(string) ([]byte, string, error) {
 	if f.fails != "" {
 		return nil, f.fails, nil
 	}
-	b, err := json.Marshal(map[string]any{"spec": "docs/spec.md", "stories": f.stories})
+	out := map[string]any{"spec": "docs/spec.md", "stories": f.stories}
+	if f.constraints {
+		out["constraints"] = true
+	}
+	b, err := json.Marshal(out)
 	return b, "", err
 }
 func (f fakeRunTools) Show() (string, error) {
@@ -222,7 +227,7 @@ func TestFlowRun_EndToEnd(t *testing.T) {
 	assert.Contains(t, st.Record, filepath.Join("records", "-the-repo", st.Start[:10]+"-the-plan.md"))
 	assert.Contains(t, text, "- Plan: docs/2026-11-06-the-plan.md (2 stories)")
 	assert.Contains(t, text, "- Design stage: 1 session, 20 minutes")
-	assert.Contains(t, text, "- Manager: claude-fake m1")
+	assert.Contains(t, text, "- Started from: claude-fake m1")
 	assert.Contains(t, text, "COST of "+id)
 	assert.Contains(t, text, "| 1 | intermediate-dev | deep | full | 3 | done | 1 | 0 | 0 | 1/0/0 | no | 1 | 0 |")
 	assert.Contains(t, text, "- Questions: 1; answered by the manager: 0; from the spec: 0; by the owner: 1.")

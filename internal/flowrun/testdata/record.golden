@@ -3,7 +3,7 @@
 - Plan: p.md (2 stories)
 - Spec: s.md
 - Commits: h0..h7abcdef1 (7)
-- Manager: claude-opus-5-5 m1; m
+- Started from: claude-opus-5-5 m1; m
 - Start: 2026-11-06T10:00:00Z, End: 2026-11-06T12:30:00Z
 - Definitions: loom flow roster 0123456789ab → loom flow roster ba9876543210
 - Profile: /repo/.claude/flow.toml sha256:abcdefabcdef

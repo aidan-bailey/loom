@@ -23,7 +23,8 @@ HEADER = ("| Agent | Type | Model | Effort | Requests | Input | Output | Cache r
 
 def skeleton(*forms):
     """A skeleton whose stories 1..n have these Form values (None: no Form line)."""
-    lines = ["# Plan", "", "**Spec:** `docs/spec.md`", "", "## Names contract", "", "none", "", "## Stories", ""]
+    lines = ["# Plan", "", "**Spec:** `docs/spec.md`", "", "## Global Constraints", "", "None.", "", "## Review Focus", "", "None.", "",
+             "## Names contract", "", "none", "", "## Stories", ""]
     for n, form in enumerate(forms, 1):
         lines += [f"- **Story {n}** — story {n}.", "  - **Developer:** intermediate-dev", f"  - **Files:** `f{n}.py`",
                   "  - **Interfaces:** none", "  - **Verify:** `python3 -m unittest f_test.py`"]

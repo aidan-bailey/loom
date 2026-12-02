@@ -24,6 +24,11 @@ just before `STATUS: NEEDS_CONTEXT`, and the answer resumes you. Never
 invent a name another story uses. A name private to your own story is your
 choice.
 
+The skeleton's `## Global Constraints` bind every story you write: copy their
+values exactly. A `## Review Focus` line that names your story is an input
+the spec implies but no test would otherwise exercise: write the test that
+pins it, in the story's own step style, and name it among the story's tests.
+
 ## What the dispatch gives you
 
 - **A question round:** the drafting job's brief plus "Question round:

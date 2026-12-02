@@ -145,8 +145,9 @@ func newFlowRunStartCmd() *cobra.Command {
 				return &ExitError{Code: exitUsage, Msg: "loom flow run: loom flow check-plan failed:\n" + strings.TrimSpace(fails)}
 			}
 			var checked struct {
-				Spec    string          `json:"spec"`
-				Stories []flowrun.Story `json:"stories"`
+				Spec        string          `json:"spec"`
+				Constraints bool            `json:"constraints"`
+				Stories     []flowrun.Story `json:"stories"`
 			}
 			if err := json.Unmarshal(raw, &checked); err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: check_plan.py --json: " + err.Error()}
@@ -194,8 +195,9 @@ func newFlowRunStartCmd() *cobra.Command {
 				RecordCopy:  strings.TrimSuffix(blockLine(blocks["supervisor"], "Record copy in the repo: "), "none"),
 				Blocks: flowrun.Blocks{Developer: blocks["developer"], Verifier: blocks["verifier"], Reviewer: blocks["reviewer"],
 					Supervisor: blocks["supervisor"], DocWriter: blocks["doc-writer"], Services: services},
-				Docs:    blocks["doc-writer"] != "", // a flow root from before the doc pass prints no [doc-writer] block
-				Stories: checked.Stories,
+				Docs:        blocks["doc-writer"] != "", // a flow root from before the doc pass prints no [doc-writer] block
+				Constraints: checked.Constraints,
+				Stories:     checked.Stories,
 			}
 			// The engine commits these when a gate run leaves only them changed
 			// (feedback thread 22); an older flow root prints no such line.

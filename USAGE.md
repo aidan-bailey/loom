@@ -727,7 +727,9 @@ and answers only phones you have paired.
   is on and the session runs, **info**, and **mockup** while the
   brainstorming skill's visual companion runs in the session's worktree
   (marked when its screen changed in the latest turn): the page the
-  companion shows, sandboxed, with a full-screen view. A **flow** tab
+  companion shows, sandboxed, with a full-screen view (loom reads it
+  with the session key the companion writes, which superpowers 6 and
+  later require). A **flow** tab
   shows while the session's worktree holds a flow (a plan with the
   `plan_join` marker or a `**Spec:**` line on its branch, a run of
   `loom flow run`, or a spec still in design), dotted amber while its run
@@ -1467,7 +1469,7 @@ Inside a session loom launched, each tool runs from the session's own copy (`$LO
 | `flow estimate <plan>` | Price a plan skeleton's stories by form (full, mechanical or brief), stage by stage, from the run records or the priors, and print the `**Budget:**` line the owner approves |
 | `flow plan-review --select <plan>` | Which stories `/flow:draft`'s plan review reads |
 | `flow join`, `flow premises`, `flow conformance` | The drafting and review tools `/flow:draft` and the run engine run |
-| `flow costs session [<id>] [--since T] [--until T] [--plan P]`, `flow costs records [FILE …]`, `flow costs run <run>`, `flow costs draft <draft> [--json]` | Token usage and API-price cost of a session's agents, totals over run records, a `/flow:run` run's manager sessions and headless agent runs, or a draft's agent runs |
+| `flow costs session [<id>] [--since T] [--until T] [--plan P]`, `flow costs records [FILE …]`, `flow costs run <run>`, `flow costs draft <draft> [--json]`, `flow costs reprice [--write] [FILE …]` | Token usage and API-price cost of a session's agents, totals over run records, a `/flow:run` run's starting sessions and headless agent runs, or a draft's agent runs; `reprice` prices records whose starting session ran on a model priced only later (a dry run without `--write`) |
 | `flow doctor` | Check that a supervised run can start here (`flow conf doctor`) |
 | `flow check-agents` | Lint the flow plugin's agents and skills |
 | `flow wait start <name> -- <cmd>`, `flow wait wait (<name> \| --job <N>) [secs]` | Queue a long step for an agent as a job and print its ID; wait for it inside a turn (75: still running, 70: lost); refuses polls |

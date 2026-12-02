@@ -61,8 +61,9 @@ type State struct {
 	Budget      string   `json:"budget,omitempty"`      // the plan's **Budget:** line after its label, "" for none
 	RecordCopy  string   `json:"record_copy,omitempty"` // the profile's in-repo record dir, "" for none
 	Blocks      Blocks   `json:"blocks"`
-	Docs        bool     `json:"docs,omitempty"`      // a doc pass after each story (doc pass spec); start sets it, so an older build's run replays without one
-	Generated   []string `json:"generated,omitempty"` // the profile's generated globs, whose files the engine commits when a gate run leaves only them changed (feedback thread 22); start sets them, so an older build's run replays without
+	Docs        bool     `json:"docs,omitempty"`        // a doc pass after each story (doc pass spec); start sets it, so an older build's run replays without one
+	Constraints bool     `json:"constraints,omitempty"` // check-plan's: a Global Constraints block binds every story (superpowers v7 design §4); the briefs name it by heading, so a plan edit moves nothing; an older build's run has none
+	Generated   []string `json:"generated,omitempty"`   // the profile's generated globs, whose files the engine commits when a gate run leaves only them changed (feedback thread 22); start sets them, so an older build's run replays without
 	Stories     []Story  `json:"stories"`
 	Gates       []string `json:"gates"`            // every gate run, in start order
 	Record      string   `json:"record,omitempty"` // the record's path, once written
@@ -96,6 +97,11 @@ type Story struct {
 	// what its developers' and reviewers' package rules cover (package
 	// rules spec §2.1). A run an older build started has none.
 	Files []string `json:"files,omitempty"`
+	// Focus is the text of the plan's Review Focus lines this story owns
+	// (check-plan's `focus`): inputs the spec implies, each for the story's
+	// tests to pin (the superpowers v7 design, §4). Restory moves it. A run
+	// an older build started has none.
+	Focus []string `json:"focus,omitempty"`
 	// BaseLine and BaseEnd are its range in the plan at the base, kept once
 	// Restory has moved Line and End: premise flags are numbered by it.
 	BaseLine int `json:"base_line,omitempty"`
@@ -199,7 +205,7 @@ func (st *State) Restory(fresh []Story) (kept []string, err error) {
 		if s.BaseLine == 0 {
 			s.BaseLine, s.BaseEnd = s.Line, s.End
 		}
-		s.Line, s.End, s.Verify, s.Interfaces, s.Landmines, s.Files = f.Line, f.End, f.Verify, f.Interfaces, f.Landmines, f.Files
+		s.Line, s.End, s.Verify, s.Interfaces, s.Landmines, s.Files, s.Focus = f.Line, f.End, f.Verify, f.Interfaces, f.Landmines, f.Files, f.Focus
 		if f.Developer != s.Developer || f.Tier != s.Tier {
 			kept = append(kept, fmt.Sprintf("Story %s's developer and tier stay %s and %s (the plan now says %s and %s)",
 				s.ID, s.Developer, s.Tier, f.Developer, f.Tier))
