@@ -311,5 +311,6 @@ Mockups, layouts, diagrams, and side-by-side designs go in the browser.
 Requirements, scope, tradeoffs, and conceptual choices stay in text. A
 question about a UI topic isn't automatically a visual question.
 
-If they accept, read `visual-companion.md` in this directory before
-starting the server.
+If they accept, read `${CLAUDE_SKILL_DIR}/visual-companion.md` before
+starting the server; the `scripts/` it names are
+`${CLAUDE_SKILL_DIR}/scripts/`.

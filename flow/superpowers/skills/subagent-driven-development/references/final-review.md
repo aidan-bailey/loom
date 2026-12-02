@@ -4,8 +4,8 @@ Part of superpowers:subagent-driven-development. Every task in the plan is
 complete.
 
 The final whole-branch review gets a package too: run
-`bash scripts/review-package PLAN_FILE MERGE_BASE HEAD` by its absolute path,
-from the working tree you're executing in (MERGE_BASE = the commit the
+`bash <scripts>/review-package PLAN_FILE MERGE_BASE HEAD` (`<scripts>` is the
+directory SKILL.md names), from the working tree you're executing in (MERGE_BASE = the commit the
 branch started from, e.g. `git merge-base main HEAD`) and include the
 printed path in the final review dispatch, so the final reviewer reads
 one file instead of re-deriving the branch diff with git commands. Dispatch
@@ -19,8 +19,8 @@ with the complete findings list — not one fixer per finding.
 Per-finding fixers each rebuild context and re-run suites; a real
 session's final-review fix wave cost more than all its tasks combined.
 Then run exactly one scoped re-review of the fix wave
-(`bash scripts/review-package PLAN_FILE FIX_BASE HEAD` by its absolute path,
-from the working tree you're executing in, over the fix range,
+(`bash <scripts>/review-package PLAN_FILE FIX_BASE HEAD`, from the working
+tree you're executing in, over the fix range,
 `superpowers:re-reviewer`).
 Adjudicate any residual findings as in the fix loop's breaker
 (references/fix-loop.md): park with rulings, or rule on the load-bearing

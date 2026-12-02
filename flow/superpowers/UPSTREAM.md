@@ -51,3 +51,10 @@ Each change loom made to upstream, with the spec section that asks for it.
    `startup|resume|clear|compact`; `session-start` reads the event's `source`, skips the bootstrap on resume,
    and on compact and resume adds one line per `.superpowers/sdd/*/progress.md` in the project's repository:
    the plan its first line names, the ledger, and `references/resuming.md` to read first.
+5. **Scripts are named by substituted paths (spec §5.1).** SDD's and executing-plans' SKILL.md name their
+   scripts as `${CLAUDE_SKILL_DIR}/scripts/<name>` and SDD's from executing-plans as
+   `${CLAUDE_PLUGIN_ROOT}/skills/subagent-driven-development/scripts/<name>`, saying once that they run from the
+   working tree being executed in; `fix-loop.md` and `final-review.md` (read later, unsubstituted) name
+   `<scripts>`, the directory SKILL.md names; brainstorming names `visual-companion.md` and its `scripts/`
+   through `${CLAUDE_SKILL_DIR}`. `allowed-tools` is not added: whether it accepts a substituted path can't be
+   checked without a live session.
