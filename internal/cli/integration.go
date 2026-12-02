@@ -84,13 +84,14 @@ func integrationServesAlready(v core.IntegrationView, listen string) bool {
 // integrationSettled reports whether v answers a request to listen at listen:
 // its Rev is past after (the Rev read before the request, which every
 // ConfigureIntegration bumps), the daemon holds that address, and it either
-// serves it or says why it does not. A view not past after still holds the
-// previous attempt's outcome.
+// serves or says why it does not. The served address is not compared: a
+// listener bound to 0.0.0.0:N reports [::]:N. A view not past after still
+// holds the previous attempt's outcome.
 func integrationSettled(v core.IntegrationView, listen string, after uint64) bool {
 	if v.Rev <= after || !sameAddr(v.Listen, listen) {
 		return false
 	}
-	return v.Error != "" || (v.Serving && sameAddr(v.Addr, listen))
+	return v.Error != "" || v.Serving
 }
 
 // awaitIntegration waits, up to integrationWait, for the daemon to say whether

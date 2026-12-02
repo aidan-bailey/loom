@@ -122,7 +122,7 @@ func TestIntegrationSettled(t *testing.T) {
 		{"the Rev read before the request, serving", core.IntegrationView{Rev: 3, Listen: listen, Serving: true, Addr: listen}, false},
 		{"past, another listen, serving it", core.IntegrationView{Rev: 4, Listen: "127.0.0.1:7422", Serving: true, Addr: listen}, false},
 		{"past, another listen, an error", core.IntegrationView{Rev: 4, Listen: "127.0.0.1:7422", Error: "address already in use"}, false},
-		{"past, serving another address", core.IntegrationView{Rev: 4, Listen: listen, Serving: true, Addr: "127.0.0.1:7499"}, false},
+		{"past, serving a wildcard's own spelling", core.IntegrationView{Rev: 4, Listen: "0.0.0.0:7421", Serving: true, Addr: "[::]:7421"}, true},
 		{"past, an error", core.IntegrationView{Rev: 4, Listen: listen, Error: "address already in use"}, true},
 		{"past, serving it", core.IntegrationView{Rev: 4, Listen: listen, Serving: true, Addr: listen}, true},
 		{"past, nothing reported yet", core.IntegrationView{Rev: 4, Listen: listen}, false},
@@ -160,22 +160,23 @@ func TestIntegrationEnable_AFailedBindIsSentAgain(t *testing.T) {
 func TestIntegrationEnable_WarnsForANonLoopbackAddress(t *testing.T) {
 	for _, tc := range []struct {
 		listen       string
+		bound        string // what a real listener reports for listen
 		weak, strong bool
 	}{
-		{"127.0.0.1:7421", false, false},
-		{"[::1]:7421", false, false},
-		{"172.17.0.1:7421", true, false},
-		{"0.0.0.0:7421", false, true},
-		{"[::]:7421", false, true},
+		{"127.0.0.1:7421", "127.0.0.1:7421", false, false},
+		{"[::1]:7421", "[::1]:7421", false, false},
+		{"172.17.0.1:7421", "172.17.0.1:7421", true, false},
+		{"0.0.0.0:7421", "[::]:7421", false, true},
+		{"[::]:7421", "[::]:7421", false, true},
 	} {
 		t.Run(tc.listen, func(t *testing.T) {
 			d := webDaemon(t)
-			integrationLayer(t, d, tc.listen, nil)
+			integrationLayer(t, d, tc.bound, nil)
 
 			out, errOut, err := runIntegration(t, "enable", "--listen", tc.listen)
 
 			require.NoError(t, err)
-			assert.Contains(t, out, "serving on "+tc.listen)
+			assert.Contains(t, out, "serving on "+tc.bound)
 			assert.Equal(t, tc.weak, bytes.Contains([]byte(errOut), []byte("not a loopback address")), errOut)
 			assert.Equal(t, tc.strong, bytes.Contains([]byte(errOut), []byte("every interface")), errOut)
 			if !tc.weak && !tc.strong {
