@@ -20,7 +20,7 @@ import (
 // recoverable rows count) before a client creates another. It is a soft
 // guardrail: tmux server memory and git worktree overhead are the real
 // bound, so raise it deliberately.
-const InstanceLimit = 10
+const InstanceLimit = 16
 
 // MaxTitleWidth is the widest title, in terminal cells, a new session
 // takes.
