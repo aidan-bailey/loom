@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -1288,4 +1289,234 @@ func TestSubmitJob_ASubmissionIsHeldWhateverTheStatusOfASessionALookWillServe(t 
 	rr := replyTo(h.m.Drain().Events, 5)
 	require.NotNil(t, rr)
 	assert.ErrorIs(t, rr.Err, ErrRefused)
+}
+
+// afterLook runs one look of f's summaries, delivers it and returns what the
+// model then holds to run: the jobs its delivery queued.
+func (f *pipeFix) afterLook(t *testing.T) []Job {
+	t.Helper()
+	f.m.wantFlowLook(f.inst)
+	out := f.m.Drain()
+	require.Len(t, out.Jobs, 1)
+	deliverJobs(f.m, out.Jobs)
+	return f.m.Drain().Jobs
+}
+
+// seen is an engine state of id at status.
+func seen(id, status string) *flowpipe.Seen { return &flowpipe.Seen{ID: id, Status: status} }
+
+func TestPipelineMoves_EachMoveIsSavedFromTheEngineStates(t *testing.T) {
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	stamp := now.Format(time.RFC3339)
+	rows := []struct {
+		name      string
+		state     string
+		draft     *flowpipe.Seen
+		run       *flowpipe.Seen
+		wantState string
+		check     func(*testing.T, *flowpipe.Record)
+	}{
+		{"submitted, draft running", flowpipe.StateSubmitted, seen("p-draft", flowcore.Running), nil, flowpipe.StateDrafting,
+			func(t *testing.T, r *flowpipe.Record) { assert.Equal(t, "p-draft", r.Draft) }},
+		{"drafting, draft done", flowpipe.StateDrafting, seen("p-draft", flowcore.Done), nil, flowpipe.StateDrafted,
+			func(t *testing.T, r *flowpipe.Record) { assert.Equal(t, stamp, r.DraftedAt) }},
+		{"drafting, draft stopped", flowpipe.StateDrafting, seen("p-draft", flowcore.Stopped), nil, flowpipe.StateEnded,
+			func(t *testing.T, r *flowpipe.Record) { assert.Equal(t, "draft stopped", r.Outcome) }},
+		{"drafted, run running", flowpipe.StateDrafted, seen("p-draft", flowcore.Done), seen("r", flowcore.Running), flowpipe.StateRunning,
+			func(t *testing.T, r *flowpipe.Record) { assert.Equal(t, "r", r.Run) }},
+		{"running, run done", flowpipe.StateRunning, seen("p-draft", flowcore.Done), seen("r", flowcore.Done), flowpipe.StateEnded,
+			func(t *testing.T, r *flowpipe.Record) { assert.Equal(t, "run done", r.Outcome) }},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			f := pipeFixture(t)
+			rec := f.load(t)
+			rec.State = row.state
+			f.save(t, rec)
+			f.sums = []flowview.Summary{f.pipeSummary(rec, row.draft, row.run)}
+			f.look(t)
+			moved := f.load(t)
+			assert.Equal(t, row.wantState, moved.State)
+			row.check(t, moved)
+
+			// A second look, which shows the moved record, writes nothing.
+			f.sums = []flowview.Summary{f.pipeSummary(moved, row.draft, row.run)}
+			hourAgo := time.Now().Add(-time.Hour).Truncate(time.Second)
+			require.NoError(t, os.Chtimes(f.path(), hourAgo, hourAgo))
+			assert.Empty(t, f.afterLook(t), "an idle look is free")
+			st, err := os.Stat(f.path())
+			require.NoError(t, err)
+			assert.True(t, st.ModTime().Equal(hourAgo), "the file was not rewritten")
+		})
+	}
+}
+
+func TestPipelineMoves_AreMadeOnTheFreshRecord(t *testing.T) {
+	f := pipeFixture(t)
+	rec := f.load(t)
+	rec.State = flowpipe.StateSubmitted
+	f.save(t, rec)
+	f.sums = []flowview.Summary{f.pipeSummary(rec, seen("p-draft", flowcore.Running), nil)}
+	jobs := f.afterLook(t)
+	require.Len(t, jobs, 1, "the move is queued")
+	cancelled := f.load(t)
+	cancelled.State = flowpipe.StateCancelled
+	f.save(t, cancelled)
+	deliverJobs(f.m, jobs)
+	f.pump(t)
+	assert.Equal(t, flowpipe.StateCancelled, f.load(t).State, "the move on the fresh record is a no-op")
+}
+
+func TestPipelineMoves_SparesWhatMustNotMove(t *testing.T) {
+	running := seen("p-draft", flowcore.Running)
+	type row struct {
+		name  string
+		setup func(*testing.T, *pipeFix, *flowpipe.Record) flowview.Summary
+	}
+	rows := []row{
+		{"engine state gone", func(t *testing.T, f *pipeFix, r *flowpipe.Record) flowview.Summary {
+			r.State = flowpipe.StateDrafting
+			f.save(t, r)
+			s := f.pipeSummary(r, nil, nil)
+			s.PipelineErr = "pipeline p: the pipeline's engine state is gone"
+			return s
+		}},
+		{"an error on the summary, though the engine states would move it", func(t *testing.T, f *pipeFix, r *flowpipe.Record) flowview.Summary {
+			r.State = flowpipe.StateSubmitted
+			f.save(t, r)
+			s := f.pipeSummary(r, running, nil)
+			s.PipelineErr = "pipeline p: the pipeline's engine state is gone"
+			return s
+		}},
+		{"a newer record", func(t *testing.T, f *pipeFix, r *flowpipe.Record) flowview.Summary {
+			r.State, r.Schema = flowpipe.StateSubmitted, 2
+			b, err := json.Marshal(r)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(f.path(), b, 0o600))
+			return f.pipeSummary(r, running, nil)
+		}},
+		{"an ended record", func(t *testing.T, f *pipeFix, r *flowpipe.Record) flowview.Summary {
+			r.State = flowpipe.StateEnded
+			f.save(t, r)
+			return f.pipeSummary(r, running, nil)
+		}},
+	}
+	for _, row := range rows {
+		f := pipeFixture(t)
+		rec := f.load(t)
+		f.sums = []flowview.Summary{row.setup(t, f, rec)}
+		before, err := os.ReadFile(f.path())
+		require.NoError(t, err)
+		assert.Empty(t, f.afterLook(t), row.name)
+		after, err := os.ReadFile(f.path())
+		require.NoError(t, err)
+		assert.Equal(t, before, after, row.name)
+	}
+
+	// A marked record: no move before the mark clears, one in the delivery of
+	// the look that clears it.
+	f := pipeFixture(t)
+	rec := f.load(t)
+	rec.State = flowpipe.StateSubmitted
+	f.save(t, rec)
+	f.sums = []flowview.Summary{f.pipeSummary(rec, running, nil)}
+	require.True(t, f.m.markPipeline(f.id, "p"))
+	assert.Empty(t, f.afterLook(t), "a marked record does not move")
+	assert.Equal(t, flowpipe.StateSubmitted, f.load(t).State)
+	f.m.unmarkPipeline(f.id, "p")
+	f.pump(t)
+	assert.Equal(t, flowpipe.StateDrafting, f.load(t).State, "the look that cleared the mark moved it")
+	// The sparing side of the guard: an unmarked, live, readable record moves
+	// (the table's rows above).
+}
+
+// writeCopy writes a flow copy of pipeline id under gitDir.
+func writeCopy(t *testing.T, gitDir, id string) string {
+	t.Helper()
+	dir := flowpipe.CopyDir(gitDir, id)
+	require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0o700))
+	require.NoError(t, flow.Write(dir))
+	return dir
+}
+
+// copyCalls swaps removePipelineCopy for the real one, counting its calls.
+func copyCalls(t *testing.T) *int {
+	t.Helper()
+	n := 0
+	swap(t, &removePipelineCopy, func(gitDir, id string) error { n++; return flowpipe.RemoveCopy(gitDir, id) })
+	return &n
+}
+
+func TestPipelineCopies_AnEndedRecordsCopyGoesOnceItsEngineEnded(t *testing.T) {
+	f := pipeFixture(t)
+	calls := copyCalls(t)
+	copyDir := writeCopy(t, f.gitDir, "p")
+	rec := f.load(t)
+	rec.State = flowpipe.StateEnded
+	f.job(7, sched.KindRun, 0, sched.Running)
+	s := f.pipeSummary(rec, seen("p-draft", flowcore.Done), seen("r", flowcore.Done))
+	s.Engine = 7
+	f.sums = []flowview.Summary{s}
+	f.look(t)
+	assert.DirExists(t, copyDir, "its engine job still runs")
+	assert.Zero(t, *calls)
+
+	f.setState(7, sched.Done)
+	f.look(t)
+	assert.NoDirExists(t, copyDir)
+	assert.False(t, flow.IsRoot(copyDir))
+	assert.DirExists(t, filepath.Dir(copyDir), "loom-flow itself stays")
+	assert.Equal(t, 1, *calls)
+	f.look(t)
+	assert.Equal(t, 1, *calls, "a second look queues no removal")
+
+	// A cancelled record with no engine goes at once.
+	g := pipeFixture(t)
+	gcalls := copyCalls(t)
+	gdir := writeCopy(t, g.gitDir, "p")
+	grec := g.load(t)
+	grec.State = flowpipe.StateCancelled
+	g.sums = []flowview.Summary{g.pipeSummary(grec, nil, nil)}
+	g.look(t)
+	assert.NoDirExists(t, gdir)
+	assert.Equal(t, 1, *gcalls)
+
+	// An ended one whose shown engine is another's goes at once, though that
+	// engine runs.
+	h := pipeFixture(t)
+	hdir := writeCopy(t, h.gitDir, "p")
+	hrec := h.load(t)
+	hrec.State = flowpipe.StateEnded
+	h.job(9, sched.KindRun, 0, sched.Running)
+	hs := h.pipeSummary(hrec, nil, nil)
+	hs.EnginePipeline, hs.Engine = "", 9
+	h.sums = []flowview.Summary{hs}
+	h.look(t)
+	assert.NoDirExists(t, hdir)
+
+	// A drafting one keeps its copy.
+	k := pipeFixture(t)
+	kdir := writeCopy(t, k.gitDir, "p")
+	k.sums = []flowview.Summary{k.pipeSummary(k.load(t), seen("p-draft", flowcore.Running), nil)}
+	k.look(t)
+	assert.DirExists(t, kdir)
+}
+
+func TestPipelineCopies_ARefusedRemovalIsLoggedAndTriedAgain(t *testing.T) {
+	f := pipeFixture(t)
+	copyDir := writeCopy(t, f.gitDir, "p")
+	rec := f.load(t)
+	rec.State = flowpipe.StateCancelled
+	f.sums = []flowview.Summary{f.pipeSummary(rec, nil, nil)}
+	fails := 0
+	swap(t, &removePipelineCopy, func(string, string) error { fails++; return errors.New("busy") })
+	f.look(t)
+	assert.Equal(t, 1, fails)
+	assert.DirExists(t, copyDir)
+	assert.Empty(t, f.m.flows[f.id].removing, "the flag is clear after the result")
+
+	calls := copyCalls(t)
+	f.look(t)
+	assert.Equal(t, 1, *calls, "the next look queues another job")
+	assert.NoDirExists(t, copyDir)
 }

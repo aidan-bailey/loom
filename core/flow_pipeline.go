@@ -631,3 +631,115 @@ func (m *Model) releaseStrandedSubmits() {
 		}
 	}
 }
+
+// seenCopy is a copy of s, so a job built now holds no pointer a later look
+// replaces.
+func seenCopy(s *flowpipe.Seen) *flowpipe.Seen {
+	if s == nil {
+		return nil
+	}
+	c := *s
+	return &c
+}
+
+// movePipelines saves the moves of each live, readable pipeline of the last
+// look whose engine state exists and that no gate action holds: it dry-runs
+// flowpipe.Move on a copy of the record, and only a record that moves is
+// queued through savePipeline, whose job runs Move again on the freshly
+// loaded record with the look's two engine states, so no write is made from
+// the look's snapshot and an idle look is free. A record the look could not
+// move (PipelineErr: its engine state is gone), a newer one and one that is
+// not live move nothing.
+func (m *Model) movePipelines(inst *session.Instance, fs *flowState) {
+	id := m.idOf(inst)
+	for _, s := range fs.sums {
+		rec := s.Pipeline
+		if rec == nil || !rec.Live() || rec.Newer() || s.PipelineErr != "" || m.pipelineActing(id, rec.ID) {
+			continue
+		}
+		now := flowNow()
+		cp := *rec
+		if changed, _ := flowpipe.Move(&cp, s.PipelineDraft, s.PipelineRun, now); !changed {
+			continue
+		}
+		draft, run := seenCopy(s.PipelineDraft), seenCopy(s.PipelineRun)
+		m.savePipeline(inst, s.PipelinePath, func(r *flowpipe.Record) bool {
+			// The look's own Move error is already PipelineErr.
+			changed, _ := flowpipe.Move(r, draft, run, now)
+			return changed
+		})
+	}
+}
+
+// removePipelineCopy removes a pipeline's flow copy; a test swaps it.
+var removePipelineCopy = flowpipe.RemoveCopy
+
+// endedCopies is, on a look's job, the ids of sums' pipelines that are neither
+// live nor newer and whose flow copy under gitDir exists as a directory.
+func endedCopies(gitDir string, sums []flowview.Summary) []string {
+	var ids []string
+	for _, s := range sums {
+		rec := s.Pipeline
+		if rec == nil || rec.Live() || rec.Newer() || !flowpipe.PlainID(rec.ID) || slices.Contains(ids, rec.ID) {
+			continue
+		}
+		if st, err := os.Stat(flowpipe.CopyDir(gitDir, rec.ID)); err == nil && st.IsDir() {
+			ids = append(ids, rec.ID)
+		}
+	}
+	return ids
+}
+
+// copyRemoveResult is a flow copy's removal job's result.
+type copyRemoveResult struct {
+	inst *session.Instance
+	id   string
+	err  error
+}
+
+// removeEndedCopies queues, in the background, the removal of each ended
+// pipeline's flow copy that the look noted and that is not being removed
+// already, once its engine's job has ended in the queue: the engine command's
+// last step (the run's record, its costs, its roster) still needs its flow
+// root. A pipeline whose shown engine is another's, or that shows none, has no
+// engine of the summary's to wait for. A copy of a record the look does not
+// show is left for the worktree's removal. The next look asks again after a
+// failure.
+func (m *Model) removeEndedCopies(inst *session.Instance, fs *flowState, r flowLookResult) {
+	if fs.gitDir == "" {
+		return
+	}
+	gitDir := fs.gitDir
+	for _, id := range r.copies {
+		if fs.removing[id] {
+			continue
+		}
+		for _, s := range fs.sums {
+			if s.Pipeline == nil || s.Pipeline.ID != id {
+				continue
+			}
+			if s.EnginePipeline == id && s.Engine != 0 && !m.engineJobEnded(s.Engine) {
+				break
+			}
+			if fs.removing == nil {
+				fs.removing = map[string]bool{}
+			}
+			fs.removing[id] = true
+			m.spawnBackground(func() any {
+				return copyRemoveResult{inst: inst, id: id, err: removePipelineCopy(gitDir, id)}
+			})
+			break
+		}
+	}
+}
+
+// deliverCopyRemove clears the removal's flag, so the next look asks again,
+// and logs a failure.
+func (m *Model) deliverCopyRemove(r copyRemoveResult) {
+	if fs := m.flows[m.idOf(r.inst)]; fs != nil {
+		delete(fs.removing, r.id)
+	}
+	if r.err != nil {
+		log.For("core").Warn("flow.pipeline_copy_failed", "id", r.id, "err", r.err)
+	}
+}

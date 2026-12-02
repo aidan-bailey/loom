@@ -3,6 +3,7 @@ package core
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -90,6 +91,8 @@ type flowState struct {
 	lookSeq   uint64
 	acting    map[string]bool
 	unmarking map[string]uint64
+	// removing is the pipeline ids whose ended flow copy a job is removing.
+	removing map[string]bool
 	// lost is the engine jobs whose automatic resume did not queue them
 	// again (by id): each is an engine-lost card while a look shows its run
 	// running on it.
@@ -161,8 +164,9 @@ type flowLookResult struct {
 	inst   *session.Instance
 	sums   []flowview.Summary
 	err    error
-	gitDir string // the worktree's git dir, "" when the look read none
-	seq    uint64 // the look's number: flowState.lookSeq when it started
+	gitDir string   // the worktree's git dir, "" when the look read none
+	seq    uint64   // the look's number: flowState.lookSeq when it started
+	copies []string // ids of the not-live pipelines whose flow copy exists
 }
 
 // wantFlowLook spawns a look at inst's flows, or marks one wanted when one
@@ -183,6 +187,7 @@ func (m *Model) wantFlowLook(inst *session.Instance) {
 	fs.looking = true
 	fs.lookSeq++
 	seq := fs.lookSeq
+	known := fs.gitDir
 	records := flowRecordsDir()
 	m.spawnBackground(func() any {
 		sums, err := findFlows(worktree, base, records)
@@ -193,6 +198,9 @@ func (m *Model) wantFlowLook(inst *session.Instance) {
 				log.DebugKV("core.flows.git_dir_failed", "instance", inst.Title, "err", derr.Error())
 			} else {
 				res.gitDir = dir
+			}
+			if dir = cmp.Or(res.gitDir, known); dir != "" {
+				res.copies = endedCopies(dir, sums)
 			}
 		}
 		return res
@@ -229,6 +237,8 @@ func (m *Model) deliverFlowLook(r flowLookResult) {
 		m.rebuildLaunches(id, fs, r)
 		fs.sums = r.sums
 		fs.forgetEngines()
+		m.movePipelines(r.inst, fs)
+		m.removeEndedCopies(r.inst, fs, r)
 		m.resumeLostEngines(r.inst, fs)
 	}
 	m.releaseHeldSubmits(id)
