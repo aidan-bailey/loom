@@ -44,10 +44,17 @@ const RosterFile = "ROSTER"
 // agent's name, as TestRealClaude_FlowPluginContract saw it (P1).
 const probedPrefix = "flow:"
 
-// Write writes the flow tree into dir: plugin/, lib/ without its tests,
-// SuperpowersDir, and RosterFile. It refuses a dir that exists, and writes a sibling first and
-// renames it into place, so dir never holds part of a copy.
-func Write(dir string) error {
+// Write writes a launch's flow tree into dir: plugin/, lib/ without its
+// tests, SuperpowersDir, and RosterFile. It refuses a dir that exists, and
+// writes a sibling first and renames it into place, so dir never holds part
+// of a copy.
+func Write(dir string) error { return write(dir, true) }
+
+// WriteTools writes the flow tree a tool runs from outside a session: Write's
+// without SuperpowersDir, which only a launch loads.
+func WriteTools(dir string) error { return write(dir, false) }
+
+func write(dir string, superpowers bool) error {
 	if _, err := os.Lstat(dir); err == nil {
 		return fmt.Errorf("flow: write %s: it exists", dir)
 	}
@@ -55,7 +62,7 @@ func Write(dir string) error {
 	if err := os.RemoveAll(partial); err != nil {
 		return fmt.Errorf("flow: clear %s: %w", partial, err)
 	}
-	if err := writeTree(partial); err != nil {
+	if err := writeTree(partial, superpowers); err != nil {
 		_ = os.RemoveAll(partial)
 		return fmt.Errorf("flow: write %s: %w", dir, err)
 	}
@@ -66,10 +73,13 @@ func Write(dir string) error {
 	return nil
 }
 
-func writeTree(dst string) error {
+func writeTree(dst string, superpowers bool) error {
 	err := fs.WalkDir(files, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if !superpowers && p == SuperpowersDir {
+			return fs.SkipDir
 		}
 		if !d.IsDir() && strings.HasSuffix(d.Name(), "_test.py") {
 			return nil
