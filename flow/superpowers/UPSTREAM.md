@@ -58,3 +58,9 @@ Each change loom made to upstream, with the spec section that asks for it.
    `<scripts>`, the directory SKILL.md names; brainstorming names `visual-companion.md` and its `scripts/`
    through `${CLAUDE_SKILL_DIR}`. `allowed-tools` is not added: whether it accepts a substituted path can't be
    checked without a live session.
+6. **Claude Code's tools by name, no other-harness branches (spec §5.2).** Todos name TaskCreate/TaskUpdate or
+   TodoWrite (the ledger alone with neither); SDD dispatches its implementer as `task-<N>-impl`, ledgers the
+   name, and its fix loop resumes it with SendMessage; SDD's waiting paragraph says results arrive as task
+   notifications (ListAgents when one seems lost) instead of bounded waits; the "no subagent tool" branches
+   (SDD's When-to-Use node, executing-plans' description and When-to-Use bullet and graph label, SDD's
+   "without bash" fallback) are gone.
