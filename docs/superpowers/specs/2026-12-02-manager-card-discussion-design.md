@@ -123,7 +123,7 @@ A **Discuss** action on every question card of a run or draft that has a spec op
 - Repo rules hold: tmux only through `tmux.Command`, git and gh through `internalexec`, the TUI holds no model object, no test touches the real `~/.loom`, generated files are regenerated.
 - The run's state file has one writer at a time: the engine, `answer` and `discuss`, each under the run's lock.
 - `manager.md`'s pins stay as they are; only its body changes.
-- Part 3 of the pipeline is being drafted on `aidanb/enforced-flow` and edits the same packages (`internal/flowcore`, `internal/flowdraft`, `core/flow_cards.go`, the board). This work is planned from main after part 3 merges, unless the owner says otherwise (my call).
+- Part 3 of the pipeline (on `aidanb/enforced-flow`) edits the same packages (`internal/flowcore`, `internal/flowdraft`, `core/flow_cards.go`, the board) and adds gate cards. The owner decided (2026-12-02) to plan this work now, from main; part 3's draft may be restarted on top of it. This work covers the kinds main has today; part 3's own kinds get their word lines in part 3.
 
 ## Left to the builder
 
