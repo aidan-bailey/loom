@@ -87,9 +87,9 @@ When the judge gives up after the second attempt and the failure is one of form,
 - an `ANSWER:` the question's check refuses;
 - a plan edit that fails `check-plan`, or changes the story list.
 
-The answer reads: "Redo: keep your settlement from `<step>` (its report `<report path>`), re-apply `<saved diff>`, and fix: `<the failure>`." It names the rejected step's report, which holds its `SETTLED:`, `FIX:`, `SPLIT:` and `WAVE:` lines, and the diff the engine saved, and is sent as owner text. The next round's brief lists both files among the paths the manager may read, so the manager re-reads its own settlement rather than relying on the text. The engine records the redo in `## Answers` as it records any owner answer, paths included: later manager calls of the same draft read them while the files exist (my call).
+The answer reads: "Redo: keep your settlement from `<step>` (its report `<report path>`), re-apply `<saved diff>`, and fix: `<the failure>`." It names the rejected step's report, which holds its `SETTLED:`, `FIX:`, `SPLIT:` and `WAVE:` lines, and the diff the engine saved, and is sent as owner text. The next round's manager reads both files the answer names (its definition lets it read any file a brief or an answer names), so it re-reads its own settlement rather than relying on the text. The engine records the redo in `## Answers` as it records any owner answer, paths included: later manager calls of the same draft read them while the files exist (my call).
 
-To tell a failure of form from the others, the judge's problem memo records the failure's kind beside its text (today it is a bare string).
+A failure of form is told from the others by the attempt itself: the judge gave up on an attempt whose report read (it has an answer or a hand-over), so its problem is a refused answer or a failed check, never a run that did not finish. The problem memo is unchanged.
 
 A run that did not finish, or a report with neither an answer nor a hand-over, is not a failure of form and gets no redo.
 
@@ -115,7 +115,7 @@ A **Discuss** action on every question card of a run or draft that has a spec op
 
 - **The PWA** (`internal/web/ui/src/panels/flow/FlowBody.tsx`): the card shows Context, the options as buttons, each word's line, the thread, and a text field with two sends, **Ask** (to the manager) and **Answer with this** (today's typed answer). While a turn runs the card says the manager is replying, and Ask is disabled.
 - **The TUI** (`ui/overlay/flowCardOverlay.go`, `app/state_flow_card.go`): the same content, with the thread scrolling. The overlay keeps its copy of the question as it opened, so what the owner is reading can't change under them, but it takes the thread and the "replying" state from each refresh of the same card key, so a reply appears without reopening it. Options and words are picked by key. In the text field, Enter asks the manager; sending the text as the answer takes a separate key the overlay names. An accidental question costs a turn, but an accidental answer can't be taken back, so Enter asks (my call).
-- **Finding `A`.** A selected session with a card says "A answer flow question" in its notice line and in the help bar.
+- **Finding `A`.** The menu bar shows `A answer flow` while the selected session has a card.
 - **The wire.** The card (`core.FlowCard`, `flowQuestionJSON` in `internal/web/flow.go`, the TS types generated from it) carries Context, options, word lines and the thread. The per-session flow summary must stay small: when a thread is long, the summary carries its latest entries, and the board's read (`ReadFlow`) carries it whole (the builder sets the bound).
 
 ## Constraints
