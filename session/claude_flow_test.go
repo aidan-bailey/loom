@@ -29,8 +29,10 @@ func TestLaunchProgram_GivesAClaudeLaunchFlowBesideTheMod(t *testing.T) {
 	dir := SubagentHooksDir(inst.ConfigDir, inst.Title)
 	root := filepath.Join(dir, "flow")
 	assert.Contains(t, got, "--plugin-dir '"+filepath.Join(root, "plugin")+"'")
+	assert.Contains(t, got, "--plugin-dir '"+filepath.Join(root, flow.SuperpowersDir)+"'", "loom's superpowers loads beside flow's plugin")
 	assert.Contains(t, got, "--plugin-dir '"+filepath.Join(dir, "mod")+"'", "the mod's plugin dir stays")
 	assert.True(t, flow.IsRoot(root))
+	assert.FileExists(t, filepath.Join(root, flow.SuperpowersDir, ".claude-plugin", "plugin.json"))
 	assert.Contains(t, env, flow.EnvRoot+"="+root)
 	settings, err := os.ReadFile(hooks.SettingsPath(dir))
 	require.NoError(t, err)
@@ -60,6 +62,7 @@ func TestLaunchProgram_NoFlowWhenLoomCantNameItsBinary(t *testing.T) {
 	got, _ := inst.launchCommand(LaunchEnv{Program: "claude"}, true)
 
 	assert.NotContains(t, got, "flow/plugin", "no guard, so no flow agents")
+	assert.NotContains(t, got, "flow/superpowers", "no flow, so no loom superpowers")
 	assert.Nil(t, inst.flowEnv())
 }
 
