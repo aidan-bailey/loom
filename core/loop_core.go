@@ -130,6 +130,9 @@ func (l *Loop) AnswerFlow(id InstanceID, run string, key string, answer string, 
 func (l *Loop) ResumeFlow(id InstanceID, run string, req ReqID) {
 	l.do(func(m *Model) { m.ResumeFlow(id, run, req) })
 }
+func (l *Loop) SubmitFlow(submit FlowSubmit, req ReqID) {
+	l.do(func(m *Model) { m.SubmitFlow(submit, req) })
+}
 func (l *Loop) SweepBuilds(opts buildsweep.Options, req ReqID) {
 	l.do(func(m *Model) { m.SweepBuilds(opts, req) })
 }

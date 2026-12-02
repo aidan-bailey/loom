@@ -330,6 +330,12 @@ Params: `{"id":0,"run":"","req":0}`
 
 Result: `{}`
 
+### SubmitFlow (request)
+
+Params: `{"submit":{"Launch":"","Worktree":"","Plan":"","Spec":"","Part":"","Budget":"","Stories":null,"Estimate":""},"req":0}`
+
+Result: `{}`
+
 ### SweepBuilds (request)
 
 Params: `{"opts":{"DryRun":false,"AfterHours":0},"req":0}`

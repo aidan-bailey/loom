@@ -70,6 +70,9 @@ func (m *Model) deliverTracked(t tracked) {
 	if res, ok := t.result.(terminalResult); ok {
 		t.result = m.recheckTerminal(t.req, t.id, res)
 	}
+	if res, ok := t.result.(flowSubmitResult); ok {
+		t.result = m.recheckSubmit(res)
+	}
 	m.causedBy(t.req, func() { m.Deliver(t.result) })
 	if t.req == 0 {
 		return
@@ -141,6 +144,8 @@ func outcome(result any) (err, notice error) {
 	case flowDocResult:
 		return r.err, nil
 	case flowActResult:
+		return r.err, nil
+	case flowSubmitResult:
 		return r.err, nil
 	case buildSweepResult:
 		return r.err, nil
