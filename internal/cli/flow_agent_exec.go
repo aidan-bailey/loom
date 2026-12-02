@@ -440,6 +440,13 @@ func cacheTTLValue(entry string) string {
 // unknown role, an empty or oversized brief, a preloaded skill or the
 // settings it can't read. prefix is agentCommand's.
 func agentArgv(root, role, effort, cwd string, brief []byte, rules []string, prefix string) ([]string, error) {
+	return agentArgvWith(root, role, effort, cwd, rolePreamble(role), brief, rules, prefix)
+}
+
+// agentArgvWith is agentArgv with preamble in place of role's own: a
+// discussion turn's fresh run is the manager without the judge's tagged
+// lines (flowcore.DiscussBrief says how it replies).
+func agentArgvWith(root, role, effort, cwd, preamble string, brief []byte, rules []string, prefix string) ([]string, error) {
 	definition, ok := agentDefinition(root, role)
 	if !ok {
 		return nil, &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow agent: the flow plugin has no agent %s", role)}
@@ -459,7 +466,7 @@ func agentArgv(root, role, effort, cwd string, brief []byte, rules []string, pre
 		return nil, err
 	}
 	return agentCommand(agentProgram(), role, agentEffort(effort, definition), frontmatterMaxTurns(definition), agentPermissionMode(), root, settings,
-		rolePreamble(role)+"\n\n"+skills+string(brief), "", rules, prefix), nil
+		preamble+"\n\n"+skills+string(brief), "", rules, prefix), nil
 }
 
 // frontmatter is the text between a file's opening `---` line and the next.

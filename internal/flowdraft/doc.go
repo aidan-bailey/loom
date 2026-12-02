@@ -84,6 +84,9 @@ func SummaryText(st *State) string {
 	fmt.Fprintf(&b, "Fix wave: %d wave jobs.\n", sm.WaveJobs)
 	fmt.Fprintf(&b, "Parallel pairs dropped: %s.\n", listOrNone(sm.Dropped))
 	fmt.Fprintf(&b, "Left open by the owner: %s.\n", listOrNone(sm.Open))
+	if l := flowcore.DiscussedLine(st.Answers); l != "" {
+		b.WriteString(l + "\n")
+	}
 	fmt.Fprintf(&b, "Cost: $%.2f", sm.USD)
 	if st.Budget > 0 {
 		fmt.Fprintf(&b, " against a budget of $%s", strconv.FormatFloat(st.Budget, 'f', -1, 64))

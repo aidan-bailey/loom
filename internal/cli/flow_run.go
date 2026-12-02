@@ -40,7 +40,7 @@ func newFlowRunCmd() *cobra.Command {
 		Short: "Run a plan with the run engine: it drives the stories, asks a headless manager each question it can, and parks on what only the owner can answer",
 	}
 	cmd.AddCommand(newFlowRunStartCmd(), newFlowRunEngineCmd(), newFlowRunWaitCmd(), newFlowRunAnswerCmd(),
-		newFlowRunShowCmd(), newFlowRunListCmd(), newFlowRunCancelCmd(), newFlowRunResumeCmd())
+		newFlowRunShowCmd(), newFlowRunListCmd(), newFlowRunCancelCmd(), newFlowRunResumeCmd(), newFlowRunDiscussCmd())
 	return cmd
 }
 
@@ -756,7 +756,10 @@ func newFlowRunAnswerCmd() *cobra.Command {
 			if err := flowrun.Save(path, st); err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: the state: " + err.Error()}
 			}
-			if err := flowDaemon(c, func(d *client) error { return d.queueEngine(st, cwd) }); err != nil {
+			if err := flowDaemon(c, func(d *client) error {
+				d.cancelTurn(c.ErrOrStderr(), "loom flow run answer: ", dirs.agents, st.Answers[len(st.Answers)-1].Thread)
+				return d.queueEngine(st, cwd)
+			}); err != nil {
 				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("%v; the answer is kept, and loom flow run resume %s queues the engine", err, id)}
 			}
 			if err := flowrun.Save(path, st); err != nil {

@@ -46,6 +46,7 @@ type Common struct {
 	Memo        map[string]json.RawMessage `json:"memo"`
 	Question    *Question                  `json:"question,omitempty"`
 	Answers     []Answer                   `json:"answers,omitempty"`
+	Threads     map[string][]Turn          `json:"threads,omitempty"` // each parked question's discussion, by key (Turn)
 	Why         string                     `json:"why,omitempty"`
 	AutoResumed bool                       `json:"auto_resumed,omitempty"`
 	// Rebuilt on every pass (planning amendment 2).
@@ -110,6 +111,8 @@ type Answer struct {
 	// Head is the HEAD the run took with the answer: the manager's own
 	// commits to the run's spec and plan since At, or "".
 	Head string `json:"head,omitempty"`
+	// Thread is the question's discussion with the manager, if any.
+	Thread []Turn `json:"thread,omitempty"`
 }
 
 // Committed is a commit the engine asked for: its head, or, when a hook
@@ -147,7 +150,8 @@ func (st *Common) Answer(text, session, from, head string) error {
 		}
 		st.Memo["took:"+st.Question.Key] = took
 	}
-	st.Answers = append(st.Answers, Answer{Question: *st.Question, Answer: text, Session: session, From: from, Head: head})
+	st.Answers = append(st.Answers, Answer{Question: *st.Question, Answer: text, Session: session, From: from, Head: head, Thread: st.Threads[st.Question.Key]})
+	delete(st.Threads, st.Question.Key)
 	if session != "" && !slices.Contains(st.Managers, session) {
 		st.Managers = append(st.Managers, session)
 	}

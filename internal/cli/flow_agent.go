@@ -40,7 +40,7 @@ type agentJob = flowrun.AgentRecordJob
 func newFlowAgentCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "agent", Short: "Run a flow agent headless as a job, wait for its report, answer its question"}
 	cmd.AddCommand(newFlowAgentRunCmd(), newFlowAgentWaitCmd(), newFlowAgentAnswerCmd(),
-		newFlowAgentShowCmd(), newFlowAgentListCmd(), newFlowAgentCancelCmd())
+		newFlowAgentShowCmd(), newFlowAgentListCmd(), newFlowAgentCancelCmd(), newFlowAgentFollowCmd())
 	return cmd
 }
 

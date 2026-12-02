@@ -108,6 +108,9 @@ func Record(st *State, in RecordInputs) string {
 		fmt.Fprintf(&b, "- Questions: %d; answered by the manager: %d; from the spec: %d; by the owner: %d.\n", len(st.Answers), manager, spec, len(st.Answers)-manager-spec)
 	}
 	fmt.Fprintf(&b, "- Contract questions: %d.\n", contractQuestions(st.Answers))
+	if l := flowcore.DiscussedLine(st.Answers); l != "" {
+		fmt.Fprintf(&b, "- %s\n", l)
+	}
 	for _, a := range st.Answers {
 		where := ""
 		if a.Story != "" {
