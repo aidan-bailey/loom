@@ -1176,8 +1176,11 @@ func dirFiles(t *testing.T, dir string) []string {
 
 func TestFlowDraft_StartPipelineStoresTheIdAndShowPrintsIt(t *testing.T) {
 	env := draftStartFixture(t)
-	t.Setenv(claudemod.EnvLaunch, pipelineLaunch)
-	savePipelineRecord(t, env.state, flowpipe.StateSubmitted, nil)
+	// The daemon holds the launch, as approve's would have: a job under a
+	// pipeline launch it does not hold is refused.
+	launch := env.d.loop.PipelineLaunchForTest("design", "plan")
+	t.Setenv(claudemod.EnvLaunch, launch)
+	savePipelineRecord(t, env.state, flowpipe.StateSubmitted, func(r *flowpipe.Record) { r.Launch = launch })
 
 	out, _, err := runDraft(t, "", "start", "docs/plan.md", "--pipeline", "plan")
 	require.NoError(t, err, out)
