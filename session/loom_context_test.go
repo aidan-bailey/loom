@@ -165,15 +165,16 @@ func TestLoomContext_TheFlowFragmentFollowsTheSetting(t *testing.T) {
 	assert.NotContains(t, subagentBrief("claude", on, false), "## The agent flow")
 }
 
-// The flow fragment names writing-plans' approaches as superpowers v7 does,
-// recommends by brainstorming's size, routes the builder check to its
-// pinned agent and keeps a brainstorm's spike out of the tree.
-func TestLoomContext_TheFlowFragmentNamesTheApproaches(t *testing.T) {
+// The flow fragment keeps only what is general to flow: loom's superpowers
+// carries the design steps (writing-plans' Supervised offer, the builder
+// check, brainstorming's spike) and flow's design-session guide the
+// procedure, both loaded only when used (the flow injections design).
+func TestLoomContext_TheFlowFragmentKeepsOnlyWhatIsGeneralToFlow(t *testing.T) {
 	flow := string(loomContextFlow)
-	for _, want := range []string{"Subagent-driven", "Native", "**Supervised**", "flow:builder-check", "small change", "spike"} {
+	for _, want := range []string{"/flow:draft", "/flow:run", "the owner's to type", "loom flow check-plan", "loom flow path docs/dispatch.md"} {
 		assert.Contains(t, flow, want)
 	}
-	for _, gone := range []string{"3. Supervised", "Inline Execution", "option 3"} {
+	for _, gone := range []string{"**Supervised**", "Subagent-driven", "builder-check", "skeleton", "spike", "loom flow estimate", "## Delivery"} {
 		assert.NotContains(t, flow, gone)
 	}
 }

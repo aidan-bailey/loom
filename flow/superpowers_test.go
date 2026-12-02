@@ -186,8 +186,8 @@ func TestSuperpowers_NoMentionOfRemovedFiles(t *testing.T) {
 	}
 }
 
-// The names loom's context (session/loom_context_flow.md), flow's dispatch
-// guide and loom flow's skeleton tools rely on.
+// The names flow's guides (plugin/docs/design-session.md, dispatch.md) and
+// loom flow's skeleton tools rely on.
 func TestSuperpowers_NamesLoomReliesOn(t *testing.T) {
 	plans := read(t, "superpowers/skills/writing-plans/SKILL.md")
 	for _, want := range []string{"Subagent-driven", "Native", "**Spec:**", "## Global Constraints", "## Review Focus", "docs/superpowers/plans/"} {
