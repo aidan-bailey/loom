@@ -3,10 +3,12 @@ package flowview
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowdraft"
 	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/stretchr/testify/assert"
@@ -220,4 +222,90 @@ func TestFind_ARecordNamesItsPlanEvenOutsideTheDiff(t *testing.T) {
 	assert.Equal(t, planP, got[0].Plan)
 	require.NotNil(t, got[0].Pipeline)
 	assert.Equal(t, "p", got[0].Pipeline.ID)
+}
+
+func TestFind_ASubmittedRecordsGateTextIsItsStoriesBudgetAndEstimate(t *testing.T) {
+	look := func(t *testing.T, mutate func(*flowpipe.Record)) Summary {
+		repo, base, records, state := planRepo(t)
+		saveRec(t, state, "p", flowpipe.StateSubmitted, mutate)
+		got, err := Find(repo, base, records)
+		require.NoError(t, err)
+		return summaryOfPlan(t, got)
+	}
+	s := look(t, func(r *flowpipe.Record) {
+		r.Budget = "draft $15; run $43"
+		r.Estimate = "about 12 stories-hours\n"
+		r.Stories = []flowpipe.Entry{{ID: "1", Title: "Parser", Tier: "junior-dev", Form: "brief"}, {ID: "2", Title: "Wire", Tier: "intermediate-dev"}}
+	})
+	assert.Equal(t, "Budget: draft $15; run $43\nStories:\nStory 1  Parser  junior-dev  brief\nStory 2  Wire  intermediate-dev  full\nEstimate:\nabout 12 stories-hours", s.GateText)
+
+	s = look(t, func(r *flowpipe.Record) { r.Budget = "draft $15"; r.Estimate = "x\n" })
+	assert.Contains(t, s.GateText, "Stories: none")
+	s = look(t, func(r *flowpipe.Record) { r.Budget = "draft $15" })
+	assert.Equal(t, "Budget: draft $15\nStories: none", s.GateText, "no estimate, no Estimate: block")
+}
+
+func TestFind_ADraftedRecordsGateTextIsTheDraftsSummary(t *testing.T) {
+	repo, base, records, state := planRepo(t)
+	saveRec(t, state, "p", flowpipe.StateDrafted, func(r *flowpipe.Record) { r.Draft = "p-draft" })
+	find := func() Summary {
+		got, err := Find(repo, base, records)
+		require.NoError(t, err)
+		return summaryOfPlan(t, got)
+	}
+	assert.Equal(t, "The draft's state can't be read (p-draft).", find().GateText)
+	saveRec(t, state, "p", flowpipe.StateDrafted, nil)
+	assert.Equal(t, "The draft's state can't be read.", find().GateText)
+
+	st := draftState("p-draft", flowcore.Done)
+	st.Pipeline, st.Budget = "p", 15
+	st.Summary = flowdraft.Summary{Drafted: 2, Sources: []flowdraft.SourceCount{{Source: "skeleton", Found: 3, Closed: 1, Fixed: 1, Open: 1}}, USD: 3.5}
+	writeDraft(t, state, st)
+	loaded, err := flowdraft.Load(filepath.Join(state, "drafts", "p-draft.json"))
+	require.NoError(t, err)
+	got := find().GateText
+	assert.Equal(t, strings.TrimRight(flowdraft.SummaryText(loaded), "\n"), got)
+	assert.Contains(t, got, "Cost: $3.50 against a budget of $15")
+}
+
+func TestFind_OtherStatesHaveNoGateText(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		state string
+		setup func(t *testing.T, state string)
+	}{
+		{"drafting", flowpipe.StateDrafting, func(t *testing.T, state string) {
+			st := draftState("p-draft", flowcore.Running)
+			st.Pipeline = "p"
+			writeDraft(t, state, st)
+		}},
+		{"running", flowpipe.StateRunning, func(t *testing.T, state string) {
+			st := runState("p-run", flowrun.Running)
+			st.Pipeline = "p"
+			writeRun(t, state, st)
+		}},
+		{"ended", flowpipe.StateEnded, nil},
+		{"cancelled", flowpipe.StateCancelled, nil},
+		{"a drafting record whose engine state is gone", flowpipe.StateDrafting, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			repo, base, records, state := planRepo(t)
+			saveRec(t, state, "p", c.state, func(r *flowpipe.Record) { r.Budget = "draft $15"; r.Estimate = "x" })
+			if c.setup != nil {
+				c.setup(t, state)
+			}
+			got, err := Find(repo, base, records)
+			require.NoError(t, err)
+			assert.Empty(t, summaryOfPlan(t, got).GateText)
+		})
+	}
+	t.Run("a newer record", func(t *testing.T) {
+		repo, base, records, state := planRepo(t)
+		require.NoError(t, os.MkdirAll(flowpipe.Dir(state), 0o700))
+		require.NoError(t, os.WriteFile(flowpipe.Path(state, "p"),
+			[]byte(`{"schema":2,"id":"p","state":"submitted","plan":"`+planP+`","budget":"draft $15"}`), 0o600))
+		got, err := Find(repo, base, records)
+		require.NoError(t, err)
+		assert.Empty(t, summaryOfPlan(t, got).GateText)
+	})
 }

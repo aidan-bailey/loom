@@ -3,8 +3,10 @@ package flowview
 import (
 	"os"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/aidan-bailey/loom/internal/flowdraft"
 	"github.com/aidan-bailey/loom/internal/flowpipe"
 )
 
@@ -107,4 +109,54 @@ func (f *flow) pipelineFields(s *Summary) {
 	if _, err := flowpipe.Move(&moved, s.PipelineDraft, s.PipelineRun, time.Time{}); err != nil {
 		s.PipelineErr = err.Error()
 	}
+	if s.PipelineErr == "" && !rec.Newer() {
+		var shown *draftFile
+		if s.PipelineDraft != nil {
+			for i := range f.drafts {
+				if f.drafts[i].st != nil && f.drafts[i].st.ID == s.PipelineDraft.ID {
+					shown = &f.drafts[i]
+					break
+				}
+			}
+		}
+		s.GateText = gateText(&rec, shown)
+	}
+}
+
+// gateText is the body of rec's gate card as plain lines, "" for a state that
+// shows none. A submitted record shows its budget, stories and estimate; a
+// drafted one the draft's own summary, or a line saying the draft's state
+// can't be read. draft is the draft state the record's PipelineDraft names,
+// nil for none.
+func gateText(rec *flowpipe.Record, draft *draftFile) string {
+	switch rec.State {
+	case flowpipe.StateSubmitted:
+		lines := []string{"Budget: " + rec.Budget}
+		if len(rec.Stories) == 0 {
+			lines = append(lines, "Stories: none")
+		} else {
+			lines = append(lines, "Stories:")
+			for _, e := range rec.Stories {
+				form := e.Form
+				if form == "" {
+					form = "full"
+				}
+				lines = append(lines, "Story "+e.ID+"  "+e.Title+"  "+e.Tier+"  "+form)
+			}
+		}
+		if est := strings.TrimSuffix(rec.Estimate, "\n"); est != "" {
+			lines = append(lines, "Estimate:", est)
+		}
+		return strings.Join(lines, "\n")
+	case flowpipe.StateDrafted:
+		if draft != nil && draft.st != nil {
+			return strings.TrimRight(flowdraft.SummaryText(draft.st), "\n")
+		}
+		text := "The draft's state can't be read"
+		if rec.Draft != "" {
+			text += " (" + rec.Draft + ")"
+		}
+		return text + "."
+	}
+	return ""
 }
