@@ -162,7 +162,7 @@ func (m *Model) admitJobs() {
 }
 
 // tickQueue keeps the queue current from the health tick, at most once a
-// queueInterval: while jobs wait it runs an admission pass, which picks up a
+// queueCadence (queueInterval in production): while jobs wait it runs an admission pass, which picks up a
 // hand edit of the scheduler block within seconds; with none waiting it only
 // rereads the block (refreshPolicy), so the published settings, policy and
 // pause reason follow a hand edit on an idle queue too, and a client's caps
@@ -176,12 +176,12 @@ func (m *Model) tickQueue() {
 	m.tendWorkers(time.Now())
 	m.sampleHostCPU(time.Now())
 	if q.hasQueued() {
-		if time.Since(q.lastPass) >= queueInterval {
+		if time.Since(q.lastPass) >= m.queueCadence() {
 			m.admitJobs()
 		}
 		return
 	}
-	if time.Since(q.lastPolicy) >= queueInterval {
+	if time.Since(q.lastPolicy) >= m.queueCadence() {
 		m.refreshPolicy()
 	}
 }

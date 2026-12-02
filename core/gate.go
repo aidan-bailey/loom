@@ -150,9 +150,14 @@ func (g *pollGate) request() {
 // gate resolves kind to the model's gate for it.
 func (m *Model) gate(kind gateKind) *pollGate { return &m.gates[kind] }
 
-// gateDue reports whether kind's gate is due at now under its interval.
+// gateDue reports whether kind's gate is due at now under its interval
+// (gateQueue's is the model's queueCadence).
 func (m *Model) gateDue(kind gateKind, now time.Time) bool {
-	return m.gate(kind).due(now, gateIntervals[kind])
+	interval := gateIntervals[kind]
+	if kind == gateQueue {
+		interval = m.queueCadence()
+	}
+	return m.gate(kind).due(now, interval)
 }
 
 // gatedResult carries a gated job's result back to Deliver, which disarms

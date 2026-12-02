@@ -114,6 +114,9 @@ type Model struct {
 	// persistence under the global config dir. Built by newModel, loaded by
 	// Boot. Loop-goroutine only.
 	queue *queueState
+	// cadence overrides the tick's and the queue's timing for a test
+	// daemon (SetCadencesForTest); zero keeps production's.
+	cadence cadences
 
 	// dirtySessions records tmux session names that emitted output since the
 	// last health tick (event mode only). Consumed by takeDirty to gate

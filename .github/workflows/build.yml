@@ -47,8 +47,8 @@ jobs:
     - name: Run tests under the race detector
       env:
         CGO_ENABLED: 1
-      # internal/cli's suite runs about 10 minutes on its own (its flow-run and
-      # job tests drive a real daemon), past go test's default of 10m a package.
+      # core's and internal/cli's suites drive real daemons and run minutes on a
+      # small runner; 30m a package keeps a margin over go test's default 10m.
       run: go test -race -timeout 30m ./...
 
   build:
@@ -69,8 +69,8 @@ jobs:
         cache: true
 
     - name: Run tests
-      # internal/cli's suite runs about 10 minutes on its own (its flow-run and
-      # job tests drive a real daemon), past go test's default of 10m a package.
+      # core's and internal/cli's suites drive real daemons and run minutes on a
+      # small runner; 30m a package keeps a margin over go test's default 10m.
       run: go test -v -timeout 30m ./...
 
     - name: Build
