@@ -122,7 +122,7 @@ func TestIntegrationSettled(t *testing.T) {
 		{"the Rev read before the request, serving", core.IntegrationView{Rev: 3, Listen: listen, Serving: true, Addr: listen}, false},
 		{"past, another listen, serving it", core.IntegrationView{Rev: 4, Listen: "127.0.0.1:7422", Serving: true, Addr: listen}, false},
 		{"past, another listen, an error", core.IntegrationView{Rev: 4, Listen: "127.0.0.1:7422", Error: "address already in use"}, false},
-		{"past, serving a wildcard's own spelling", core.IntegrationView{Rev: 4, Listen: "0.0.0.0:7421", Serving: true, Addr: "[::]:7421"}, true},
+		{"past, serving the spelling a real listener reports", core.IntegrationView{Rev: 4, Listen: listen, Serving: true, Addr: "[::]:7421"}, true},
 		{"past, an error", core.IntegrationView{Rev: 4, Listen: listen, Error: "address already in use"}, true},
 		{"past, serving it", core.IntegrationView{Rev: 4, Listen: listen, Serving: true, Addr: listen}, true},
 		{"past, nothing reported yet", core.IntegrationView{Rev: 4, Listen: listen}, false},
