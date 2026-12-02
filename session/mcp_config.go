@@ -1,10 +1,16 @@
 package session
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
+
+	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/session/hooks"
 )
 
 // MCPServer is one stdio MCP server of a session's Claude MCP config. It has
@@ -74,4 +80,66 @@ func ValidateMCPServers(servers map[string]MCPServer) error {
 		}
 	}
 	return nil
+}
+
+// MCPConfigPath is the MCP config file of the session titled title: one path
+// segment under <configDir>/mcp/, named as its hooks folder is (the tmux name,
+// path-escaped).
+func MCPConfigPath(configDir, title string) string {
+	return filepath.Join(configDir, "mcp", hooksFolderName(title)+".json")
+}
+
+// WriteMCPConfig writes servers as Claude's MCP config for the session titled
+// title and returns the file's path. The file is 0600 in a 0700 directory and
+// replaced atomically: its values are secrets. A refused dir (empty, or one
+// holding a single quote, which the --mcp-config flag could not quote) writes
+// nothing. Errors name the step and the path, never a value.
+func WriteMCPConfig(configDir, title string, servers map[string]MCPServer) (string, error) {
+	if configDir == "" {
+		return "", errors.New("write mcp config: no config dir")
+	}
+	path := MCPConfigPath(configDir, title)
+	if !hooks.SafePath(path) {
+		return "", fmt.Errorf("write mcp config: %s cannot be quoted in a launch flag", path)
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("write mcp config: create %s: %w", dir, err)
+	}
+	// The dir may predate this write, or the umask may have narrowed the mode.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", fmt.Errorf("write mcp config: chmod %s: %w", dir, err)
+	}
+	type entry struct {
+		Type    string            `json:"type"`
+		Command string            `json:"command"`
+		Args    []string          `json:"args"`
+		Env     map[string]string `json:"env"`
+	}
+	out := make(map[string]entry, len(servers))
+	for name, s := range servers {
+		e := entry{Type: "stdio", Command: s.Command, Args: s.Args, Env: s.Env}
+		if e.Args == nil {
+			e.Args = []string{}
+		}
+		if e.Env == nil {
+			e.Env = map[string]string{}
+		}
+		out[name] = e
+	}
+	data, err := json.Marshal(map[string]any{"mcpServers": out})
+	if err != nil {
+		// encoding/json's errors can quote a value: say only the step.
+		return "", fmt.Errorf("write mcp config: encode for %s failed", path)
+	}
+	if err := config.AtomicWriteFile(path, data, 0o600); err != nil {
+		return "", fmt.Errorf("write mcp config: write %s: %w", path, err)
+	}
+	return path, nil
+}
+
+// BuildMCPConfigCommand returns program with Claude's --mcp-config flag
+// pointing at path. The adapter registry no-ops for non-Claude programs.
+func BuildMCPConfigCommand(program, path string) string {
+	return defaultRegistry.Lookup(program).ApplyMCPConfigFlag(program, path)
 }
