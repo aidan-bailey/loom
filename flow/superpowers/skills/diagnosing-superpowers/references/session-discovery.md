@@ -4,6 +4,13 @@ Resolve the session your human partner named using the tools and information
 available in this environment. Your knowledge can suggest where to look; verify
 the result against the actual history.
 
+Claude Code keeps each session's history at
+`$CLAUDE_CONFIG_DIR/projects/<cwd>/<session-id>.jsonl` (`~/.claude` when
+`CLAUDE_CONFIG_DIR` is unset; `<cwd>` is the session's working directory with
+each non-alphanumeric character as `-`), its subagents' transcripts in
+`<session-id>/subagents/` beside it; diagnosing-superpowers' SKILL.md names
+the current session's id. Start there.
+
 Use the harness's exposed session tools, configured storage, local help,
 documentation, or bounded filesystem inspection. Measure files before reading
 their content and follow context-safety.md. Inspect archives or indexes when the

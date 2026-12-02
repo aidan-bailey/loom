@@ -27,7 +27,8 @@ Create a todo per step. Steps 5–7 run only on their stated condition.
    too long" is a complaint, not a problem statement. Note whether the
    goal is a superpowers bug report.
 2. **Locate.** Resolve each session to verified absolute filesystem paths using
-   `references/session-discovery.md`. Confirm a past session by quoting its
+   `references/session-discovery.md`. The current session's id is
+   `${CLAUDE_SESSION_ID}`. Confirm a past session by quoting its
    first prompt and timestamp, and list every candidate you rejected with the
    reason, or "none". Enumerate subagent transcripts. Create
    `~/.superpowers/diagnosing-superpowers/<session-id>/`, tell your

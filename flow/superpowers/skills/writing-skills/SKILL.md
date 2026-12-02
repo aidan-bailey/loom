@@ -11,6 +11,8 @@ description: Use when creating new skills, editing existing skills, or verifying
 
 **Personal skills live in your runtime's skills directory** (`~/.claude/skills/` on Claude Code).
 
+**Claude Code's frontmatter** takes, beside `name` and `description`: `when_to_use`, `argument-hint`, `arguments`, `allowed-tools`, `model`, `effort`, `context: fork` with `agent`, `paths`, `hooks`, `disable-model-invocation` and `user-invocable`. Two traps: after a compaction Claude Code re-attaches only a skill's first ~5,000 tokens (about 20,000 characters), so a rule past that is gone for the rest of the session, and it substitutes its argument placeholders (a dollar sign before `ARGUMENTS`, before a digit, or before any name `arguments:` declares) wherever they appear in the body, shell snippets included, so write them only where you mean them.
+
 You write test cases (pressure scenarios with subagents), watch them fail (baseline behavior), write the skill (documentation), watch tests pass (agents comply), and refactor (close loopholes).
 
 **Core principle:** If you didn't watch an agent fail without the skill, you don't know if the skill teaches the right thing.
@@ -355,7 +357,7 @@ Deploying untested skills = deploying untested code. It's a violation of quality
 
 **GREEN Phase - Write Minimal Skill:**
 - [ ] Name uses only letters, numbers, hyphens (no parentheses/special chars)
-- [ ] YAML frontmatter with required `name` and `description` fields (max 1024 chars; see [spec](https://agentskills.io/specification))
+- [ ] YAML frontmatter with required `name` and `description` fields (Claude Code lists `description` plus `when_to_use` cut at 1,536 characters)
 - [ ] Description starts with "Use when..." and includes specific triggers/symptoms
 - [ ] Description written in third person
 - [ ] Keywords throughout for search (errors, symptoms, tools)

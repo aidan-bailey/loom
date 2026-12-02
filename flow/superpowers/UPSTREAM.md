@@ -77,3 +77,8 @@ Each change loom made to upstream, with the spec section that asks for it.
    forked skill (`context: fork`, `agent: superpowers:sdd-controller`, the plan as its argument) carrying
    `claude-code-tools.md`'s "controller one layer down" option, which using-superpowers now names in place of
    the pointer to that file (deleted), with the rule to relay the rulings list verbatim.
+10. **The companion, diagnosis and skill writing speak Claude Code (spec §7.2–§7.4).** visual-companion.md keeps
+    only Claude Code's launch and adds a Monitor on `$STATE_DIR/events` so a browser click wakes the session;
+    diagnosing-superpowers names Claude Code's history paths (`session-discovery.md`) and the current session's
+    id (`${CLAUDE_SESSION_ID}`, in its SKILL.md); writing-skills names Claude Code's frontmatter fields, its
+    1,536-character listing cap, the compaction cut and the argument-substitution trap.
