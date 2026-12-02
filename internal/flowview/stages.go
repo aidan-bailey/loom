@@ -90,11 +90,18 @@ func (f *flow) specStage() Stage {
 	return s
 }
 
-// draftUnfinished says the shown engine is a draft whose state has not ended
-// done (or can't be read, which draftEngineStage says).
+// draftUnfinished says the shown engine is a draft that runs or is parked (or
+// whose state can't be read, which draftEngineStage says).
 func (f *flow) draftUnfinished() bool {
 	d := f.draft()
-	return f.kind() == KindDraft && d != nil && (d.st == nil || d.st.Status != flowrun.Done)
+	return f.kind() == KindDraft && d != nil && (d.st == nil || d.st.Status == flowrun.Running || d.st.Status == flowrun.Parked)
+}
+
+// draftEndedOtherwise says the shown engine is a draft whose state reads and
+// whose status ended other than done (stopped, cancelled or failed).
+func (f *flow) draftEndedOtherwise() bool {
+	d := f.draft()
+	return f.kind() == KindDraft && d != nil && d.st != nil && flowrun.Ended(d.st.Status) && d.st.Status != flowrun.Done
 }
 
 func (f *flow) draftStage() Stage {
@@ -105,6 +112,11 @@ func (f *flow) draftStage() Stage {
 		// The shown engine is a draft that has not finished: a Design stage
 		// line it stamped (the commit stamps before it commits, and a refused
 		// commit parks it) does not make the draft stage done.
+		return f.draftEngineStage()
+	case f.draftEndedOtherwise():
+		// A draft that stopped, was cancelled or failed after the commit
+		// stamped its Design stage line is not done by /flow:draft: it shows
+		// its status.
 		return f.draftEngineStage()
 	case f.header.DesignStage != "":
 		s.State, s.Detail, s.Doc = StateDone, "by /flow:draft", DocPlan
@@ -128,8 +140,8 @@ func (f *flow) draftStage() Stage {
 }
 
 // draftEngineStage is the draft stage while the shown engine is a draft's: the
-// rows that say a drafter ended, the engine's phase, and its status once it
-// ended other than done, with the document that renders its state (DocDraftsState,
+// rows that say a drafter ended, the engine's phase, and, once it ended, done
+// with its status when it ended other than done (as runStage does), with the document that renders its state (DocDraftsState,
 // which ReadDoc builds from the state, so it is there before any file is).
 func (f *flow) draftEngineStage() Stage {
 	s := Stage{Name: StageDraft, State: StateNow, Doc: DocDraftsState}
@@ -146,6 +158,7 @@ func (f *flow) draftEngineStage() Stage {
 	case d.st.Status == flowrun.Done:
 		s.State = StateDone
 	case flowrun.Ended(d.st.Status):
+		s.State = StateDone
 		s.Detail += " · " + d.st.Status
 	}
 	return s
