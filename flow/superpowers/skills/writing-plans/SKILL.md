@@ -18,8 +18,9 @@ Write implementation plans for an engineer who has not seen this codebase or thi
 
 ## In a Repo with a Flow Profile
 
-First, unless your human partner already chose an execution method, run
-`loom flow conf status`. When it names a profile and the repo's CLAUDE.md
+First, unless your human partner already chose an execution method
+(though an earlier choice of Supervised still takes the Supervised bullet
+below), run `loom flow conf status`. When it names a profile and the repo's CLAUDE.md
 defines no supervised option of its own, ask for the approach now, before
 you write anything (Supervised writes a skeleton, not a plan), as an
 AskUserQuestion: Subagent-driven and Native as Execution Handoff words them,

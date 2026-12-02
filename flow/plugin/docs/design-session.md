@@ -4,8 +4,9 @@ The design session's side of the supervised option: offering it, the plan
 skeleton it writes and its story forms, the design of a later part of an epic,
 the agents a brainstorm may reach for, and the builder check. Loom's copy of
 `superpowers:writing-plans` sends a design session here when the owner picks
-Supervised in a repo with a flow profile, and `flow:skeleton-reviewer` and
-`/flow:draft` read the formats it fixes. The drafting, the run and the roster
+Supervised in a repo with a flow profile; `flow:skeleton-reviewer`,
+`/flow:draft` and `loom flow check-plan --skeleton` check skeletons in the
+formats it fixes. The drafting, the run and the roster
 are in [the dispatch guide](dispatch.md).
 
 ## Offering the execution choice
@@ -260,8 +261,8 @@ cost.
 ## Dispatching during a brainstorm
 
 Agents get pulled into design conversations without any skill asking for it:
-the controller reaches for one mid-discussion. Two things make that different
-from every other dispatch in this guide.
+the controller reaches for one mid-discussion. Three things make that
+different from every other dispatch in [the dispatch guide](dispatch.md).
 
 **There is no gate upstream of a spec.** `flow:spec-reviewer` checks a diff against
 its task, `flow:code-quality-reviewer` checks craftsmanship, the verifier checks

@@ -152,9 +152,11 @@ beats a question.
 **Do recon.** Once you have a bit of grounding and looking further
 would help, go look: deeper into their codebase or project, their own
 files and data, or the web. Say what you looked for and what you found.
-A lookup with one answer goes to `flow:glance`; a premise the design rests
-on, or a sweep that must be complete, to `flow:recon`: never Explore, which
-runs at the session's model, and never a developer agent, which commits.
+A lookup you can't settle with one short command goes to `flow:glance`; a
+premise the design rests on, or a sweep that must be complete, to
+`flow:recon`: never Explore, which runs at the session's model, and never a
+developer agent, which commits. Neither agent searches the web:
+web research stays yours.
 
 **Lay out the approaches.** Once you understand what they want, and
 before you write anything up, put the ways of building it in a message

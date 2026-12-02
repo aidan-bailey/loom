@@ -204,7 +204,7 @@ func TestSuperpowers_NamesLoomReliesOn(t *testing.T) {
 // only when no method was chosen, it asks first and offers Supervised.
 func TestSuperpowers_WritingPlansCarriesTheFlowBranch(t *testing.T) {
 	plans := read(t, "superpowers/skills/writing-plans/SKILL.md")
-	for _, want := range []string{"loom flow conf status", "CLAUDE.md", "already chose", "**Supervised**", "/flow:draft <plan>", "/flow:run <plan>", "small change", "loom flow path docs/design-session.md"} {
+	for _, want := range []string{"loom flow conf status", "CLAUDE.md", "already chose", "**Supervised**", "/flow:draft <plan>", "/flow:run <plan>", "small change", "loom flow path docs/design-session.md", "an earlier choice of Supervised"} {
 		assert.Contains(t, plans, want, "writing-plans")
 	}
 }
@@ -213,7 +213,7 @@ func TestSuperpowers_WritingPlansCarriesTheFlowBranch(t *testing.T) {
 // of the repo (the flow injections design, decision 2).
 func TestSuperpowers_BrainstormingRoutesItsLookups(t *testing.T) {
 	brainstorming := read(t, "superpowers/skills/brainstorming/SKILL.md")
-	for _, want := range []string{"flow:recon", "flow:glance", "never Explore", "scratchpad"} {
+	for _, want := range []string{"flow:recon", "flow:glance", "never Explore", "scratchpad", "one short command", "web research stays yours"} {
 		assert.Contains(t, brainstorming, want, "brainstorming")
 	}
 }

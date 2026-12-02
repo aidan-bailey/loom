@@ -11,7 +11,7 @@ Moved into loom from the private claude-flow repo at d937675 on 2026-11-05. Its 
 | `plugin/.claude-plugin/plugin.json` | the plugin's manifest, name `flow` |
 | `plugin/agents/` | the 15 pinned agents: `drafter`, `junior-dev`, `intermediate-dev`, `senior-dev`, `doc-writer`, `verifier`, `spec-reviewer`, `code-quality-reviewer`, `story-reviewer`, `skeleton-reviewer`, `risk-reviewer`, `premise-check`, `recon`, `glance`, `manager` |
 | `plugin/skills/` | `init`, `draft`, `run` and `retro` (owner-started, `disable-model-invocation: true`) and `habits` (preloaded by the developers) |
-| `plugin/docs/` | `plugin/docs/dispatch.md`, `plugin/docs/records.md` |
+| `plugin/docs/` | `plugin/docs/dispatch.md`, `plugin/docs/design-session.md` (the design session's side of the supervised option), `plugin/docs/records.md` |
 | `lib/` | the Python and bash tools, their tests (`*_test.py`, `lib/test.sh`), `lib/guarded-agents.txt`, `lib/banned-tokens.txt`, `lib/prices.toml`, `lib/estimates.toml` (the mechanical form's code cap) |
 | `superpowers/` | loom's copy of superpowers, specialised for Claude Code: a squashed subtree of obra/superpowers; `superpowers/UPSTREAM.md` names the upstream version and lists every change loom made |
 | `embed.go` | the Go package: the embed, `Write`, `SuperpowersDir`, `RosterID`, `Guarded`, `GuardedMode`, `IsRoot` |

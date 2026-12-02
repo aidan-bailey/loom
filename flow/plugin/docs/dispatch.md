@@ -87,7 +87,7 @@ owner starts retros with `/flow:retro`.
 ### Drafting the stories
 
 The draft engine ([the draft engine](#the-draft-engine-flowdraft)) carries out
-this section and the four after it; `/flow:draft` only starts it. What they say
+this section and the three after it; `/flow:draft` only starts it. What they say
 is the procedure its briefs and steps follow.
 
 `/flow:draft` dispatches one `flow:drafter` per one or two stories, all in one
@@ -295,8 +295,6 @@ those stories in full too.
    above `## Stories`, and into the slot. It joins and checks once more, and
    commits the plan by pathspec; each spec answer was committed as it was
    written.
-
-
 
 ## The repo's profile
 
