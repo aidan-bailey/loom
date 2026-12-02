@@ -15,6 +15,7 @@ import (
 
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/flow"
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/sched"
 )
@@ -52,7 +53,7 @@ const docWriterPreamble = "Before your STATUS line, end your report with one lin
 const managerPreamble = "Your report states your decision in tagged lines, each value on one physical line: `ANSWER: <the decision>`, " +
 	"with `AMEND: <the text that records it in the spec>` when the spec should keep it; or `OWNER: <the question as the owner should read it>` " +
 	"with `CONTEXT: <what was being done, what went wrong, what the answer decides>`, `READING: <what the spec says on it>`, " +
-	"an `OPTION: <an answer in the question's form> — <what it does and costs>` line for each of two or three real fixes (never stop), " +
+	"an " + flowcore.OptionLine + " line for each of two or three real fixes (never stop), " +
 	"and `RECOMMEND: <the option you would pick>`. " +
 	"Never answer `stop`, and never end NEEDS_CONTEXT: hand any question the spec does not settle to the owner with `OWNER:`. " +
 	"For a draft's settle, triage, plan-check and form questions, edit the plan or skeleton your brief names; after the edit the answer may list, " +

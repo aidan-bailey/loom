@@ -81,6 +81,41 @@ func reviewBrief(st *State, profile string) string {
 func managerBrief(st *State, q flowcore.Question, answers string, earlier string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Judge one question of the draft %s, as the manager. The spec is in your system prompt, as it stood at the draft's base commit; the answers recorded since are below. The plan is %s: a skeleton, and the one file you may edit, above its `## Stories` marker line only (the names contract and the story entries). You never commit, and you never edit a story's draft in %s.\n\n", st.ID, st.Plan, st.Drafts)
+	takes := flowcore.DraftTakes(q.Kind) // the draft's words, never run-only accept
+	if q.Kind == flowcore.KindNeedsContext {
+		takes = "an answer" // a drafter's gap: the manager answers it in words, and continue and stop are the owner's
+	}
+	writeQuestion(&b, q, answers, takes)
+	if n := roundOf(q.Key); n > 1 {
+		fmt.Fprintf(&b, "\nThis is round %d of the question: the owner's answer to the round before is in the answers above. Apply it to the skeleton and answer with `ANSWER:`.\n", n)
+	}
+	if note := kindNote(q); note != "" {
+		b.WriteString("\n" + note)
+	}
+	b.WriteString("\n## Your report\n\nAnswer in the form the question takes with `ANSWER: <the decision>`, and add `AMEND: <the text that records it in the spec>` when the spec should keep it; or hand the question to the owner with `OWNER: <the question, as the owner should read it>`, `CONTEXT: <what was being done, what went wrong, what the answer decides>`, `READING: <what the spec says on it>`, an " + flowcore.OptionLine + " line for each of two or three real fixes (never stop), and `RECOMMEND: <the option you would pick>`. Never answer `stop` or `continue`: those are the owner's. Each value is one line. End with `STATUS: DONE`.\n")
+	if e := strings.TrimSpace(earlier); e != "" {
+		fmt.Fprintf(&b, "\n## Your last attempt failed\n\n%s\n\nFix it, or hand the question to the owner.\n", e)
+	}
+	return b.String()
+}
+
+// adviceBrief is the brief of the manager's advice on q, a question the owner
+// decides (an open finding after the fix round; the judge's AdviceBrief once
+// st is bound): the answers the spec holds since its prefix, the question with
+// the form its answer takes, and how to report, as a hand-over alone. The step
+// edits nothing: its guard names no file it may write.
+func adviceBrief(st *State, q flowcore.Question, answers string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Advise the owner on one question of the draft %s, as the manager. The question is the owner's to decide: you never answer it, and you edit nothing (your guard names no file you may write). The spec is in your system prompt, as it stood at the draft's base commit; the answers recorded since are below. The plan is %s, and the stories' drafts are in %s: read them, and the code they name, to check the finding before you advise.\n\n", st.ID, st.Plan, st.Drafts)
+	writeQuestion(&b, q, answers, flowcore.DraftTakes(q.Kind))
+	b.WriteString("\n## Your report\n\nHand the question to the owner with `OWNER: <the question, as the owner should read it cold>`, `CONTEXT: <what the finding is, what the fix round did with it, what the answer decides>`, `READING: <what the spec says on it>`, an " + flowcore.OptionLine + " line for each of two or three real ways out, and `RECOMMEND: <the option you would pick>`. A way out is a decision a fresh fixer of the story applies, written to stand alone, or `accept` when leaving the finding to the run's full review is a fair choice and the question takes it; never `stop`, which the card has its own button for. Never write `ANSWER:`. Each value is one line. End with `STATUS: DONE`.\n")
+	return b.String()
+}
+
+// writeQuestion writes a manager brief's answers so far (answers, the spec's
+// `## Answers` text) and its question: q's kind, story, key, paths, the form
+// its answer takes (takes) and its text.
+func writeQuestion(b *strings.Builder, q flowcore.Question, answers, takes string) {
 	b.WriteString("## Answers so far\n\n")
 	if a := strings.TrimSpace(answers); a != "" {
 		b.WriteString(a + "\n")
@@ -88,33 +123,18 @@ func managerBrief(st *State, q flowcore.Question, answers string, earlier string
 		b.WriteString("None yet.\n")
 	}
 	b.WriteString("\n## The question\n\n")
-	fmt.Fprintf(&b, "Kind: %s\n", q.Kind)
+	fmt.Fprintf(b, "Kind: %s\n", q.Kind)
 	if q.Story != "" {
-		fmt.Fprintf(&b, "Story: %s\n", q.Story)
+		fmt.Fprintf(b, "Story: %s\n", q.Story)
 	}
-	fmt.Fprintf(&b, "Question key: %s\n", q.Key)
+	fmt.Fprintf(b, "Question key: %s\n", q.Key)
 	if len(q.Paths) > 0 {
 		b.WriteString("Paths it names, which you may read:\n")
 		for _, p := range q.Paths {
-			fmt.Fprintf(&b, "- %s\n", p)
+			fmt.Fprintf(b, "- %s\n", p)
 		}
 	}
-	takes := flowcore.DraftTakes(q.Kind) // the draft's words, never run-only accept
-	if q.Kind == flowcore.KindNeedsContext {
-		takes = "an answer" // a drafter's gap: the manager answers it in words, and continue and stop are the owner's
-	}
-	fmt.Fprintf(&b, "Its answer takes: %s.\n\n%s\n", takes, q.Text)
-	if n := roundOf(q.Key); n > 1 {
-		fmt.Fprintf(&b, "\nThis is round %d of the question: the owner's answer to the round before is in the answers above. Apply it to the skeleton and answer with `ANSWER:`.\n", n)
-	}
-	if note := kindNote(q); note != "" {
-		b.WriteString("\n" + note)
-	}
-	b.WriteString("\n## Your report\n\nAnswer in the form the question takes with `ANSWER: <the decision>`, and add `AMEND: <the text that records it in the spec>` when the spec should keep it; or hand the question to the owner with `OWNER: <the question, as the owner should read it>`, `CONTEXT: <what was being done, what went wrong, what the answer decides>`, `READING: <what the spec says on it>`, an `OPTION: <an answer, in the form the question takes> — <what it does and costs>` line for each of two or three real fixes (never stop), and `RECOMMEND: <the option you would pick>`. Never answer `stop` or `continue`: those are the owner's. Each value is one line. End with `STATUS: DONE`.\n")
-	if e := strings.TrimSpace(earlier); e != "" {
-		fmt.Fprintf(&b, "\n## Your last attempt failed\n\n%s\n\nFix it, or hand the question to the owner.\n", e)
-	}
-	return b.String()
+	fmt.Fprintf(b, "Its answer takes: %s.\n\n%s\n", takes, q.Text)
 }
 
 // kindNote is what the manager is told about q's kind: the lines its report

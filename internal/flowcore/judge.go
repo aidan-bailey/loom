@@ -86,6 +86,10 @@ type Judge struct {
 	// and last are the names of the question's first and last manager steps.
 	// Nil drops nothing.
 	Drop func(first string, last string) (saved string, err error)
+	// AdviceBrief is the brief of an advice step (Advise) for q, a question
+	// the owner decides: answers is the spec's `## Answers` text. Nil makes
+	// Advise ask nothing.
+	AdviceBrief func(q Question, answers string) string
 	// Redo says an owner's text answer goes back to the manager (the draft's
 	// rounds, whose next round applies it): a question the judge gives up on
 	// over form alone is offered a ready redo answer (RedoText). Without it
@@ -433,13 +437,26 @@ func (j *Judge) attempt(t *Track, q Question, n int, earlier string, carried boo
 // effect follows the run to its latest report, and the resumes a replay
 // retraces (resume:<name>:<n>) are counted from the first one's.
 func (j *Judge) run(t *Track, q Question, name string, earlier string) (Report, error) {
+	return j.runStep(t, name, true, t.fx.Manager, func(answers string) string {
+		if j.Brief != nil {
+			return j.Brief(q, answers, earlier)
+		}
+		return q.Text
+	})
+}
+
+// runStep is run for a step started with start (Effects.Manager or
+// Effects.Advisor) and the brief brief makes of the spec's answers; before
+// says whether the host's Before runs, which an advice step, which edits
+// nothing, skips.
+func (j *Judge) runStep(t *Track, name string, before bool, start func(name, brief string) (Report, error), brief func(answers string) string) (Report, error) {
 	if !slices.Contains(t.st.Agents, name) {
 		t.st.Agents = append(t.st.Agents, name)
 		if err := t.h.Save(); err != nil {
 			return Report{}, err
 		}
 	}
-	if j.Before != nil {
+	if before && j.Before != nil {
 		if err := j.Before(t, name); err != nil {
 			return Report{}, err
 		}
@@ -448,13 +465,10 @@ func (j *Judge) run(t *Track, q Question, name string, earlier string) (Report, 
 	if err != nil {
 		return Report{}, err
 	}
-	brief := q.Text
-	if j.Brief != nil {
-		brief = j.Brief(q, answers, earlier)
-	}
+	text := brief(answers)
 	var r Report
 	if !t.Recall("mgrfirst:"+name, &r) {
-		if err := t.Wait(func() (err error) { r, err = t.fx.Manager(name, brief); return err }); err != nil {
+		if err := t.Wait(func() (err error) { r, err = start(name, text); return err }); err != nil {
 			return r, err
 		}
 		if err := t.Remember("mgrfirst:"+name, r); err != nil {
@@ -649,6 +663,78 @@ func (j *Judge) giveUp(t *Track, q *Question, a attempted, problem string) error
 	}
 	q.Options = j.options(*q, append(opts, a.v.Options...))
 	return nil
+}
+
+// advice is an advice step's memo (adv:<key>): its verdict and its report's
+// path.
+type advice struct {
+	V    Verdict `json:"v"`
+	Path string  `json:"path,omitempty"`
+}
+
+// Advise readies q, a question the host hands to the owner with no manager
+// judgement (the draft's open-finding), with the manager's advice, in a run
+// with a spec and an AdviceBrief, on the main track: one step named as q's
+// first attempt (MgrStep), run read-only (Effects.Advisor), whose OWNER:
+// report fills q's Ask, Context, Reading, Options and Recommend, and whose
+// session a discussion of the card resumes (q.Manager). It never answers q:
+// an ANSWER: the step gives anyway is offered as the first option and
+// recommended. A step that did not finish, or whose report does not read,
+// leaves the card with why in Reading and its report in Paths. The verdict is
+// memoized (adv:<key>) before Advise returns, and a question already answered
+// asks nothing, so a replay asks the manager once.
+func (j *Judge) Advise(t *Track, q *Question) error {
+	if j.Spec == "" || j.AdviceBrief == nil || t.forked {
+		return nil
+	}
+	var answered string
+	if t.Recall("q:"+q.Key, &answered) {
+		return nil
+	}
+	name := j.step(t, q.Key, 1)
+	var m advice
+	if !t.Recall("adv:"+q.Key, &m) {
+		asked := *q
+		r, err := j.runStep(t, name, false, t.fx.Advisor, func(answers string) string { return j.AdviceBrief(asked, answers) })
+		if err != nil {
+			return err
+		}
+		m = advice{V: adviceOf(r), Path: r.Path}
+		if err := t.Remember("adv:"+q.Key, m); err != nil {
+			return err
+		}
+	}
+	v, opts := m.V, m.V.Options
+	if v.Answer != "" {
+		opts = append([]Option{{Answer: v.Answer, Note: "the manager's answer"}}, opts...)
+		if v.Recommend == "" {
+			v.Recommend = v.Answer
+		}
+	}
+	q.Ask, q.Context, q.Reading, q.Recommend = v.Ask, v.Context, v.Reading, v.Recommend
+	q.Options, q.Manager = j.options(*q, opts), name
+	if v.Ask == "" && v.Answer == "" && v.Reading != "" && m.Path != "" {
+		q.Paths = append(slices.Clone(q.Paths), m.Path) // a step that said nothing readable: its report
+	}
+	return nil
+}
+
+// adviceOf is the verdict an advice step's report comes to: its lines, or for
+// a run that did not finish or a report that does not read, a verdict whose
+// Reading says why.
+func adviceOf(r Report) Verdict {
+	if !r.Done() {
+		why := r.Why
+		if why == "" {
+			why = "it reported " + r.Status
+		}
+		return Verdict{Reading: "the manager's advice did not finish: " + why}
+	}
+	v, err := ParseVerdict(r.Text, nil)
+	if err != nil {
+		return Verdict{Reading: "the manager's advice can't be read: " + err.Error()}
+	}
+	return v
 }
 
 // dropped is the host's Drop for the question key, from its first manager

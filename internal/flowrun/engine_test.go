@@ -368,6 +368,11 @@ func (f *fakeFX) OnlyPlanCommits(_, head string) (bool, error) {
 	return f.planOnly[head], nil
 }
 
+// Advisor is refused: the run hands no question to the owner with advice.
+func (f *fakeFX) Advisor(name, brief string) (Report, error) {
+	return Report{}, fmt.Errorf("the run asked for advice: %s", name)
+}
+
 // Manager is the scripted manager step. Its brief names the question
 // ("Question key: <key>"), and the step's attempt is its name's last number.
 func (f *fakeFX) Manager(name, brief string) (Report, error) {

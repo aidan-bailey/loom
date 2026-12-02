@@ -344,6 +344,37 @@ func TestRunFX_ManagerRunsWithTheSpecAtTheBaseAndThePlan(t *testing.T) {
 	assert.False(t, set, "a developer's job carries no LOOM_FLOW_PLAN")
 }
 
+// An advice step's run is the manager's with the spec at the base for its
+// system prompt but no plan: no LOOM_FLOW_PLAN in its job's environment or its
+// record, so its guard refuses every write, on the job that resumes it too.
+func TestRunFX_AdvisorRunsWithTheSpecAndNoPlan(t *testing.T) {
+	_, _, logDir := agentFixture(t, "manager")
+	t.Setenv(envFlowPlan, "/stray/plan.md")
+	repo, base := managerRepo(t)
+	fx := managerFX(t, repo, base)
+	name := "r-mgr-0f0f0f0f-1"
+	prefix := filepath.Join(fx.agents, name, "prefix.md")
+
+	r, err := fx.Advisor(name, "ASK which colour")
+	require.NoError(t, err)
+	assert.Equal(t, "NEEDS_CONTEXT", r.Status)
+	args, err := os.ReadFile(filepath.Join(logDir, "0.args"))
+	require.NoError(t, err)
+	assert.Contains(t, "\n"+string(args), "\n--append-system-prompt-file\n"+prefix+"\n", "the spec is its system prompt")
+	_, set := jobEnv(t, logDir, "0.env")[envFlowPlan]
+	assert.False(t, set, "an advice step's job names no plan, the stray value scrubbed")
+	rec, err := readAgentRun(agentPath(fx.agents, name))
+	require.NoError(t, err)
+	assert.Equal(t, prefix, rec.Prefix)
+	assert.Empty(t, rec.Plan, "its record names no plan, so a resume names none")
+
+	r, err = fx.Resume(name, "Blue.")
+	require.NoError(t, err)
+	assert.Equal(t, "DONE", r.Status)
+	_, set = jobEnv(t, logDir, "1.env")[envFlowPlan]
+	assert.False(t, set, "the resume names no plan either")
+}
+
 // A manager that can't start fails its step as a failed run, which the judge
 // turns into a card with the reason: nothing is queued.
 func TestRunFX_ManagerFailsItsStepWhenItCantStart(t *testing.T) {

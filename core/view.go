@@ -159,9 +159,9 @@ type FlowCard struct {
 }
 
 // FlowOption is one answer a card offers: Answer is what is sent as the
-// answer, Note what it does and costs. Redo marks the draft's ready redo of a
-// manager step that failed on form, Recommended the one the manager would
-// pick.
+// answer, Note what it does with its pro and con. Redo marks the draft's
+// ready redo of a manager step that failed on form, Recommended the one the
+// manager would pick.
 type FlowOption struct {
 	Answer      string
 	Note        string

@@ -37,7 +37,7 @@ func TurnName(id, key string, n int) string {
 
 // discussReport is how a discussion turn ends, in both prompts: the agent
 // run's settle refuses a report with no STATUS line and writes no report.md.
-const discussReport = "Reply in plain prose, briefly. When you would propose an answer, end with an `OPTION: <an answer, in the form the question takes> — <what it does and costs>` line for each, written to stand alone, never `stop`. You edit nothing, and nothing you say answers the question: only the owner's answer does. End your reply with `STATUS: DONE` on a line of its own."
+const discussReport = "Reply in plain prose, briefly. When you would propose an answer, end with an " + OptionLine + " line for each, written to stand alone, never `stop`. You edit nothing, and nothing you say answers the question: only the owner's answer does. End your reply with `STATUS: DONE` on a line of its own."
 
 // DiscussPrompt is a turn's prompt when it continues a session that already
 // holds the question.

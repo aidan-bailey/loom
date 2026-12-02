@@ -29,6 +29,7 @@ type fakeFX struct {
 	managers  map[string]Report
 	mgrBriefs map[string]string
 	mgrRan    []string
+	advised   []string // the runs Advisor started, read-only, in the order they started
 	onManager func(name string)
 	latest    map[string]Report // the report of each manager run's last fresh resume: what following the run gives
 	specLines []string          // the spec's answers, each entry once
@@ -152,6 +153,17 @@ func (f *fakeFX) Manager(name, brief string) (Report, error) {
 		r.Path = "/reports/" + name
 	}
 	return r, nil
+}
+
+// Advisor is Manager for a read-only advice step, which it also lists in
+// advised, once.
+func (f *fakeFX) Advisor(name, brief string) (Report, error) {
+	f.mu.Lock()
+	if !slices.Contains(f.advised, name) {
+		f.advised = append(f.advised, name)
+	}
+	f.mu.Unlock()
+	return f.Manager(name, brief)
 }
 
 func (f *fakeFX) Answers() (string, error) {

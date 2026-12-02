@@ -169,10 +169,15 @@ type Verdict struct {
 	Lines []string `json:",omitempty"`
 }
 
+// OptionLine is how every manager prompt asks for an OPTION: line: an
+// answer, then " — ", what it does and a brief pro and con of it, which the
+// card shows under the option's button (Option.Note).
+const OptionLine = "`OPTION: <an answer, in the form the question takes> — <what it does>. Pro: <what it gains>. Con: <what it costs>.`"
+
 // Option is a fix the manager offers the owner (an OPTION: line): an answer
-// in the form its question takes, and what it does and costs. Redo marks the
-// ready answer the engine writes when the manager's work failed only on
-// form (RedoText).
+// in the form its question takes, and what it does with its pro and con.
+// Redo marks the ready answer the engine writes when the manager's work
+// failed only on form (RedoText).
 type Option struct {
 	Answer string `json:"answer"`
 	Note   string `json:"note,omitempty"`

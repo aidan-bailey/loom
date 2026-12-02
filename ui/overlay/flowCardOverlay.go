@@ -29,8 +29,8 @@ const (
 )
 
 // FlowCardOption is one fix the manager offers (core.FlowOption): an answer
-// in the question's form, what it does and costs, whether it is the redo, and
-// whether it is the one the manager recommends.
+// in the question's form, what it does with its pro and con, whether it is
+// the redo, and whether it is the one the manager recommends.
 type FlowCardOption struct {
 	Answer, Note      string
 	Redo, Recommended bool
@@ -484,8 +484,8 @@ func (o *FlowCardOverlay) Render() string {
 }
 
 // option draws one option numbered n: its answer, a mark on the one the
-// manager picked, and what it does and costs under it. n 0 draws it with a
-// dash, for an older reply's options, which no key picks.
+// manager picked, and what it does with its pro and con under it. n 0 draws
+// it with a dash, for an older reply's options, which no key picks.
 func (o *FlowCardOverlay) option(style, para lipgloss.Style, n int, opt FlowCardOption) string {
 	num := "-"
 	if n > 0 {

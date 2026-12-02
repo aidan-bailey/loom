@@ -83,6 +83,7 @@ type fakeFX struct {
 	submits       []string
 	resumed       []resumeCall
 	managers      []string
+	advisors      []string // the advice steps Advisor started, in order
 	drops         [][2]string
 	skeletonReads int
 	profiles      int
@@ -243,6 +244,27 @@ func (f *fakeFX) Manager(name, brief string) (flowcore.Report, error) {
 		if strings.Contains(brief, "Kind: triage") {
 			r = say("ANSWER: triaged")
 		}
+	}
+	r.Path = "/reports/" + name
+	f.mgrSeen[name] = r
+	return r, nil
+}
+
+// Advisor is the scripted advice step, read-only: it reports mgr[name], or
+// an OWNER: with no options when it has none, and lists the run in advisors
+// once, keeping its brief in briefs; a later call follows the same run.
+func (f *fakeFX) Advisor(name, brief string) (flowcore.Report, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mgrCalls[name]++
+	if r, ok := f.mgrSeen[name]; ok {
+		return r, nil
+	}
+	f.advisors = append(f.advisors, name)
+	f.briefs[name] = brief
+	r, ok := f.mgr[name]
+	if !ok {
+		r = say("OWNER: unscripted advice")
 	}
 	r.Path = "/reports/" + name
 	f.mgrSeen[name] = r

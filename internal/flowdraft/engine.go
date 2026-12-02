@@ -102,6 +102,9 @@ func (e *engine) newJudge() *flowcore.Judge {
 		Brief: func(q flowcore.Question, answers string, earlier string) string {
 			return managerBrief(st, q, answers, earlier)
 		},
+		AdviceBrief: func(q flowcore.Question, answers string) string {
+			return adviceBrief(st, q, answers)
+		},
 		Before: func(t *flowcore.Track, name string) error { return e.fx.KeepPlan(name) },
 		Check:  e.check,
 		Drop:   func(first string, last string) (string, error) { return e.fx.DropPlanEdit(first, last) },
@@ -110,7 +113,7 @@ func (e *engine) newJudge() *flowcore.Judge {
 
 // managed reports whether the manager is asked about a question of kind in a
 // draft: the run's kinds, and the draft's settle, triage, plan-check and form.
-// open-finding goes straight to the owner.
+// open-finding is the owner's, with the manager's advice (Judge.Advise).
 func managed(kind string) bool {
 	switch kind {
 	case flowcore.KindSettle, flowcore.KindTriage, flowcore.KindPlanCheck, flowcore.KindForm:

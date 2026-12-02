@@ -457,7 +457,8 @@ func TestAskOpen_AnAcceptLeavesTheFindingAndNamesItInTheSummary(t *testing.T) {
 	assert.Equal(t, "open:M1", q.Key)
 	assert.Equal(t, "2", q.Story)
 	assert.Contains(t, q.Text, "Story 2 calls an item Story 1 never defines")
-	assert.Empty(t, h.f.managers, "an open finding goes straight to the owner")
+	assert.Empty(t, h.f.managers, "an open finding is the owner's: the manager only advises on it")
+	assert.Equal(t, []string{mgrName("open:M1", 1)}, h.f.advisors)
 
 	require.NoError(t, h.st.Answer("accept", "", flowcore.FromOwner, ""))
 	_, err = h.fixing(t, run)
@@ -465,6 +466,69 @@ func TestAskOpen_AnAcceptLeavesTheFindingAndNamesItInTheSummary(t *testing.T) {
 	assert.Equal(t, FindingAccepted, h.st.findingByID("M1").State)
 	assert.Equal(t, []string{"M1"}, h.st.Summary.Open)
 	assert.Empty(t, h.f.submitted(), "an accepted finding starts no fixer")
+}
+
+// The card of an open finding carries the manager's advice: its context, its
+// options with their pros and cons, and its pick, from one read-only step
+// whose brief asks for a hand-over alone; an option the owner picks is a
+// typed decision, and the replay asks for no advice again.
+func TestAskOpen_TheCardCarriesTheManagersAdvice(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	name := mgrName("open:M1", 1)
+	h.f.mgr[name] = say(
+		"OWNER: Add the missing test, or leave it to the run's review?",
+		"CONTEXT: The fixer dropped the claim; the wave put it back without the test.",
+		"READING: The spec wants each failure path tested.",
+		"OPTION: accept — leaves it. Pro: no more cost. Con: the run's review must catch it.",
+		"OPTION: Story 2 adds a test whose division overflows — a fresh fixer writes it. Pro: the claim holds. Con: one more fixer.",
+		"OPTION: stop — ends the draft.",
+		"RECOMMEND: Story 2 adds a test whose division overflows")
+	run := func(e *engine, tr *flowcore.Track) error {
+		seed(e, Finding{Source: SourceSeams, Severity: "Important", Stories: []string{"2"}, Text: "Story 2 never tests the quotient's overflow"})
+		return e.askOpen(tr)
+	}
+	_, err := h.fixing(t, run)
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	q := h.st.Question
+	require.NotNil(t, q)
+	assert.Equal(t, "open:M1", q.Key)
+	assert.Equal(t, "The fixer dropped the claim; the wave put it back without the test.", q.Context)
+	assert.Equal(t, "Story 2 adds a test whose division overflows", q.Recommend)
+	assert.Equal(t, []flowcore.Option{
+		{Answer: "accept", Note: "leaves it. Pro: no more cost. Con: the run's review must catch it."},
+		{Answer: "Story 2 adds a test whose division overflows", Note: "a fresh fixer writes it. Pro: the claim holds. Con: one more fixer."},
+	}, q.Options)
+	assert.Equal(t, name, q.Manager, "a discussion resumes the advice's session")
+	brief := h.f.briefs[name]
+	assert.Contains(t, brief, "Story 2 never tests the quotient's overflow")
+	assert.Contains(t, brief, "Never write `ANSWER:`")
+	assert.Contains(t, brief, "Pro: <what it gains>. Con: <what it costs>.")
+	assert.Empty(t, h.f.managers)
+	assert.Empty(t, h.f.drops, "an advice step edits nothing, so nothing is kept or dropped")
+
+	require.NoError(t, h.st.Answer("Story 2 adds a test whose division overflows", "", flowcore.FromOwner, ""))
+	_, err = h.fixing(t, run)
+	require.NoError(t, err)
+	assert.Len(t, h.f.submitted(), 1, "the picked option is a typed decision: one fresh fixer")
+	assert.Equal(t, 1, h.f.mgrCalls[name], "the replay asks for no advice again")
+}
+
+// A check failure takes no accept, so its card offers none, whatever the
+// manager advised.
+func TestAskOpen_ACheckFailuresCardOffersNoAcceptOption(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.mgr[mgrName("open:P1", 1)] = say(
+		"OWNER: How should Story 3 hold its task?",
+		"OPTION: accept — leaves it. Pro: cheap. Con: the commit fails.",
+		"OPTION: Move the task under Story 3's heading — a fixer moves it. Pro: the check passes. Con: none.",
+		"RECOMMEND: Move the task under Story 3's heading")
+	_, err := h.fixing(t, func(e *engine, tr *flowcore.Track) error {
+		seed(e, Finding{Source: SourcePremises, Severity: "FAIL", Stories: []string{"3"}, Line: 4, Text: "task heading outside any story"})
+		return e.askOpen(tr)
+	})
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	require.NotNil(t, h.st.Question)
+	assert.Equal(t, []flowcore.Option{{Answer: "Move the task under Story 3's heading", Note: "a fixer moves it. Pro: the check passes. Con: none."}}, h.st.Question.Options)
 }
 
 func TestAskOpen_AStopStopsTheDraft(t *testing.T) {

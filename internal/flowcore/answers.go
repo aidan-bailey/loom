@@ -40,8 +40,8 @@ const (
 	// KindForm is a landmine marker in a mechanical or brief story, whose
 	// Form line is the owner's to choose: full, or a reason for the line.
 	KindForm = "form"
-	// KindOpenFinding is a finding still open after the wave, which goes
-	// straight to the owner.
+	// KindOpenFinding is a finding still open after the wave, which goes to
+	// the owner with the manager's advice (Judge.Advise), never its answer.
 	KindOpenFinding = "open-finding"
 )
 

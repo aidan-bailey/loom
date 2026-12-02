@@ -851,3 +851,149 @@ func TestRedoText_LeavesOutWhatItLacks(t *testing.T) {
 	assert.Equal(t, "Redo: keep your settlement from s2 (its report /r), re-apply /d, and fix: bad", RedoText("s2", "/r", "/d", "bad"))
 	assert.Equal(t, "Redo: keep your settlement from s2, and fix: bad", RedoText("s2", "", "", "bad"))
 }
+
+// oq is an open finding's question, which the draft hands to the owner with
+// the manager's advice.
+func oq() Question {
+	return Question{Key: "open:M1", Kind: KindOpenFinding, Text: "M1 is still open: Story 2 never tests the overflow."}
+}
+
+// advised is d with an AdviceBrief and the draft's answer check, and
+// advise is Advise then Ask of q on the main track.
+func advised() *judgeHarness {
+	d := newJudged()
+	d.j.Answers = CheckDraftAnswer
+	d.j.AdviceBrief = func(q Question, answers string) string {
+		return "Advise on " + q.Key + "\nAnswers: " + answers
+	}
+	return d
+}
+
+func (d *judgeHarness) advise(t *testing.T, q Question) (Question, string, error) {
+	t.Helper()
+	var got string
+	err := d.run(t, func(tr *Track) error {
+		if err := d.j.Advise(tr, &q); err != nil {
+			return err
+		}
+		var err error
+		got, err = tr.Ask(q)
+		return err
+	})
+	return q, got, err
+}
+
+func TestJudge_AdviseFillsTheOwnersCardAndAnswersNothing(t *testing.T) {
+	d := advised()
+	name := MgrStep("r", "", "open:M1", 1)
+	d.fx.script(name, says(
+		"OWNER: Add the missing test, or leave the finding to the run's review?",
+		"CONTEXT: The fixer dropped the claim, and the wave put it back.",
+		"READING: The spec wants every failure path tested.",
+		"OPTION: accept — leaves it. Pro: no more cost. Con: the run's review must catch it.",
+		"OPTION: Add a quotient-overflow test to Story 2 — a fresh fixer adds it. Pro: the claim holds. Con: one more fixer.",
+		"OPTION: stop — ends the draft.",
+		"RECOMMEND: Add a quotient-overflow test to Story 2"))
+	_, _, err := d.advise(t, oq())
+	require.ErrorIs(t, err, ErrParked, "the advice never answers: the question parks for the owner")
+	q := d.st.Question
+	require.NotNil(t, q)
+	assert.Equal(t, "open:M1", q.Key)
+	assert.Equal(t, "Add the missing test, or leave the finding to the run's review?", q.Ask)
+	assert.Equal(t, "The fixer dropped the claim, and the wave put it back.", q.Context)
+	assert.Equal(t, "The spec wants every failure path tested.", q.Reading)
+	assert.Equal(t, "Add a quotient-overflow test to Story 2", q.Recommend)
+	assert.Equal(t, []Option{
+		{Answer: "accept", Note: "leaves it. Pro: no more cost. Con: the run's review must catch it."},
+		{Answer: "Add a quotient-overflow test to Story 2", Note: "a fresh fixer adds it. Pro: the claim holds. Con: one more fixer."},
+	}, q.Options, "stop is the card's own button")
+	assert.Equal(t, name, q.Manager, "a discussion of the card resumes the advice's session")
+	assert.Equal(t, []string{name}, d.fx.advised, "the advice runs read-only")
+	assert.Empty(t, d.before, "an advice step edits nothing, so the host's Before is not called")
+	assert.Contains(t, d.st.Agents, name, "the record and a cancel see the step")
+	assert.Empty(t, d.st.Answers)
+	assert.Empty(t, d.checked, "nothing is checked or landed")
+	assert.Empty(t, d.fx.committed)
+}
+
+func TestJudge_AdviseOffersAnAnswerTheManagerGaveAnyway(t *testing.T) {
+	d := advised()
+	d.fx.script(MgrStep("r", "", "open:M1", 1), says("ANSWER: Add the test to Story 2", "AMEND: It is added."))
+	_, _, err := d.advise(t, oq())
+	require.ErrorIs(t, err, ErrParked)
+	q := d.st.Question
+	require.NotNil(t, q)
+	assert.Equal(t, []Option{{Answer: "Add the test to Story 2", Note: "the manager's answer"}}, q.Options)
+	assert.Equal(t, "Add the test to Story 2", q.Recommend)
+	assert.Empty(t, d.st.Answers, "the manager's answer is only advice")
+	assert.Empty(t, d.fx.specLines, "an advice's AMEND: records nothing")
+}
+
+func TestJudge_AdviceThatFailsLeavesTheCardWithWhy(t *testing.T) {
+	d := advised()
+	name := MgrStep("r", "", "open:M1", 1)
+	d.fx.script(name, Report{Status: "failed", Why: "the API refused"})
+	_, _, err := d.advise(t, oq())
+	require.ErrorIs(t, err, ErrParked)
+	q := d.st.Question
+	require.NotNil(t, q)
+	assert.Contains(t, q.Reading, "the manager's advice did not finish: the API refused")
+	assert.Contains(t, q.Paths, "/reports/"+name, "the step's report, for the owner to read")
+	assert.Empty(t, q.Options)
+	assert.Equal(t, "M1 is still open: Story 2 never tests the overflow.", q.Text, "the question's own text stays the card's")
+}
+
+func TestJudge_AdviseAsksNothingWithoutASpecABriefOrOnAReplay(t *testing.T) {
+	t.Run("no spec", func(t *testing.T) {
+		d := advised()
+		d.j.Spec = ""
+		_, _, err := d.advise(t, oq())
+		require.ErrorIs(t, err, ErrParked)
+		assert.Empty(t, d.fx.mgrRan)
+	})
+	t.Run("no advice brief", func(t *testing.T) {
+		d := advised()
+		d.j.AdviceBrief = nil
+		_, _, err := d.advise(t, oq())
+		require.ErrorIs(t, err, ErrParked)
+		assert.Empty(t, d.fx.mgrRan)
+	})
+	t.Run("an answered question", func(t *testing.T) {
+		d := advised()
+		_, _, err := d.advise(t, oq())
+		require.ErrorIs(t, err, ErrParked)
+		require.NoError(t, d.st.Answer("accept", "", FromOwner, ""))
+		d.fx.mgrRan, d.fx.advised = nil, nil
+		_, got, err := d.advise(t, oq())
+		require.NoError(t, err)
+		assert.Equal(t, "accept", got)
+		assert.Empty(t, d.fx.mgrRan, "a replay of an answered question asks the manager nothing")
+	})
+}
+
+func TestJudge_AdviceRestartedAtEverySaveRunsOneStep(t *testing.T) {
+	name := MgrStep("r", "", "open:M1", 1)
+	setup := func() *judgeHarness {
+		d := advised()
+		d.fx.script(name, says("OWNER: Fix it?", "OPTION: Add the test — a fixer adds it. Pro: covered. Con: cost.", "RECOMMEND: Add the test"))
+		return d
+	}
+	whole := setup()
+	_, _, err := whole.advise(t, oq())
+	require.ErrorIs(t, err, ErrParked)
+	want := *whole.st.Question
+	total := whole.saves
+	require.GreaterOrEqual(t, total, 3, "the listing, the step's first report, its verdict and the park each save")
+	for k := 1; k < total; k++ {
+		d := setup()
+		d.failAt = k
+		_, _, err := d.advise(t, oq())
+		require.ErrorIs(t, err, errCrash, "save %d", k)
+		d.restart(t)
+		_, _, err = d.advise(t, oq())
+		require.ErrorIs(t, err, ErrParked, "save %d", k)
+		require.NotNil(t, d.st.Question, "save %d", k)
+		assert.Equal(t, want, *d.st.Question, "the same card after a crash at save %d", k)
+		assert.Equal(t, []string{name}, d.fx.mgrRan, "one step, after a crash at save %d", k)
+	}
+}

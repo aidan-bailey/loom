@@ -112,8 +112,10 @@ func (e *engine) openFiles(work []fixWork, minors []string) error {
 // it can't be committed or run, so the owner can't accept it.
 func checkFailure(f *Finding) bool { return f.Source == SourcePremises && f.Severity == "FAIL" }
 
-// ownerCard asks finding id's open-finding card (keyed open:<id>) straight to
-// the owner and is the owner's answer: a decision, or accept. stop is
+// ownerCard asks finding id's open-finding card (keyed open:<id>) of the
+// owner, with the manager's advice on it (Judge.Advise: its context, two or
+// three options with their pros and cons, and its pick; a check failure's
+// card offers no accept), and is the owner's answer: a decision, or accept. stop is
 // flowcore.ErrStopped. A check failure takes no accept: the card parks again,
 // under the next round's key (open:<id>:<n>), with a text that says why, until
 // the owner decides or stops. It returns the answer with the question the
@@ -138,6 +140,12 @@ func (e *engine) ownerCard(t *flowcore.Track, id string) (string, flowcore.Quest
 		q := flowcore.Question{Key: key, Kind: flowcore.KindOpenFinding, Text: text}
 		if len(f.Stories) > 0 {
 			q.Story = f.Stories[0]
+		}
+		if err := e.judge.Advise(t, &q); err != nil {
+			return "", q, err
+		}
+		if check {
+			q.Options = slices.DeleteFunc(q.Options, func(o flowcore.Option) bool { return o.Answer == flowcore.WordAccept })
 		}
 		a, err := t.Ask(q)
 		if err != nil {
@@ -208,10 +216,11 @@ func (e *engine) ownerCards(t *flowcore.Track, ids []string) ([]fixWork, error) 
 }
 
 // askOpen asks one open-finding question (keyed open:<id>) for each finding
-// still open or unapplied after the wave, straight to the owner (ownerCards),
-// but a Minor finding the risk re-check raised (recheckMinors): accept leaves
-// the finding, stop stops the draft, and a typed decision goes, in
-// findings/owner-S<id>.md, to one fresh fixer for each story it names. A
+// still open or unapplied after the wave, to the owner with the manager's
+// advice (ownerCards), but a Minor finding the risk re-check raised
+// (recheckMinors): accept leaves the finding, stop stops the draft, and a
+// typed decision goes, in findings/owner-S<id>.md, to one fresh fixer for
+// each story it names. A
 // finding that is a check failure takes no accept. The re-check's Minor
 // findings go, with no card, in findings/minor-S<id>.md, to the same fixer of
 // the story they name (withMinors), and one it leaves unapplied is accepted by
