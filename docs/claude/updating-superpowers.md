@@ -1,0 +1,44 @@
+# Updating loom's superpowers
+
+**Symptoms when an upstream release breaks something:** a specialisation listed in `flow/superpowers/UPSTREAM.md` is gone after a pull; the phone's mockup tab stays empty while the brainstorming companion runs; a design session offers execution options the context doesn't name; brainstorming's builder check runs as a general-purpose subagent; a skeleton writing-plans shaped fails `loom flow check-plan --skeleton`.
+
+**Cause.** Loom ships its own copy of superpowers, specialised for Claude Code, at `flow/superpowers/`: a squashed `git subtree` of [obra/superpowers](https://github.com/obra/superpowers) with loom's changes as ordinary commits on top (design: `docs/superpowers/specs/2026-12-02-claude-specialised-superpowers-design.md`). Every Claude launch with flow on loads it with `--plugin-dir <hooks folder>/flow/superpowers`, and Claude loads it in place of any installed `superpowers@<marketplace>`. An upstream release changes the text loom specialised, the companion loom reads, or the names loom's context uses, and none of them fails loudly.
+
+**Rule:** take a release only with the subtree pull below, keep each deleted file deleted, and re-check every specialisation and coupling before merging.
+
+## Taking a release
+
+1. Read upstream's `flow/superpowers/RELEASE-NOTES.md` (after the pull) or its GitHub copy from the version `flow/superpowers/UPSTREAM.md` names to the new tag.
+2. Pull it:
+   ```
+   git subtree pull --prefix=flow/superpowers https://github.com/obra/superpowers <tag> --squash
+   ```
+   A conflict on a file loom deleted (another harness's manifest, upstream's docs or tests) is upstream changing it: `git rm` it again. A conflict in a skill is upstream changing text loom specialised: keep loom's change and take upstream's.
+3. Walk `flow/superpowers/UPSTREAM.md`'s specialisations against upstream's diff (`git diff <old squash>..<new squash> -- flow/superpowers`): each must still hold, and a new upstream section may need the same treatment (another harness's branch, a dispatch template, a script path). Update the version and commit there.
+4. Run `bash flow/lib/test.sh` (upstream's helper-script and companion tests among flow's), `go test ./flow/ ./session/...` (sizes, links, substitution targets, removed files, the names below), and, once, the opt-in `TestRealClaude_LoomsSuperpowersReplacesTheInstalledOne` (`LOOM_TEST_REAL_CLAUDE=1`).
+5. A running session keeps the copy its launch wrote; new launches get the update once the daemon is rebuilt.
+
+## The couplings
+
+| What loom relies on | Where loom reads it | What pins it |
+|---|---|---|
+| Claude loads a `--plugin-dir` plugin named `superpowers` in place of an installed one | `prepareHooks` (`session/subagent_hooks.go`) | `TestRealClaude_LoomsSuperpowersReplacesTheInstalledOne` (opt-in) |
+| The visual companion's session dir in the worktree: .superpowers/brainstorm/&lt;session&gt;/, its state/ files server-info, server.pid and server-stopped, and its content/ screens | `session/mockup` (`Find`) | `TestFind_PicksTheNewestLiveCompanion`, `TestFind_NoMockup`; `TestRealCompanion_FindAndFetch` |
+| The companion's session key: the `key` query of `server-info`'s `url`, sent as the cookie `brainstorm-key-<port>` (keyless requests get 403) | `session/mockup` (`Find`, `Fetch`) | `TestFind_ReadsTheCompanionsKey`, `TestFetch_SendsTheKeyAsTheCookie`; `TestRealCompanion_FindAndFetch` |
+| The companion's page marker `window.brainstorm`, its waiting screens (named waiting*.html) and "Continuing in terminal..." page | `session/mockup` | `TestRealCompanion_FindAndFetch` |
+| writing-plans' approach names, Subagent-driven and Native, and its header blocks `**Spec:**`, `## Global Constraints`, `## Review Focus` | `session/loom_context_flow.md`; dispatch guide, "Offering the execution choice"; `flow/lib/plan_skeleton.py`, `flow/lib/check_plan.py` | `TestSuperpowers_NamesLoomReliesOn`; `TestLoomContext_TheFlowFragmentNamesTheApproaches`; `flow/lib/check_plan_test.py` |
+| brainstorming's sizing ("A small change", "A project") and its builder check | `session/loom_context_flow.md`; `flow/plugin/agents/builder-check.md`; dispatch guide, "The builder check" | `TestSuperpowers_NamesLoomReliesOn` |
+| brainstorming's spike offer (a throwaway build) | `session/loom_context_flow.md`; dispatch guide, "Dispatching during a brainstorm" | none: prose |
+| The spec and plan paths, docs/superpowers/specs/YYYY-MM-DD-&lt;topic&gt;-design.md and docs/superpowers/plans/YYYY-MM-DD-&lt;feature&gt;.md | the design sessions, `loom flow costs design` (by the spec's path) | `TestSuperpowers_NamesLoomReliesOn` (the dirs) |
+
+`TestRealCompanion_FindAndFetch` runs loom's copy of the companion by default (it needs node); point `LOOM_TEST_REAL_COMPANION` at another release's skills/brainstorming/scripts to check that one.
+
+## Traps
+
+- **The companion fails closed.** A changed file layout, key scheme or marker makes `Find` or `Fetch` say "no companion", which the phone shows as no mockup tab: no error, no log line a user sees.
+- **The companion's default-branding tests read telemetry from the environment.** A loom session sets `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which turns the companion's remote logo off; `flow/lib/test.sh` unsets it for the companion's tests. Run them by hand the same way.
+- **The context's tests check names, not meaning.** They pin that the fragment says Subagent-driven, Native and Supervised and that the skills say the first two; they can't tell whether writing-plans still asks at the moment the fragment says it does. Read the "Execution Handoff" section of the new writing-plans.
+- **The fragment is capped.** It also reaches every subagent, whose context Claude passes inline only under 10,000 characters (`TestSubagentContext_FitsClaudesInlineCap`). Reword rather than add.
+- **A skill past ~5,000 tokens loses its tail after a compaction.** `TestSuperpowers_SkillsFitTheCompactionCut` caps every SKILL.md at 20,000 characters; an upstream release that grows one past it needs a section moved into its `references/`.
+- **Claude's replacing of a same-named plugin is observed, not documented.** A Claude update could load both copies; the opt-in real-Claude test catches it, and the spec's §1.6 is the fallback (the launch's settings turning the installed copy off).
+- **A required skeleton block breaks pending drafts.** `loom flow check-plan --skeleton` requires `## Global Constraints` and `## Review Focus` (each may be `None.`). When writing-plans' header blocks change, add the new headings to pending skeletons before rebuilding the daemon.
