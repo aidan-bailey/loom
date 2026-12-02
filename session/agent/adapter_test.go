@@ -302,6 +302,37 @@ func TestApplySettingsFlag(t *testing.T) {
 	assert.Equal(t, "codex --x", Default().ApplySettingsFlag("codex --x", path))
 }
 
+func TestClaudeApplyMCPConfigFlag(t *testing.T) {
+	claude := DefaultRegistry().Lookup("claude")
+	path := "/c/mcp/loom_x.json"
+
+	assert.Equal(t, "claude --mcp-config '"+path+"'", claude.ApplyMCPConfigFlag("claude", path))
+	assert.Equal(t, "claude --mcp-config '"+path+"' --model opus",
+		claude.ApplyMCPConfigFlag("claude --model opus", path))
+
+	once := claude.ApplyMCPConfigFlag("claude", path)
+	assert.Equal(t, once, claude.ApplyMCPConfigFlag(once, path))
+
+	got := claude.ApplyMCPConfigFlag("claude --mcp-config '/mine.json'", path)
+	assert.Contains(t, got, "--mcp-config '/mine.json'")
+	assert.Contains(t, got, "--mcp-config '"+path+"'")
+}
+
+func TestClaudeApplyMCPConfigFlag_Refusals(t *testing.T) {
+	claude := DefaultRegistry().Lookup("claude")
+	assert.Equal(t, "claude", claude.ApplyMCPConfigFlag("claude", ""))
+	assert.Equal(t, "claude", claude.ApplyMCPConfigFlag("claude", "/c/it's.json"))
+	assert.Equal(t, "", claude.ApplyMCPConfigFlag("", "/c/mcp/x.json"))
+}
+
+func TestOtherAdaptersApplyMCPConfigFlagNoOp(t *testing.T) {
+	reg := DefaultRegistry()
+	path := "/c/mcp/loom_x.json"
+	assert.Equal(t, "aider", reg.Lookup("aider").ApplyMCPConfigFlag("aider", path))
+	assert.Equal(t, "gemini --x", reg.Lookup("gemini --x").ApplyMCPConfigFlag("gemini --x", path))
+	assert.Equal(t, "unknownprog", reg.Lookup("unknownprog").ApplyMCPConfigFlag("unknownprog", path))
+}
+
 func TestApplyClaudePluginDir(t *testing.T) {
 	assert.Equal(t, "claude --plugin-dir '/h/mod' --model x", ApplyClaudePluginDir("claude --model x", "/h/mod"))
 	assert.Equal(t, "claude", ApplyClaudePluginDir("claude", ""))

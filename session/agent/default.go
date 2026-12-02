@@ -59,6 +59,10 @@ func (defaultAdapter) ApplyLoomContextFlag(program, _ string) string { return pr
 // modifies the program.
 func (defaultAdapter) ApplySettingsFlag(program, _ string) string { return program }
 
+// ApplyMCPConfigFlag implements Adapter. The fallback adapter never
+// modifies the program.
+func (defaultAdapter) ApplyMCPConfigFlag(program, _ string) string { return program }
+
 // DefaultRegistry returns the registry pre-populated with all built-in
 // adapters and the fallback.
 func DefaultRegistry() *Registry {
