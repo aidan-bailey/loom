@@ -1,16 +1,22 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 
 	"github.com/aidan-bailey/loom/config"
+	internalexec "github.com/aidan-bailey/loom/internal/exec"
+	"github.com/aidan-bailey/loom/log"
 	"github.com/aidan-bailey/loom/session/hooks"
+	"github.com/aidan-bailey/loom/session/tmux"
 )
 
 // MCPServer is one stdio MCP server of a session's Claude MCP config. It has
@@ -142,4 +148,93 @@ func WriteMCPConfig(configDir, title string, servers map[string]MCPServer) (stri
 // pointing at path. The adapter registry no-ops for non-Claude programs.
 func BuildMCPConfigCommand(program, path string) string {
 	return defaultRegistry.Lookup(program).ApplyMCPConfigFlag(program, path)
+}
+
+// claimsMCPConfig reports whether the record's Program carries the flag for
+// exactly path: a record that never asked for the file has no claim on it.
+func claimsMCPConfig(program, path string) bool {
+	return IsClaudeProgram(program) && BuildMCPConfigCommand(program, path) == program
+}
+
+// removeMCPConfig removes the record's MCP config file when its Program claims
+// it. A missing file is not an error; any other failure is logged and the next
+// load's sweep retries. The file's content is never read. Kill calls it last,
+// after every other cleanup succeeded: a kill that fails restores the
+// instance, whose Program still names the file.
+func (i *Instance) removeMCPConfig() {
+	if i.ConfigDir == "" {
+		return
+	}
+	path := MCPConfigPath(i.ConfigDir, i.Title)
+	if !claimsMCPConfig(i.Program(), path) {
+		return
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.For("session").Debug("mcp_config.remove_failed", "title", i.Title, "err", err)
+	}
+}
+
+// RemoveUnstartedMCPConfig removes the file of an instance that never
+// started, or whose start failed. A started instance keeps it (Kill owns it).
+// With a tmux session on the instance (Start sets it before it makes the
+// worktree) it removes only when the session is confirmed Dead, as the failed
+// start's cleanup requires: a live session or an unanswered probe keeps the
+// file, left to the load's sweep.
+func (i *Instance) RemoveUnstartedMCPConfig() {
+	if i.isStarted() {
+		return
+	}
+	if ts := i.getTmuxSession(); ts != nil && ts.SessionLiveness() != tmux.LivenessDead {
+		return
+	}
+	i.removeMCPConfig()
+}
+
+// SweepMCPConfigs removes MCP config files under configDir that no instance
+// claims and whose tmux session is not running. claimedTitles holds the title
+// of every record of the workspace. If tmux cannot be queried nothing is
+// removed. Only regular files go, by os.Remove; a crashed write's temp file is
+// unclaimed and so swept.
+func SweepMCPConfigs(configDir string, claimedTitles map[string]bool, cmdExec internalexec.Executor) {
+	if configDir == "" {
+		return
+	}
+	root := filepath.Join(configDir, "mcp")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	claimed := make(map[string]bool, len(claimedTitles))
+	for title := range claimedTitles {
+		claimed[hooksFolderName(title)+".json"] = true
+	}
+	var unclaimed []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && !claimed[e.Name()] {
+			unclaimed = append(unclaimed, e.Name())
+		}
+	}
+	if len(unclaimed) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), reconcileTmuxTimeout)
+	defer cancel()
+	out, err := cmdExec.Output(tmux.Command(ctx, "list-sessions", "-F", "#{session_name}"))
+	if err != nil {
+		return
+	}
+	alive := map[string]bool{}
+	for _, line := range strings.Split(string(out), "\n") {
+		if name := strings.TrimSpace(line); name != "" {
+			alive[url.PathEscape(name)+".json"] = true
+		}
+	}
+	for _, name := range unclaimed {
+		if alive[name] {
+			continue
+		}
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			log.For("session").Debug("mcp_config.sweep_failed", "file", name, "err", err)
+		}
+	}
 }

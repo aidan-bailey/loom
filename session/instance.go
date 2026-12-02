@@ -1034,6 +1034,13 @@ func (i *Instance) Start(firstTimeSetup bool) (err error) {
 // session Paused. Deleting the tree under a live agent would orphan it,
 // writing into a directory git has unlinked.
 func (i *Instance) failedStartCleanup(ts *tmux.Session, gw *git.GitWorktree, startErr error) error {
+	if errors.Is(startErr, tmux.ErrSessionExists) {
+		// Nothing launched under the refused name, so the MCP config file is
+		// this create's own; another workspace's live session holding the name
+		// would otherwise keep it, and the load's sweep spare it, for as long
+		// as that session runs.
+		i.removeMCPConfig()
+	}
 	if !errors.Is(startErr, tmux.ErrSessionExists) && ts.SessionLiveness() != tmux.LivenessDead {
 		i.getLogger().Warn("instance.start.cleanup_skipped", "worktree", gw.GetWorktreePath(), "err", startErr.Error())
 		return fmt.Errorf("failed to start new session, and its agent may still be running: tmux session %s could not be confirmed gone, so the worktree %s and branch %s were left in place (check `tmux ls`; the next workspace load offers the worktree for recovery, or cleans it up once nothing runs in it): %w",
@@ -1219,6 +1226,12 @@ func (i *Instance) Kill() (err error) {
 	if gitWT != nil && !isWorkspaceTerm {
 		archiveClaudeTempFn(i.ConfigDir, gitWT.GetWorktreePath(), "kill")
 		i.archiveChat(gitWT.GetWorktreePath(), "kill")
+	}
+	// Last: the file is the record's own only once nothing failed (a failed
+	// kill returned above, its restored Program still naming the file), and
+	// a session started elsewhere under the name keeps it.
+	if !nameHeld {
+		i.removeMCPConfig()
 	}
 	return NewNotice(notices...)
 }
