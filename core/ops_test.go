@@ -442,3 +442,48 @@ func TestDeliverStart_AFailedStartRemovesTheMCPConfig(t *testing.T) {
 	assert.NoFileExists(t, path)
 	assert.Empty(t, m.mcpHeld)
 }
+
+func TestDeliverStart_AFailedStartKeepsAGapCreatesFile(t *testing.T) {
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	m.SetWorkspacesForTest(ws)
+	inst, oldPath := failedStartInst(t, ws, "gap")
+	ws.add(inst)
+	err := inst.Start(true)
+	require.Error(t, err)
+	m.Deliver(StartResult{Instance: inst, Owner: ws, Err: err})
+	out := m.Drain()
+	require.Len(t, out.Jobs, 1, "deliverStart ran, its job has not")
+	spec := NewInstance{Title: "gap", Path: t.TempDir(), Program: "claude", MCPServers: mcpServersFixture()}
+
+	_, ok := m.createWS(ws, spec, 7)
+	rs := replies(m.Drain())
+	assert.False(t, ok)
+	require.Len(t, rs, 1)
+	assert.ErrorContains(t, rs[0].Err, "holds this session's name")
+	assert.FileExists(t, oldPath, "the old file is still there")
+
+	m.Deliver(out.Jobs[0]())
+
+	_, ok = m.createWS(ws, spec, 8)
+	m.Drain()
+	assert.True(t, ok, "the path is free once the job reported")
+	assert.FileExists(t, oldPath, "the new create's file, which nothing of the old instance removes")
+}
+
+func TestKill_AnUnstartedMCPInstanceRemovesItsFile(t *testing.T) {
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	m.SetWorkspacesForTest(ws)
+	id, ok := m.createWS(ws, NewInstance{Title: "unstarted", Path: t.TempDir(), Program: "claude", MCPServers: mcpServersFixture()}, 1)
+	require.True(t, ok)
+	m.Drain()
+	path := session.MCPConfigPath(ws.configDir(), "unstarted")
+	require.FileExists(t, path)
+
+	m.Kill(id, 2)
+	run(m, m.Drain())
+
+	assert.NoFileExists(t, path)
+	assert.Empty(t, ws.instances())
+}
