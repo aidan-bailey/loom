@@ -22,11 +22,11 @@ import (
 
 // files is the flow tree. all: keeps plugin/.claude-plugin, which a plain
 // pattern skips; plain lib leaves out a __pycache__ a local test run left.
-// Of superpowers/ only what a session runs ships: its manifest, hooks, skills
-// and licence; its README, release notes, UPSTREAM.md and tests stay in the
-// repo.
+// Of superpowers/ only what a session runs ships: its manifest, agents,
+// hooks, skills and licence; its README, release notes, UPSTREAM.md and tests
+// stay in the repo.
 //
-//go:embed all:plugin lib all:superpowers/.claude-plugin superpowers/hooks superpowers/skills superpowers/LICENSE
+//go:embed all:plugin lib all:superpowers/.claude-plugin superpowers/agents superpowers/hooks superpowers/skills superpowers/LICENSE
 var files embed.FS
 
 // EnvRoot names a launch's flow root in its environment.

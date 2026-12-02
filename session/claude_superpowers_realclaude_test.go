@@ -18,7 +18,8 @@ import (
 // TestRealClaude_LoomsSuperpowersReplacesTheInstalledOne checks the premise
 // loom's superpowers copy rests on (spec 2026-12-02 §1.5): Claude loads a
 // --plugin-dir plugin named superpowers in place of an installed, enabled
-// superpowers@<marketplace>, so a launch with flow never runs both. It runs
+// superpowers@<marketplace>, its agents included, so a launch with flow never
+// runs both. It runs
 // against the default account (~/.claude: the test process's
 // CLAUDE_CONFIG_DIR is IsolateLoomDirs' empty one, so the run drops it, as the
 // other real-Claude tests do), skips when that account enables no
@@ -93,6 +94,8 @@ func TestRealClaude_LoomsSuperpowersReplacesTheInstalledOne(t *testing.T) {
 		assert.Equal(t, 1, n, "%s listed %d times", name, n)
 	}
 	assert.Equal(t, 1, bootstraps, "exactly one superpowers bootstrap")
+	agents, _ := initEv["agents"].([]any)
+	assert.Contains(t, agents, "superpowers:implementer", "loom's copy's agents load")
 }
 
 // enablesSuperpowers reports whether the settings file enables a

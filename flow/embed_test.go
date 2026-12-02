@@ -24,7 +24,7 @@ func TestWrite_WritesThePluginAndToolsButNoTests(t *testing.T) {
 	assert.FileExists(t, filepath.Join(dir, "lib", "guarded-agents.txt"))
 	assert.NoFileExists(t, filepath.Join(dir, "lib", "flowconf_test.py"))
 	sp := filepath.Join(dir, SuperpowersDir)
-	for _, shipped := range []string{".claude-plugin/plugin.json", "hooks/hooks.json", "skills/brainstorming/SKILL.md", "LICENSE"} {
+	for _, shipped := range []string{".claude-plugin/plugin.json", "agents/implementer.md", "hooks/hooks.json", "skills/brainstorming/SKILL.md", "LICENSE"} {
 		assert.FileExists(t, filepath.Join(sp, filepath.FromSlash(shipped)), "superpowers ships %s", shipped)
 	}
 	assert.NoDirExists(t, filepath.Join(sp, "tests"), "superpowers' tests don't ship")

@@ -36,3 +36,14 @@ Each change loom made to upstream, with the spec section that asks for it.
 2. **The companion's stop tests run on Nix (loom's tests).** `tests/brainstorm-server/stop-server.test.sh`'s
    three impostor processes sleep in node instead of a renamed `sleep(1)`, which a multicall coreutils runs as
    the program its argv[0] names and so exits at once.
+3. **The dispatch templates are pinned agents (spec §3).** `agents/implementer.md`, `task-reviewer.md`,
+   `re-reviewer.md`, `code-reviewer.md` and `builder-check.md` hold the prompt text of
+   `subagent-driven-development/{implementer,task-reviewer,re-review}-prompt.md`,
+   `requesting-code-review/code-reviewer.md` and `brainstorming/builder-check-prompt.md` (deleted), with each
+   controller-filled placeholder turned into "your dispatch names/gives"; `agents/sdd-controller.md` holds
+   `claude-code-tools.md`'s orchestrator instruction. Models and tools as `flow/PROVENANCE.md` records. SDD
+   (process graph, template lines, the no-subagents contract, Model Selection's named tiers and pin
+   fallback), its `fix-loop.md` and `final-review.md`, requesting-code-review (which gained the old template's
+   example output as "What comes back"), brainstorming's builder check and executing-plans' final review
+   dispatch the agents by `superpowers:<name>`. Brainstorming's and executing-plans' "without a subagent tool"
+   fallbacks went with the templates they read (spec §5.2).

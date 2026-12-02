@@ -124,3 +124,16 @@ Pin changes from the move into loom on, 2026-11-05. Each entry goes under its ag
 - 2026-11-20, re-reviews only: a fix round's, a story's or the final round's (`agents/story-reviewer.md`, `docs/dispatch.md`); its narrower first review of a story the plan review vouched for went with `flow:plan-reviewer` (the owner, after the 2026-11-20 retro); no pin changed.
 
 ## verifier
+
+## Superpowers' agents (flow/superpowers/agents), 2026-12-02
+
+Set by the owner in the design session (spec `docs/superpowers/specs/2026-12-02-claude-specialised-superpowers-design.md` §3), each matching the flow agent tuned for the same job. A dispatch's own `model` and `effort` override them (superpowers' Model Selection); the pin is what a dispatch naming neither gets.
+
+| Agent | Model | Effort | Tools |
+|---|---|---|---|
+| implementer | sonnet | high | Bash, Read, Write, Edit, SendMessage, ToolSearch |
+| task-reviewer | sonnet | high | Bash, Read, SendMessage |
+| re-reviewer | sonnet | high | Bash, Read, SendMessage |
+| code-reviewer | opus | high | Bash, Read, SendMessage |
+| builder-check | sonnet | high | Bash, Read, SendMessage |
+| sdd-controller | sonnet | high | all |

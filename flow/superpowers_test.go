@@ -38,6 +38,7 @@ var substitutionAllowed = map[string]int{}
 var removedFiles = []string{
 	"codex-tools.md", "gemini-tools.md", "pi-tools.md", "antigravity-tools.md", "hermes-tools.md", "muse-tools.md",
 	"run-hook.cmd", "hooks-cursor.json", "gemini-extension.json",
+	"implementer-prompt.md", "task-reviewer-prompt.md", "re-review-prompt.md", "code-reviewer.md", "builder-check-prompt.md",
 }
 
 // shippedDirs are the parts of superpowers/ that flow.Write ships.
@@ -192,5 +193,88 @@ func TestSuperpowers_NamesLoomReliesOn(t *testing.T) {
 	brainstorming := read(t, "superpowers/skills/brainstorming/SKILL.md")
 	for _, want := range []string{"A small change", "A project", "Builder check", "docs/superpowers/specs/"} {
 		assert.Contains(t, brainstorming, want, "brainstorming")
+	}
+}
+
+// agentPin is what spec §3 pins for one of superpowers' agents (the owner's
+// defaults, 2026-12-02): tools "" means no tools line, so every tool.
+type agentPin struct{ model, effort, tools, skills string }
+
+var agentPins = map[string]agentPin{
+	"implementer":    {"sonnet", "high", "Bash, Read, Write, Edit, SendMessage, ToolSearch", "superpowers:test-driven-development, superpowers:verification-before-completion"},
+	"task-reviewer":  {"sonnet", "high", "Bash, Read, SendMessage", ""},
+	"re-reviewer":    {"sonnet", "high", "Bash, Read, SendMessage", ""},
+	"code-reviewer":  {"opus", "high", "Bash, Read, SendMessage", ""},
+	"builder-check":  {"sonnet", "high", "Bash, Read, SendMessage", ""},
+	"sdd-controller": {"sonnet", "high", "", ""},
+}
+
+func TestSuperpowers_AgentsCarryTheirPins(t *testing.T) {
+	paths, err := filepath.Glob(filepath.FromSlash("superpowers/agents/*.md"))
+	require.NoError(t, err)
+	var names []string
+	for _, p := range paths {
+		names = append(names, strings.TrimSuffix(filepath.Base(p), ".md"))
+	}
+	var want []string
+	for name := range agentPins {
+		want = append(want, name)
+	}
+	assert.ElementsMatch(t, want, names, "superpowers ships exactly the agents spec §3 names")
+	for name, pin := range agentPins {
+		p := "superpowers/agents/" + name + ".md"
+		if _, err := os.Stat(filepath.FromSlash(p)); err != nil {
+			continue // reported above
+		}
+		fm, body := frontmatter(t, p)
+		assert.Equal(t, name, fm["name"], p)
+		assert.NotEmpty(t, fm["description"], p)
+		assert.NotEmpty(t, strings.TrimSpace(body), p)
+		assert.Equal(t, pin.model, fm["model"], "%s model", p)
+		assert.Equal(t, pin.effort, fm["effort"], "%s effort", p)
+		tools, hasTools := fm["tools"]
+		if pin.tools == "" {
+			assert.False(t, hasTools, "%s has every tool, so no tools line", p)
+		} else {
+			assert.Equal(t, pin.tools, tools, "%s tools", p)
+			assert.NotContains(t, strings.Split(tools, ", "), "Agent", "%s must not dispatch subagents", p)
+		}
+		assert.Equal(t, pin.skills, fm["skills"], "%s preloads", p)
+		for _, skill := range strings.Split(pin.skills, ", ") {
+			if skill == "" {
+				continue
+			}
+			assert.FileExists(t, filepath.FromSlash("superpowers/skills/"+strings.TrimPrefix(skill, "superpowers:")+"/SKILL.md"), "%s preloads %s", p, skill)
+		}
+		for _, ignored := range []string{"hooks", "mcpServers", "permissionMode"} {
+			_, has := fm[ignored]
+			assert.False(t, has, "%s sets %s, which Claude ignores in a plugin agent", p, ignored)
+		}
+	}
+}
+
+// Another plugin's agent can share a bare name (feature-dev:code-reviewer), so
+// every skill dispatches superpowers' agents by their namespaced names, and
+// none of the dispatches these agents replaced goes to a general-purpose one.
+func TestSuperpowers_DispatchesNameTheirAgents(t *testing.T) {
+	var all strings.Builder
+	for _, p := range shippedFiles(t) {
+		if strings.HasPrefix(p, "superpowers/skills/") && strings.HasSuffix(p, ".md") {
+			all.WriteString(read(t, p))
+		}
+	}
+	for name := range agentPins {
+		if name == "sdd-controller" {
+			continue // the delegated controller's skill names it (part 2's last task)
+		}
+		assert.Contains(t, all.String(), "superpowers:"+name, "no skill dispatches superpowers:%s", name)
+	}
+	for _, p := range []string{
+		"superpowers/skills/subagent-driven-development/SKILL.md",
+		"superpowers/skills/requesting-code-review/SKILL.md",
+		"superpowers/skills/brainstorming/SKILL.md",
+		"superpowers/skills/executing-plans/SKILL.md",
+	} {
+		assert.NotContains(t, read(t, p), "general-purpose", "%s still dispatches a general-purpose subagent for a pinned agent's job", p)
 	}
 }
