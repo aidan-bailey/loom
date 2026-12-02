@@ -315,6 +315,7 @@ func TestModelView_CloneKeepsEveryField(t *testing.T) {
 	loadWebInto(t, m, webJSON)
 	m.web.rev = 3
 	m.web.quickReplies = []string{"yes", "/compact"}
+	m.web.integration.tokens = []*integrationToken{{name: "weaver", hash: [32]byte{1}, created: webT0}}
 	m.buildSweepHours = 12
 	v := m.modelView()
 	require.Equal(t, "b", v.Registry.LastUsed, "fixture: the view holds every field")
@@ -322,6 +323,7 @@ func TestModelView_CloneKeepsEveryField(t *testing.T) {
 	require.Len(t, v.Web.Devices, 2, "fixture: the view holds the devices")
 	require.EqualValues(t, 3, v.Web.Rev, "fixture: and the revision")
 	require.Equal(t, []string{"yes", "/compact"}, v.Web.QuickReplies, "fixture: and the quick replies")
+	require.Len(t, v.Web.Integration.Tokens, 1, "fixture: and the integration tokens")
 	require.Equal(t, 12, v.BuildSweep.AfterHours, "fixture: and the build sweep")
 
 	c := v.Clone()
@@ -336,6 +338,8 @@ func TestModelView_CloneKeepsEveryField(t *testing.T) {
 	assert.Equal(t, "iPad", v.Web.Devices[0].Name, "a deep copy of the devices too")
 	c.Web.QuickReplies[0] = "changed"
 	assert.Equal(t, "yes", v.Web.QuickReplies[0], "a deep copy of the quick replies too")
+	c.Web.Integration.Tokens[0].Name = "changed"
+	assert.Equal(t, "weaver", v.Web.Integration.Tokens[0].Name, "a deep copy of the integration tokens too")
 }
 
 // TestGitHubView_CloneKeepsEveryField: a replica hands out clones of the

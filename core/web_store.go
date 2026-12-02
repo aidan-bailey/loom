@@ -51,6 +51,26 @@ type webState struct {
 	now            func() time.Time // nil means time.Now; tests set it
 	quickReplies   []string         // the user's quick replies; nil while unset (the app offers DefaultQuickReplies)
 	terminal       bool             // the web terminal's switch; in web.json as "terminal", left out while off
+	integration    integrationState // the integration listener and its tokens; in web.json as "integration"
+}
+
+// integrationState is the integration API's settings and tokens: what
+// web.json holds of them, and what the web layer reported (memory only).
+type integrationState struct {
+	listen     string              // an empty listen is off
+	rev        uint64              // ConfigureIntegration's count, in web.json so a restart keeps counting
+	tokens     []*integrationToken // sorted by name
+	serving    bool                // set by IntegrationServing
+	addr       string              // set by IntegrationServing
+	servingErr string              // set by IntegrationServing; the view's Error is loadErr when set, else this
+}
+
+// integrationToken is a token of the integration API. Only the SHA-256 of its
+// 32 raw bytes is kept.
+type integrationToken struct {
+	name              string
+	hash              [32]byte
+	created, lastUsed time.Time
 }
 
 // webDevice is a paired device. Its token is never kept, only the SHA-256
@@ -110,6 +130,14 @@ func (w *webState) view() WebView {
 	for _, d := range w.devices {
 		v.Devices = append(v.Devices, WebDevice{Name: d.name, Paired: d.paired, LastSeen: d.lastSeen, Notify: d.notify, Push: d.push})
 	}
+	in := w.integration
+	v.Integration = IntegrationView{Listen: in.listen, Serving: in.serving, Addr: in.addr, Error: in.servingErr, Rev: in.rev}
+	if w.loadErr != "" {
+		v.Integration.Error = w.loadErr
+	}
+	for _, t := range in.tokens {
+		v.Integration.Tokens = append(v.Integration.Tokens, IntegrationToken{Name: t.name, Created: t.created, LastUsed: t.lastUsed})
+	}
 	return v
 }
 
@@ -129,6 +157,25 @@ type webFile struct {
 	// that does not know the key drops it when it rewrites the file, which
 	// turns the terminal off.
 	Terminal bool `json:"terminal,omitempty"`
+	// Integration is the integration API's block, left out until the feature
+	// is used: a file that never used it is as it always was.
+	Integration *webFileIntegration `json:"integration,omitempty"`
+}
+
+// webFileIntegration is the integration block of web.json.
+type webFileIntegration struct {
+	Listen string                    `json:"listen"`
+	Rev    uint64                    `json:"rev"`
+	Tokens []webFileIntegrationToken `json:"tokens"`
+}
+
+// webFileIntegrationToken is one integration token of web.json: its hash as
+// 64 hex digits.
+type webFileIntegrationToken struct {
+	Name     string    `json:"name"`
+	SHA256   string    `json:"sha256"`
+	Created  time.Time `json:"created"`
+	LastUsed time.Time `json:"last_used"`
 }
 
 // webFileVAPID is the key pair, each half as unpadded base64url.
@@ -265,8 +312,59 @@ func (w *webState) adopt(f webFile) error {
 		}
 		w.quickReplies = replies
 	}
+	in, err := f.Integration.adopt()
+	if err != nil {
+		return fmt.Errorf("integration: %w", err)
+	}
+	w.integration = in
 	slices.SortFunc(w.devices, func(a, b *webDevice) int { return strings.Compare(a.name, b.name) })
 	return nil
+}
+
+// adopt checks the integration block and builds its state, tokens sorted by
+// name; a nil block is the zero state.
+func (f *webFileIntegration) adopt() (integrationState, error) {
+	if f == nil {
+		return integrationState{}, nil
+	}
+	if f.Listen != "" {
+		if err := ValidateIntegrationListen(f.Listen); err != nil {
+			return integrationState{}, err
+		}
+	}
+	if len(f.Tokens) > MaxIntegrationTokens {
+		return integrationState{}, fmt.Errorf("%d tokens; at most %d", len(f.Tokens), MaxIntegrationTokens)
+	}
+	in := integrationState{listen: f.Listen, rev: f.Rev}
+	names := map[string]bool{}
+	hashes := map[[32]byte]bool{}
+	for _, ft := range f.Tokens {
+		name, err := ValidateIntegrationTokenName(ft.Name)
+		if err != nil {
+			return integrationState{}, fmt.Errorf("token %q: %w", ft.Name, err)
+		}
+		if name != ft.Name {
+			return integrationState{}, fmt.Errorf("token %q: the name has spaces around it", ft.Name)
+		}
+		raw, err := hex.DecodeString(ft.SHA256)
+		if err != nil || len(raw) != sha256.Size {
+			return integrationState{}, fmt.Errorf("token %q: sha256 is not 64 hex digits", ft.Name)
+		}
+		t := &integrationToken{name: name, created: ft.Created, lastUsed: ft.LastUsed}
+		copy(t.hash[:], raw)
+		switch {
+		case t.hash == [32]byte{}:
+			return integrationState{}, fmt.Errorf("token %q: sha256 is the zero hash", ft.Name)
+		case names[name]:
+			return integrationState{}, fmt.Errorf("token %q is listed twice", name)
+		case hashes[t.hash]:
+			return integrationState{}, fmt.Errorf("token %q shares a hash with another token", name)
+		}
+		names[name], hashes[t.hash] = true, true
+		in.tokens = append(in.tokens, t)
+	}
+	slices.SortFunc(in.tokens, func(a, b *integrationToken) int { return strings.Compare(a.name, b.name) })
+	return in, nil
 }
 
 // key decodes the key pair and checks that the public half is the private
@@ -402,6 +500,13 @@ func (m *Model) saveWeb() error {
 	if w.quickReplies != nil {
 		replies := slices.Clone(w.quickReplies)
 		f.QuickReplies = &replies
+	}
+	if in := w.integration; in.listen != "" || len(in.tokens) > 0 || in.rev != 0 {
+		fi := &webFileIntegration{Listen: in.listen, Rev: in.rev, Tokens: []webFileIntegrationToken{}}
+		for _, t := range in.tokens {
+			fi.Tokens = append(fi.Tokens, webFileIntegrationToken{Name: t.name, SHA256: hex.EncodeToString(t.hash[:]), Created: t.created.UTC(), LastUsed: t.lastUsed.UTC()})
+		}
+		f.Integration = fi
 	}
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
