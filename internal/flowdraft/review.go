@@ -199,8 +199,8 @@ func (e *engine) reviewFindings(t *flowcore.Track, s *Story, jr Joined, r flowco
 		if err != nil {
 			return err
 		}
-		e.st.findingByID(id).Text += "\nDecision: " + v.Answer
-		fmt.Fprintf(&b, "  decision: %s\n", v.Answer)
+		e.st.findingByID(id).Text += "\nDecision: " + decisionText(v.Answer)
+		fmt.Fprintf(&b, "  decision: %s\n", decisionText(v.Answer))
 	}
 	fmt.Fprintf(&b, "\nCOVERAGE %s\n", coverage)
 	if e.reviews == nil {

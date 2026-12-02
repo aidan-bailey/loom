@@ -87,12 +87,26 @@ func (e *engine) askPremises(t *flowcore.Track, pass int, recs []recorded) (bool
 			return asked, err
 		}
 		if f := e.st.findingByID(r.id); r.w.Kind == placeDraft {
-			f.Text += "\nDecision: " + v.Answer
+			f.Text += "\nDecision: " + decisionText(v.Answer)
 		} else {
 			f.State = FindingFixed
 		}
 	}
 	return asked, nil
+}
+
+// continueDecision is what a fixer reads for an owner's `continue` on a design
+// finding or premise: the word alone is no instruction.
+const continueDecision = "go on as the draft stands: the owner chose no change for this finding"
+
+// decisionText is the decision a fixer is given for a verdict's answer: the
+// answer, except that the word `continue` (the owner's, or a manager's
+// `ANSWER: continue`, which reads the same) becomes continueDecision.
+func decisionText(answer string) string {
+	if answer == flowcore.WordContinue {
+		return continueDecision
+	}
+	return answer
 }
 
 // askForms asks a form question for each story whose landmine marker is in a
