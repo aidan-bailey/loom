@@ -73,7 +73,7 @@ func newFlowCmd() *cobra.Command {
 			},
 		})
 	}
-	cmd.AddCommand(newFlowGuardCmd(), newFlowPathCmd(), newFlowImportCmd(), newFlowWaitCmd(), newFlowGatesCmd(), newFlowAgentCmd(), newFlowRunCmd(), newFlowDraftCmd(), newFlowSubmitCmd())
+	cmd.AddCommand(newFlowGuardCmd(), newFlowPathCmd(), newFlowImportCmd(), newFlowWaitCmd(), newFlowGatesCmd(), newFlowAgentCmd(), newFlowRunCmd(), newFlowDraftCmd(), newFlowSubmitCmd(), newFlowPipelinesCmd())
 	return cmd
 }
 

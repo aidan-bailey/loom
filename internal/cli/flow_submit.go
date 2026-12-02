@@ -200,3 +200,39 @@ func newFlowSubmitCmd() *cobra.Command {
 		},
 	}
 }
+
+func newFlowPipelinesCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "pipelines",
+		Short: "List this worktree's pipeline records and their states",
+		Long: "Reads the worktree's pipeline records from the files and calls no daemon. Prints a line a record, by file " +
+			"name: `<id>  <state>  <plan>`, or `<file>  unreadable: <why>` for a file that does not load. Prints nothing " +
+			"when there is none, and makes no directory.",
+		Args: cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			loomErrors(c)
+			conf, cleanup, err := newFlowConf()
+			if err != nil {
+				return &ExitError{Code: exitNotRun, Msg: err.Error()}
+			}
+			defer cleanup()
+			state, err := conf.State()
+			if err != nil {
+				return &ExitError{Code: exitNotRun, Msg: err.Error()}
+			}
+			files, err := flowpipe.List(state)
+			if err != nil {
+				return &ExitError{Code: exitNotRun, Msg: "loom flow pipelines: " + err.Error()}
+			}
+			out := c.OutOrStdout()
+			for _, f := range files {
+				if f.Err != nil {
+					fmt.Fprintf(out, "%s  unreadable: %v\n", filepath.Base(f.Path), f.Err)
+					continue
+				}
+				fmt.Fprintf(out, "%s  %s  %s\n", f.Rec.ID, f.Rec.State, f.Rec.Plan)
+			}
+			return nil
+		},
+	}
+}

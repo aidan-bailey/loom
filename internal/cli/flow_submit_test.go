@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/core/rpc"
 	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/session/claudemod"
 	"github.com/spf13/cobra"
@@ -231,4 +232,54 @@ func TestFlowSubmit_TheDaemonsRefusalIsExit2(t *testing.T) {
 	_, _, err = runSubmit(t, "docs/plan.md")
 	require.ErrorAs(t, err, &exit)
 	assert.Equal(t, exitNotRun, exit.Code)
+}
+
+// runPipelines runs `loom flow pipelines`.
+func runPipelines(t *testing.T) (string, error) {
+	t.Helper()
+	cmd := newFlowCmd()
+	var out strings.Builder
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"pipelines"})
+	err := cmd.Execute()
+	return out.String(), err
+}
+
+func TestFlowPipelines_ListsTheWorktreesRecords(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	for id, st := range map[string]string{"plan": flowpipe.StateEnded, "plan-2": flowpipe.StateDrafting} {
+		require.NoError(t, flowpipe.Save(flowpipe.Path(state, id), &flowpipe.Record{
+			Schema: flowpipe.Schema, ID: id, State: st, Plan: "docs/plan.md", Submitted: "2026-11-30T10:00:00Z"}))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(flowpipe.Dir(state), "broken.json"), []byte("{"), 0o600))
+
+	out, err := runPipelines(t)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	require.Len(t, lines, 3, out)
+	assert.True(t, strings.HasPrefix(lines[0], "broken.json  unreadable: "), lines[0])
+	assert.Contains(t, lines[0], "bad JSON")
+	assert.Equal(t, "plan-2  drafting  docs/plan.md", lines[1])
+	assert.Equal(t, "plan  ended  docs/plan.md", lines[2])
+}
+
+func TestFlowPipelines_NoRecordsPrintsNothingAndMakesNothing(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	out, err := runPipelines(t)
+	require.NoError(t, err)
+	assert.Empty(t, out)
+	_, err = os.Stat(flowpipe.Dir(state))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestFlowPipelines_CallsNoDaemon(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	require.NoError(t, flowpipe.Save(flowpipe.Path(state, "plan"), &flowpipe.Record{
+		Schema: flowpipe.Schema, ID: "plan", State: flowpipe.StateEnded, Plan: "docs/plan.md", Submitted: "2026-11-30T10:00:00Z"}))
+	prev := Join
+	Join = func() (*rpc.Client, error) { t.Fatalf("joined the daemon"); return nil, nil }
+	t.Cleanup(func() { Join = prev })
+	out, err := runPipelines(t)
+	require.NoError(t, err)
+	assert.Equal(t, "plan  ended  docs/plan.md\n", out)
 }
