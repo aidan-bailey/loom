@@ -39,6 +39,18 @@ func commitAll(t *testing.T, msg string) {
 	}
 }
 
+// commitPaths commits only the named paths, so a break made earlier (a dirty
+// file) stays dirty.
+func commitPaths(t *testing.T, msg string, paths ...string) {
+	t.Helper()
+	add := append([]string{"add", "--"}, paths...)
+	commit := append([]string{"commit", "-q", "-m", msg, "--"}, paths...)
+	for _, args := range [][]string{add, commit} {
+		out, err := exec.Command("git", args...).CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+}
+
 // submitEnv is draftStartFixture with the submit's seams: LOOM_LAUNCH set, a
 // committed plan that has a Budget line, an estimate of "E\n", and a sender
 // that records the request and answers InstanceID 4.
@@ -122,7 +134,7 @@ var submitRefusals = []struct {
 		"loom flow check-plan --skeleton failed:\nFAIL plan: x"},
 	{"no budget line", func(t *testing.T, _ *submitEnv) {
 		require.NoError(t, os.WriteFile("docs/plan.md", []byte(submitPlan("")), 0o600))
-		commitAll(t, "no budget")
+		commitPaths(t, "no budget", "docs/plan.md")
 	}, "the skeleton has no **Budget:** line"},
 	{"a dirty tree", func(t *testing.T, _ *submitEnv) {
 		require.NoError(t, os.WriteFile("scratch.txt", []byte("x"), 0o600))
