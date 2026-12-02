@@ -173,12 +173,12 @@ func parseSettlement(lines []string) (settlement, error) {
 			}
 			s.Closed[id] = text
 		} else if v, ok := tagLine(line, "SPLIT:"); ok {
-			story, halves, err := idAndText("SPLIT:", v)
+			story, halves, err := storyAndText("SPLIT:", v)
 			if err != nil {
 				return settlement{}, err
 			}
 			a, b, _ := strings.Cut(halves, ",")
-			a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+			a, b = storyID(a), storyID(b)
 			if a == "" || b == "" || a == b || strings.ContainsAny(a+b, ", \t") {
 				return settlement{}, fmt.Errorf("a SPLIT: line names two different halves, as `SPLIT: <story id>: <half id>, <half id>`: %q", v)
 			}
@@ -189,7 +189,7 @@ func parseSettlement(lines []string) (settlement, error) {
 			}
 			s.Splits = append(s.Splits, Split{Story: story, A: a, B: b})
 		} else if v, ok := tagLine(line, "FIX:"); ok {
-			story, text, err := idAndText("FIX:", v)
+			story, text, err := storyAndText("FIX:", v)
 			if err != nil {
 				return settlement{}, err
 			}
@@ -207,7 +207,7 @@ func parseSettlement(lines []string) (settlement, error) {
 			}
 			var stories []string
 			for _, st := range strings.Split(list, ",") {
-				st = strings.TrimSpace(st)
+				st = storyID(st)
 				if st == "" || strings.ContainsAny(st, " \t") {
 					return settlement{}, fmt.Errorf("a WAVE: line names stories, as `WAVE: <finding id>: <story id>[, <story id>]`: %q", v)
 				}
@@ -230,6 +230,35 @@ func idAndText(tag, v string) (id, text string, err error) {
 	return id, text, nil
 }
 
+// storyRefRE reads a story named as a manager writes it besides its bare id:
+// `Story 4` (any case) or `S4`, the id starting with a digit.
+var storyRefRE = regexp.MustCompile(`^(?:(?i:story)\s+|S)(\d[0-9A-Za-z]*(?:\.[0-9A-Za-z]+)*)$`)
+
+// storyID is s trimmed, and the id alone when s names the story as `Story
+// <id>` or `S<id>`; anything else is kept as written, for the check to
+// refuse a story the skeleton does not list. The managers of the 2026-11-30
+// drafts wrote `FIX: Story 4:` and `FIX: S6:`, and each was sent back.
+func storyID(s string) string {
+	s = strings.TrimSpace(s)
+	if m := storyRefRE.FindStringSubmatch(s); m != nil {
+		return m[1]
+	}
+	return s
+}
+
+// storyAndText is idAndText for a line whose id is a story (FIX:, SPLIT:),
+// read through storyID.
+func storyAndText(tag, v string) (id, text string, err error) {
+	before, after, ok := strings.Cut(v, ":")
+	if !ok {
+		return idAndText(tag, v)
+	}
+	if id, text, err = idAndText(tag, storyID(before)+":"+after); err != nil {
+		return "", "", fmt.Errorf("a %s line is `%s <story id>: <text>`: %q", tag, tag, v)
+	}
+	return id, text, nil
+}
+
 // drafterLines is what a drafter's report says besides its status: the
 // entry lines that cannot hold (each `<the entry line>: <why>`), the
 // findings it left unapplied by id with why, and the gap it ends on.
@@ -240,12 +269,13 @@ type drafterLines struct {
 }
 
 // parseDrafter reads a drafter's ENTRY:, UNAPPLIED: and QUESTION: lines. An
-// empty value is no line, and the last QUESTION: is the gap.
+// empty value is no line, and so is `ENTRY: none`, the drafter's word that
+// every entry line holds; the last QUESTION: is the gap.
 func parseDrafter(text string) drafterLines {
 	d := drafterLines{Unapplied: map[string]string{}}
 	for _, line := range strings.Split(text, "\n") {
 		if v, ok := tagLine(line, "ENTRY:"); ok {
-			if v != "" {
+			if v != "" && !strings.EqualFold(strings.TrimSuffix(v, "."), "none") {
 				d.Entries = append(d.Entries, v)
 			}
 		} else if v, ok := tagLine(line, "UNAPPLIED:"); ok {

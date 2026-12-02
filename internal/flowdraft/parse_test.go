@@ -137,6 +137,29 @@ func TestParseSettlement(t *testing.T) {
 	assert.Equal(t, map[string][]string{"R3.2": {"3", "4"}}, s.Waves)
 }
 
+func TestParseSettlement_ReadsAStoryWrittenAsStoryNOrSN(t *testing.T) {
+	s, err := parseSettlement([]string{
+		"FIX: Story 4: every call takes the rev",
+		"FIX: S6: Files gains job_shim_test.go",
+		"FIX: story 4b: the half's entry",
+		"FIX: 5: unchanged",
+		"SPLIT: Story 3: S3, Story 3b",
+		"WAVE: R3.2: Story 3, S4, 5",
+	})
+	require.NoError(t, err, "the 2026-11-30 drafts' managers wrote `FIX: Story 4:` and `FIX: S6:`, each a send-back")
+	assert.Equal(t, []Fix{{Story: "4", Text: "every call takes the rev"}, {Story: "6", Text: "Files gains job_shim_test.go"}, {Story: "4b", Text: "the half's entry"}, {Story: "5", Text: "unchanged"}}, s.Fixes)
+	assert.Equal(t, []Split{{Story: "3", A: "3", B: "3b"}}, s.Splits)
+	assert.Equal(t, map[string][]string{"R3.2": {"3", "4", "5"}}, s.Waves)
+	_, err = parseSettlement([]string{"FIX: Story 5's draft: x"})
+	assert.Error(t, err, "a story named with more words than `Story <id>` is still refused")
+	s, err = parseSettlement([]string{"FIX: Sx: x"})
+	require.NoError(t, err)
+	assert.Equal(t, "Sx", s.Fixes[0].Story, "only an S before a number is the story prefix; anything else stays as written, for the check to refuse an unknown story")
+	s, err = parseSettlement([]string{"SETTLED: S1: x"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"S1": "x"}, s.Settled, "a finding id is never read as a story")
+}
+
 func TestParseSettlement_NoLinesIsEmptyNotAnError(t *testing.T) {
 	s, err := parseSettlement(nil)
 	require.NoError(t, err)
@@ -205,6 +228,14 @@ func TestParseDrafter_NothingToReport(t *testing.T) {
 	assert.Empty(t, d.Unapplied)
 	assert.Equal(t, "", d.Question)
 	assert.Equal(t, "second", parseDrafter("QUESTION: first\nQUESTION: second\n").Question, "the last gap is the one the report ends on")
+}
+
+func TestParseDrafter_AnEntryOfNoneIsNoEntry(t *testing.T) {
+	for _, text := range []string{"ENTRY: none\nSTATUS: DONE\n", "- ENTRY: None.\n", "ENTRY: NONE\n"} {
+		assert.Empty(t, parseDrafter(text).Entries, "%q: the drafter says every entry line holds; the 2026-11-30 drafts asked the manager a plan-check question on the word", text)
+	}
+	d := parseDrafter("ENTRY: none\nENTRY: Story 2 **Files:**: none of the tests it needs is listed; add flow_test.go\n")
+	assert.Equal(t, []string{"Story 2 **Files:**: none of the tests it needs is listed; add flow_test.go"}, d.Entries, "a line that only starts with the word is an entry")
 }
 
 func TestParseDrafter_ReadsLeniently(t *testing.T) {
