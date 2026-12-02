@@ -284,6 +284,11 @@ type Model struct {
 	// would interleave.
 	flowSubmitting bool
 
+	// pipeWrites is the write queue of each pipeline record, by path
+	// (flow_pipeline.go): in the model, not the session's flowState, which
+	// publishViews forgets once no workspace holds the session.
+	pipeWrites map[string]*pipeWrite
+
 	// out holds the events and the jobs queued since the last take; bgJobs
 	// the background jobs (spawnBackground), kept apart so a loop stopping
 	// can wait for the others alone (takeJobsSplit).
@@ -586,6 +591,8 @@ func (m *Model) Deliver(msg any) {
 		m.deliverFlowAuto(msg)
 	case flowSubmitResult:
 		m.deliverFlowSubmit(msg)
+	case pipelineSaveResult:
+		m.deliverPipelineSave(msg)
 	case issueResult, turnsResult, diffResult, jobLogResult, flowsResult, flowDocResult, terminalResult:
 		// Only its Reply carries it (deliverTracked).
 	default:

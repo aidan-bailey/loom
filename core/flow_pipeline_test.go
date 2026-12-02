@@ -678,3 +678,253 @@ func TestPipelineEnv_Refuses(t *testing.T) {
 		}
 	}
 }
+
+// deliverJobs runs jobs and delivers their results, once; the jobs those
+// deliveries queue stay with the model.
+func deliverJobs(m *Model, jobs []Job) {
+	for _, j := range jobs {
+		m.Deliver(j())
+	}
+}
+
+// failure is a change that appends s to a record's Failure.
+func failure(s string) func(*flowpipe.Record) bool {
+	return func(r *flowpipe.Record) bool { r.Failure += s; return true }
+}
+
+func TestSavePipeline_ChangesTheRecordFromAFreshLoad(t *testing.T) {
+	f := pipeFixture(t)
+	before := f.looks
+	orig := *f.load(t)
+	f.m.savePipeline(f.inst, f.path(), failure("x"))
+	f.pump(t)
+	got := f.load(t)
+	assert.Equal(t, "x", got.Failure)
+	got.Failure = ""
+	assert.Equal(t, orig, *got, "every other field as saved")
+	assert.Equal(t, before+1, f.looks, "one more look was asked for")
+
+	// A hand edit between the job's taking and its running is kept.
+	f.m.savePipeline(f.inst, f.path(), func(r *flowpipe.Record) bool { r.Failure = "y"; return true })
+	out := f.m.Drain()
+	require.Len(t, out.Jobs, 1)
+	hand := f.load(t)
+	hand.Approved = "2026-11-25T11:30:00Z"
+	f.save(t, hand)
+	deliverJobs(f.m, out.Jobs)
+	f.pump(t)
+	got = f.load(t)
+	assert.Equal(t, "y", got.Failure)
+	assert.Equal(t, "2026-11-25T11:30:00Z", got.Approved, "the change was applied to the file as it was when the job ran")
+
+	// A change that returns false writes nothing and asks for no look.
+	hourAgo := time.Now().Add(-time.Hour).Truncate(time.Second)
+	require.NoError(t, os.Chtimes(f.path(), hourAgo, hourAgo))
+	bytesBefore, err := os.ReadFile(f.path())
+	require.NoError(t, err)
+	before = f.looks
+	f.m.savePipeline(f.inst, f.path(), func(r *flowpipe.Record) bool { r.Failure = "never"; return false })
+	f.pump(t)
+	bytesAfter, err := os.ReadFile(f.path())
+	require.NoError(t, err)
+	assert.Equal(t, bytesBefore, bytesAfter)
+	st, err := os.Stat(f.path())
+	require.NoError(t, err)
+	assert.True(t, st.ModTime().Equal(hourAgo), "the file was not rewritten")
+	assert.Equal(t, before, f.looks, "no look for an unchanged file")
+}
+
+func TestSavePipeline_OneWritePerPathInCallOrder(t *testing.T) {
+	f := pipeFixture(t)
+	f.save(t, &flowpipe.Record{Schema: flowpipe.Schema, ID: "q", State: flowpipe.StateDrafting, Plan: "docs/q.md", Submitted: "2026-11-25T11:00:00Z"})
+	f.m.savePipeline(f.inst, f.path(), failure("a"))
+	f.m.savePipeline(f.inst, f.path(), failure("b"))
+	out := f.m.Drain()
+	require.Len(t, out.Jobs, 1, "the second call is held behind the first")
+
+	deliverJobs(f.m, out.Jobs)
+	out = f.m.Drain()
+	require.NotEmpty(t, out.Jobs, "the second write and the look")
+	deliverJobs(f.m, out.Jobs)
+	f.pump(t)
+	assert.Equal(t, "ab", f.load(t).Failure)
+	assert.NotContains(t, f.m.pipeWrites, f.path(), "the path's entry is gone")
+
+	// A second path starts its own job at once.
+	f.m.savePipeline(f.inst, f.path(), failure("c"))
+	f.m.savePipeline(f.inst, f.path("q"), failure("d"))
+	out = f.m.Drain()
+	assert.Len(t, out.Jobs, 2, "another path is not held by the first's")
+	deliverJobs(f.m, out.Jobs)
+	f.pump(t)
+	assert.Equal(t, "abc", f.load(t).Failure)
+	assert.Equal(t, "d", f.load(t, "q").Failure)
+}
+
+func TestSavePipeline_AFailedLoadOrSaveChangesNothingAndTheNextCallRuns(t *testing.T) {
+	f := pipeFixture(t)
+	missing := f.path("gone")
+	torn := f.path("torn")
+	require.NoError(t, os.WriteFile(torn, []byte("{"), 0o600))
+	paths := []string{missing, torn, f.path()}
+	over := func(r *flowpipe.Record) bool { r.Estimate = strings.Repeat("e", flowpipe.MaxEstimate+1); return true }
+	for _, p := range paths {
+		var old []byte
+		if b, err := os.ReadFile(p); err == nil {
+			old = b
+		}
+		before := f.looks
+		f.m.savePipeline(f.inst, p, over)
+		f.pump(t)
+		if old == nil {
+			assert.NoFileExists(t, p)
+		} else {
+			now, err := os.ReadFile(p)
+			require.NoError(t, err)
+			assert.Equal(t, old, now, p)
+		}
+		assert.Equal(t, before, f.looks, "a failed write asks for no look")
+		// The path is released: a good call on it runs.
+		ran := false
+		f.m.savePipelineThen(f.inst, p, func(r *flowpipe.Record) bool { ran = true; return false }, nil)
+		f.pump(t)
+		assert.Equal(t, p == f.path(), ran, "the good call ran its change where there is a record to load: "+p)
+		assert.NotContains(t, f.m.pipeWrites, p)
+	}
+	f.m.savePipeline(f.inst, f.path(), failure("ok"))
+	f.pump(t)
+	assert.Equal(t, "ok", f.load(t).Failure)
+}
+
+func TestSavePipeline_ThenCallsDoneOnceAfterTheSave(t *testing.T) {
+	f := pipeFixture(t)
+	var calls []error
+	done := func(err error) { calls = append(calls, err) }
+	f.m.savePipelineThen(f.inst, f.path(), failure("x"), done)
+	out := f.m.Drain()
+	require.Len(t, out.Jobs, 1)
+	assert.Empty(t, calls, "done does not run at the call")
+	deliverJobs(f.m, out.Jobs)
+	require.Len(t, calls, 1)
+	assert.NoError(t, calls[0])
+	assert.Equal(t, "x", f.load(t).Failure)
+	f.pump(t)
+
+	calls = nil
+	f.m.savePipelineThen(f.inst, f.path(), func(*flowpipe.Record) bool { return false }, done)
+	f.pump(t)
+	require.Len(t, calls, 1)
+	assert.NoError(t, calls[0])
+	assert.Equal(t, "x", f.load(t).Failure)
+
+	calls = nil
+	f.m.savePipelineThen(f.inst, f.path("gone"), failure("x"), done)
+	f.pump(t)
+	require.Len(t, calls, 1)
+	assert.ErrorIs(t, calls[0], os.ErrNotExist)
+}
+
+func TestSavePipeline_ARelativePathRunsNothing(t *testing.T) {
+	f := pipeFixture(t)
+	f.m.Drain()
+	f.m.savePipeline(f.inst, "docs/x.json", failure("x"))
+	assert.Empty(t, f.m.Drain().Jobs)
+	assert.Empty(t, f.m.pipeWrites)
+}
+
+func TestSavePipeline_AQueuedWriteOutlivesItsSessionsFlowState(t *testing.T) {
+	f := pipeFixture(t)
+	f.m.savePipeline(f.inst, f.path(), failure("a"))
+	f.m.savePipeline(f.inst, f.path(), failure("b"))
+	out := f.m.Drain()
+	require.Len(t, out.Jobs, 1)
+	f.m.removeEverywhere(f.inst)
+	f.m.Sync()
+	assert.NotContains(t, f.m.flows, f.id, "the session's flow state is forgotten")
+
+	deliverJobs(f.m, out.Jobs)
+	next := f.m.Drain()
+	require.Len(t, next.Jobs, 1, "the queued write still runs, and no look is asked for")
+	deliverJobs(f.m, next.Jobs)
+	assert.Equal(t, "ab", f.load(t).Failure)
+	assert.NotContains(t, f.m.pipeWrites, f.path())
+}
+
+func TestRemovePipeline_RemovesTheFileAfterEarlierWrites(t *testing.T) {
+	f := pipeFixture(t)
+	before := f.looks
+	var calls []error
+	f.m.savePipeline(f.inst, f.path(), failure("a"))
+	f.m.removePipeline(f.inst, f.path(), func(r *flowpipe.Record) error {
+		if r.Failure != "a" {
+			return errors.New("the earlier write has not run: Failure is " + r.Failure)
+		}
+		return nil
+	}, func(err error) { calls = append(calls, err) })
+	f.pump(t)
+	assert.NoFileExists(t, f.path())
+	require.Len(t, calls, 1)
+	assert.NoError(t, calls[0])
+	assert.Greater(t, f.looks, before, "a look follows")
+}
+
+func TestRemovePipeline_AnOkErrorAMissingOrATornFileKeepsTheRecord(t *testing.T) {
+	f := pipeFixture(t)
+	var calls []error
+	done := func(err error) { calls = append(calls, err) }
+
+	refusal := errors.New("not yours")
+	old, err := os.ReadFile(f.path())
+	require.NoError(t, err)
+	f.m.removePipeline(f.inst, f.path(), func(*flowpipe.Record) error { return refusal }, done)
+	f.pump(t)
+	now, err := os.ReadFile(f.path())
+	require.NoError(t, err)
+	assert.Equal(t, old, now, "the file is as it was")
+	require.Len(t, calls, 1)
+	assert.Same(t, refusal, calls[0], "done receives ok's own error")
+
+	calls = nil
+	torn := f.path("torn")
+	require.NoError(t, os.WriteFile(torn, []byte("{"), 0o600))
+	f.m.removePipeline(f.inst, f.path("gone"), func(*flowpipe.Record) error { return nil }, done)
+	f.m.removePipeline(f.inst, torn, func(*flowpipe.Record) error { return nil }, done)
+	f.pump(t)
+	assert.FileExists(t, torn)
+	require.Len(t, calls, 2)
+	assert.ErrorIs(t, calls[0], os.ErrNotExist)
+	assert.Error(t, calls[1])
+
+	// Two removals on one path, the first succeeding; a save called from the
+	// first's done runs after the second.
+	calls = nil
+	order := []string{}
+	f.m.removePipeline(f.inst, f.path(), func(*flowpipe.Record) error { return nil }, func(err error) {
+		order = append(order, "first")
+		calls = append(calls, err)
+		f.m.savePipelineThen(f.inst, f.path(), failure("z"), func(err error) {
+			order = append(order, "save")
+			calls = append(calls, err)
+		})
+	})
+	f.m.removePipeline(f.inst, f.path(), func(*flowpipe.Record) error { return nil }, func(err error) {
+		order = append(order, "second")
+		calls = append(calls, err)
+	})
+	f.pump(t)
+	assert.Equal(t, []string{"first", "second", "save"}, order)
+	require.Len(t, calls, 3)
+	assert.NoError(t, calls[0])
+	assert.Error(t, calls[1], "the second removal's load fails: the file is gone")
+	assert.Error(t, calls[2])
+	assert.NoFileExists(t, f.path())
+	assert.NotContains(t, f.m.pipeWrites, f.path())
+
+	// A relative path calls done at once and spawns no job.
+	calls = nil
+	f.m.Drain()
+	f.m.removePipeline(f.inst, "rel.json", func(*flowpipe.Record) error { return nil }, done)
+	require.Len(t, calls, 1)
+	assert.Error(t, calls[0])
+	assert.Empty(t, f.m.Drain().Jobs)
+}

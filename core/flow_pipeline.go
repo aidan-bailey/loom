@@ -17,6 +17,7 @@ import (
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
 	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowview"
+	"github.com/aidan-bailey/loom/log"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/claudemod"
 )
@@ -294,4 +295,149 @@ func (m *Model) pipelineEnv(inst *session.Instance, rec *flowpipe.Record) ([]str
 	}
 	env := []string{flow.EnvRoot + "=" + flowpipe.CopyDir(gitDir, rec.ID), claudemod.EnvLaunch + "=" + rec.Launch}
 	return append(env, acct...), nil
+}
+
+// pipelineChange edits a record freshly loaded by a savePipeline job and says
+// whether to save it. It reads no model state and does no I/O: it runs on a
+// job.
+type pipelineChange func(rec *flowpipe.Record) bool
+
+// pipeOp is one write queued for a record's path: a save (change set) or a
+// removal (ok set), the session to look at after it, and what to tell its
+// caller.
+type pipeOp struct {
+	inst   *session.Instance
+	path   string
+	change pipelineChange
+	ok     func(rec *flowpipe.Record) error
+	done   func(err error)
+}
+
+// pipeWrite is the queue of one record path: busy while one op's job is in
+// flight, the rest waiting in call order.
+type pipeWrite struct {
+	busy    bool
+	waiting []pipeOp
+}
+
+// pipelineSaveResult is a pipeline write job's result: changed says the file
+// was saved or removed.
+type pipelineSaveResult struct {
+	inst    *session.Instance
+	path    string
+	changed bool
+	err     error
+	done    func(error)
+}
+
+// savePipeline is savePipelineThen with no done.
+func (m *Model) savePipeline(inst *session.Instance, path string, change func(rec *flowpipe.Record) bool) {
+	m.savePipelineThen(inst, path, change, nil)
+}
+
+// savePipelineThen is the one writer of an existing pipeline record: calls on
+// one path (saves and removals) run one at a time, in call order, each in a
+// job that loads the record afresh, calls change on it and saves it only when
+// change returns true, so no write is built from an earlier snapshot. A
+// failed load or save is logged and the next look derives the move again;
+// after a change the model asks for a flow look of inst. done, when not nil,
+// is called once on the loop when the job's result is delivered, after the
+// path's queue advanced, with the load's or the save's error or nil. path must
+// be absolute: a relative one runs nothing, and done is called at once with
+// the error. It removes no flow copy.
+func (m *Model) savePipelineThen(inst *session.Instance, path string, change func(rec *flowpipe.Record) bool, done func(err error)) {
+	m.queuePipelineOp(pipeOp{inst: inst, path: path, change: change, done: done})
+}
+
+// removePipeline removes a record's file in savePipeline's order for path: its
+// job runs after every write queued earlier, loads the record afresh, calls ok
+// on it (no model state, no I/O) and removes the file only when ok returns
+// nil. done is called once, on the loop, when the job's result is delivered,
+// with nil only when the file is gone, else ok's, the load's or the removal's
+// error, the file then as it was. A relative path calls done at once with an
+// error.
+func (m *Model) removePipeline(inst *session.Instance, path string, ok func(rec *flowpipe.Record) error, done func(err error)) {
+	m.queuePipelineOp(pipeOp{inst: inst, path: path, ok: ok, done: done})
+}
+
+// queuePipelineOp runs op now when its path is idle, else queues it behind
+// the ones in flight. The queue lives in the model: publishViews forgets a
+// session's flowState, and a queue kept there would lose the done of every
+// removal waiting in it.
+func (m *Model) queuePipelineOp(op pipeOp) {
+	if !filepath.IsAbs(op.path) {
+		err := fmt.Errorf("the pipeline path is not absolute: %q", op.path)
+		log.For("core").Warn("flow.pipeline_save_refused", "path", op.path, "err", err)
+		if op.done != nil {
+			op.done(err)
+		}
+		return
+	}
+	if m.pipeWrites == nil {
+		m.pipeWrites = map[string]*pipeWrite{}
+	}
+	pw := m.pipeWrites[op.path]
+	if pw == nil {
+		pw = &pipeWrite{}
+		m.pipeWrites[op.path] = pw
+	}
+	if pw.busy {
+		pw.waiting = append(pw.waiting, op)
+		return
+	}
+	pw.busy = true
+	m.spawn(pipelineJob(op))
+}
+
+// pipelineJob is op's job: it reads no model state, only the file and what
+// op's functions take (a record).
+func pipelineJob(op pipeOp) Job {
+	return func() any {
+		res := pipelineSaveResult{inst: op.inst, path: op.path, done: op.done}
+		rec, err := flowpipe.Load(op.path)
+		if err != nil {
+			res.err = err
+			return res
+		}
+		if op.change != nil {
+			if op.change(rec) {
+				if res.err = flowpipe.Save(op.path, rec); res.err == nil {
+					res.changed = true
+				}
+			}
+			return res
+		}
+		if res.err = op.ok(rec); res.err != nil {
+			return res
+		}
+		if res.err = os.Remove(op.path); res.err == nil {
+			res.changed = true
+		}
+		return res
+	}
+}
+
+// deliverPipelineSave logs a failed write, advances the path's queue (the next
+// waiting op's job, or the entry's removal), asks for a flow look of a
+// still-served session when the file changed, and last calls the op's done,
+// which so sees the queue advanced and may queue a write itself.
+func (m *Model) deliverPipelineSave(r pipelineSaveResult) {
+	if r.err != nil {
+		log.For("core").Warn("flow.pipeline_save_failed", "path", r.path, "err", r.err)
+	}
+	if pw := m.pipeWrites[r.path]; pw != nil {
+		if len(pw.waiting) > 0 {
+			next := pw.waiting[0]
+			pw.waiting = pw.waiting[1:]
+			m.spawn(pipelineJob(next))
+		} else {
+			delete(m.pipeWrites, r.path)
+		}
+	}
+	if r.changed && m.holding(r.inst) != nil {
+		m.wantFlowLook(r.inst)
+	}
+	if r.done != nil {
+		r.done(r.err)
+	}
 }
