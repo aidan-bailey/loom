@@ -201,7 +201,7 @@ func runFlowGuard(in io.Reader, stdout, stderr io.Writer, root string, lookPath 
 func newFlowPathCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "path FILE",
-		Short: "Print the absolute path of a file in this session's flow plugin (docs/dispatch.md, …)",
+		Short: "Print the absolute path of a file in this session's flow plugin (docs/dispatch.md, docs/design-session.md, …)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			loomErrors(c)

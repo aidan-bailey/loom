@@ -29,8 +29,8 @@ the owner can answer is a card on this session. Start from a fresh session
      and writes its record.
 3. When the plan has a `**Part:** N of M` line with N below M, add what comes
    next: when the run has ended, merge this part to main, then start a design
-   session for part N+1 from the spec's `## Delivery` section (the dispatch
-   guide's Epics section).
+   session for part N+1 from the spec's `## Delivery` section (the Epics
+   section of `loom flow path docs/design-session.md`).
 4. End your turn. Do not run `loom flow run wait`, answer a question, commit
    anything, or start a developer or verifier in this worktree: the engine
    does all of it, and commits the spec's answers, the plan's edits and the
