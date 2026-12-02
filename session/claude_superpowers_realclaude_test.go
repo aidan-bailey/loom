@@ -90,6 +90,7 @@ func TestRealClaude_LoomsSuperpowersReplacesTheInstalledOne(t *testing.T) {
 		seen[s.(string)]++
 	}
 	assert.Equal(t, 1, seen["superpowers:brainstorming"], "brainstorming listed once")
+	assert.Equal(t, 1, seen["superpowers:delegated-subagent-driven-development"], "loom's own skill loads")
 	for name, n := range seen {
 		assert.Equal(t, 1, n, "%s listed %d times", name, n)
 	}
