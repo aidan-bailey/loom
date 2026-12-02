@@ -3,12 +3,20 @@
 // board, the boxes the next tasks add. A value this build does not know draws its raw text.
 import { useId, useState, type ReactElement } from "react";
 
-import type { Flow, FlowCosts, FlowStage, FlowStory, Session } from "@/api/gen";
+import type {
+  Flow,
+  FlowCosts,
+  FlowOption,
+  FlowStage,
+  FlowStory,
+  FlowTurn,
+  Session,
+} from "@/api/gen";
 import { flowKey, useFlow } from "@/api/reads";
 import { CommandButton } from "@/app/CommandButton";
 import type { PanelProps } from "@/app/panels";
 import { hrefFor } from "@/app/routes";
-import type { FlowAnswerArgs, FlowResumeArgs } from "@/commands/flow";
+import type { FlowAnswerArgs, FlowDiscussArgs, FlowResumeArgs } from "@/commands/flow";
 import { Textarea } from "@/components/ui/textarea";
 import { utf8Length } from "@/lib/utf8";
 import { elapsed } from "@/session/jobs";
@@ -142,30 +150,58 @@ function Labelled({ label, text }: { label: string; text: string }): ReactElemen
   );
 }
 
-// FreeAnswer is the card's text field and its Send. It is keyed by the card's key where it is
-// drawn, so a new question starts with an empty field; the text goes when the answer was taken,
-// and stays after a refusal.
-function FreeAnswer({ session, run, qkey }: { session: number; run: string; qkey: string }) {
+// Reply is the card's text field with Ask (a message to the manager, flow.discuss, when the card
+// offers a discussion) and Answer with this (the text as the answer, flow.answer, when the answer
+// is free). It is keyed by the card's key where it is drawn, so a new question starts with an empty
+// field; the text goes once a command took it, and stays after a refusal. Ask is off while the
+// manager still replies, as the daemon would refuse.
+function Reply({
+  session,
+  run,
+  qkey,
+  free,
+  discuss,
+  replying,
+}: {
+  session: number;
+  run: string;
+  qkey: string;
+  free: boolean;
+  discuss: boolean;
+  replying: boolean;
+}) {
   const [text, setText] = useState("");
   const id = useId();
-  const answer = text.trim();
-  const args: FlowAnswerArgs = { session, run, key: qkey, answer };
-  const off = answer === "" || utf8Length(answer) > FLOW_ANSWER_BYTES;
+  const typed = text.trim();
+  const bytes = utf8Length(typed);
+  const label = discuss ? (free ? "Ask the manager, or answer" : "Ask the manager") : "Your answer";
   return (
     <div className="mt-3 flex flex-col gap-2">
       <label htmlFor={id} className={LEGEND}>
-        Your answer
+        {label}
       </label>
       <Textarea id={id} value={text} onChange={(e) => setText(e.target.value)} />
-      <div>
-        <CommandButton
-          id="flow.answer"
-          args={args}
-          label="Send"
-          variant="secondary"
-          disabled={off}
-          onRan={() => setText("")}
-        />
+      <div className="flex flex-wrap gap-2">
+        {discuss ? (
+          <CommandButton
+            id="flow.discuss"
+            args={{ session, run, key: qkey, text: typed } satisfies FlowDiscussArgs}
+            label="Ask"
+            variant="secondary"
+            disabled={typed === "" || bytes > FLOW_DISCUSS_BYTES || replying}
+            onRan={() => setText("")}
+          />
+        ) : null}
+        {free ? (
+          <CommandButton
+            id="flow.answer"
+            args={{ session, run, key: qkey, answer: typed } satisfies FlowAnswerArgs}
+            label="Answer with this"
+            variant="secondary"
+            disabled={typed === "" || bytes > FLOW_ANSWER_BYTES}
+            onRan={() => setText("")}
+          />
+        ) : null}
       </div>
     </div>
   );
@@ -175,9 +211,89 @@ function FreeAnswer({ session, run, qkey }: { session: number; run: string; qkey
 // `loom flow run answer` reads), under the 64 KiB of a reply.
 const FLOW_ANSWER_BYTES = 48 * 1024;
 
-// Question is the card of a parked run or a lost engine: its kind and story, the manager's ask
-// (else the question), the reading and the recommendation, the paths, a button per word and,
-// when the answer is free, a text field.
+// FLOW_DISCUSS_BYTES is the longest message to the manager the daemon takes (4 KiB, what `loom
+// flow run discuss` reads).
+const FLOW_DISCUSS_BYTES = 4 * 1024;
+
+// Options draws options as answer buttons, each with its note under it and the recommended one
+// marked; label names the group.
+function Options({
+  label,
+  options,
+  session,
+  run,
+  qkey,
+}: {
+  label: string;
+  options: FlowOption[];
+  session: number;
+  run: string;
+  qkey: string;
+}): ReactElement | null {
+  if (options.length === 0) return null;
+  return (
+    <ul role="group" aria-label={label} className="mt-2 flex flex-col gap-2">
+      {options.map((option) => (
+        <li key={option.answer} className="flex flex-col items-start gap-1">
+          <CommandButton
+            id="flow.answer"
+            args={{ session, run, key: qkey, answer: option.answer } satisfies FlowAnswerArgs}
+            label={option.answer}
+            variant="secondary"
+          />
+          {option.recommended ? <span className={LEGEND}>the manager's pick</span> : null}
+          {option.note !== "" ? (
+            <span className="break-words whitespace-pre-wrap text-muted-foreground">
+              {option.note}
+            </span>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// Thread is the card's discussion with the manager: each owner message, then each reply with its
+// options, "replying…" while its turn runs, or why it failed.
+function Thread({
+  turns,
+  session,
+  run,
+  qkey,
+}: {
+  turns: FlowTurn[];
+  session: number;
+  run: string;
+  qkey: string;
+}): ReactElement | null {
+  if (turns.length === 0) return null;
+  return (
+    <ol aria-label="discussion" className="mt-3 flex flex-col gap-2">
+      {turns.map((turn, i) => (
+        <li key={i} className={turn.owner ? "self-end text-right" : ""}>
+          <p className={LEGEND}>{turn.owner ? "you" : "manager"}</p>
+          {turn.replying ? <p className="text-muted-foreground">replying…</p> : null}
+          {turn.failed !== "" ? (
+            <p className="text-muted-foreground">no reply: {turn.failed}</p>
+          ) : null}
+          {turn.text !== "" ? <p className="break-words whitespace-pre-wrap">{turn.text}</p> : null}
+          <Options
+            label={`reply ${i + 1} options`}
+            options={turn.options ?? []}
+            session={session}
+            run={run}
+            qkey={qkey}
+          />
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+// Question is the card of a parked run or a lost engine: its kind and story, the manager's context,
+// its ask (else the question), the reading and the recommendation, the paths, the manager's options
+// as buttons, a button per word with what it does, the discussion so far and, when the answer is
+// free or the card offers a discussion, a text field.
 function Question({ flow, id }: { flow: Flow; id: string }): ReactElement | null {
   const question = flow.question;
   if (question === null) return null;
@@ -186,18 +302,23 @@ function Question({ flow, id }: { flow: Flow; id: string }): ReactElement | null
   const lost = question.kind === ENGINE_LOST;
   const words = question.words ?? [];
   const paths = question.paths ?? [];
+  const meanings = question.meanings ?? {};
+  const options = lost ? [] : (question.options ?? []);
+  // An option the manager picked carries its own mark, so the recommendation is not said twice.
+  const picked = options.some((option) => option.recommended);
   const legend = lost
     ? "parked · engine lost"
     : `parked · ${question.kind}${question.story !== "" ? ` · story ${question.story}` : ""}`;
   return (
     <div className={`${BOX} border-attention/40`}>
       <p className={LEGEND}>{legend}</p>
+      <Labelled label="what happened" text={question.context} />
       <p className="mt-1 break-words whitespace-pre-wrap">
         {question.ask !== "" ? question.ask : question.text}
       </p>
       {question.ask !== "" ? <Labelled label="question" text={question.text} /> : null}
       <Labelled label="the spec says" text={question.reading} />
-      <Labelled label="recommended" text={question.recommend} />
+      {picked ? null : <Labelled label="recommended" text={question.recommend} />}
       {paths.length > 0 ? (
         <ul aria-label="paths" className="mt-2 text-muted-foreground">
           {paths.map((path) => (
@@ -207,31 +328,46 @@ function Question({ flow, id }: { flow: Flow; id: string }): ReactElement | null
           ))}
         </ul>
       ) : null}
+      <Options label="options" options={options} session={session} run={run} qkey={question.key} />
       {words.length > 0 ? (
-        <div role="group" aria-label="answers" className="mt-3 flex flex-wrap gap-2">
-          {words.map((word) =>
-            lost ? (
-              <CommandButton
-                key={word}
-                id="flow.resume"
-                args={{ session, run } satisfies FlowResumeArgs}
-                label={word}
-                variant="secondary"
-              />
-            ) : (
-              <CommandButton
-                key={word}
-                id="flow.answer"
-                args={{ session, run, key: question.key, answer: word } satisfies FlowAnswerArgs}
-                label={word}
-                variant="secondary"
-              />
-            ),
-          )}
+        <div role="group" aria-label="answers" className="mt-3 flex flex-col gap-2">
+          {words.map((word) => (
+            <div key={word} className="flex flex-col items-start gap-1">
+              {lost ? (
+                <CommandButton
+                  id="flow.resume"
+                  args={{ session, run } satisfies FlowResumeArgs}
+                  label={word}
+                  variant="secondary"
+                />
+              ) : (
+                <CommandButton
+                  id="flow.answer"
+                  args={{ session, run, key: question.key, answer: word } satisfies FlowAnswerArgs}
+                  label={word}
+                  variant="secondary"
+                />
+              )}
+              {meanings[word] !== undefined ? (
+                <span className="break-words text-muted-foreground">{meanings[word]}</span>
+              ) : null}
+            </div>
+          ))}
         </div>
       ) : null}
-      {question.free ? (
-        <FreeAnswer key={question.key} session={session} run={run} qkey={question.key} />
+      {lost ? null : (
+        <Thread turns={question.thread ?? []} session={session} run={run} qkey={question.key} />
+      )}
+      {!lost && (question.free || question.discuss) ? (
+        <Reply
+          key={question.key}
+          session={session}
+          run={run}
+          qkey={question.key}
+          free={question.free}
+          discuss={question.discuss}
+          replying={question.replying}
+        />
       ) : null}
     </div>
   );

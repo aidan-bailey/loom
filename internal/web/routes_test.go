@@ -775,6 +775,36 @@ func TestAPI_FlowAnswerReachesCoreWithItsFieldsAndAnswers409WithItsText(t *testi
 	assert.Contains(t, env.logged(), loggedAction{device: "phone", name: "flow-answer", session: id, result: "409 " + text})
 }
 
+func TestAPI_FlowDiscussWithAnEmptyFieldIsBadRequestAndReachesNoModel(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running)}})
+	path := fmt.Sprintf("/api/v1/sessions/%d/flow/discuss", env.ids["one"])
+	for field, body := range map[string]map[string]any{
+		"run":  {"run": "", "key": "k", "text": "why?"},
+		"key":  {"run": "r", "key": "", "text": "why?"},
+		"text": {"run": "r", "key": "k", "text": ""},
+	} {
+		status, out := env.do(http.MethodPost, path, body)
+		assert.Equal(t, http.StatusBadRequest, status, field)
+		assert.Contains(t, apiErrorOf(t, out), field)
+	}
+	env.rb.mu.Lock()
+	defer env.rb.mu.Unlock()
+	assert.Empty(t, env.rb.flowDiscuss)
+}
+
+func TestAPI_FlowDiscussReachesCoreWithItsFieldsAndAnswers409WithItsText(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running)}})
+	id := env.ids["one"]
+	status, out := env.do(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/flow/discuss", id), map[string]any{"run": "r1", "key": "k1", "text": "why?"})
+	assert.Equal(t, http.StatusConflict, status)
+	text := apiErrorOf(t, out)
+	assert.True(t, strings.HasPrefix(text, "discuss a flow of one: "), text)
+	env.rb.mu.Lock()
+	assert.Equal(t, []flowDiscussCall{{id, "r1", "k1", "why?"}}, env.rb.flowDiscuss)
+	env.rb.mu.Unlock()
+	assert.Contains(t, env.logged(), loggedAction{device: "phone", name: "flow-discuss", session: id, result: "409 " + text})
+}
+
 func TestAPI_FlowResumeWithAnEmptyRunIsBadRequestAndReachesNoModel(t *testing.T) {
 	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running)}})
 	status, out := env.do(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/flow/resume", env.ids["one"]), map[string]any{"run": ""})
@@ -802,6 +832,7 @@ func TestRoutes_TheFlowRoutesAreOnTheTable(t *testing.T) {
 	requireRows(t, []tableRow{
 		{http.MethodPost, "/api/v1/sessions/{id}/flow/answer", "flowAnswer", http.StatusOK, nil, reflect.TypeFor[flowAnswerBody](), reflect.TypeFor[noticesJSON]()},
 		{http.MethodPost, "/api/v1/sessions/{id}/flow/resume", "flowResume", http.StatusOK, nil, reflect.TypeFor[flowResumeBody](), reflect.TypeFor[noticesJSON]()},
+		{http.MethodPost, "/api/v1/sessions/{id}/flow/discuss", "flowDiscuss", http.StatusOK, nil, reflect.TypeFor[flowDiscussBody](), reflect.TypeFor[noticesJSON]()},
 	})
 }
 
@@ -948,6 +979,7 @@ func TestRoutes_TheTableHoldsExactlyTheRoutesOfTheAPI(t *testing.T) {
 		"GET /api/v1/flows flows",
 		"POST /api/v1/sessions/{id}/flow/answer flowAnswer",
 		"POST /api/v1/sessions/{id}/flow/resume flowResume",
+		"POST /api/v1/sessions/{id}/flow/discuss flowDiscuss",
 		"PUT /api/v1/device putDevice",
 		"PUT /api/v1/quick-replies putQuickReplies",
 		"POST /api/v1/device/push postPush",

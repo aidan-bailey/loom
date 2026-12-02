@@ -3,6 +3,7 @@ package core
 import (
 	"testing"
 
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/session"
@@ -177,22 +178,36 @@ func instanceEvents(events []Event) []Event {
 // model's copy.
 func TestCloneViews_CopiesAFlowsCardAndQuestion(t *testing.T) {
 	views := []InstanceView{{ID: 1, Flows: []FlowSummary{{
-		Summary: flowview.Summary{Run: "r", OpenQuestion: &flowrun.Question{Key: "k", Paths: []string{"a.go"}}},
-		Card:    &FlowCard{Run: "r", Key: "k", Paths: []string{"a.go"}, Words: []string{"stop"}},
+		Summary: flowview.Summary{Run: "r", OpenQuestion: &flowrun.Question{Key: "k", Paths: []string{"a.go"}, Options: []flowcore.Option{{Answer: "a"}}},
+			Thread: []flowview.ThreadEntry{{Text: "t", Options: []flowcore.Option{{Answer: "a"}}}}},
+		Card: &FlowCard{Run: "r", Key: "k", Paths: []string{"a.go"}, Words: []string{"stop"}, Options: []FlowOption{{Answer: "a"}},
+			Meanings: map[string]string{"stop": "ends it"}, Thread: []FlowTurn{{Text: "t", Options: []FlowOption{{Answer: "a"}}}}},
 	}}}}
 	c := cloneViews(views)
 	c[0].Flows[0].Card.Key = "changed"
 	c[0].Flows[0].Card.Paths[0] = "b.go"
 	c[0].Flows[0].Card.Words[0] = "retry"
+	c[0].Flows[0].Card.Options[0].Answer = "b"
+	c[0].Flows[0].Card.Meanings["stop"] = "changed"
+	c[0].Flows[0].Card.Thread[0].Text = "changed"
+	c[0].Flows[0].Card.Thread[0].Options[0].Answer = "b"
 	c[0].Flows[0].OpenQuestion.Key = "changed"
 	c[0].Flows[0].OpenQuestion.Paths[0] = "b.go"
+	c[0].Flows[0].OpenQuestion.Options[0].Answer = "b"
+	c[0].Flows[0].Thread[0].Text = "changed"
+	c[0].Flows[0].Thread[0].Options[0].Answer = "b"
 
 	got := views[0].Flows[0]
 	assert.Equal(t, "k", got.Card.Key)
 	assert.Equal(t, []string{"a.go"}, got.Card.Paths)
 	assert.Equal(t, []string{"stop"}, got.Card.Words)
+	assert.Equal(t, "a", got.Card.Options[0].Answer)
+	assert.Equal(t, "ends it", got.Card.Meanings["stop"])
+	assert.Equal(t, FlowTurn{Text: "t", Options: []FlowOption{{Answer: "a"}}}, got.Card.Thread[0])
 	assert.Equal(t, "k", got.OpenQuestion.Key)
 	assert.Equal(t, []string{"a.go"}, got.OpenQuestion.Paths)
+	assert.Equal(t, "a", got.OpenQuestion.Options[0].Answer)
+	assert.Equal(t, flowview.ThreadEntry{Text: "t", Options: []flowcore.Option{{Answer: "a"}}}, got.Thread[0])
 
 	none := cloneViews([]InstanceView{{Flows: []FlowSummary{{}}}})
 	assert.Nil(t, none[0].Flows[0].Card, "no card stays none")

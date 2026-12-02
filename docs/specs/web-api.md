@@ -147,6 +147,16 @@ Every session's flows and the host's past runs: `{live, past}`, a live one `{ses
 - Body: `FlowResumeBody`
 - Response: `Notices`
 
+### `POST /api/v1/sessions/{id}/flow/discuss`
+
+`{run, key, text}`: the owner's message to the manager about the open question `key` of the flow run `run`, as `loom flow run discuss` takes it for a run and `loom flow draft discuss` for a draft. It answers once the turn is queued; the reply shows on the card's `thread`. A missing or empty field is 400, and the model's refusal (a text over 4 KiB, a run that is not the session's, a question that is no longer open, a turn still replying, a command that failed) is the model's 409 with its words.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `flowDiscuss`
+- Body: `FlowDiscussBody`
+- Response: `Notices`
+
 ### `POST /api/v1/sessions/{id}/jobs/{job}/{action}`
 
 A control of one of the session's jobs (the job controls spec): `action` is `start` (start a queued job now, past the queue's fit), `park` or `unpark` (a waiting job), `pause` or `resume` (a running one). Any other action is 404 (`no such action`), a malformed `job` 400, and a refusal, a job that is not the session's included, the model's 409.
@@ -459,6 +469,12 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `this`: `number | null`
 - `error`: `string`
 
+### `FlowDiscussBody`
+
+- `run?`: `string`
+- `key?`: `string`
+- `text?`: `string`
+
 ### `FlowDoc`
 
 - `path`: `string`
@@ -475,6 +491,13 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `text`: `string`
 - `verdict`: `string`
 - `job`: `number`
+
+### `FlowOption`
+
+- `answer`: `string`
+- `note`: `string`
+- `redo`: `boolean`
+- `recommended`: `boolean`
 
 ### `FlowOther`
 
@@ -500,6 +523,12 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `recommend`: `string`
 - `words`: `string[] | null`
 - `free`: `boolean`
+- `context`: `string`
+- `options`: `FlowOption[] | null`
+- `meanings`: `Record<string, string> | null`
+- `thread`: `FlowTurn[] | null`
+- `discuss`: `boolean`
+- `replying`: `boolean`
 
 ### `FlowResumeBody`
 
@@ -561,6 +590,14 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `updated`: `string`
 - `unreadable`: `string`
 - `spent`: `number | null`
+
+### `FlowTurn`
+
+- `owner`: `boolean`
+- `text`: `string`
+- `options`: `FlowOption[] | null`
+- `replying`: `boolean`
+- `failed`: `string`
 
 ### `Flows`
 

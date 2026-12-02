@@ -59,6 +59,7 @@ type recordingBackend struct {
 
 	flowAnswers []flowAnswerCall
 	flowResumes []flowResumeCall
+	flowDiscuss []flowDiscussCall
 }
 
 // flowAnswerCall is one AnswerFlow the web layer made, and flowResumeCall
@@ -71,6 +72,19 @@ type flowAnswerCall struct {
 type flowResumeCall struct {
 	id  core.InstanceID
 	run string
+}
+
+// flowDiscussCall is one DiscussFlow the web layer made.
+type flowDiscussCall struct {
+	id             core.InstanceID
+	run, key, text string
+}
+
+func (b *recordingBackend) DiscussFlow(id core.InstanceID, run, key, text string, req core.ReqID) {
+	b.mu.Lock()
+	b.flowDiscuss = append(b.flowDiscuss, flowDiscussCall{id, run, key, text})
+	b.mu.Unlock()
+	b.Loop.DiscussFlow(id, run, key, text, req)
 }
 
 func (b *recordingBackend) AnswerFlow(id core.InstanceID, run, key, answer string, req core.ReqID) {

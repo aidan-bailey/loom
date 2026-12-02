@@ -189,6 +189,12 @@ export interface FlowCosts {
   error: string;
 }
 
+export interface FlowDiscussBody {
+  run?: string;
+  key?: string;
+  text?: string;
+}
+
 export interface FlowDoc {
   path: string;
   blocks: (MdNode | null)[] | null;
@@ -204,6 +210,13 @@ export interface FlowGate {
   text: string;
   verdict: string;
   job: number;
+}
+
+export interface FlowOption {
+  answer: string;
+  note: string;
+  redo: boolean;
+  recommended: boolean;
 }
 
 export interface FlowOther {
@@ -229,6 +242,12 @@ export interface FlowQuestion {
   recommend: string;
   words: string[] | null;
   free: boolean;
+  context: string;
+  options: FlowOption[] | null;
+  meanings: Record<string, string> | null;
+  thread: FlowTurn[] | null;
+  discuss: boolean;
+  replying: boolean;
 }
 
 export interface FlowResumeBody {
@@ -290,6 +309,14 @@ export interface FlowSummary {
   updated: string;
   unreadable: string;
   spent: number | null;
+}
+
+export interface FlowTurn {
+  owner: boolean;
+  text: string;
+  options: FlowOption[] | null;
+  replying: boolean;
+  failed: string;
 }
 
 export interface Flows {
@@ -670,6 +697,7 @@ export interface Client {
   flows(): Promise<Outcome<Flows>>;
   flowAnswer(id: number, body: FlowAnswerBody): Promise<Outcome<Notices>>;
   flowResume(id: number, body: FlowResumeBody): Promise<Outcome<Notices>>;
+  flowDiscuss(id: number, body: FlowDiscussBody): Promise<Outcome<Notices>>;
   jobControl(id: number, job: number, action: string): Promise<Outcome<Notices>>;
   answer(id: number, ask: string, body: AnswerBody): Promise<Outcome<Notices>>;
   create(body: CreateBody): Promise<Outcome<Created>>;
@@ -719,6 +747,7 @@ export function createClient(t: Transport): Client {
     flows: () => t.send<Flows>("GET", "/api/v1/flows", undefined, undefined),
     flowAnswer: (id, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/flow/answer`, undefined, body),
     flowResume: (id, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/flow/resume`, undefined, body),
+    flowDiscuss: (id, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/flow/discuss`, undefined, body),
     jobControl: (id, job, action) => t.send<Notices>("POST", `/api/v1/sessions/${id}/jobs/${job}/${encodeURIComponent(action)}`, undefined, undefined),
     answer: (id, ask, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/asks/${encodeURIComponent(ask)}/answer`, undefined, body),
     create: (body) => t.send<Created>("POST", "/api/v1/sessions", undefined, body),

@@ -193,6 +193,7 @@ const (
 	opTerminal    requestOp = "open a terminal of"
 	opAnswerFlow  requestOp = "answer a flow of"
 	opResumeFlow  requestOp = "resume a flow of"
+	opDiscussFlow requestOp = "discuss a flow of"
 )
 
 // precondition checks inst against the gate the TUI puts on op today, and
@@ -275,7 +276,7 @@ func precondition(op requestOp, inst *session.Instance) error {
 		case !session.IsClaudeProgram(inst.Program()):
 			why = "the session does not run Claude"
 		}
-	case opReadMockup, opReadJobLog, opReadFlow, opReadFlowDoc, opAnswerFlow, opResumeFlow:
+	case opReadMockup, opReadJobLog, opReadFlow, opReadFlowDoc, opAnswerFlow, opResumeFlow, opDiscussFlow:
 		// A companion, a job and a flow's files can outlive any status of
 		// its session.
 		if inst.IsWorkspaceTerminal {
