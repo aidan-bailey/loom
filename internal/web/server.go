@@ -262,11 +262,42 @@ func (l *Layer) shutListener() {
 	l.closeIntegration()
 }
 
-// serve serves ln until it closes. A listener that stops on its own is a
-// failure of the layer.
+// phoneDown is a phone listener's serve that stopped by itself: its server, to
+// tell a stale one from the current, and why.
+type phoneDown struct {
+	srv *http.Server
+	err error
+}
+
+// serve serves ln until it closes. A listener that stops on its own is told
+// to the drain (phoneDown), which unbinds and reports it; serve reports
+// nothing itself, so its report is ordered with every bind's, and it never
+// blocks the layer's stop.
 func (l *Layer) serve(srv *http.Server, ln net.Listener) {
 	defer l.recoverPanic("listener")
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		l.fail(fmt.Errorf("the listener stopped: %w", err))
+		select {
+		case l.phoneDown <- phoneDown{srv: srv, err: err}:
+		case <-l.done:
+		}
 	}
+}
+
+// applyPhoneDown is the drain's case for a phone listener that stopped by
+// itself. A serve of a server that is no longer the current one is stale and
+// does nothing; otherwise the listener is unbound as a rebind would (the rule
+// goes, the terminals and workers end) and the stop reported, here on the
+// drain and in turn with applyWeb, so it cannot land after a later bind's
+// WebServing. The layer, the hub and the integration listener go on, and a
+// later ConfigureWeb binds again.
+func (l *Layer) applyPhoneDown(d phoneDown) {
+	l.bindMu.Lock()
+	if l.srv != d.srv {
+		l.bindMu.Unlock()
+		return
+	}
+	l.unbindLocked()
+	l.bindMu.Unlock()
+	l.report("", fmt.Errorf("the listener stopped: %w", d.err))
+	l.reported = true
 }

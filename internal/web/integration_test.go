@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -546,4 +547,119 @@ func TestApplyIntegration_ReportsOnlyWhatTheLayerDid(t *testing.T) {
 	assert.Len(t, reports(), 2, "off again reports nothing")
 	l.applyIntegration(core.IntegrationView{Rev: 4})
 	assert.Len(t, reports(), 2, "the same Rev twice reports nothing")
+}
+
+// closePhoneListener closes the net.Listener the phone listener's server
+// serves, which stops its serve by itself.
+func closePhoneListener(t *testing.T, l *Layer) {
+	t.Helper()
+	l.bindMu.Lock()
+	ln := l.ln
+	l.bindMu.Unlock()
+	require.NotNil(t, ln)
+	require.NoError(t, ln.Close())
+}
+
+func TestIntegrationListener_StoppingByItselfIsReportedAndLeavesThePhoneListenerServing(t *testing.T) {
+	s := newWebStack(t)
+	s.start(t)
+	fastRetry(s)
+	phone, _ := s.enable(t)
+	a := freeLoopbackAddr(t)
+	require.NoError(t, s.connect(t).ConfigureIntegration(a))
+	s.waitIntegration(t, func(v core.IntegrationView) bool { return v.Serving && v.Addr == a })
+
+	s.layer.integ.mu.Lock()
+	ln := s.layer.integ.ln
+	s.layer.integ.mu.Unlock()
+	require.NotNil(t, ln)
+	require.NoError(t, ln.Close())
+
+	s.waitIntegration(t, func(v core.IntegrationView) bool {
+		return !v.Serving && strings.Contains(v.Error, "the integration listener stopped")
+	})
+	assert.Equal(t, http.StatusNotFound, httpProbe(phone, "/nowhere", ""), "the phone listener still answers")
+	s.waitIntegration(t, func(v core.IntegrationView) bool { return v.Serving && v.Addr == a && v.Error == "" })
+}
+
+func TestServe_ThePhoneListenerStoppingByItselfLeavesTheIntegrationListenerServing(t *testing.T) {
+	s := newWebStack(t)
+	s.start(t)
+	s.enable(t)
+	a := freeLoopbackAddr(t)
+	require.NoError(t, s.connect(t).ConfigureIntegration(a))
+	s.waitIntegration(t, func(v core.IntegrationView) bool { return v.Serving && v.Addr == a })
+
+	closePhoneListener(t, s.layer)
+
+	s.waitWeb(t, func(v core.WebView) bool { return !v.Serving && strings.Contains(v.Error, "the listener stopped") })
+	assert.Equal(t, http.StatusUnauthorized, integrationDo(t, a, "", http.MethodPost, "/api/v1/sessions", `{}`).StatusCode)
+	assert.True(t, s.connect(t).Web().Integration.Serving)
+}
+
+func TestServe_ThePhonesOwnStopCannotOverwriteALaterBind(t *testing.T) {
+	h := &scriptedHost{}
+	l := &Layer{host: h, done: make(chan struct{}), phoneDown: make(chan phoneDown, 1)}
+	t.Cleanup(l.shutListener)
+	stopped := func() phoneDown {
+		select {
+		case d := <-l.phoneDown:
+			return d
+		case <-time.After(5 * time.Second):
+			t.Fatal("the serve never told the drain it stopped")
+			return phoneDown{}
+		}
+	}
+	bind := func() (string, *http.Server) {
+		addr := freeLoopbackAddr(t)
+		got, err := l.bind(webKey{listen: addr, origin: "http://" + addr})
+		require.NoError(t, err)
+		l.bindMu.Lock()
+		defer l.bindMu.Unlock()
+		return got, l.srv
+	}
+	phoneListener := func() net.Listener {
+		l.bindMu.Lock()
+		defer l.bindMu.Unlock()
+		return l.ln
+	}
+
+	_, srvA := bind()
+	require.NoError(t, phoneListener().Close())
+	downA := stopped()
+	assert.Same(t, srvA, downA.srv)
+	assert.Empty(t, h.serving, "the serve reported nothing itself")
+
+	addrB, srvB := bind()
+	l.applyPhoneDown(downA)
+	assert.Empty(t, h.serving, "a stale stop reports nothing")
+	assert.Same(t, srvB, boundServer(l), "and unbinds nothing")
+	assert.False(t, l.reported)
+	assert.Equal(t, http.StatusUnauthorized, httpProbe(addrB, "/api/v1/launch-defaults", ""), "B still serves")
+
+	// The control: the current listener's own stop is reported, once.
+	require.NoError(t, phoneListener().Close())
+	l.applyPhoneDown(stopped())
+	require.Len(t, h.serving, 1)
+	assert.Empty(t, h.serving[0].addr)
+	assert.ErrorContains(t, h.serving[0].err, "the listener stopped")
+	assert.Nil(t, boundServer(l))
+	assert.True(t, l.reported)
+}
+
+func TestStop_AFailedLayerReportsBothListenersOff(t *testing.T) {
+	s := newWebStack(t)
+	s.start(t)
+	s.enable(t)
+	a := freeLoopbackAddr(t)
+	require.NoError(t, s.connect(t).ConfigureIntegration(a))
+	serving := s.waitIntegration(t, func(v core.IntegrationView) bool { return v.Serving && v.Addr == a })
+
+	s.layer.fail(errors.New("boom"))
+
+	w := s.waitWeb(t, func(v core.WebView) bool { return !v.Serving && strings.Contains(v.Error, "boom") })
+	i := s.waitIntegration(t, func(v core.IntegrationView) bool { return !v.Serving && strings.Contains(v.Error, "boom") })
+	assert.False(t, w.Serving)
+	assert.Equal(t, serving.Rev, i.Rev, "the report carries the Rev last applied")
+	s.layer.Close() // a second stop returns
 }

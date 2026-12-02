@@ -49,6 +49,10 @@ type Layer struct {
 	ln     net.Listener // the listener srv serves, which a test closes to stop it
 	closed bool
 
+	// phoneDown carries a phone listener's serve that stopped by itself to the
+	// drain (applyPhoneDown).
+	phoneDown chan phoneDown
+
 	// integ is the integration listener's own state, apart from the phone
 	// listener's: the two bind, retry and stop each on their own.
 	integ integrationState
@@ -173,6 +177,7 @@ func Start(o Options) (*Layer, error) {
 		done:     make(chan struct{}),
 		drained:  make(chan struct{}),
 	}
+	l.phoneDown = make(chan phoneDown, 1)
 	l.integ.down = make(chan integrationDown, 1)
 	l.startParts()
 	go l.drain()
@@ -194,8 +199,9 @@ func (l *Layer) Close() {
 // stop is the layer's one stop, shared by Close and fail: whichever comes
 // first runs it, and any other caller waits until it is complete (sync.Once),
 // so a fail racing a Close neither hangs nor closes anything twice. A non-nil
-// cause is told to the host last, once the drain has returned: a binding the
-// drain was making cannot report "serving" over it.
+// cause is told to the host last, once the drain has returned, for both
+// listeners: a binding the drain was making cannot report "serving" over it,
+// and neither view is left serving over a dead listener.
 func (l *Layer) stop(cause error) {
 	l.stopOnce.Do(func() {
 		l.stopPartsSafely()
@@ -211,6 +217,7 @@ func (l *Layer) stop(cause error) {
 		// report "serving" over the failure.
 		if cause != nil {
 			l.report("", cause)
+			l.reportIntegration(l.integ.rev.Load(), "", cause)
 		}
 	})
 }
@@ -247,6 +254,8 @@ func (l *Layer) drain() {
 			if !ok {
 				return
 			}
+		case d := <-l.phoneDown:
+			l.applyPhoneDown(d)
 		case <-l.integ.retryC:
 			l.retryIntegration()
 		case d := <-l.integ.down:
