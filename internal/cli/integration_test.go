@@ -2,11 +2,17 @@ package cli
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aidan-bailey/loom/core"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -242,4 +248,168 @@ func TestIntegrationStatus_ShowsTheSettingsAndTheTokens(t *testing.T) {
 	buf.Reset()
 	require.NoError(t, writeIntegrationStatus(&buf, core.IntegrationView{Error: "web.json is left alone: x"}))
 	assert.Regexp(t, `Error:\s+web\.json is left alone: x`, buf.String())
+}
+
+// addTokens makes tokens through the daemon's loop, for tests not about add.
+func addTokens(t *testing.T, d *testDaemon, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		_, err := d.loop.AddIntegrationToken(n)
+		require.NoError(t, err)
+	}
+}
+
+func TestIntegrationTokenAdd_PrintsTheTokenOnceOnStdout(t *testing.T) {
+	d := webDaemon(t)
+
+	out, errOut, err := runIntegration(t, "token", "add", "weaver")
+
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	require.Len(t, lines, 1, "stdout holds the token and nothing else: %q", out)
+	raw, err := base64.RawURLEncoding.DecodeString(lines[0])
+	require.NoError(t, err)
+	assert.Len(t, raw, 32)
+	assert.Contains(t, errOut, "not shown again")
+	assert.Contains(t, errOut, "loom integration token revoke weaver")
+
+	list, _, err := runIntegration(t, "token", "list")
+	require.NoError(t, err)
+	assert.Contains(t, list, "weaver")
+	assert.NotContains(t, list, lines[0])
+	asJSON, _, err := runIntegration(t, "token", "list", "--json")
+	require.NoError(t, err)
+	assert.Contains(t, asJSON, "weaver")
+	assert.NotContains(t, asJSON, lines[0])
+	assert.Len(t, integrationView(t, d).Tokens, 1)
+}
+
+func TestIntegrationTokenAdd_NamesTheOffListenerOnlyWhileItIsOff(t *testing.T) {
+	d := webDaemon(t)
+	_, errOut, err := runIntegration(t, "token", "add", "one")
+	require.NoError(t, err)
+	assert.Contains(t, errOut, "is off")
+
+	integrationLayer(t, d, "127.0.0.1:7421", nil)
+	_, _, err = runIntegration(t, "enable", "--listen", "127.0.0.1:7421")
+	require.NoError(t, err)
+	_, errOut, err = runIntegration(t, "token", "add", "two")
+	require.NoError(t, err)
+	assert.NotContains(t, errOut, "is off")
+}
+
+func TestIntegrationTokenAdd_PassesTheModelsRefusalsOn(t *testing.T) {
+	d := webDaemon(t)
+	_, _, err := runIntegration(t, "token", "add", "weaver")
+	require.NoError(t, err)
+
+	out, _, err := runIntegration(t, "token", "add", "weaver")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already")
+	assert.Empty(t, out)
+
+	out, _, err = runIntegration(t, "token", "add", "  ")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "token name:")
+	assert.Empty(t, out)
+	assert.Len(t, integrationView(t, d).Tokens, 1)
+
+	for i := 1; i < core.MaxIntegrationTokens; i++ {
+		addTokens(t, d, fmt.Sprintf("t%02d", i))
+	}
+	out, _, err = runIntegration(t, "token", "add", "extra")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "16 tokens")
+	assert.Empty(t, out)
+	assert.Len(t, integrationView(t, d).Tokens, core.MaxIntegrationTokens)
+}
+
+func TestIntegrationTokenList_ShowsNamesCreatedAndLastUsed(t *testing.T) {
+	d := webDaemon(t)
+	out, _, err := runIntegration(t, "token", "list")
+	require.NoError(t, err)
+	assert.Contains(t, out, "No integration tokens.")
+
+	addTokens(t, d, "beta", "alpha")
+	out, _, err = runIntegration(t, "token", "list")
+	require.NoError(t, err)
+	assert.Less(t, strings.Index(out, "alpha"), strings.Index(out, "beta"), "sorted by name")
+	assert.Equal(t, 2, strings.Count(out, "never"))
+
+	d.loop.TouchIntegrationToken("alpha")
+	out, _, err = runIntegration(t, "token", "list")
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(out, "never"), "only beta is unused")
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "alpha") {
+			assert.NotContains(t, line, "never")
+		}
+	}
+}
+
+func TestIntegrationTokenList_JSON(t *testing.T) {
+	d := webDaemon(t)
+	out, _, err := runIntegration(t, "token", "list", "--json")
+	require.NoError(t, err)
+	assert.Equal(t, "[]", strings.TrimSpace(out))
+
+	token, err := d.loop.AddIntegrationToken("alpha")
+	require.NoError(t, err)
+	addTokens(t, d, "beta")
+	d.loop.TouchIntegrationToken("alpha")
+
+	out, _, err = runIntegration(t, "token", "list", "--json")
+	require.NoError(t, err)
+	var rows []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &rows))
+	require.Len(t, rows, 2)
+	keys := func(m map[string]any) []string {
+		var ks []string
+		for k := range m {
+			ks = append(ks, k)
+		}
+		sort.Strings(ks)
+		return ks
+	}
+	assert.Equal(t, []string{"created", "last_used", "name"}, keys(rows[0]))
+	assert.Equal(t, []string{"created", "name"}, keys(rows[1]))
+	assert.NotContains(t, out, "sha256")
+	assert.NotContains(t, out, token)
+}
+
+func TestIntegrationTokenRevoke_RemovesItAndRefusesAnUnknownName(t *testing.T) {
+	d := webDaemon(t)
+	first, err := d.loop.AddIntegrationToken("alpha")
+	require.NoError(t, err)
+	addTokens(t, d, "beta")
+
+	out, _, err := runIntegration(t, "token", "revoke", "alpha")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Revoked alpha")
+	v := integrationView(t, d)
+	require.Len(t, v.Tokens, 1)
+	assert.Equal(t, "beta", v.Tokens[0].Name)
+
+	_, _, err = runIntegration(t, "token", "revoke", "ghost")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no token has that name")
+	assert.Contains(t, err.Error(), `"ghost"`)
+
+	out, _, err = runIntegration(t, "token", "add", "alpha")
+	require.NoError(t, err)
+	assert.NotEqual(t, first, strings.TrimSpace(out))
+}
+
+func TestIntegrationCmd_HoldsTheSixCommands(t *testing.T) {
+	root := newIntegrationCmd()
+	for _, path := range [][]string{{"enable"}, {"disable"}, {"status"}, {"token", "add"}, {"token", "list"}, {"token", "revoke"}} {
+		found, _, err := root.Find(path)
+		require.NoError(t, err, "%v", path)
+		assert.Equal(t, path[len(path)-1], found.Name(), "%v", path)
+	}
+	enable, _, err := root.Find([]string{"enable"})
+	require.NoError(t, err)
+	require.NotNil(t, enable.Flags().Lookup("listen"))
+	_, required := enable.Flags().Lookup("listen").Annotations[cobra.BashCompOneRequiredFlag]
+	assert.True(t, required, "--listen is required")
 }

@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/netip"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -26,12 +28,13 @@ var integrationWait = 5 * time.Second
 func newIntegrationCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "integration",
-		Short: "Serve the bearer-token API for programs on this machine: enable, disable, status",
+		Short: "Serve the bearer-token API for programs on this machine: enable, disable, status, token",
 	}
 	cmd.AddCommand(
 		newIntegrationEnableCmd(),
 		newIntegrationDisableCmd(),
 		newIntegrationStatusCmd(),
+		newIntegrationTokenCmd(),
 	)
 	return cmd
 }
@@ -217,4 +220,107 @@ func writeTokensTable(out io.Writer, tokens []core.IntegrationToken) error {
 		fmt.Fprintf(w, "%s\t%s\t%s\n", t.Name, t.Created.Local().Format(webTimeFormat), seenText(t.LastUsed))
 	}
 	return w.Flush()
+}
+
+func newIntegrationTokenCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "token",
+		Short: "Mint, list and revoke the integration API's tokens",
+	}
+	cmd.AddCommand(
+		newIntegrationTokenAddCmd(),
+		newIntegrationTokenListCmd(),
+		newIntegrationTokenRevokeCmd(),
+	)
+	return cmd
+}
+
+func newIntegrationTokenAddCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "add <name>",
+		Short: "Mint a token under a name and print it once",
+		Long: "Mint a token for a program under a name (1 to 32 characters, at most 16 tokens). " +
+			"The token is the only thing printed on stdout, so $(loom integration token add <name>) " +
+			"holds just it; it is shown once and loom keeps only its hash.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			loomErrors(c)
+			return withDaemon(c, func(d *client) error {
+				token, err := d.AddIntegrationToken(args[0])
+				if err != nil {
+					return err
+				}
+				fmt.Fprintln(c.OutOrStdout(), token)
+				name := strings.TrimSpace(args[0])
+				errOut := c.ErrOrStderr()
+				fmt.Fprintf(errOut, "Token for %s (shown once): it is not shown again, so store it now. Revoke it with: loom integration token revoke %s\n", name, name)
+				if d.Web().Integration.Listen == "" {
+					fmt.Fprintln(errOut, "The integration API is off: turn it on with loom integration enable --listen <addr>")
+				}
+				return nil
+			})
+		},
+	}
+}
+
+func newIntegrationTokenListCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List the tokens' names, when made and when last used",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			loomErrors(c)
+			return withDaemon(c, func(d *client) error {
+				tokens := d.Web().Integration.Tokens
+				if asJSON {
+					return writeTokensJSON(c.OutOrStdout(), tokens)
+				}
+				return writeTokensTable(c.OutOrStdout(), tokens)
+			})
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "Print the tokens as a JSON array")
+	return cmd
+}
+
+// integrationTokenJSON is a token as `token list --json` prints it: its name
+// and times, never a hash (the view holds none).
+type integrationTokenJSON struct {
+	Name     string     `json:"name"`
+	Created  time.Time  `json:"created"`
+	LastUsed *time.Time `json:"last_used,omitempty"`
+}
+
+func writeTokensJSON(out io.Writer, tokens []core.IntegrationToken) error {
+	rows := make([]integrationTokenJSON, 0, len(tokens))
+	for _, t := range tokens {
+		row := integrationTokenJSON{Name: t.Name, Created: t.Created}
+		if !t.LastUsed.IsZero() {
+			used := t.LastUsed
+			row.LastUsed = &used
+		}
+		rows = append(rows, row)
+	}
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(rows)
+}
+
+func newIntegrationTokenRevokeCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "revoke <name>",
+		Short: "Revoke a token: its bearer is refused from then on",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			loomErrors(c)
+			return withDaemon(c, func(d *client) error {
+				if err := d.RevokeIntegrationToken(args[0]); err != nil {
+					return err
+				}
+				fmt.Fprintf(c.OutOrStdout(), "Revoked %s. The sessions it created stay recorded under that name: a token added again under it reaches them.\n", args[0])
+				return nil
+			})
+		},
+	}
 }
