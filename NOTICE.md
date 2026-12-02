@@ -22,6 +22,12 @@ instead of the process working directory, the CLI / detached tmux mode /
 legacy JSON migration were dropped, and the TUI was re-styled onto loom's
 theme system and embedded as a workbench panel.
 
+## Vendored code: superpowers
+
+`flow/superpowers/` is [obra/superpowers](https://github.com/obra/superpowers) v7.0.2 (commit `22f0b463`),
+© Jesse Vincent, distributed under the MIT License (its `LICENSE` ships beside it). Loom modified it to run
+under Claude Code only, inside loom; `flow/superpowers/UPSTREAM.md` lists every change.
+
 ## Vendored code: htm and Preact
 
 The web app (`internal/web/static/`) embeds `lib/preact-htm.mjs`, htm 3.1.1's
