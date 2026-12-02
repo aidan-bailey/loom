@@ -513,3 +513,123 @@ func TestNextID_RefusesWhatItCannotProve(t *testing.T) {
 		assert.Empty(t, id, sub)
 	}
 }
+
+func mkdirs(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		require.NoError(t, os.MkdirAll(p, 0o755))
+	}
+}
+
+func exists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
+func TestRemoveCopy_RemovesTheCopyAndNothingElse(t *testing.T) {
+	g := filepath.Join(t.TempDir(), "g")
+	writeFile(t, filepath.Join(g, "HEAD"), "ref")
+	writeFile(t, filepath.Join(g, "loom-flow", "p", "sub", "f"), "x")
+	mkdirs(t, filepath.Join(g, "loom-flow", "q"))
+
+	require.NoError(t, RemoveCopy(g, "p"))
+	assert.False(t, exists(filepath.Join(g, "loom-flow", "p")))
+	assert.True(t, exists(filepath.Join(g, "loom-flow", "q")))
+	assert.True(t, exists(filepath.Join(g, "loom-flow")))
+	assert.True(t, exists(filepath.Join(g, "HEAD")))
+	assert.NoError(t, RemoveCopy(g, "p"))
+
+	assert.NoError(t, RemoveCopy(filepath.Join(t.TempDir(), "nope"), "p"))
+	bare := t.TempDir()
+	assert.NoError(t, RemoveCopy(bare, "p"))
+	assert.True(t, exists(bare))
+}
+
+func TestRemoveCopy_RefusesWhatIsNotTheCopy(t *testing.T) {
+	tmp := t.TempDir()
+	g := filepath.Join(tmp, "g")
+	writeFile(t, filepath.Join(g, "HEAD"), "ref")
+	writeFile(t, filepath.Join(g, "loom-flow", "p", "f"), "x")
+	writeFile(t, filepath.Join(tmp, "sentinel"), "x")
+
+	for _, id := range []string{"", "..", ".hidden", "a/b", "../x"} {
+		assert.Error(t, RemoveCopy(g, id), id)
+	}
+	assert.Error(t, RemoveCopy("rel/g", "p"))
+	for _, p := range []string{filepath.Join(g, "HEAD"), filepath.Join(g, "loom-flow", "p", "f"), filepath.Join(tmp, "sentinel")} {
+		assert.True(t, exists(p), p)
+	}
+}
+
+func TestRemoveCopy_FollowsNoLinkOut(t *testing.T) {
+	t.Run("loom-flow is a link out", func(t *testing.T) {
+		tmp := t.TempDir()
+		g := filepath.Join(tmp, "g")
+		out := filepath.Join(tmp, "out")
+		writeFile(t, filepath.Join(out, "p", "keep"), "x")
+		mkdirs(t, g)
+		require.NoError(t, os.Symlink(out, filepath.Join(g, "loom-flow")))
+		assert.Error(t, RemoveCopy(g, "p"))
+		assert.True(t, exists(filepath.Join(out, "p", "keep")))
+	})
+	t.Run("the copy is a link", func(t *testing.T) {
+		tmp := t.TempDir()
+		g := filepath.Join(tmp, "g")
+		out := filepath.Join(tmp, "out")
+		writeFile(t, filepath.Join(out, "keep"), "x")
+		mkdirs(t, filepath.Join(g, "loom-flow"))
+		require.NoError(t, os.Symlink(out, filepath.Join(g, "loom-flow", "p")))
+		assert.NoError(t, RemoveCopy(g, "p"))
+		assert.False(t, exists(filepath.Join(g, "loom-flow", "p")))
+		assert.True(t, exists(filepath.Join(out, "keep")))
+	})
+	t.Run("the git dir is reached through a link", func(t *testing.T) {
+		tmp := t.TempDir()
+		g := filepath.Join(tmp, "g")
+		writeFile(t, filepath.Join(g, "loom-flow", "p", "f"), "x")
+		link := filepath.Join(tmp, "gl")
+		require.NoError(t, os.Symlink(g, link))
+		assert.NoError(t, RemoveCopy(link, "p"))
+		assert.False(t, exists(filepath.Join(g, "loom-flow", "p")))
+	})
+	t.Run("lnk/.. resolves as the kernel does", func(t *testing.T) {
+		tmp := t.TempDir()
+		g := filepath.Join(tmp, "a", "g")
+		writeFile(t, filepath.Join(g, "loom-flow", "p", "f"), "x")
+		writeFile(t, filepath.Join(tmp, "loom-flow", "p", "decoy"), "x")
+		mkdirs(t, filepath.Join(g, "inner"))
+		require.NoError(t, os.Symlink(filepath.Join(g, "inner"), filepath.Join(tmp, "lnk")))
+		assert.NoError(t, RemoveCopy(tmp+"/lnk/..", "p"))
+		assert.False(t, exists(filepath.Join(g, "loom-flow", "p")))
+		assert.True(t, exists(filepath.Join(tmp, "loom-flow", "p", "decoy")))
+	})
+	t.Run("loom-flow swapped for a link before the roots open", func(t *testing.T) {
+		tmp := t.TempDir()
+		g := filepath.Join(tmp, "g")
+		out := filepath.Join(tmp, "out")
+		writeFile(t, filepath.Join(g, "loom-flow", "p", "f"), "x")
+		writeFile(t, filepath.Join(out, "p", "keep"), "x")
+		beforeCopyRemoval = func() {
+			require.NoError(t, os.Rename(filepath.Join(g, "loom-flow"), filepath.Join(g, "loom-flow.old")))
+			require.NoError(t, os.Symlink(out, filepath.Join(g, "loom-flow")))
+		}
+		t.Cleanup(func() { beforeCopyRemoval = nil })
+		assert.Error(t, RemoveCopy(g, "p"))
+		assert.True(t, exists(filepath.Join(out, "p", "keep")))
+	})
+	t.Run("loom-flow swapped for a link after the copy is open", func(t *testing.T) {
+		tmp := t.TempDir()
+		g := filepath.Join(tmp, "g")
+		out := filepath.Join(tmp, "out")
+		writeFile(t, filepath.Join(g, "loom-flow", "p", "f"), "x")
+		writeFile(t, filepath.Join(out, "p", "keep"), "x")
+		afterCopyOpened = func() {
+			require.NoError(t, os.Rename(filepath.Join(g, "loom-flow"), filepath.Join(g, "loom-flow.old")))
+			require.NoError(t, os.Symlink(out, filepath.Join(g, "loom-flow")))
+		}
+		t.Cleanup(func() { afterCopyOpened = nil })
+		assert.NoError(t, RemoveCopy(g, "p"))
+		assert.False(t, exists(filepath.Join(g, "loom-flow.old", "p")))
+		assert.True(t, exists(filepath.Join(out, "p", "keep")))
+	})
+}

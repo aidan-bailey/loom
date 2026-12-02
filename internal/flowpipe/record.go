@@ -406,3 +406,88 @@ func NextID(stateDir string, stem string) (string, error) {
 	}
 	return id, nil
 }
+
+// Test seams, nil in production: beforeCopyRemoval runs between RemoveCopy's
+// check and the opening of its roots; afterCopyOpened after the copy's root is
+// open, just before the removal.
+var (
+	beforeCopyRemoval func()
+	afterCopyOpened   func()
+)
+
+// RemoveCopy removes the pipeline's flow copy, the directory CopyDir names, and
+// nothing else; it is the only way a flow copy is removed. It refuses, removing
+// nothing, an id that is not PlainID, a gitDir that is not absolute and a copy
+// whose parent, with its symlinks resolved, is not loom-flow directly under the
+// resolved gitDir. A gitDir, a loom-flow or a copy that is not there is no
+// error. The removal goes through an os.Root opened on the resolved git dir,
+// never through a joined path, so a loom-flow swapped for a link after the
+// check is refused or not followed, and a copy that is itself a symlink goes as
+// the link.
+func RemoveCopy(gitDir string, id string) error {
+	if !PlainID(id) {
+		return fmt.Errorf("remove flow copy: id %q is not a plain id", id)
+	}
+	if !filepath.IsAbs(gitDir) {
+		return fmt.Errorf("remove flow copy: git dir %q is not absolute", gitDir)
+	}
+	resolved, err := filepath.EvalSymlinks(gitDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("remove flow copy: %w", err)
+	}
+	want := filepath.Join(resolved, "loom-flow")
+	got, err := filepath.EvalSymlinks(want)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("remove flow copy: %w", err)
+	}
+	if got != want {
+		return fmt.Errorf("remove flow copy: %s resolves to %s, not directly under the git dir; nothing was removed", want, got)
+	}
+	if beforeCopyRemoval != nil {
+		beforeCopyRemoval()
+	}
+	root, err := os.OpenRoot(resolved)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("remove flow copy: %w", err)
+	}
+	defer root.Close()
+	fi, err := root.Lstat("loom-flow")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("remove flow copy: %w", err)
+	}
+	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("remove flow copy: %s is not a directory; nothing was removed", want)
+	}
+	flow, err := root.OpenRoot("loom-flow")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("remove flow copy: %w", err)
+	}
+	defer flow.Close()
+	if _, err := flow.Lstat(id); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("remove flow copy: %w", err)
+	}
+	if afterCopyOpened != nil {
+		afterCopyOpened()
+	}
+	if err := flow.RemoveAll(id); err != nil {
+		return fmt.Errorf("remove flow copy %s: %w", CopyDir(resolved, id), err)
+	}
+	return nil
+}
