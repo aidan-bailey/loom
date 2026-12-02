@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -42,6 +43,8 @@ type reqs struct {
 	poll    time.Duration
 	refused func() []core.ReqID
 	lost    func() error
+	// logger, when set, takes the place of log.For("web"): a test seam.
+	logger *slog.Logger
 
 	mu      sync.Mutex
 	last    core.ReqID
@@ -92,9 +95,12 @@ func (r *reqs) toHub(device string, n noticeJSON) {
 	if r.l.hub == nil {
 		return
 	}
-	if _, integ := callerToken(device); integ {
+	if name, integ := callerToken(device); integ {
 		// An integration caller has no stream, and hub.sendTo would keep the
-		// notice among the recent ones every phone's snapshot carries.
+		// notice among the recent ones every phone's snapshot carries. The
+		// log is all that is left of it, and a Kill's or Resume's stash notice
+		// names a SHA that may be the only record of the work.
+		r.webLog().Warn("web.integration_notice_dropped", "token", name, "text", n.Text)
 		return
 	}
 	if device == "" {
@@ -102,6 +108,14 @@ func (r *reqs) toHub(device string, n noticeJSON) {
 		return
 	}
 	r.l.hub.sendTo(device, "notice", n)
+}
+
+// webLog is the logger for subsystem=web.
+func (r *reqs) webLog() *slog.Logger {
+	if r.logger != nil {
+		return r.logger
+	}
+	return log.For("web")
 }
 
 // setLate replaces where late notices go: a test seam.
