@@ -53,21 +53,6 @@ type Menu struct {
 
 	// keyDown is the key which is pressed. The default is -1.
 	keyDown keys.KeyName
-	// groups are the [start, end) bounds of the options' groups as
-	// addInstanceOptions built them (management, action, system); nil for
-	// every other option list, which String draws with fixedGroups.
-	groups []menuGroup
-}
-
-// menuGroup is one group of the menu's options, [start, end).
-type menuGroup struct{ start, end int }
-
-// fixedGroups are the group bounds of the option lists addInstanceOptions
-// does not build.
-var fixedGroups = []menuGroup{
-	{0, 2}, // Instance management group (n, D)
-	{2, 4}, // Action group (submit, stash/resume)
-	{4, 7}, // System group (diff, help, q)
 }
 
 var defaultMenuOptions = []keys.KeyName{keys.KeyNew, keys.KeyPrompt, keys.KeyWorkspace, keys.KeyWorkspaceLeft, keys.KeyWorkspaceRight, keys.KeyHelp, keys.KeyQuit}
@@ -137,7 +122,6 @@ func (m *Menu) SetInstance(instance *core.InstanceView) {
 
 // updateOptions updates the menu options based on current state and instance
 func (m *Menu) updateOptions() {
-	m.groups = nil
 	switch m.state {
 	case StateEmpty:
 		m.options = defaultMenuOptions
@@ -198,20 +182,11 @@ func (m *Menu) addInstanceOptions() {
 		// Its relaunch failed or its breaker tripped: r brings it back.
 		actionGroup = append(actionGroup, keys.KeyResume)
 	}
-	if !m.instance.IsWorkspaceTerminal && m.instance.HasFlowCard() {
-		// A flow waits on the owner's answer: A opens its card.
-		actionGroup = append(actionGroup, keys.KeyAnswerFlow)
-	}
 
 	// System group
 	systemGroup := []keys.KeyName{keys.KeyDiff, keys.KeyHelp, keys.KeyQuit}
 
 	// Combine all groups
-	m.groups = []menuGroup{
-		{0, len(options)},
-		{len(options), len(options) + len(actionGroup)},
-		{len(options) + len(actionGroup), len(options) + len(actionGroup) + len(systemGroup)},
-	}
 	options = append(options, actionGroup...)
 	options = append(options, systemGroup...)
 
@@ -227,9 +202,14 @@ func (m *Menu) SetSize(width, height int) {
 func (m *Menu) String() string {
 	var s strings.Builder
 
-	groups := m.groups
-	if groups == nil {
-		groups = fixedGroups
+	// Define group boundaries
+	groups := []struct {
+		start int
+		end   int
+	}{
+		{0, 2}, // Instance management group (n, D)
+		{2, 4}, // Action group (submit, stash/resume)
+		{4, 7}, // System group (diff, help, q)
 	}
 
 	for i, k := range m.options {

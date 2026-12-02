@@ -393,3 +393,26 @@ func TestFlowCardOverlay_SetAskedClearsTheFieldAndSaysSo(t *testing.T) {
 	_, _, act := o.HandleKeyPress(capsKey("enter"))
 	assert.Equal(t, FlowCardNone, act, "the field is empty")
 }
+
+func TestFlowCardOverlay_SetThreadWithNothingNewLeavesTheScrollAndTheNote(t *testing.T) {
+	c := discussCard()
+	for i := range 30 {
+		c.Thread = append(c.Thread, FlowCardTurn{Owner: i%2 == 0, Text: fmt.Sprintf("turn %02d", i)})
+	}
+	o := NewFlowCardOverlay(c)
+	o.SetSize(100, 40)
+	renderFlowCard(o)
+	for range 10 {
+		o.HandleKeyPress(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	}
+	o.SetAsked()
+	o.SetThread(c.Thread, false)
+	out := renderFlowCard(o)
+	assert.Contains(t, out, "turn 00", "the same thread keeps the scroll")
+	assert.Contains(t, out, "asked the manager", "and the note")
+
+	o.SetThread(append(c.Thread, FlowCardTurn{Text: "a new reply"}), false)
+	out = renderFlowCard(o)
+	assert.Contains(t, out, "a new reply", "a new entry goes back to the newest")
+	assert.NotContains(t, out, "asked the manager")
+}

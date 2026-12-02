@@ -51,7 +51,8 @@ const (
 	KeyRecover
 	KeyDiscard
 	// KeyAnswerFlow opens the selected session's flow card (the `A`
-	// overlay); the menu shows it only for a session with a card.
+	// overlay); the focus view's status line offers it only while the
+	// selected session has a card.
 	KeyAnswerFlow
 )
 

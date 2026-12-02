@@ -131,6 +131,12 @@ func cloneThread(thread []FlowCardTurn) []FlowCardTurn {
 	return thread
 }
 
+// sameTurn reports whether a and b are the same entry of a discussion.
+func sameTurn(a, b FlowCardTurn) bool {
+	return a.Owner == b.Owner && a.Text == b.Text && a.Replying == b.Replying && a.Failed == b.Failed &&
+		slices.Equal(a.Options, b.Options)
+}
+
 // NewFlowCardOverlay opens the form on a copy of c. A card with nothing to
 // pick starts in the field; one with options or words starts on them, and
 // `tab` moves to the field when it has one.
@@ -178,9 +184,14 @@ func (o *FlowCardOverlay) picks() []string {
 }
 
 // SetThread replaces the discussion and the replying state with a fresher
-// look at the same card. The question stays as it opened; the window goes
-// back to the newest entry, and the note an ask left goes.
+// look at the same card. The question stays as it opened. A look that
+// changed neither changes nothing; one that did takes the window back to
+// the newest entry, and the note an ask left goes. Every view change in the
+// fleet brings a look, so resetting on each would undo the owner's scroll.
 func (o *FlowCardOverlay) SetThread(thread []FlowCardTurn, replying bool) {
+	if replying == o.card.Replying && slices.EqualFunc(thread, o.card.Thread, sameTurn) {
+		return
+	}
 	o.card.Thread = cloneThread(thread)
 	o.card.Replying = replying
 	o.scroll = 0

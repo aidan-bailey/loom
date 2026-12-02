@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -520,4 +521,30 @@ func TestFlowCard_ARefreshForAnotherKeyLeavesTheThread(t *testing.T) {
 	w.setCard(idOf(m, inst), &other)
 	viewsChanged(m)
 	assert.NotContains(t, renderOpenCard(t, m), "a thread of another run")
+}
+
+func TestView_TheStatusLineOffersAOnlyForASessionWithACard(t *testing.T) {
+	m, w, inst := flowHome(t, wordsCard())
+	require.Equal(t, viewFocus, m.viewMode)
+	assert.Contains(t, ansi.Strip(m.View().Content), "A answer flow · ")
+
+	w.patch[idOf(m, inst)] = func(v *core.InstanceView) { v.Started, v.Status = true, session.Running }
+	viewsChanged(m)
+	assert.NotContains(t, ansi.Strip(m.View().Content), "A answer flow", "no card, nothing to answer")
+}
+
+func TestFlowCard_ARefreshWithTheSameThreadKeepsTheScroll(t *testing.T) {
+	c := discussCard()
+	for i := range 40 {
+		c.Thread = append(c.Thread, core.FlowTurn{Owner: i%2 == 0, Text: fmt.Sprintf("turn %02d", i)})
+	}
+	m, _, _ := flowHome(t, c)
+	runAnswerFlowCard(m)
+	for range 20 {
+		pressFlowCard(t, m, "pgup")
+	}
+	require.Contains(t, renderOpenCard(t, m), "turn 00")
+
+	viewsChanged(m) // another session's change, or this one's with the same thread
+	assert.Contains(t, renderOpenCard(t, m), "turn 00", "an unchanged thread keeps where the owner scrolled to")
 }
