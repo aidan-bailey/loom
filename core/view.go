@@ -125,7 +125,9 @@ type FlowSummary struct {
 // one its sender saw; Ask, Reading and Recommend are the manager's words
 // when it handed the question over (Text is the question itself); Words and
 // FreeText are the answer's form (flowrun.AnswerForm), and Paths and Words
-// may be nil.
+// may be nil. A pipeline's card (the FlowCardGate… kinds,
+// FlowCardPipelineEnded and FlowCardPipelineUnreadable) has the pipeline's id
+// as its Run, the file's stem for an unreadable record.
 type FlowCard struct {
 	// Run is the id of the run or draft that asks.
 	Run       string
@@ -146,6 +148,27 @@ type FlowCard struct {
 // "engine:<engine job id>", its Paths the engine job's log, its only word
 // "resume", and its Text how the engine ended.
 const FlowCardEngineLost = "engine-lost"
+
+// The Kinds of a pipeline's cards (spec
+// docs/superpowers/specs/2026-11-25-flow-pipeline-design.md T6), each shown
+// ahead of the engine's own card.
+const (
+	// FlowCardGateDraft is the first gate: the record is submitted. Its Key is
+	// "gate:<id>:submitted", its words approve and cancel, its Text the
+	// skeleton, and it takes free text (the send-back note).
+	FlowCardGateDraft = "gate-draft"
+	// FlowCardGateRun is the second gate: the record is drafted. Its Key is
+	// "gate:<id>:drafted", its words start and cancel.
+	FlowCardGateRun = "gate-run"
+	// FlowCardPipelineEnded shows an ended, undismissed record whose plan
+	// still shows the pipeline's own engine: its Key is "ended:<id>", its only
+	// word done, its Text the outcome, the cost and the next part.
+	FlowCardPipelineEnded = "pipeline-ended"
+	// FlowCardPipelineUnreadable shows a record that can't be used (it fails to
+	// load, or its engine state is gone): its Key is "pipeline:<path>", it has
+	// no words, and nothing moves until it is fixed by hand.
+	FlowCardPipelineUnreadable = "pipeline-unreadable"
+)
 
 // FlowView is ReadFlow's answer: a flow's board, its cost box, and the
 // times of its steps' jobs that the queue still holds.
@@ -215,7 +238,8 @@ func (v InstanceView) Active() bool {
 // NeedsYou reports whether v waits on the person: a dialog Claude holds
 // open (Prompting), a stopped turn whose last message asks for them (the
 // stop classifier's needs_you), or a flow run parked on a question for them
-// (HasFlowCard), whatever the session is doing but being killed. The TUI's
+// (HasFlowCard; a pipeline's card counts, as every card does), whatever the
+// session is doing but being killed. The TUI's
 // attention, the overview's jump, the tab bar, the PWA's group and its pushes
 // all read it.
 func (v InstanceView) NeedsYou() bool {
@@ -223,7 +247,8 @@ func (v InstanceView) NeedsYou() bool {
 		(v.Status != session.Deleting && v.HasFlowCard())
 }
 
-// HasFlowCard reports whether any of v's flows has a card for the owner.
+// HasFlowCard reports whether any of v's flows has a card for the owner: an
+// engine's question or a pipeline's gate, end or unreadable record alike.
 func (v InstanceView) HasFlowCard() bool {
 	for _, f := range v.Flows {
 		if f.Card != nil {

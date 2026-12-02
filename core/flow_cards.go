@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/log"
@@ -48,10 +50,14 @@ func flowCardOf(run string, q flowrun.Question, draft bool) *FlowCard {
 	}
 }
 
-// cardOf is the card of s: its parked run's question, or the engine-lost
-// card of its running run's engine job when the daemon could not resume that
-// one; nil for none.
+// cardOf is the card of s: its pipeline's (pipelineCardOf), which goes ahead
+// of the engine's, else its parked run's question, or the engine-lost card of
+// its running run's engine job when the daemon could not resume that one; nil
+// for none.
 func (fs *flowState) cardOf(s flowview.Summary) *FlowCard {
+	if c := fs.pipelineCardOf(s); c != nil {
+		return c
+	}
 	switch {
 	case s.OpenQuestion != nil:
 		return flowCardOf(s.Run, *s.OpenQuestion, s.Kind == flowview.KindDraft)
@@ -497,4 +503,75 @@ func (m *Model) deliverFlowAct(r flowActResult) {
 		return
 	}
 	m.wantFlowLook(r.inst)
+}
+
+// pipelineCardOf is the card of s's pipeline, or nil when it has none and the
+// engine's own card shows: pipeline-unreadable when PipelineErr is set (ahead
+// of everything), gate-draft for a submitted record, gate-run for a drafted
+// one, and pipeline-ended for an ended, undismissed one whose plan still shows
+// the pipeline's own engine. A newer record, a cancelled or dismissed one and
+// a drafting or running one have none. Failure, the last gate action's, is the
+// last line of every card but the unreadable one.
+func (fs *flowState) pipelineCardOf(s flowview.Summary) *FlowCard {
+	if s.PipelineErr != "" {
+		return &FlowCard{
+			Run: strings.TrimSuffix(filepath.Base(s.PipelinePath), ".json"), Key: flowpipe.UnreadableKey(s.PipelinePath),
+			Kind: FlowCardPipelineUnreadable, Paths: []string{s.PipelinePath},
+			Text: fmt.Sprintf("The pipeline record %s can't be used: %s. Nothing moves until it is fixed by hand.", s.PipelinePath, s.PipelineErr),
+		}
+	}
+	rec := s.Pipeline
+	if rec == nil || rec.Newer() {
+		return nil
+	}
+	card := &FlowCard{Run: rec.ID}
+	switch {
+	case rec.State == flowpipe.StateSubmitted:
+		card.Kind, card.Key, card.Text = FlowCardGateDraft, flowpipe.GateKey(rec.ID, flowpipe.StateSubmitted), s.GateText
+		card.Words, card.FreeText = []string{flowpipe.WordApprove, flowpipe.WordCancel}, true
+	case rec.State == flowpipe.StateDrafted:
+		card.Kind, card.Key, card.Text = FlowCardGateRun, flowpipe.GateKey(rec.ID, flowpipe.StateDrafted), s.GateText
+		card.Words = []string{flowpipe.WordStart, flowpipe.WordCancel}
+	case rec.State == flowpipe.StateEnded && !rec.Dismissed && s.EnginePipeline == rec.ID:
+		card.Kind, card.Key, card.Text = FlowCardPipelineEnded, flowpipe.EndedKey(rec.ID), fs.endedText(s)
+		card.Words, card.Paths = []string{flowpipe.WordDone}, []string{rec.Plan, s.PipelinePath}
+	default:
+		return nil
+	}
+	if rec.Failure != "" {
+		if card.Text != "" {
+			card.Text += "\n"
+		}
+		card.Text += "the last action failed: " + rec.Failure
+	}
+	return card
+}
+
+// runBudgetRe finds the run figure of a skeleton's budget line.
+var runBudgetRe = regexp.MustCompile(`\brun (\$\d+(?:\.\d+)?)`)
+
+// endedText is the body of an ended pipeline's card: its outcome, plan and
+// record, for a run's outcome the cost against the budget's run figure when
+// the board has priced the run, and for a part N of M with N below M the next
+// part.
+func (fs *flowState) endedText(s flowview.Summary) string {
+	rec := s.Pipeline
+	lines := []string{"Outcome: " + rec.Outcome, "Plan: " + rec.Plan, "Record: " + s.PipelinePath}
+	if strings.HasPrefix(rec.Outcome, "run ") {
+		switch pr, ok := fs.priced[s.Run]; {
+		case !ok || s.Run == "" || pr.p == nil || pr.err != "":
+			lines = append(lines, "Cost: not priced yet")
+		default:
+			cost := fmt.Sprintf("Cost: $%.2f", pr.p.Total.USD)
+			if m := runBudgetRe.FindStringSubmatch(rec.Budget); m != nil {
+				cost += " against a budget of " + m[1]
+			}
+			lines = append(lines, cost)
+		}
+	}
+	var n, of int
+	if _, err := fmt.Sscanf(rec.Part, "%d of %d", &n, &of); err == nil && n < of {
+		lines = append(lines, fmt.Sprintf("Next: merge this part, then start a design session for part %d of %d.", n+1, of))
+	}
+	return strings.Join(lines, "\n")
 }
