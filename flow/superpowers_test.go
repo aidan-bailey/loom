@@ -199,6 +199,25 @@ func TestSuperpowers_NamesLoomReliesOn(t *testing.T) {
 	}
 }
 
+// writing-plans' flow branch (the flow injections design, decision 3): only
+// where a flow profile exists and the repo defines no supervised option, and
+// only when no method was chosen, it asks first and offers Supervised.
+func TestSuperpowers_WritingPlansCarriesTheFlowBranch(t *testing.T) {
+	plans := read(t, "superpowers/skills/writing-plans/SKILL.md")
+	for _, want := range []string{"loom flow conf status", "CLAUDE.md", "already chose", "**Supervised**", "/flow:draft <plan>", "/flow:run <plan>", "small change", "loom flow path docs/design-session.md"} {
+		assert.Contains(t, plans, want, "writing-plans")
+	}
+}
+
+// brainstorming's lookups go to flow's pinned agents, and its spikes stay out
+// of the repo (the flow injections design, decision 2).
+func TestSuperpowers_BrainstormingRoutesItsLookups(t *testing.T) {
+	brainstorming := read(t, "superpowers/skills/brainstorming/SKILL.md")
+	for _, want := range []string{"flow:recon", "flow:glance", "never Explore", "scratchpad"} {
+		assert.Contains(t, brainstorming, want, "brainstorming")
+	}
+}
+
 // agentPin is what spec §3 pins for one of superpowers' agents (the owner's
 // defaults, 2026-12-02): tools "" means no tools line, so every tool, and
 // cacheTTL "" means no experimental.cacheTtl, so Claude's default.

@@ -152,6 +152,9 @@ beats a question.
 **Do recon.** Once you have a bit of grounding and looking further
 would help, go look: deeper into their codebase or project, their own
 files and data, or the web. Say what you looked for and what you found.
+A lookup with one answer goes to `flow:glance`; a premise the design rests
+on, or a sweep that must be complete, to `flow:recon`: never Explore, which
+runs at the session's model, and never a developer agent, which commits.
 
 **Lay out the approaches.** Once you understand what they want, and
 before you write anything up, put the ways of building it in a message
@@ -188,7 +191,8 @@ they want or whether something works. Offer one when it would help.
 When they just want to spike, get out of the way. Spikes get no tests
 or minimal ones, aren't bulletproof, and skip the plan, implementation,
 and review process. Bring what the spike taught you back into the
-conversation.
+conversation. Build it in your scratchpad, outside the repo, and never
+commit it: a plan is drafted from the spec, never from the spike.
 
 ## Play It Back
 

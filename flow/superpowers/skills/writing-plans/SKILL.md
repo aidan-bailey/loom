@@ -16,6 +16,29 @@ Write implementation plans for an engineer who has not seen this codebase or thi
 **Save plans to:** `docs/superpowers/plans/YYYY-MM-DD-<feature-name>.md`
 - (User preferences for plan location override this default)
 
+## In a Repo with a Flow Profile
+
+First, unless your human partner already chose an execution method, run
+`loom flow conf status`. When it names a profile and the repo's CLAUDE.md
+defines no supervised option of its own, ask for the approach now, before
+you write anything (Supervised writes a skeleton, not a plan), as an
+AskUserQuestion: Subagent-driven and Native as Execution Handoff words them,
+and **Supervised** - a skeleton now; `/clear`, then `/flow:draft <plan>`;
+`/clear`, then `/flow:run <plan>`: drafters write the stories, then loom's
+run engine runs them story by story with the pinned roster, and asks the
+manager what the spec doesn't settle. Recommend Native for work
+brainstorming sized as a small change and Supervised for a project, with
+the reason in one sentence.
+
+- **Subagent-driven or Native:** write the plan as the rest of this skill
+  says; the method is now supplied.
+- **Supervised:** run `loom flow path docs/design-session.md`, read that
+  guide and follow it instead of the rest of this skill. For a small change
+  it starts with the full design and its builder check.
+
+With no profile, or where the repo's CLAUDE.md has a supervised option of
+its own, skip this section.
+
 ## Scope Check
 
 If the spec covers multiple independent subsystems, it should have been broken into sub-project specs during brainstorming. If it wasn't, suggest breaking this into separate plans — one per subsystem. Each plan should produce working, testable software on its own.

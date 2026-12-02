@@ -85,3 +85,11 @@ Each change loom made to upstream, with the spec section that asks for it.
 11. **The final review's polish (2026-12-02 review minors).** `final-review.md`'s fix wave dispatches a
     `superpowers:implementer`; SDD says "the reviewer agent" where it said template; writing-plans' recommended
     option's description ends with the one-sentence reason, since the dialog can hide the message.
+12. **Flow's design steering (2026-12-02, `docs/superpowers/specs/2026-12-02-flow-injections-into-superpowers-design.md`).**
+    writing-plans opens with "In a Repo with a Flow Profile": where `loom flow conf status` names a profile and the
+    repo's CLAUDE.md has no supervised option, and no method was chosen yet, it asks for the approach before writing,
+    offering **Supervised** beside Subagent-driven and Native, and on Supervised follows flow's
+    `docs/design-session.md` instead of writing a plan. Brainstorming's "Do recon" sends lookups to `flow:glance` and
+    premises to `flow:recon`, never Explore or a developer, and its spike stays in the scratchpad. `builder-check`
+    carries `experimental.cacheTtl: 5m`, the owner's pin from flow's retired builder check. This steering lived in loom's
+    context fragment (`session/loom_context_flow.md`) before.
