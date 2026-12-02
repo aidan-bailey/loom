@@ -353,7 +353,7 @@ func (l *Layer) routes() []route {
 		}, l.answerAsk),
 		typed(l, spec{
 			method: http.MethodPost, path: "/api/v1/sessions", integration: true, log: "create", client: "create", ok: http.StatusCreated,
-			doc: "`{workspace, title, prompt}` and the optional `account`, `model`, `permission_mode`, `effort`: creates and starts a session as `loom session new` does; 201 `{id, notices}`. The prompt is at most 64 KiB and the title as `core.CheckNewTitle` says; an override that is no registered account, no model in `config.ClaudeModelAliases()`, no mode in `config.ClaudePermissionModes` or no effort in `config.ClaudeEfforts` is 400, and a workspace that is full or read-only, a title the workspace holds, or remote control the account's login can't use is 409.",
+			doc: "`{workspace, title, prompt}` (`workspace` is a workspace ID as a JSON number, or a registered workspace's name as a JSON string) and the optional `account`, `model`, `permission_mode`, `effort`: creates and starts a session as `loom session new` does; 201 `{id, notices}`. The prompt is at most 64 KiB and the title as `core.CheckNewTitle` says; an override that is no registered account, no model in `config.ClaudeModelAliases()`, no mode in `config.ClaudePermissionModes` or no effort in `config.ClaudeEfforts` is 400, and a workspace that is full or read-only, a title the workspace holds, or remote control the account's login can't use is 409.",
 		}, l.createSession),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/launch-defaults", log: "launch-defaults", client: "launchDefaults", ok: http.StatusOK,

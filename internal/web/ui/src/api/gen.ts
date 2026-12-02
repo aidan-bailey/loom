@@ -103,7 +103,7 @@ export interface Block {
 }
 
 export interface CreateBody {
-  workspace?: number;
+  workspace?: unknown;
   title?: string;
   prompt?: string;
   account?: string;

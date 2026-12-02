@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1381,5 +1382,124 @@ func TestAPI_TheMessageAndTheQuickRepliesNeedADevice(t *testing.T) {
 	} {
 		status, _, _ := env.send(c.method, c.path, c.body, false)
 		assert.Equal(t, http.StatusUnauthorized, status, c.path)
+	}
+}
+
+// created POSTs a create body as the paired device and returns the answer.
+func (e *apiEnv) created(body map[string]any) (int, []byte) {
+	e.t.Helper()
+	return e.do(http.MethodPost, "/api/v1/sessions", body)
+}
+
+// requireCreatedIn requires that out is a 201 whose session is in workspace ws.
+func (e *apiEnv) requireCreatedIn(status int, out []byte, ws core.WorkspaceID) {
+	e.t.Helper()
+	require.Equal(e.t, http.StatusCreated, status, string(out))
+	var got createdJSON
+	require.NoError(e.t, json.Unmarshal(out, &got))
+	for _, v := range e.layer.client.Views(ws) {
+		if v.ID == got.ID {
+			return
+		}
+	}
+	e.t.Fatalf("session %d is not in workspace %d", got.ID, ws)
+}
+
+func TestAPI_CreateTakesTheWorkspaceAsANumberOrAName(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "bynumber"})
+	env.requireCreatedIn(status, out, env.ws)
+	status, out = env.created(map[string]any{"workspace": "toy", "title": "byname"})
+	env.requireCreatedIn(status, out, env.ws)
+
+	env.writeRegistry(env.def, config.Workspace{Name: "alias", Path: env.def.Path})
+	status, out = env.created(map[string]any{"workspace": "alias", "title": "byalias"})
+	env.requireCreatedIn(status, out, env.ws)
+}
+
+func TestAPI_CreateTakesAStringAsANameAndANumberAsAnIDNeverTheOtherWay(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	digits := strconv.FormatUint(uint64(env.ws), 10)
+	numbered := newWorkspaceDef(t, digits)
+	env.writeRegistry(env.def, numbered)
+
+	status, out := env.created(map[string]any{"workspace": digits, "title": "bystring"})
+	require.Equal(t, http.StatusCreated, status, string(out))
+	var numberedWS core.WorkspaceID
+	for _, v := range env.layer.client.Workspaces() {
+		if v.Name == digits {
+			numberedWS = v.ID
+		}
+	}
+	require.NotZero(t, numberedWS, "the registry reload served the numbered workspace")
+	require.NotEqual(t, env.ws, numberedWS)
+	env.requireCreatedIn(status, out, numberedWS)
+	assert.Empty(t, env.layer.client.Views(env.ws), "not in the workspace with that ID")
+
+	status, out = env.created(map[string]any{"workspace": env.ws, "title": "bynumber"})
+	env.requireCreatedIn(status, out, env.ws)
+
+	env.writeRegistry(env.def)
+	status, out = env.created(map[string]any{"workspace": digits, "title": "nosuch"})
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Equal(t, "workspace: no such workspace", apiErrorOf(t, out))
+}
+
+func TestAPI_CreateRefusesAWorkspaceThatIsNoIDAndNoName(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	digits := strconv.FormatUint(uint64(env.ws), 10)
+	for _, raw := range []string{
+		`{}`, `null`, `true`, `[1]`, `""`, `"nope"`, `"to"`, `"Toy"`, `"0"`, `"` + digits + `"`,
+		`0`, `-2`, `1.5`, `99999`,
+	} {
+		status, out := env.send2(http.MethodPost, "/api/v1/sessions", `{"workspace": `+raw+`, "title": "x"}`)
+		assert.Equal(t, http.StatusBadRequest, status, raw)
+		assert.Equal(t, "workspace: no such workspace", apiErrorOf(t, out), raw)
+	}
+	status, out := env.send2(http.MethodPost, "/api/v1/sessions", `{"title": "x"}`)
+	assert.Equal(t, http.StatusBadRequest, status, "absent")
+	assert.Equal(t, "workspace: no such workspace", apiErrorOf(t, out))
+	assert.Empty(t, env.layer.client.Views(env.ws), "nothing was created")
+}
+
+// send2 is do with a raw body.
+func (e *apiEnv) send2(method, path, body string) (int, []byte) {
+	e.t.Helper()
+	status, out, _ := e.send(method, path, body, true)
+	return status, out
+}
+
+func TestAPI_CreateByANameNeedsAReadableRegistryAndByAnIDDoesNot(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv(config.EnvGlobalDir), "workspaces.json"), []byte("not json"), 0o644))
+
+	status, out := env.created(map[string]any{"workspace": "toy", "title": "byname"})
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Equal(t, "workspace: no such workspace", apiErrorOf(t, out))
+	assert.Empty(t, env.layer.client.Views(env.ws))
+
+	status, out = env.created(map[string]any{"workspace": env.ws, "title": "byid"})
+	env.requireCreatedIn(status, out, env.ws)
+}
+
+func TestResolveWorkspace_IsExactAndNeverTheGlobalByName(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	l := env.layer
+
+	v, ok := l.resolveWorkspace("toy")
+	require.True(t, ok)
+	assert.Equal(t, env.ws, v.ID)
+
+	var globalID core.WorkspaceID
+	for _, w := range l.client.Workspaces() {
+		if w.Name == "" {
+			globalID = w.ID
+		}
+	}
+	require.NotZero(t, globalID)
+	for _, name := range []string{"", "0", strconv.FormatUint(uint64(env.ws), 10), strconv.FormatUint(uint64(globalID), 10), "global"} {
+		_, ok := l.resolveWorkspace(name)
+		assert.False(t, ok, "%q", name)
 	}
 }

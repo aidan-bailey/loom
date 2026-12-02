@@ -168,7 +168,7 @@ A control of one of the session's jobs (the job controls spec): `action` is `sta
 
 ### `POST /api/v1/sessions`
 
-`{workspace, title, prompt}` and the optional `account`, `model`, `permission_mode`, `effort`: creates and starts a session as `loom session new` does; 201 `{id, notices}`. The prompt is at most 64 KiB and the title as `core.CheckNewTitle` says; an override that is no registered account, no model in `config.ClaudeModelAliases()`, no mode in `config.ClaudePermissionModes` or no effort in `config.ClaudeEfforts` is 400, and a workspace that is full or read-only, a title the workspace holds, or remote control the account's login can't use is 409.
+`{workspace, title, prompt}` (`workspace` is a workspace ID as a JSON number, or a registered workspace's name as a JSON string) and the optional `account`, `model`, `permission_mode`, `effort`: creates and starts a session as `loom session new` does; 201 `{id, notices}`. The prompt is at most 64 KiB and the title as `core.CheckNewTitle` says; an override that is no registered account, no model in `config.ClaudeModelAliases()`, no mode in `config.ClaudePermissionModes` or no effort in `config.ClaudeEfforts` is 400, and a workspace that is full or read-only, a title the workspace holds, or remote control the account's login can't use is 409.
 
 - Auth: the device cookie
 - Success: 201
@@ -392,7 +392,7 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 
 ### `CreateBody`
 
-- `workspace?`: `number`
+- `workspace?`: `unknown`
 - `title?`: `string`
 - `prompt?`: `string`
 - `account?`: `string`

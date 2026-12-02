@@ -1,6 +1,8 @@
 package web
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -223,13 +225,61 @@ type statusError struct {
 
 // createBody is POST /api/v1/sessions: the overrides are optional.
 type createBody struct {
-	Workspace      core.WorkspaceID `json:"workspace"`
-	Title          string           `json:"title"`
-	Prompt         string           `json:"prompt"`
-	Account        string           `json:"account"`
-	Model          string           `json:"model"`
-	PermissionMode string           `json:"permission_mode"`
-	Effort         string           `json:"effort"`
+	// Workspace is a served workspace's ID as a JSON number or a registered
+	// workspace's name as a JSON string (workspaceOf).
+	Workspace      json.RawMessage `json:"workspace"`
+	Title          string          `json:"title"`
+	Prompt         string          `json:"prompt"`
+	Account        string          `json:"account"`
+	Model          string          `json:"model"`
+	PermissionMode string          `json:"permission_mode"`
+	Effort         string          `json:"effort"`
+}
+
+// workspaceOf is the workspace a create's `workspace` names. The JSON type
+// picks the lookup and the two never fall through to each other: a string is a
+// registered name (resolveWorkspace), even when it is all digits, and a number
+// is a served workspace's ID, the global one included, read without the
+// registry. Anything else, and an ID of 0 or one no workspace has, names none.
+func (l *Layer) workspaceOf(raw json.RawMessage) (core.WorkspaceView, bool) {
+	text := bytes.TrimSpace(raw)
+	if len(text) == 0 {
+		return core.WorkspaceView{}, false
+	}
+	switch c := text[0]; {
+	case c == '"':
+		var name string
+		if err := json.Unmarshal(text, &name); err != nil {
+			return core.WorkspaceView{}, false
+		}
+		return l.resolveWorkspace(name)
+	case c == '-' || (c >= '0' && c <= '9'):
+		n, err := strconv.ParseUint(string(text), 10, 64)
+		if err != nil || n < 1 {
+			return core.WorkspaceView{}, false
+		}
+		return l.client.Workspace(core.WorkspaceID(n))
+	}
+	return core.WorkspaceView{}, false
+}
+
+// resolveWorkspace is the served view of the registered workspace named name,
+// exactly (no prefix, no case folding, never an ID, never the global
+// workspace). It rereads the registry first; one it cannot read names nothing,
+// since the layer changes nothing for a workspace it cannot confirm.
+func (l *Layer) resolveWorkspace(name string) (core.WorkspaceView, bool) {
+	if name == "" {
+		return core.WorkspaceView{}, false
+	}
+	if err := l.client.ReloadRegistry(); err != nil {
+		return core.WorkspaceView{}, false
+	}
+	for _, def := range l.client.Registry().Workspaces {
+		if def.Name == name {
+			return servedFor(def, l.client.Workspaces())
+		}
+	}
+	return core.WorkspaceView{}, false
 }
 
 // createSession creates and starts a session as `loom session new` does: the
@@ -242,7 +292,7 @@ func (l *Layer) createSession(c *call, body createBody) (createdJSON, error) {
 	if len(prompt) > maxPromptBytes {
 		return createdJSON{}, &statusError{http.StatusBadRequest, fmt.Sprintf("prompt: want at most %d bytes", maxPromptBytes)}
 	}
-	ws, ok := l.client.Workspace(body.Workspace)
+	ws, ok := l.workspaceOf(body.Workspace)
 	if !ok {
 		return createdJSON{}, &statusError{http.StatusBadRequest, "workspace: no such workspace"}
 	}
