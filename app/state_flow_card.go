@@ -22,11 +22,38 @@ type flowCardTarget struct {
 	kind     string
 }
 
-// pendingCard is an answer or a resume of a flow card waiting for its Reply.
-// form is the overlay that sent it; done is what a success says.
+// pendingCard is an answer, a resume or an ask of a flow card waiting for
+// its Reply. form is the overlay that sent it; done is what a success says;
+// ask marks a message to the manager, whose success keeps the overlay open
+// for the reply.
 type pendingCard struct {
 	form *overlay.FlowCardOverlay
 	done string
+	ask  bool
+}
+
+// flowCardOptions copies a card's options into the overlay's own type.
+func flowCardOptions(opts []core.FlowOption) []overlay.FlowCardOption {
+	if len(opts) == 0 {
+		return nil
+	}
+	out := make([]overlay.FlowCardOption, len(opts))
+	for i, o := range opts {
+		out[i] = overlay.FlowCardOption{Answer: o.Answer, Note: o.Note, Redo: o.Redo, Recommended: o.Recommended}
+	}
+	return out
+}
+
+// flowCardThread copies a card's discussion into the overlay's own type.
+func flowCardThread(thread []core.FlowTurn) []overlay.FlowCardTurn {
+	if len(thread) == 0 {
+		return nil
+	}
+	out := make([]overlay.FlowCardTurn, len(thread))
+	for i, t := range thread {
+		out[i] = overlay.FlowCardTurn{Owner: t.Owner, Text: t.Text, Options: flowCardOptions(t.Options), Replying: t.Replying, Failed: t.Failed}
+	}
+	return out
 }
 
 // flowCardOf is the first card among v's flows (newest first), or nil when v
@@ -71,9 +98,10 @@ func runAnswerFlowCard(m *home) (tea.Model, tea.Cmd) {
 // records what its answer will name.
 func (m *home) openFlowCard(v *core.InstanceView, c core.FlowCard) {
 	o := overlay.NewFlowCardOverlay(overlay.FlowCardView{
-		Session: v.Title, Run: c.Run, Kind: c.Kind, Story: c.Story,
+		Session: v.Title, Run: c.Run, Kind: c.Kind, Story: c.Story, Context: c.Context,
 		Text: c.Text, Ask: c.Ask, Reading: c.Reading, Recommend: c.Recommend,
-		Paths: c.Paths, Words: c.Words, FreeText: c.FreeText,
+		Paths: c.Paths, Options: flowCardOptions(c.Options), Words: c.Words, Meanings: c.Meanings, FreeText: c.FreeText,
+		Thread: flowCardThread(c.Thread), Discuss: c.Discuss, Replying: c.Replying,
 	})
 	o.SetSize(int(float32(m.lastWidth)*ui.OverlayWidthPercent), int(float32(m.lastHeight)*ui.OverlayHeightPercent))
 	m.flowCard = flowCardTarget{id: v.ID, run: c.Run, key: c.Key, kind: c.Kind}
@@ -83,20 +111,25 @@ func (m *home) openFlowCard(v *core.InstanceView, c core.FlowCard) {
 
 // handleStateFlowCardKey drives the card overlay. Esc closes it; an answer
 // goes to the daemon as AnswerFlow (ResumeFlow for a lost engine's card, which
-// has no answer to carry) and the overlay holds until the Reply
-// (flowCardReplied).
+// has no answer to carry), a message to the manager as DiscussFlow, and the
+// overlay holds until the Reply (flowCardReplied).
 func handleStateFlowCardKey(m *home, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	o := m.flowCardOverlay()
 	if o == nil {
 		return m, nil
 	}
-	closed, answer, submit := o.HandleKeyPress(msg)
+	closed, answer, act := o.HandleKeyPress(msg)
 	switch {
 	case closed:
 		m.dismissOverlay()
 		m.state = stateDefault
 		m.flowCard = flowCardTarget{}
-	case submit:
+	case act == overlay.FlowCardAsk:
+		t := m.flowCard
+		o.SetSending(true)
+		req := m.newReq(pendingReq{card: &pendingCard{form: o, done: "asked the manager about " + t.run, ask: true}})
+		m.core.DiscussFlow(t.id, t.run, t.key, answer, req)
+	case act == overlay.FlowCardAnswer:
 		t := m.flowCard
 		o.SetSending(true)
 		lost := t.kind == core.FlowCardEngineLost
@@ -144,11 +177,34 @@ func (m *home) flowCardReplied(p *pendingCard, r core.Reply) tea.Cmd {
 		}
 		return m.handleError(r.Err)
 	}
-	if open {
+	switch {
+	case open && p.ask:
+		o.SetAsked()
+	case open:
 		m.dismissOverlay()
 		m.state = stateDefault
 		m.flowCard = flowCardTarget{}
 	}
 	m.errBox.SetInfo(p.done)
 	return nil
+}
+
+// refreshFlowCard brings the open overlay the discussion and the replying
+// state of its card from the row it was opened on, read by ID (viewByID),
+// when the row still shows the same run's same question. The question
+// itself stays as it opened; another card, or none, leaves the overlay alone
+// (an answer from it is refused and says so). The ViewsChanged applier runs
+// it after replacing a store.
+func (m *home) refreshFlowCard() {
+	o := m.flowCardOverlay()
+	if o == nil || m.state != stateFlowCard {
+		return
+	}
+	t := m.flowCard
+	v, _ := m.viewByID(t.id)
+	c := flowCardOf(v)
+	if c == nil || c.Run != t.run || c.Key != t.key {
+		return
+	}
+	o.SetThread(flowCardThread(c.Thread), c.Replying)
 }

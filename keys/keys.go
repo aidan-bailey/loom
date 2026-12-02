@@ -50,6 +50,9 @@ const (
 	// resolve to the canonical names.
 	KeyRecover
 	KeyDiscard
+	// KeyAnswerFlow opens the selected session's flow card (the `A`
+	// overlay); the menu shows it only for a session with a card.
+	KeyAnswerFlow
 )
 
 // keyStringToName is the reverse lookup derived from GlobalkeyBindings. It
@@ -156,6 +159,11 @@ var GlobalkeyBindings = map[KeyName]key.Binding{
 	KeySettings: key.NewBinding(
 		key.WithKeys("S"),
 		key.WithHelp("S", "settings"),
+	),
+
+	KeyAnswerFlow: key.NewBinding(
+		key.WithKeys("A"),
+		key.WithHelp("A", "answer flow"),
 	),
 
 	KeyWorkspaceLeft: key.NewBinding(

@@ -336,7 +336,7 @@ Use the workspace terminal for work that needs unrestricted access to the root c
 | `W` | Open workspace picker |
 | `w` | Open the work view: the host's job queue (see [The Work Queue](#the-work-queue)) |
 | `F` | Open the feedback view: the notes sessions filed about loom (see [Feedback from Sessions](#feedback-from-sessions)) |
-| `A` | Answer the selected session's open flow question: a card shows the question, the manager's reading and recommendation, and any paths; a number key sends a listed answer, `Tab` switches to typing one where the question takes text (`Enter` sends it), `Esc` closes. Not available in overview mode |
+| `A` | Answer the selected session's open flow question (the menu shows it only for a session with one): a card shows what happened, the question, the manager's reading, its fix options (its pick marked), each word with what it does, any paths, and your discussion with the manager. A number key sends an option or a word (the options first, then the words, then the options of the manager's newest reply that proposed some); `Tab` switches to the text field, where `Enter` asks the manager (while it replies, Enter waits) and `ctrl+s` sends the text as your answer where the question takes one (on a card with no discussion, `Enter` sends the answer); `PgUp`/`PgDn` scroll the discussion, and a reply shows without reopening the card; `Esc` closes. Not available in overview mode |
 | `S` | Open settings (edit the workspace's config.json: Default Program, Branch Prefix, Base Branch, Profiles, Claude Preferences, Theme; Build Sweep, Job Borrowing and Web Terminal, which apply to all workspaces; Accounts) |
 | `{` / `l` | Previous workspace tab |
 | `}` / `;` | Next workspace tab |
@@ -747,9 +747,13 @@ and answers only phones you have paired.
   pushed once for it and once when a run or a draft ends (`<plan title>:
   drafted` when a draft ends done, `<plan title>: <status>` otherwise). The
   board's card is the one
-  flow screen that answers: a button sends a word, the text field sends a
-  typed answer, and an engine-lost card has a resume button; the other
-  flow screens only show. A strip under the tabs shows the session's state
+  flow screen that answers: it shows what happened, the manager's fix
+  options (its pick marked) and each word with what it does; a button
+  sends an option or a word, the text field's **Ask** sends a message to
+  the manager, whose reply (with any options it proposes) shows in the
+  card's discussion, and **Answer with this** sends the text as your
+  answer where the question takes one; an engine-lost card has a resume
+  button; the other flow screens only show. A strip under the tabs shows the session's state
   and age, its line counts, its pull request and its account's usage; tap
   it for the info tab. The
   conversation is its recent turns: each prompt (yours, a background

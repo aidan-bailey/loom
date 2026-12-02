@@ -22,6 +22,7 @@ type flowWatch struct {
 	core.Core
 	patch   map[core.InstanceID]func(*core.InstanceView)
 	answers []flowAnswerCall
+	asks    []flowAnswerCall
 	resumes []flowResumeCall
 	reqs    []core.ReqID
 }
@@ -403,4 +404,120 @@ func TestAnswerFlowCardIntent_WithNoCardShowsTheNotice(t *testing.T) {
 func TestAnswerFlowCardKey_StaysOffTheOverviewAndOfflineGates(t *testing.T) {
 	assert.False(t, overviewKeyAllowed["A"])
 	assert.False(t, offlineKeyAllowed["A"])
+}
+
+func discussCard() core.FlowCard {
+	return core.FlowCard{
+		Run: "r-1", Key: "q1", Kind: "blocked", Ask: "which name does S2 keep?", FreeText: true, Discuss: true,
+		Context: "S2's check failed on a renamed field.",
+		Options: []core.FlowOption{{Answer: "rename it back", Note: "one fixer", Recommended: true}},
+		Words:   []string{"stop"}, Meanings: map[string]string{"stop": "ends the run here"},
+	}
+}
+
+func (w *flowWatch) DiscussFlow(id core.InstanceID, run, key, text string, req core.ReqID) {
+	w.asks = append(w.asks, flowAnswerCall{id: id, run: run, key: key, answer: text})
+	w.reqs = append(w.reqs, req)
+}
+
+// renderOpenCard is the open card overlay, drawn as text.
+func renderOpenCard(t *testing.T, m *home) string {
+	t.Helper()
+	o := m.flowCardOverlay()
+	require.NotNil(t, o)
+	return ansi.Strip(o.Render())
+}
+
+// viewsChanged applies the model's views of the home's workspace as the drain would.
+func viewsChanged(m *home) {
+	m.applyCoreEvent(core.ViewsChanged{WS: m.workspaceSlot.id, Views: m.core.Views(m.workspaceSlot.id)})
+}
+
+func TestFlowCard_TheOverlayShowsTheCardsOptionsAndMeanings(t *testing.T) {
+	m, _, _ := flowHome(t, discussCard())
+	runAnswerFlowCard(m)
+	out := renderOpenCard(t, m)
+	for _, want := range []string{"S2's check failed on a renamed field.", "1  rename it back", "one fixer", "2  stop", "ends the run here"} {
+		assert.Contains(t, out, want)
+	}
+}
+
+func TestFlowCard_AnOptionAnswersWithItsAnswer(t *testing.T) {
+	m, w, inst := flowHome(t, discussCard())
+	runAnswerFlowCard(m)
+	pressFlowCard(t, m, "1")
+	require.Len(t, w.answers, 1)
+	assert.Equal(t, flowAnswerCall{id: idOf(m, inst), run: "r-1", key: "q1", answer: "rename it back"}, w.answers[0])
+}
+
+func TestFlowCard_AnAskSendsDiscussFlowAndKeepsTheOverlayOpen(t *testing.T) {
+	m, w, inst := flowHome(t, discussCard())
+	runAnswerFlowCard(m)
+	pressFlowCard(t, m, "tab")
+	typeFlowCard(m, "why not both?")
+	pressFlowCard(t, m, "enter")
+	require.Len(t, w.asks, 1)
+	assert.Equal(t, flowAnswerCall{id: idOf(m, inst), run: "r-1", key: "q1", answer: "why not both?"}, w.asks[0])
+	assert.Empty(t, w.answers, "Enter asks; it never answers")
+
+	m.handleReply(core.Reply{Req: w.reqs[0]})
+	assert.Equal(t, stateFlowCard, m.state, "an ask keeps the card open for the reply")
+	out := renderOpenCard(t, m)
+	assert.Contains(t, out, "asked the manager")
+	assert.NotContains(t, out, "why not both?", "the field is cleared")
+}
+
+func TestFlowCard_ARefusedAskStaysInTheOverlay(t *testing.T) {
+	m, w, _ := flowHome(t, discussCard())
+	runAnswerFlowCard(m)
+	pressFlowCard(t, m, "tab")
+	typeFlowCard(m, "why?")
+	pressFlowCard(t, m, "enter")
+	m.handleReply(core.Reply{Req: w.reqs[0], Err: errors.New("the manager is still replying to r-1-talk-1")})
+	assert.Equal(t, stateFlowCard, m.state)
+	out := renderOpenCard(t, m)
+	assert.Contains(t, out, "the manager is still replying")
+	assert.Contains(t, out, "> why?", "the text stays for another try")
+}
+
+func TestFlowCard_ARefreshUpdatesTheThreadOfTheSameKey(t *testing.T) {
+	m, w, inst := flowHome(t, discussCard())
+	runAnswerFlowCard(m)
+	c := discussCard()
+	c.Ask = "a new wording the overlay keeps out"
+	c.Thread = []core.FlowTurn{{Owner: true, Text: "why not both?"}, {Replying: true}}
+	c.Replying = true
+	w.setCard(idOf(m, inst), &c)
+	viewsChanged(m)
+	out := renderOpenCard(t, m)
+	assert.Contains(t, out, "why not both?")
+	assert.Contains(t, out, "the manager is replying")
+	assert.NotContains(t, out, "a new wording", "the question stays as it opened")
+
+	c2 := c
+	c2.Thread = []core.FlowTurn{{Owner: true, Text: "why not both?"}, {Text: "Two names split the contract."}}
+	c2.Replying = false
+	w.setCard(idOf(m, inst), &c2)
+	viewsChanged(m)
+	out = renderOpenCard(t, m)
+	assert.Contains(t, out, "Two names split the contract.")
+	assert.NotContains(t, out, "the manager is replying")
+}
+
+func TestFlowCard_ARefreshForAnotherKeyLeavesTheThread(t *testing.T) {
+	m, w, inst := flowHome(t, discussCard())
+	runAnswerFlowCard(m)
+	c := discussCard()
+	c.Key = "q2"
+	c.Thread = []core.FlowTurn{{Owner: true, Text: "a thread of another question"}}
+	w.setCard(idOf(m, inst), &c)
+	viewsChanged(m)
+	assert.NotContains(t, renderOpenCard(t, m), "a thread of another question")
+
+	other := discussCard()
+	other.Run = "r-2"
+	other.Thread = []core.FlowTurn{{Owner: true, Text: "a thread of another run"}}
+	w.setCard(idOf(m, inst), &other)
+	viewsChanged(m)
+	assert.NotContains(t, renderOpenCard(t, m), "a thread of another run")
 }
