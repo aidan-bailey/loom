@@ -623,7 +623,7 @@ func (m *Model) mcpCreateRefusal(ws *Workspace, cfgDir string, spec NewInstance)
 	// The clash check below reads the titles the storage holds, which a
 	// failed load leaves out: the file written could be an unreadable
 	// record's, so a latched workspace takes no MCP create.
-	if ws.loadErr != nil || ws.storage.WritesRefused() {
+	if ws.loadErr != nil || (ws.storage != nil && ws.storage.WritesRefused()) {
 		return errMCPWrite
 	}
 	path := session.MCPConfigPath(cfgDir, spec.Title)
