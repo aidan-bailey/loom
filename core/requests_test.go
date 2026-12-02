@@ -429,6 +429,8 @@ func TestRequests_RefuseWhatTheTUIRefuses(t *testing.T) {
 		{"resume a flow of a terminal", func(f fixture) { f.m.ResumeFlow(f.id["term"], "r", 1) }, "resume a flow of term: not allowed on a workspace terminal"},
 		{"answer a flow of an unstarted session", func(f fixture) { f.m.AnswerFlow(f.id["new"], "r", "k", "a", 1) }, "answer a flow of new: the session has no worktree to read its flows from"},
 		{"resume a flow of an unstarted session", func(f fixture) { f.m.ResumeFlow(f.id["new"], "r", 1) }, "resume a flow of new: the session has no worktree to read its flows from"},
+		{"discuss a flow of a terminal", func(f fixture) { f.m.DiscussFlow(f.id["term"], "r", "k", "a", 1) }, "discuss a flow of term: not allowed on a workspace terminal"},
+		{"discuss a flow of an unstarted session", func(f fixture) { f.m.DiscussFlow(f.id["new"], "r", "k", "a", 1) }, "discuss a flow of new: the session has no worktree to read its flows from"},
 		{"read the diff of a loading session", func(f fixture) { f.m.ReadDiff(f.id["loading"], 1) }, "read the diff of loading: the session is busy (Loading)"},
 		{"read the diff of a deleting session", func(f fixture) { f.m.ReadDiff(f.id["deleting"], 1) }, "read the diff of deleting: the session is busy (Deleting)"},
 		{"read the diff of a paused session", func(f fixture) { f.m.ReadDiff(f.id["paused"], 1) }, "read the diff of paused: the session is not running (Paused)"},

@@ -46,6 +46,7 @@ type Common struct {
 	Memo        map[string]json.RawMessage `json:"memo"`
 	Question    *Question                  `json:"question,omitempty"`
 	Answers     []Answer                   `json:"answers,omitempty"`
+	Threads     map[string][]Turn          `json:"threads,omitempty"` // each parked question's discussion, by key (Turn)
 	Why         string                     `json:"why,omitempty"`
 	AutoResumed bool                       `json:"auto_resumed,omitempty"`
 	// Rebuilt on every pass (planning amendment 2).
@@ -71,6 +72,14 @@ type Question struct {
 	Ask       string `json:"ask,omitempty"`
 	Reading   string `json:"reading,omitempty"`
 	Recommend string `json:"recommend,omitempty"`
+	// Context and Options are the manager's CONTEXT: and OPTION: lines when
+	// it handed the question over, the options its question refuses
+	// dropped, and a ready redo first when the judge gave up on form
+	// (Judge.Redo). Manager is the name of the last manager step that
+	// handled the question, whose Claude session a discussion continues.
+	Context string   `json:"context,omitempty"`
+	Options []Option `json:"options,omitempty"`
+	Manager string   `json:"manager,omitempty"`
 
 	// Last marks the last round of a draft question (the fifth), which takes
 	// only stop or continue whatever its kind. It is set by the engine that
@@ -102,6 +111,8 @@ type Answer struct {
 	// Head is the HEAD the run took with the answer: the manager's own
 	// commits to the run's spec and plan since At, or "".
 	Head string `json:"head,omitempty"`
+	// Thread is the question's discussion with the manager, if any.
+	Thread []Turn `json:"thread,omitempty"`
 }
 
 // Committed is a commit the engine asked for: its head, or, when a hook
@@ -139,7 +150,8 @@ func (st *Common) Answer(text, session, from, head string) error {
 		}
 		st.Memo["took:"+st.Question.Key] = took
 	}
-	st.Answers = append(st.Answers, Answer{Question: *st.Question, Answer: text, Session: session, From: from, Head: head})
+	st.Answers = append(st.Answers, Answer{Question: *st.Question, Answer: text, Session: session, From: from, Head: head, Thread: st.Threads[st.Question.Key]})
+	delete(st.Threads, st.Question.Key)
 	if session != "" && !slices.Contains(st.Managers, session) {
 		st.Managers = append(st.Managers, session)
 	}

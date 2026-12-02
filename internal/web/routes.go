@@ -331,6 +331,10 @@ func (l *Layer) routes() []route {
 			doc: "`{run}`: queues the engine of a flow run whose engine is lost again, as `loom flow run resume` does for a run and `loom flow draft resume` for a draft. An empty `run` is 400 and the model's refusal 409.",
 		}, l.resumeFlow),
 		typed(l, spec{
+			method: http.MethodPost, path: "/api/v1/sessions/{id}/flow/discuss", log: "flow-discuss", client: "flowDiscuss", ok: http.StatusOK,
+			doc: "`{run, key, text}`: the owner's message to the manager about the open question `key` of the flow run `run`, as `loom flow run discuss` takes it for a run and `loom flow draft discuss` for a draft. It answers once the turn is queued; the reply shows on the card's `thread`. A missing or empty field is 400, and the model's refusal (a text over 4 KiB, a run that is not the session's, a question that is no longer open, a turn still replying, a command that failed) is the model's 409 with its words.",
+		}, l.discussFlow),
+		typed(l, spec{
 			method: http.MethodPost, path: "/api/v1/sessions/{id}/jobs/{job}/{action}", log: "job_control", client: "jobControl", ok: http.StatusOK,
 			doc: "A control of one of the session's jobs (the job controls spec): `action` is `start` (start a queued job now, past the queue's fit), `park` or `unpark` (a waiting job), `pause` or `resume` (a running one). Any other action is 404 (`no such action`), a malformed `job` 400, and a refusal, a job that is not the session's included, the model's 409.",
 		}, l.jobControl),

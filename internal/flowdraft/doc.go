@@ -95,6 +95,9 @@ func SummaryText(st *State) string {
 		}
 		fmt.Fprintf(&b, "Re-check Minors sent to a fixer with no card: %s; left open: %s.\n", strings.Join(sm.Minors, ", "), listOrNone(left))
 	}
+	if l := flowcore.DiscussedLine(st.Answers); l != "" {
+		b.WriteString(l + "\n")
+	}
 	fmt.Fprintf(&b, "Cost: $%.2f", sm.USD)
 	if st.Budget > 0 {
 		fmt.Fprintf(&b, " against a budget of $%s", strconv.FormatFloat(st.Budget, 'f', -1, 64))

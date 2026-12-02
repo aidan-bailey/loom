@@ -1006,3 +1006,34 @@ func TestLiveEngine_AJobThatHasNotEnded(t *testing.T) {
 	assert.True(t, live(2), "a job that runs")
 	assert.False(t, live(99), "a job the queue does not know")
 }
+
+// Cancel cancels every agent run in flight, not only the last one named: a
+// lane partner works while the run is parked, and a discussion turn appended
+// after it would otherwise be the only one cancelled.
+func TestFlowRun_CancelCancelsEveryAgentInFlight(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("2", "intermediate-dev"))
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "engine", "plan")
+	require.NoError(t, err)
+	path := filepath.Join(state, "runs", "plan.json")
+	agents := filepath.Join(state, "agents")
+	st, err := flowrun.Load(path)
+	require.NoError(t, err)
+	st.Agents = append(st.Agents, "plan-s2-dev2", "plan-talk-0a1b2c3d-1")
+	require.NoError(t, flowrun.Save(path, st))
+	require.NoError(t, flowrun.SaveAgent(agents, &flowrun.AgentRecord{Schema: flowrun.AgentSchema, ID: "plan-s2-dev2", Role: "intermediate-dev",
+		Jobs: []flowrun.AgentRecordJob{{ID: 7}}, Status: flowrun.AgentRunning}))
+	require.NoError(t, flowrun.SaveAgent(agents, &flowrun.AgentRecord{Schema: flowrun.AgentSchema, ID: "plan-talk-0a1b2c3d-1", Role: "manager",
+		Jobs: []flowrun.AgentRecordJob{{ID: 8}}, Status: "DONE"}))
+
+	out, _, err := runRun(t, "", "cancel", "plan")
+
+	require.NoError(t, err, out)
+	rec, err := flowrun.LoadAgent(agents, "plan-s2-dev2")
+	require.NoError(t, err)
+	assert.Equal(t, flowrun.AgentCancelled, rec.Status, "the partner still at work is cancelled, though a turn came after it")
+	rec, err = flowrun.LoadAgent(agents, "plan-talk-0a1b2c3d-1")
+	require.NoError(t, err)
+	assert.Equal(t, "DONE", rec.Status, "an ended run stays as it ended")
+}

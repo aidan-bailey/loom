@@ -13,6 +13,7 @@ Each stage (design, spec, draft, run, record) is read from what it leaves behind
 | File | Holds |
 |---|---|
 | `find.go` | `Summary` (a parked run's question rides it as `OpenQuestion`, its state file's mtime as `RunWritten`, `Kind` saying whether those are a run's or a draft's), `Find`, `gather` (one look at a worktree), the run and draft states (`readRuns`, `readDraftStates`), the spec, supervisor, drafts and record lookups |
+| `thread.go` | `ThreadEntry` and the discussion of a parked question on its `Summary` (`Thread`, and `Discuss`: a spec and turns left): each turn's owner message, then its reply read from the turn's agent record (`Replying` while its record runs, with its agent `Job` for core to judge, the report's prose and options once it ended, the options kept only when the question's answer takes them, a long reply cut at `replyMax` with its report's path, `Failed` with the record's reason otherwise); the turns' files' newest mtime (`threadMod`) moves the summary's `Updated`, since a reply lands in them alone |
 | `stages.go` | the stage, state, status and document names; `Stage`, `stagesOf`, `furthest`, `statusOf` |
 | `detail.go` | `FlowDetail`, `StoryView`, `StepView`, `GateLine`, `OtherRun`, the cells (`CellTodo` … `CellSkipped`), `Detail` and the board (`board`, `agentStep`, `gateStep`, `cells`) |
 | `history.go` | `PastRun`, `History`: the records' headers, their `agent-costs` totals and their final rows' USD |

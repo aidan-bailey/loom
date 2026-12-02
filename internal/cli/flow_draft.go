@@ -37,7 +37,8 @@ func newFlowDraftCmd() *cobra.Command {
 		Use:   "draft",
 		Short: "Draft a plan with the draft engine: it runs the drafters, the checks, the reviews and the commit, asks a headless manager each judgement it can, and parks on what only the owner can answer",
 	}
-	cmd.AddCommand(newFlowDraftStartCmd(), newFlowDraftEngineCmd(), newFlowDraftWaitCmd(), newFlowDraftAnswerCmd(), newFlowDraftShowCmd(), newFlowDraftListCmd(), newFlowDraftCancelCmd(), newFlowDraftResumeCmd())
+	cmd.AddCommand(newFlowDraftStartCmd(), newFlowDraftEngineCmd(), newFlowDraftWaitCmd(), newFlowDraftAnswerCmd(), newFlowDraftShowCmd(), newFlowDraftListCmd(), newFlowDraftCancelCmd(), newFlowDraftResumeCmd(),
+		newFlowDraftDiscussCmd())
 	return cmd
 }
 
@@ -455,6 +456,7 @@ func newFlowDraftAnswerCmd() *cobra.Command {
 			}
 			var saveErr error
 			err = flowDaemon(c, func(d *client) error {
+				d.cancelTurn(c.ErrOrStderr(), "loom flow draft answer: ", dirs.agents, st.Answers[len(st.Answers)-1].Thread)
 				if err := d.queueDraftEngine(st, cwd); err != nil {
 					return err
 				}

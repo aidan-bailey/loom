@@ -93,3 +93,11 @@ func TestSummaryText_SaysNoneForWhatIsEmpty(t *testing.T) {
 func TestSummaryText_IsNeverEmpty(t *testing.T) {
 	assert.NotEmpty(t, strings.TrimSpace(SummaryText(&State{})), "`loom flow draft show` prints it for every ended draft")
 }
+
+func TestSummaryText_CountsDiscussedQuestions(t *testing.T) {
+	st := &State{}
+	st.Answers = []flowcore.Answer{{Answer: "x", Thread: []flowcore.Turn{{Text: "a", Run: "r1"}}}, {Answer: "y", Thread: []flowcore.Turn{{Text: "b", Run: "r2"}}}}
+	assert.Contains(t, SummaryText(st), "Discussed: 2 questions, 2 turns.\n")
+	st.Answers = nil
+	assert.NotContains(t, SummaryText(st), "Discussed:")
+}

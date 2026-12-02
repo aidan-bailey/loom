@@ -117,6 +117,10 @@ type Core interface {
 	// the command ends, its Err the command's first stderr line.
 	AnswerFlow(id InstanceID, run string, key string, answer string, req ReqID)
 	ResumeFlow(id InstanceID, run string, req ReqID)
+	// A message about a parked question to the manager: `loom flow run
+	// discuss`, whose Reply comes once the turn is queued; the reply shows
+	// on the card (FlowCard.Thread).
+	DiscussFlow(id InstanceID, run string, key string, text string, req ReqID)
 	// Delete idle and paused sessions' unused Rust executables now, or
 	// with DryRun list them: the Reply's Sweep (buildsweep.Report).
 	SweepBuilds(opts buildsweep.Options, req ReqID)

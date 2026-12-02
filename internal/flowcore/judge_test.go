@@ -749,3 +749,105 @@ func TestJudge_ATurnCapIsResumed(t *testing.T) {
 		}
 	})
 }
+
+func TestJudge_AHandOverCarriesContextOptionsAndItsStep(t *testing.T) {
+	n1 := MgrStep("r", "", "k", 1)
+	d := newJudged()
+	d.fx.script(n1, says("OWNER: Rename or keep?", "CONTEXT: S2 renamed a field the contract names.", "READING: The spec is silent.",
+		"OPTION: rename it back — keeps the contract", "OPTION: keep the new name — the contract changes", "RECOMMEND: rename it back"))
+	q := Question{Key: "k", Kind: KindDesignFinding, Text: "S2's review found a renamed field."}
+	_, err := d.judge(t, &q)
+	require.NoError(t, err)
+	assert.Equal(t, "S2 renamed a field the contract names.", q.Context)
+	assert.Equal(t, []Option{{Answer: "rename it back", Note: "keeps the contract"}, {Answer: "keep the new name", Note: "the contract changes"}}, q.Options)
+	assert.Equal(t, n1, q.Manager, "the card names the step whose session a discussion continues")
+}
+
+func TestJudge_OptionsTheQuestionRefusesAreDropped(t *testing.T) {
+	t.Run("a hand-over's options", func(t *testing.T) {
+		d := newJudged()
+		d.fx.script(MgrStep("r", "", "k", 1), says("OWNER: Which?", "OPTION: stop — end it", "OPTION: retry — again",
+			"OPTION: accept — it is fine", "OPTION: rename it — one fixer", "RECOMMEND: accept"))
+		q := Question{Key: "k", Kind: KindDesignFinding, Text: "found"}
+		_, err := d.judge(t, &q)
+		require.NoError(t, err)
+		assert.Equal(t, []Option{{Answer: "accept", Note: "it is fine"}, {Answer: "rename it", Note: "one fixer"}}, q.Options,
+			"stop is the card's own button, and retry is no word of a design-finding")
+	})
+	t.Run("a draft's last round takes only continue", func(t *testing.T) {
+		j := &Judge{Answers: CheckDraftAnswer}
+		q := Question{Key: "k", Kind: KindTriage, Last: true}
+		got := j.options(q, []Option{{Answer: "continue"}, {Answer: "rename it"}, {Answer: "stop"}})
+		assert.Equal(t, []Option{{Answer: "continue"}}, got)
+	})
+	t.Run("the draft's words, not the run's", func(t *testing.T) {
+		j := &Judge{Answers: CheckDraftAnswer}
+		got := j.options(Question{Key: "k", Kind: KindTriage}, []Option{{Answer: "accept"}, {Answer: "continue"}})
+		assert.Equal(t, []Option{{Answer: "continue"}}, got)
+	})
+}
+
+// redoJudged is a judge as the draft builds one: Open, Redo, the draft's
+// answers and kinds, no Land.
+func redoJudged() *judgeHarness {
+	d := newJudged()
+	d.j.Open, d.j.Land, d.j.Redo, d.j.Answers = true, nil, true, CheckDraftAnswer
+	d.j.Managed = func(string) bool { return true }
+	d.fx.onManager = func(string) { d.fx.touch("p.md") }
+	return d
+}
+
+func TestJudge_GivingUpOnFormOffersARedoFirst(t *testing.T) {
+	n1, n2 := MgrStep("r", "", "k", 1), MgrStep("r", "", "k", 2)
+	d := redoJudged()
+	d.fx.script(n1, says("SETTLED: K1: x", "ANSWER: continue"))
+	d.fx.script(n2, says("SETTLED: K1: x", "ANSWER: continue"))
+	problem := "FIX: Story 2: the story id doesn't read"
+	d.problems = []string{problem, problem}
+	q := Question{Key: "k", Kind: KindTriage, Text: "triage"}
+	_, err := d.judge(t, &q)
+	require.NoError(t, err)
+	require.NotEmpty(t, q.Options)
+	redo := q.Options[0]
+	assert.True(t, redo.Redo)
+	assert.Equal(t, RedoText(n2, "/reports/"+n2, "/drops/"+n2, problem), redo.Answer)
+	for _, s := range []string{n2, "/reports/" + n2, "/drops/" + n2, problem} {
+		assert.Contains(t, redo.Answer, s)
+	}
+}
+
+func TestJudge_GivingUpOnAnUnfinishedRunOffersNoRedo(t *testing.T) {
+	n1, n2 := MgrStep("r", "", "k", 1), MgrStep("r", "", "k", 2)
+	d := redoJudged()
+	d.fx.script(n1, Report{Status: "failed", Why: "no result"})
+	d.fx.script(n2, Report{Status: "failed", Why: "no result"})
+	d.problems = []string{"bad", "bad"}
+	q := Question{Key: "k", Kind: KindTriage, Text: "triage"}
+	_, err := d.judge(t, &q)
+	require.NoError(t, err)
+	for _, o := range q.Options {
+		assert.False(t, o.Redo, "a run that did not finish left no settlement to keep")
+	}
+}
+
+func TestJudge_ARunsGiveUpOffersTheManagersAnswerNotARedo(t *testing.T) {
+	n1, n2 := MgrStep("r", "", "k", 1), MgrStep("r", "", "k", 2)
+	d := newJudged()
+	d.fx.script(n1, says("ANSWER: teal"))
+	d.fx.script(n2, says("ANSWER: blue"))
+	d.fx.onManager = func(string) { d.fx.touch("p.md") }
+	d.problems = []string{"bad A", "bad B"}
+	_, err := d.ask(t, kq())
+	require.ErrorIs(t, err, ErrParked)
+	q := d.st.Question
+	require.Len(t, q.Options, 1)
+	assert.Equal(t, "blue", q.Options[0].Answer)
+	assert.Contains(t, q.Options[0].Note, "its plan edit was rejected")
+	assert.Contains(t, q.Options[0].Note, "bad B")
+	assert.False(t, q.Options[0].Redo)
+}
+
+func TestRedoText_LeavesOutWhatItLacks(t *testing.T) {
+	assert.Equal(t, "Redo: keep your settlement from s2 (its report /r), re-apply /d, and fix: bad", RedoText("s2", "/r", "/d", "bad"))
+	assert.Equal(t, "Redo: keep your settlement from s2, and fix: bad", RedoText("s2", "", "", "bad"))
+}

@@ -1,6 +1,7 @@
 package overlay
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -34,36 +35,36 @@ func renderFlowCard(o *FlowCardOverlay) string { return ansi.Strip(o.Render()) }
 func TestFlowCardOverlay_ANumberKeyAnswersWithItsWord(t *testing.T) {
 	o := flowCardWords("retry", "stop")
 
-	closed, answer, submit := o.HandleKeyPress(capsKey("2"))
+	closed, answer, act := o.HandleKeyPress(capsKey("2"))
 	assert.False(t, closed)
-	assert.True(t, submit)
+	assert.Equal(t, FlowCardAnswer, act)
 	assert.Equal(t, "stop", answer)
 
-	_, answer, submit = o.HandleKeyPress(capsKey("1"))
-	assert.True(t, submit)
+	_, answer, act = o.HandleKeyPress(capsKey("1"))
+	assert.Equal(t, FlowCardAnswer, act)
 	assert.Equal(t, "retry", answer)
 
 	for _, k := range []string{"3", "0", "x", "enter"} {
-		_, _, submit = o.HandleKeyPress(capsKey(k))
-		assert.False(t, submit, "%q is no listed word", k)
+		_, _, act = o.HandleKeyPress(capsKey(k))
+		assert.Equal(t, FlowCardNone, act, "%q is no listed word", k)
 	}
 }
 
 func TestFlowCardOverlay_ATextCardSendsTheTrimmedText(t *testing.T) {
 	o := flowCardText()
-	_, _, submit := o.HandleKeyPress(capsKey("enter"))
-	assert.False(t, submit, "nothing typed, nothing to send")
+	_, _, act := o.HandleKeyPress(capsKey("enter"))
+	assert.Equal(t, FlowCardNone, act, "nothing typed, nothing to send")
 
 	typeFlowCard(o, "  use the 2nd store ")
-	closed, answer, submit := o.HandleKeyPress(capsKey("enter"))
+	closed, answer, act := o.HandleKeyPress(capsKey("enter"))
 	assert.False(t, closed)
-	assert.True(t, submit)
+	assert.Equal(t, FlowCardAnswer, act)
 	assert.Equal(t, "use the 2nd store", answer, "digits are text on a card with no words, and the answer is trimmed")
 
 	blank := flowCardText()
 	typeFlowCard(blank, "   ")
-	_, _, submit = blank.HandleKeyPress(capsKey("enter"))
-	assert.False(t, submit, "spaces alone are no answer")
+	_, _, act = blank.HandleKeyPress(capsKey("enter"))
+	assert.Equal(t, FlowCardNone, act, "spaces alone are no answer")
 
 	cleared := flowCardText()
 	typeFlowCard(cleared, "abc")
@@ -72,8 +73,8 @@ func TestFlowCardOverlay_ATextCardSendsTheTrimmedText(t *testing.T) {
 	_, answer, _ = cleared.HandleKeyPress(capsKey("enter"))
 	assert.Equal(t, "abx", answer)
 	cleared.HandleKeyPress(capsKey("ctrl+u"))
-	_, _, submit = cleared.HandleKeyPress(capsKey("enter"))
-	assert.False(t, submit, "ctrl+u empties the field")
+	_, _, act = cleared.HandleKeyPress(capsKey("enter"))
+	assert.Equal(t, FlowCardNone, act, "ctrl+u empties the field")
 }
 
 func TestFlowCardOverlay_ACardWithBothNeedsTabToType(t *testing.T) {
@@ -82,36 +83,36 @@ func TestFlowCardOverlay_ACardWithBothNeedsTabToType(t *testing.T) {
 	}
 
 	pick := both()
-	_, answer, submit := pick.HandleKeyPress(capsKey("1"))
-	assert.True(t, submit, "it starts on the words")
+	_, answer, act := pick.HandleKeyPress(capsKey("1"))
+	assert.Equal(t, FlowCardAnswer, act, "it starts on the words")
 	assert.Equal(t, "retry", answer)
 
 	typed := both()
 	typed.HandleKeyPress(capsKey("tab"))
 	typeFlowCard(typed, "1x")
-	_, answer, submit = typed.HandleKeyPress(capsKey("enter"))
-	assert.True(t, submit)
+	_, answer, act = typed.HandleKeyPress(capsKey("enter"))
+	assert.Equal(t, FlowCardAnswer, act)
 	assert.Equal(t, "1x", answer, "after tab a digit is text")
 
 	back := both()
 	back.HandleKeyPress(capsKey("tab"))
 	back.HandleKeyPress(capsKey("tab"))
-	_, answer, submit = back.HandleKeyPress(capsKey("2"))
-	assert.True(t, submit)
+	_, answer, act = back.HandleKeyPress(capsKey("2"))
+	assert.Equal(t, FlowCardAnswer, act)
 	assert.Equal(t, "stop", answer, "a second tab returns to the words")
 
 	wordsOnly := flowCardWords("retry", "stop")
 	wordsOnly.HandleKeyPress(capsKey("tab"))
-	_, answer, submit = wordsOnly.HandleKeyPress(capsKey("1"))
-	assert.True(t, submit, "tab does nothing on a card that takes no text")
+	_, answer, act = wordsOnly.HandleKeyPress(capsKey("1"))
+	assert.Equal(t, FlowCardAnswer, act, "tab does nothing on a card that takes no text")
 	assert.Equal(t, "retry", answer)
 }
 
 func TestFlowCardOverlay_SendingHoldsTheKeysButEscClosesIt(t *testing.T) {
 	o := flowCardWords("retry", "stop")
 	o.SetSending(true)
-	_, _, submit := o.HandleKeyPress(capsKey("1"))
-	assert.False(t, submit, "a sent answer is not sent twice")
+	_, _, act := o.HandleKeyPress(capsKey("1"))
+	assert.Equal(t, FlowCardNone, act, "a sent answer is not sent twice")
 	assert.Contains(t, renderFlowCard(o), "sending")
 
 	closed, _, _ := o.HandleKeyPress(capsKey("esc"))
@@ -122,8 +123,8 @@ func TestFlowCardOverlay_SendingHoldsTheKeysButEscClosesIt(t *testing.T) {
 	o.SetError("answer refused: the question moved on")
 	assert.Contains(t, renderFlowCard(o), "the question moved on")
 	assert.NotContains(t, renderFlowCard(o), "sending")
-	_, answer, submit := o.HandleKeyPress(capsKey("1"))
-	assert.True(t, submit, "a refusal ends the hold: the owner can answer again")
+	_, answer, act := o.HandleKeyPress(capsKey("1"))
+	assert.Equal(t, FlowCardAnswer, act, "a refusal ends the hold: the owner can answer again")
 	assert.Equal(t, "retry", answer)
 }
 
@@ -222,4 +223,226 @@ func TestNewFlowCardOverlay_CopiesTheCard(t *testing.T) {
 	assert.NotContains(t, out, "changed")
 	_, answer, _ := o.HandleKeyPress(capsKey("1"))
 	assert.Equal(t, "retry", answer)
+}
+
+func discussCard() FlowCardView {
+	return FlowCardView{
+		Kind: "blocked", Ask: "which name does S2 keep?", FreeText: true, Discuss: true,
+		Context: "S2's check failed on a renamed field.",
+		Options: []FlowCardOption{
+			{Answer: "rename it back", Note: "keeps the contract; one fixer", Recommended: true},
+			{Answer: "keep the new name", Note: "the contract changes"},
+		},
+		Words:    []string{"accept", "stop"},
+		Meanings: map[string]string{"stop": "ends the run here; what it committed stays"},
+	}
+}
+
+func TestFlowCardOverlay_OptionsAreNumberedBeforeTheWords(t *testing.T) {
+	o := NewFlowCardOverlay(discussCard())
+	_, text, act := o.HandleKeyPress(capsKey("1"))
+	assert.Equal(t, FlowCardAnswer, act)
+	assert.Equal(t, "rename it back", text)
+	_, text, act = o.HandleKeyPress(capsKey("2"))
+	assert.Equal(t, FlowCardAnswer, act)
+	assert.Equal(t, "keep the new name", text)
+	_, text, act = o.HandleKeyPress(capsKey("3"))
+	assert.Equal(t, FlowCardAnswer, act)
+	assert.Equal(t, "accept", text)
+	_, text, _ = o.HandleKeyPress(capsKey("4"))
+	assert.Equal(t, "stop", text)
+	_, _, act = o.HandleKeyPress(capsKey("5"))
+	assert.Equal(t, FlowCardNone, act)
+
+	out := renderFlowCard(o)
+	assert.Contains(t, out, "1  rename it back")
+	assert.Contains(t, out, "3  accept")
+	assert.Contains(t, out, "1-4 answer")
+}
+
+func TestFlowCardOverlay_EnterAsksWhenDiscussIsOffered(t *testing.T) {
+	o := NewFlowCardOverlay(discussCard())
+	o.HandleKeyPress(capsKey("tab"))
+	typeFlowCard(o, " why not both? ")
+	closed, text, act := o.HandleKeyPress(capsKey("enter"))
+	assert.False(t, closed)
+	assert.Equal(t, FlowCardAsk, act)
+	assert.Equal(t, "why not both?", text)
+	assert.Contains(t, renderFlowCard(o), "enter ask the manager")
+}
+
+func TestFlowCardOverlay_TheAnswerKeySendsTheTextAsTheAnswer(t *testing.T) {
+	o := NewFlowCardOverlay(discussCard())
+	o.HandleKeyPress(capsKey("tab"))
+	typeFlowCard(o, "rename it, then retry")
+	assert.Contains(t, renderFlowCard(o), "ctrl+s send as the answer")
+	_, text, act := o.HandleKeyPress(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	assert.Equal(t, FlowCardAnswer, act)
+	assert.Equal(t, "rename it, then retry", text)
+
+	// A card that takes no typed answer has no answer key: its text only asks.
+	c := discussCard()
+	c.FreeText = false
+	asks := NewFlowCardOverlay(c)
+	asks.HandleKeyPress(capsKey("tab"))
+	typeFlowCard(asks, "why?")
+	_, _, act = asks.HandleKeyPress(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	assert.Equal(t, FlowCardNone, act)
+	assert.NotContains(t, renderFlowCard(asks), "ctrl+s")
+	_, _, act = asks.HandleKeyPress(capsKey("enter"))
+	assert.Equal(t, FlowCardAsk, act)
+}
+
+func TestFlowCardOverlay_EnterAnswersWithoutDiscuss(t *testing.T) {
+	c := discussCard()
+	c.Discuss = false
+	o := NewFlowCardOverlay(c)
+	o.HandleKeyPress(capsKey("tab"))
+	typeFlowCard(o, "use the 2nd store")
+	_, text, act := o.HandleKeyPress(capsKey("enter"))
+	assert.Equal(t, FlowCardAnswer, act)
+	assert.Equal(t, "use the 2nd store", text)
+	assert.NotContains(t, renderFlowCard(o), "ask the manager")
+}
+
+func TestFlowCardOverlay_ReplyingRefusesAnAsk(t *testing.T) {
+	c := discussCard()
+	c.Replying = true
+	o := NewFlowCardOverlay(c)
+	o.HandleKeyPress(capsKey("tab"))
+	typeFlowCard(o, "and now?")
+	_, _, act := o.HandleKeyPress(capsKey("enter"))
+	assert.Equal(t, FlowCardNone, act, "the daemon would refuse a turn while one runs")
+	assert.Contains(t, renderFlowCard(o), "the manager is replying")
+
+	o.SetThread(nil, 0, false)
+	_, text, act := o.HandleKeyPress(capsKey("enter"))
+	assert.Equal(t, FlowCardAsk, act, "the reply came: the text kept asks")
+	assert.Equal(t, "and now?", text)
+}
+
+func TestFlowCardOverlay_ShowsContextMeaningsAndThread(t *testing.T) {
+	c := discussCard()
+	c.Thread = []FlowCardTurn{
+		{Owner: true, Text: "why not keep both names?"},
+		{Text: "Two names would split the contract.", Options: []FlowCardOption{{Answer: "alias the old name", Note: "one release"}}},
+		{Owner: true, Text: "fine, what breaks?"},
+		{Failed: "the turn hit the usage limit"},
+	}
+	o := NewFlowCardOverlay(c)
+	o.SetSize(100, 60)
+	out := renderFlowCard(o)
+	for _, want := range []string{
+		"S2's check failed on a renamed field.",
+		"keeps the contract; one fixer",
+		"the manager's pick",
+		"ends the run here; what it committed stays",
+		"why not keep both names?",
+		"Two names would split the contract.",
+		"5  alias the old name",
+		"no reply: the turn hit the usage limit",
+	} {
+		assert.Contains(t, out, want)
+	}
+	assert.Less(t, strings.Index(out, "S2's check failed"), strings.Index(out, "which name does S2 keep?"), "the context sits above the ask")
+	assert.NotContains(t, out, "The manager recommends", "the marked option says it once")
+
+	// The last reply's options are picked by the numbers after the words.
+	_, text, act := o.HandleKeyPress(capsKey("5"))
+	assert.Equal(t, FlowCardAnswer, act)
+	assert.Equal(t, "alias the old name", text)
+}
+
+func TestFlowCardOverlay_TheThreadScrollsWithinItsHeight(t *testing.T) {
+	c := discussCard()
+	for i := range 30 {
+		c.Thread = append(c.Thread, FlowCardTurn{Owner: i%2 == 0, Text: fmt.Sprintf("turn %02d", i)})
+	}
+	o := NewFlowCardOverlay(c)
+	o.SetSize(100, 40)
+	out := renderFlowCard(o)
+	assert.Contains(t, out, "turn 29", "the newest entry shows")
+	assert.NotContains(t, out, "turn 00", "the oldest is scrolled off")
+	assert.Contains(t, out, "pgup")
+	assert.LessOrEqual(t, lipgloss.Height(o.Render()), 40)
+
+	for range 10 {
+		o.HandleKeyPress(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	}
+	up := renderFlowCard(o)
+	assert.Contains(t, up, "turn 00", "pgup reaches the first entry")
+	assert.NotContains(t, up, "turn 29")
+	assert.LessOrEqual(t, lipgloss.Height(o.Render()), 40)
+
+	for range 10 {
+		o.HandleKeyPress(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	}
+	assert.Contains(t, renderFlowCard(o), "turn 29", "pgdown comes back to the newest")
+}
+
+func TestFlowCardOverlay_SetAskedClearsTheFieldAndSaysSo(t *testing.T) {
+	o := NewFlowCardOverlay(discussCard())
+	o.HandleKeyPress(capsKey("tab"))
+	typeFlowCard(o, "why?")
+	o.HandleKeyPress(capsKey("enter"))
+	o.SetSending(true)
+	o.SetAsked()
+	out := renderFlowCard(o)
+	assert.Contains(t, out, "asked the manager")
+	assert.NotContains(t, out, "> why?")
+	_, _, act := o.HandleKeyPress(capsKey("enter"))
+	assert.Equal(t, FlowCardNone, act, "the field is empty")
+}
+
+func TestFlowCardOverlay_SetThreadWithNothingNewLeavesTheScrollAndTheNote(t *testing.T) {
+	c := discussCard()
+	for i := range 30 {
+		c.Thread = append(c.Thread, FlowCardTurn{Owner: i%2 == 0, Text: fmt.Sprintf("turn %02d", i)})
+	}
+	o := NewFlowCardOverlay(c)
+	o.SetSize(100, 40)
+	renderFlowCard(o)
+	for range 10 {
+		o.HandleKeyPress(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	}
+	o.SetAsked()
+	o.SetThread(c.Thread, 0, false)
+	out := renderFlowCard(o)
+	assert.Contains(t, out, "turn 00", "the same thread keeps the scroll")
+	assert.Contains(t, out, "asked the manager", "and the note")
+
+	o.SetThread(append(c.Thread, FlowCardTurn{Text: "a new reply"}), 0, false)
+	out = renderFlowCard(o)
+	assert.Contains(t, out, "a new reply", "a new entry goes back to the newest")
+	assert.NotContains(t, out, "asked the manager")
+}
+
+// Once the discussion has had its turns the card offers none, but Enter, which
+// asked twelve times, must not now send the text as the answer.
+func TestFlowCardOverlay_EnterNeverAnswersOnceTheDiscussionIsSpent(t *testing.T) {
+	c := discussCard()
+	c.Discuss = false
+	c.Thread = []FlowCardTurn{{Owner: true, Text: "why?"}, {Text: "because"}}
+	o := NewFlowCardOverlay(c)
+	o.HandleKeyPress(capsKey("tab"))
+	typeFlowCard(o, "rename it")
+	_, _, act := o.HandleKeyPress(capsKey("enter"))
+	assert.Equal(t, FlowCardNone, act)
+	out := renderFlowCard(o)
+	assert.Contains(t, out, "the discussion has had its turns")
+	assert.Contains(t, out, "ctrl+s send as the answer")
+	assert.NotContains(t, out, "enter send")
+	_, text, act := o.HandleKeyPress(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	assert.Equal(t, FlowCardAnswer, act)
+	assert.Equal(t, "rename it", text)
+}
+
+func TestFlowCardOverlay_SaysHowManyEarlierEntriesTheCardLeftOut(t *testing.T) {
+	c := discussCard()
+	c.Thread = []FlowCardTurn{{Owner: true, Text: "and the tests?"}, {Text: "they pass"}}
+	c.Earlier = 6
+	out := renderFlowCard(NewFlowCardOverlay(c))
+	assert.Contains(t, out, "6 earlier entries not shown")
+	c.Earlier = 0
+	assert.NotContains(t, renderFlowCard(NewFlowCardOverlay(c)), "earlier")
 }

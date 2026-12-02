@@ -3,6 +3,7 @@ package flowrun
 import (
 	"testing"
 
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -86,4 +87,17 @@ func TestRecord_WritesTheContractLineWithNoQuestions(t *testing.T) {
 	got := Record(st, RecordInputs{})
 	assert.Contains(t, got, "## Notes\n\n- Contract questions: 0.\n")
 	assert.NotContains(t, got, "- Questions:")
+}
+
+func TestRecord_CountsDiscussedQuestions(t *testing.T) {
+	st := newState(story("1", "intermediate-dev"))
+	st.Status = Done
+	st.Answers = []Answer{
+		{Question: Question{Kind: KindBlocked, Story: "1", Text: "Which store?"}, Answer: "The cache.", From: FromOwner,
+			Thread: []flowcore.Turn{{Text: "a", Run: "r1"}, {Text: "b", Run: "r2"}, {Text: "c", Run: "r3"}}},
+		{Question: Question{Kind: KindNeedsContext, Story: "1", Text: "Which?"}, Answer: "blue", From: FromManager},
+	}
+	assert.Contains(t, Record(st, RecordInputs{}), "\n- Discussed: 1 question, 3 turns.\n")
+	st.Answers[0].Thread = nil
+	assert.NotContains(t, Record(st, RecordInputs{}), "Discussed:", "no line when nothing was discussed")
 }

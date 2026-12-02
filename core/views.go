@@ -1,6 +1,7 @@
 package core
 
 import (
+	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -193,20 +194,32 @@ func cloneViews(views []InstanceView) []InstanceView {
 	return out
 }
 
-// cloneFlows deep-copies flows: the slice, and each flow's open question
-// and card with their Paths and Words, which a clone's holder must not
-// share with the model's summaries.
+// cloneFlows deep-copies flows: the slice, each flow's open question with
+// its Paths and Options, its discussion thread, and its card with its slices
+// and map, which a clone's holder must not share with the model's summaries.
 func cloneFlows(flows []FlowSummary) []FlowSummary {
 	out := slices.Clone(flows)
 	for i := range out {
 		if q := out[i].OpenQuestion; q != nil {
 			c := *q
-			c.Paths = slices.Clone(q.Paths)
+			c.Paths, c.Options = slices.Clone(q.Paths), slices.Clone(q.Options)
 			out[i].OpenQuestion = &c
+		}
+		if th := out[i].Thread; th != nil {
+			out[i].Thread = slices.Clone(th)
+			for j := range out[i].Thread {
+				out[i].Thread[j].Options = slices.Clone(th[j].Options)
+			}
 		}
 		if c := out[i].Card; c != nil {
 			d := *c
-			d.Paths, d.Words = slices.Clone(c.Paths), slices.Clone(c.Words)
+			d.Paths, d.Words, d.Options, d.Meanings = slices.Clone(c.Paths), slices.Clone(c.Words), slices.Clone(c.Options), maps.Clone(c.Meanings)
+			if c.Thread != nil {
+				d.Thread = slices.Clone(c.Thread)
+				for j := range d.Thread {
+					d.Thread[j].Options = slices.Clone(c.Thread[j].Options)
+				}
+			}
 			out[i].Card = &d
 		}
 	}

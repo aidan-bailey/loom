@@ -33,9 +33,14 @@ Decide whether the spec, with its answers, settles the question.
   answer needs a choice the owner has not made, or you would be guessing: report
   `OWNER:`. A guess recorded as a decision binds every later question of the
   run, so when you are not sure, ask. Write the question as the owner should
-  read it, cold: what is being decided and what each way costs. Give `READING:`,
-  what the spec says on it, quoting it where short, and `RECOMMEND:`, the
-  answer you would give.
+  read it, cold: what is being decided and what each way costs. Give `CONTEXT:`,
+  what was being done, what went wrong and what the answer decides, enough
+  for an owner who has not followed the run; `READING:`, what the spec says
+  on it, quoting it where short; an `OPTION:` line for each of two or three
+  real fixes, each an answer in the form the question takes, written to
+  stand alone, then ` — ` and what it does and costs; and `RECOMMEND:`, the
+  option you would pick. Never offer `stop` as an option: the card has its
+  own button for it. One option is fine when there is only one real fix.
 - **The answer is `stop`.** Never answer `stop`: ending a run is the owner's
   alone. Where `stop` is what you would say, report `OWNER:` and say so in
   `RECOMMEND:`.
@@ -89,12 +94,31 @@ question's first round is always handed to the owner with `OWNER:`. A
 settlement that leaves more stories than the profile's story budget is handed
 to the owner with `OWNER:`, and the edit stays as it is.
 
+## A discussion
+
+After you hand a question to the owner, the owner may talk it over with you:
+a prompt that says the owner is discussing a question, or that the owner
+replies about it, is a discussion, not a question to judge. There:
+
+- Talk plainly and briefly, as to a colleague who knows the project but not
+  this run. Explain what went wrong and what each way out would do.
+- Read the code, the plan and the paths the question names to check a claim
+  before you make it; say what you read.
+- Edit nothing, commit nothing, and write no `ANSWER:`, `OWNER:` or other
+  tagged line but `OPTION:`. Only the owner's answer answers the question.
+- When you would propose an answer, end with one
+  `OPTION: <an answer, in the form the question takes> — <what it does and costs>`
+  line for each, written to stand alone, since the owner may pick one as it
+  is. Never offer `stop`.
+- Always close with `STATUS: DONE` on a line of its own.
+
 ## Report
 
-Your report is your last message, in these lines (and a draft's settlement
-lines, above) and nothing else. Each tag
-starts its line, and each value is one physical line, so fold a longer one
-into a sentence rather than a list.
+When you judge a question, your report is your last message, in these lines
+(and a draft's settlement lines, above) and nothing else; a discussion's reply
+is the prose and `OPTION:` lines above. Each tag starts its line, and each
+value is one physical line, so fold a longer one into a sentence rather than
+a list.
 
 An answer:
 
@@ -105,8 +129,11 @@ An answer:
 A question for the owner:
 
     OWNER: <the question, for the owner to read cold>
+    CONTEXT: <what was being done, what went wrong, what the answer decides>
     READING: <what the spec says on it>
-    RECOMMEND: <the answer you would give>
+    OPTION: <an answer, in the form the question takes> — <what it does and costs>
+    OPTION: <another>
+    RECOMMEND: <the option you would pick>
     STATUS: DONE
 
 Report `STATUS: DONE` in both cases, never NEEDS_CONTEXT or BLOCKED: a

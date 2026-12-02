@@ -1,6 +1,7 @@
 package web
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -43,6 +44,9 @@ type flowSummaryJSON struct {
 	Updated    string           `json:"updated"`
 	Unreadable string           `json:"unreadable"`
 	Spent      *float64         `json:"spent"`
+	// Replying says the manager is replying on the flow's card: its change
+	// is what reads a board again when a reply lands (flowKey).
+	Replying bool `json:"replying"`
 }
 
 func flowSummaryOf(f core.FlowSummary) flowSummaryJSON {
@@ -55,6 +59,7 @@ func flowSummaryOf(f core.FlowSummary) flowSummaryJSON {
 		// An engine-lost card has no open question in the summary, so its
 		// kind is what the flow tab's dot and the "Flow asks" list read.
 		s.Asks = flowQuestionKind(f.Card.Kind)
+		s.Replying = f.Card.Replying
 	}
 	if f.Lost {
 		s.Status = flowLost
@@ -143,6 +148,54 @@ type flowQuestionJSON struct {
 	Recommend string           `json:"recommend"`
 	Words     []string         `json:"words"`
 	Free      bool             `json:"free"`
+	// What the owner answers from (card discussion spec §1): the manager's
+	// context and options, what each word does, and the discussion so far;
+	// discuss says a message can be sent, replying that the last turn still
+	// replies.
+	Context  string            `json:"context"`
+	Options  []flowOptionJSON  `json:"options"`
+	Meanings map[string]string `json:"meanings"`
+	Thread   []flowTurnJSON    `json:"thread"`
+	Discuss  bool              `json:"discuss"`
+	Replying bool              `json:"replying"`
+	// Earlier is how many older entries of the discussion thread leaves out.
+	Earlier int `json:"earlier"`
+}
+
+// flowOptionJSON is one answer a card offers (core.FlowOption): answer is
+// sent as the answer as it is.
+type flowOptionJSON struct {
+	Answer      string `json:"answer"`
+	Note        string `json:"note"`
+	Redo        bool   `json:"redo"`
+	Recommended bool   `json:"recommended"`
+}
+
+// flowTurnJSON is one entry of a card's discussion (core.FlowTurn).
+type flowTurnJSON struct {
+	Owner    bool             `json:"owner"`
+	Text     string           `json:"text"`
+	Options  []flowOptionJSON `json:"options"`
+	Replying bool             `json:"replying"`
+	Failed   string           `json:"failed"`
+}
+
+// flowOptionsOf is opts as JSON, [] for none.
+func flowOptionsOf(opts []core.FlowOption) []flowOptionJSON {
+	out := make([]flowOptionJSON, 0, len(opts))
+	for _, o := range opts {
+		out = append(out, flowOptionJSON{Answer: o.Answer, Note: o.Note, Redo: o.Redo, Recommended: o.Recommended})
+	}
+	return out
+}
+
+// flowThreadOf is a card's thread as JSON, [] for none.
+func flowThreadOf(thread []core.FlowTurn) []flowTurnJSON {
+	out := make([]flowTurnJSON, 0, len(thread))
+	for _, t := range thread {
+		out = append(out, flowTurnJSON{Owner: t.Owner, Text: t.Text, Options: flowOptionsOf(t.Options), Replying: t.Replying, Failed: t.Failed})
+	}
+	return out
 }
 
 // flowOtherJSON is another run of the plan.
@@ -215,7 +268,10 @@ func flowOf(v core.FlowView, lost bool, card *core.FlowCard) flowJSON {
 			Run: card.Run, Key: card.Key, Kind: flowQuestionKind(card.Kind), Story: card.Story, Text: card.Text,
 			Paths: listOf(card.Paths), Ask: card.Ask, Reading: card.Reading, Recommend: card.Recommend,
 			Words: listOf(card.Words), Free: card.FreeText,
+			Context: card.Context, Options: flowOptionsOf(card.Options), Meanings: map[string]string{}, Thread: flowThreadOf(card.Thread),
+			Discuss: card.Discuss, Replying: card.Replying, Earlier: card.Earlier,
 		}
+		maps.Copy(f.Question.Meanings, card.Meanings)
 	}
 	for _, k := range d.Kept {
 		f.Kept = append(f.Kept, k.String())
@@ -352,6 +408,14 @@ type flowAnswerBody struct {
 	Answer string `json:"answer"`
 }
 
+// flowDiscussBody is POST …/flow/discuss: the owner's message to the manager
+// about the open question key of the flow run run.
+type flowDiscussBody struct {
+	Run  string `json:"run"`
+	Key  string `json:"key"`
+	Text string `json:"text"`
+}
+
 // flowResumeBody is POST …/flow/resume: the run whose engine is lost.
 type flowResumeBody struct {
 	Run string `json:"run"`
@@ -455,6 +519,23 @@ func (l *Layer) answerFlow(c *call, body flowAnswerBody) (noticesJSON, error) {
 		}
 	}
 	return c.act(func(req core.ReqID) { l.client.AnswerFlow(id, body.Run, body.Key, body.Answer, req) })
+}
+
+// discussFlow answers POST /api/v1/sessions/{id}/flow/discuss: the owner's
+// message to the manager about a flow run's open question, answered once the
+// turn is queued. A field that is empty is 400; the rest is the model's to
+// check (core.DiscussFlow), and its refusal is 409 with its words.
+func (l *Layer) discussFlow(c *call, body flowDiscussBody) (noticesJSON, error) {
+	id, err := c.session()
+	if err != nil {
+		return noticesJSON{}, err
+	}
+	for _, f := range []struct{ name, value string }{{"run", body.Run}, {"key", body.Key}, {"text", body.Text}} {
+		if f.value == "" {
+			return noticesJSON{}, &statusError{http.StatusBadRequest, "bad request: the discuss route takes its " + f.name}
+		}
+	}
+	return c.act(func(req core.ReqID) { l.client.DiscussFlow(id, body.Run, body.Key, body.Text, req) })
 }
 
 // resumeFlow answers POST /api/v1/sessions/{id}/flow/resume: queues the

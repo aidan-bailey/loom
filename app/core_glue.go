@@ -99,6 +99,7 @@ func (m *home) applyCoreEvent(ev core.Event) tea.Cmd {
 			s.views = ev.Views
 			m.pruneBells()
 			m.pruneLadder()
+			m.refreshFlowCard()
 			if s == m.workspaceSlot {
 				m.refreshSelection()
 			}
