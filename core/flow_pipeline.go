@@ -1,9 +1,11 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -11,9 +13,12 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/flow"
+	internalexec "github.com/aidan-bailey/loom/internal/exec"
 	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/session"
+	"github.com/aidan-bailey/loom/session/claudemod"
 )
 
 // FlowSubmit is what `loom flow submit` sends (spec
@@ -211,4 +216,82 @@ func (m *Model) recheckSubmit(res flowSubmitResult) flowSubmitResult {
 		res.err = refusedError{fmt.Errorf("%s ended while its submit ran; the record %s was written and no gate will show for it: remove it by hand", res.inst.Title, res.file)}
 	}
 	return res
+}
+
+// gitDirTimeout bounds flowGitDir's git call.
+const gitDirTimeout = 10 * time.Second
+
+// flowGitDir is worktree's absolute git directory (`git rev-parse
+// --absolute-git-dir`): for a linked worktree <main>/.git/worktrees/<name>,
+// where a pipeline's flow copy lives. An error when git fails or times out,
+// prints nothing or prints a path that is not absolute, never a guess. It
+// only reads, and runs on a job: the loop never calls it.
+func flowGitDir(worktree string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), gitDirTimeout)
+	defer cancel()
+	out, err := internalexec.GitCommand(ctx, worktree, "rev-parse", "--absolute-git-dir").Output()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			if line := refusalLine(string(ee.Stderr)); line != "" {
+				err = errors.New(line)
+			}
+		}
+		return "", fmt.Errorf("the git directory of %s: %w", worktree, err)
+	}
+	dir := strings.TrimSpace(string(out))
+	switch {
+	case dir == "":
+		return "", fmt.Errorf("the git directory of %s: git printed nothing", worktree)
+	case !filepath.IsAbs(dir):
+		return "", fmt.Errorf("the git directory of %s: git printed %q, which is not absolute", worktree, dir)
+	}
+	return dir, nil
+}
+
+// lookGitDir is flowGitDir as the look's job calls it; a test swaps it.
+var lookGitDir = flowGitDir
+
+// errGitDirUnknown is why a pipeline's environment can't be built before a
+// flow look has read the worktree's git dir; a caller tells it from the final
+// refusals with errors.Is.
+var errGitDirUnknown = errors.New("the worktree's git directory is not known yet: no flow look has read it")
+
+// flowGitDirOf is the git dir inst's last successful flow look read, and
+// whether it is known; no I/O.
+func (m *Model) flowGitDirOf(inst *session.Instance) (string, bool) {
+	fs := m.flows[m.idOf(inst)]
+	if fs == nil || fs.gitDir == "" {
+		return "", false
+	}
+	return fs.gitDir, true
+}
+
+// pipelineEnv is the environment added to the daemon's for a flow command
+// run for rec's pipeline: its flow copy as the flow root, its launch (which
+// makes the design session the owner of every job the engine submits) and its
+// account's entries, in that order. It refuses, with a nil slice, a record
+// with no launch, one no longer live, an id that is no plain name, an unknown
+// git dir (errGitDirUnknown) and an account the registry lacks, never the
+// default account in its place. It does no I/O and never stats the copy, and
+// never reads the instance's own launch or flow root.
+func (m *Model) pipelineEnv(inst *session.Instance, rec *flowpipe.Record) ([]string, error) {
+	switch {
+	case rec.Launch == "":
+		return nil, errors.New("the pipeline has no launch yet")
+	case !rec.Live():
+		return nil, errors.New("the pipeline has ended")
+	case !flowpipe.PlainID(rec.ID):
+		return nil, errors.New("the pipeline's id is not a plain name")
+	}
+	gitDir, ok := m.flowGitDirOf(inst)
+	if !ok {
+		return nil, errGitDirUnknown
+	}
+	acct, err := m.accountEnv(rec.Account)
+	if err != nil {
+		return nil, fmt.Errorf("the pipeline's account: %w", err)
+	}
+	env := []string{flow.EnvRoot + "=" + flowpipe.CopyDir(gitDir, rec.ID), claudemod.EnvLaunch + "=" + rec.Launch}
+	return append(env, acct...), nil
 }

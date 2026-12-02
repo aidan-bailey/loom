@@ -77,6 +77,10 @@ type flowState struct {
 	// resumed is the engine jobs the daemon started its automatic resume for
 	// (by id), so it runs once per engine job (core/flow_cards.go).
 	resumed map[int64]bool
+	// gitDir is the git dir the last successful look that read one found, ""
+	// for none (a worktree's git dir does not change, so a look that read
+	// none keeps it).
+	gitDir string
 	// lost is the engine jobs whose automatic resume did not queue them
 	// again (by id): each is an engine-lost card while a look shows its run
 	// running on it.
@@ -135,9 +139,10 @@ func flowLookable(inst *session.Instance) (worktree, base string, ok bool) {
 
 // flowLookResult is a look's result.
 type flowLookResult struct {
-	inst *session.Instance
-	sums []flowview.Summary
-	err  error
+	inst   *session.Instance
+	sums   []flowview.Summary
+	err    error
+	gitDir string // the worktree's git dir, "" when the look read none
 }
 
 // wantFlowLook spawns a look at inst's flows, or marks one wanted when one
@@ -159,8 +164,27 @@ func (m *Model) wantFlowLook(inst *session.Instance) {
 	records := flowRecordsDir()
 	m.spawnBackground(func() any {
 		sums, err := findFlows(worktree, base, records)
-		return flowLookResult{inst: inst, sums: sums, err: err}
+		res := flowLookResult{inst: inst, sums: sums, err: err}
+		if err == nil && hasPipeline(sums) {
+			dir, derr := lookGitDir(worktree)
+			if derr != nil {
+				log.DebugKV("core.flows.git_dir_failed", "instance", inst.Title, "err", derr.Error())
+			} else {
+				res.gitDir = dir
+			}
+		}
+		return res
 	})
+}
+
+// hasPipeline reports whether any of sums shows a pipeline record.
+func hasPipeline(sums []flowview.Summary) bool {
+	for _, s := range sums {
+		if s.Pipeline != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // deliverFlowLook stores a look's summaries, keeping the last ones when it
@@ -175,6 +199,9 @@ func (m *Model) deliverFlowLook(r flowLookResult) {
 	if r.err != nil {
 		log.DebugKV("core.flows.find_failed", "instance", r.inst.Title, "err", r.err.Error())
 	} else {
+		if r.gitDir != "" {
+			fs.gitDir = r.gitDir
+		}
 		fs.sums = r.sums
 		fs.forgetEngines()
 		m.resumeLostEngines(r.inst, fs)

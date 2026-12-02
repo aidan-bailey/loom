@@ -1,12 +1,15 @@
 package core
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aidan-bailey/loom/flow"
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/session"
@@ -455,4 +458,223 @@ func TestSubmitFlow_AStuckStateDirRefusesAtTheDeadlineAndFreesTheHold(t *testing
 	require.NoError(t, submitOnce(t, m, goodSubmit(t, inst)).Err)
 	_, err := flowpipe.Load(flowpipe.Path(state, "plan"))
 	assert.NoError(t, err)
+}
+
+// pipeFix is an act fixture (a hooked session on L1 with flow files) whose
+// look also reads a git dir, swapped for a temp dir, and whose state dir
+// holds the record p.
+type pipeFix struct {
+	*actFixture
+	state    string
+	gitDir   string
+	gitCalls int
+	gitErr   error
+}
+
+// pipeFixture builds a pipeFix with the record p saved: state drafting, its
+// launch LaunchOf(session, "p"), the session's id as its Session. The
+// fixture has already looked once, at summaries with no pipeline.
+func pipeFixture(t *testing.T) *pipeFix {
+	t.Helper()
+	f := &pipeFix{actFixture: newActFixture(t, true, true), state: t.TempDir(), gitDir: t.TempDir()}
+	swap(t, &lookGitDir, func(string) (string, error) {
+		f.gitCalls++
+		if f.gitErr != nil {
+			return "", f.gitErr
+		}
+		return f.gitDir, nil
+	})
+	f.save(t, &flowpipe.Record{
+		Schema: flowpipe.Schema, ID: "p", State: flowpipe.StateDrafting,
+		Plan: "docs/p.md", Spec: "docs/s.md", Budget: "draft $15; run $43 (estimate 2026-11-30)",
+		Session: uint64(f.id), Title: "owner", Launch: flowpipe.LaunchOf(uint64(f.id), "p"),
+		Submitted: "2026-11-25T11:00:00Z",
+	})
+	return f
+}
+
+// path is the file of record id (p by default).
+func (f *pipeFix) path(id ...string) string {
+	if len(id) == 0 {
+		id = []string{"p"}
+	}
+	return flowpipe.Path(f.state, id[0])
+}
+
+// save writes r to its file.
+func (f *pipeFix) save(t *testing.T, r *flowpipe.Record) {
+	t.Helper()
+	require.NoError(t, flowpipe.Save(f.path(r.ID), r))
+}
+
+// load reads record id (p by default) from disk.
+func (f *pipeFix) load(t *testing.T, id ...string) *flowpipe.Record {
+	t.Helper()
+	r, err := flowpipe.Load(f.path(id...))
+	require.NoError(t, err)
+	return r
+}
+
+// pipeSummary is the summary of plan docs/p.md that rec's pipeline shows: rec
+// as Pipeline, its file, the two engine states as given, and Kind and Run
+// from whichever of them is set (the run's first).
+func (f *pipeFix) pipeSummary(rec *flowpipe.Record, draft, run *flowpipe.Seen) flowview.Summary {
+	cp := *rec
+	s := flowview.Summary{
+		Plan: "docs/p.md", Pipeline: &cp, PipelinePath: f.path(rec.ID),
+		PipelineDraft: draft, PipelineRun: run, EnginePipeline: rec.ID,
+	}
+	switch {
+	case run != nil:
+		s.Kind, s.Run = flowview.KindRun, run.ID
+	case draft != nil:
+		s.Kind, s.Run = flowview.KindDraft, draft.ID
+	}
+	return s
+}
+
+// look runs a look at the fixture's summaries to the end.
+func (f *pipeFix) look(t *testing.T) {
+	t.Helper()
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+}
+
+func TestFlowGitDir_IsTheWorktreesAbsoluteGitDir(t *testing.T) {
+	f := newActFixture(t, true, true)
+	tree := f.inst.GetWorktreePath()
+	got, err := flowGitDir(tree)
+	require.NoError(t, err)
+	assert.True(t, filepath.IsAbs(got))
+	main, merr := flowGitDir(f.inst.Path)
+	require.NoError(t, merr)
+	if st, serr := os.Stat(filepath.Join(tree, ".git")); serr == nil && st.IsDir() {
+		real, _ := filepath.EvalSymlinks(filepath.Join(tree, ".git"))
+		gotReal, _ := filepath.EvalSymlinks(got)
+		assert.Equal(t, real, gotReal)
+	} else {
+		assert.Contains(t, filepath.ToSlash(got), "/.git/worktrees/", "a linked worktree's git dir is under the main one's")
+	}
+	assert.True(t, filepath.IsAbs(main), "the main tree's answer is absolute, never the relative .git")
+
+	repo := gitRepo(t)
+	runGit(t, repo, "config", "user.email", "t@t.com")
+	runGit(t, repo, "config", "user.name", "T")
+	runGit(t, repo, "commit", "--allow-empty", "-q", "-m", "init")
+	linked := filepath.Join(t.TempDir(), "linked")
+	runGit(t, repo, "worktree", "add", "-q", "-b", "lk", linked)
+	got, err = flowGitDir(linked)
+	require.NoError(t, err)
+	wantRepo, _ := filepath.EvalSymlinks(filepath.Join(repo, ".git", "worktrees"))
+	gotReal, _ := filepath.EvalSymlinks(filepath.Dir(got))
+	assert.Equal(t, wantRepo, gotReal, "a linked worktree's git dir is <main>/.git/worktrees/<name>")
+
+	got, err = flowGitDir(t.TempDir())
+	assert.Error(t, err)
+	assert.Empty(t, got)
+}
+
+func TestFlowLook_TakesTheGitDirOnlyForAWorktreeWithAPipeline(t *testing.T) {
+	f := pipeFixture(t)
+	_, known := f.m.flowGitDirOf(f.inst)
+	assert.False(t, known, "before any look that read a pipeline")
+
+	f.look(t) // the fixture's summaries carry no pipeline
+	assert.Zero(t, f.gitCalls, "a look of a worktree with no pipeline makes no git call")
+	_, known = f.m.flowGitDirOf(f.inst)
+	assert.False(t, known)
+
+	rec := f.load(t)
+	with := f.pipeSummary(rec, &flowpipe.Seen{ID: "p-draft", Status: flowcore.Running}, nil)
+	f.sums = []flowview.Summary{with}
+	f.look(t)
+	assert.Equal(t, 1, f.gitCalls)
+	dir, known := f.m.flowGitDirOf(f.inst)
+	assert.True(t, known)
+	assert.Equal(t, f.gitDir, dir)
+
+	// A look whose git call fails keeps its summaries and the last dir.
+	f.gitErr = errors.New("git is wedged")
+	other := with
+	other.Title = "second look"
+	f.sums = []flowview.Summary{other}
+	f.look(t)
+	assert.Equal(t, 2, f.gitCalls)
+	assert.Equal(t, "second look", f.m.flows[f.id].sums[0].Title, "the look's summaries are kept")
+	dir, known = f.m.flowGitDirOf(f.inst)
+	assert.True(t, known)
+	assert.Equal(t, f.gitDir, dir)
+
+	// A look that read no dir (no pipeline) keeps it too.
+	f.sums = []flowview.Summary{{Plan: "docs/q.md", Kind: flowview.KindRun, Run: "q"}}
+	f.look(t)
+	assert.Equal(t, 2, f.gitCalls)
+	dir, known = f.m.flowGitDirOf(f.inst)
+	assert.True(t, known)
+	assert.Equal(t, f.gitDir, dir)
+}
+
+func TestPipelineEnv_IsTheRecordsNotTheSessions(t *testing.T) {
+	f := pipeFixture(t)
+	f.sums = []flowview.Summary{f.pipeSummary(f.load(t), &flowpipe.Seen{ID: "p-draft", Status: flowcore.Running}, nil)}
+	f.look(t)
+
+	rec := f.load(t)
+	root := flowpipe.CopyDir(f.gitDir, "p")
+	require.NoDirExists(t, root)
+	env, err := f.m.pipelineEnv(f.inst, rec)
+	require.NoError(t, err, "the copy is never stat-ed")
+	assert.Equal(t, []string{"LOOM_FLOW_ROOT=" + root, "LOOM_LAUNCH=" + flowpipe.LaunchOf(uint64(f.id), "p")}, env)
+	assert.NotContains(t, env, "LOOM_LAUNCH=L1")
+	assert.NotContains(t, env, flow.EnvRoot+"="+f.root)
+
+	withAccounts(t, f.m, "work")
+	rec.Account = "work"
+	acct, aerr := f.m.accountEnv("work")
+	require.NoError(t, aerr)
+	require.NotEmpty(t, acct)
+	env, err = f.m.pipelineEnv(f.inst, rec)
+	require.NoError(t, err)
+	assert.Equal(t, append([]string{"LOOM_FLOW_ROOT=" + root, "LOOM_LAUNCH=" + rec.Launch}, acct...), env)
+	assert.NotContains(t, env, flow.EnvRoot+"="+f.root)
+}
+
+func TestPipelineEnv_Refuses(t *testing.T) {
+	f := pipeFixture(t)
+	good := f.load(t)
+	// Before the first look reads the git dir.
+	env, err := f.m.pipelineEnv(f.inst, good)
+	assert.Nil(t, env)
+	assert.ErrorIs(t, err, errGitDirUnknown)
+
+	f.sums = []flowview.Summary{f.pipeSummary(good, &flowpipe.Seen{ID: "p-draft", Status: flowcore.Running}, nil)}
+	f.look(t)
+	env, err = f.m.pipelineEnv(f.inst, good)
+	require.NoError(t, err, "the sparing case")
+	require.NotEmpty(t, env)
+
+	with := func(edit func(*flowpipe.Record)) *flowpipe.Record {
+		r := *good
+		edit(&r)
+		return &r
+	}
+	rows := []struct {
+		name string
+		rec  *flowpipe.Record
+		want string
+	}{
+		{"no launch", with(func(r *flowpipe.Record) { r.Launch = "" }), "the pipeline has no launch yet"},
+		{"ended", with(func(r *flowpipe.Record) { r.State = flowpipe.StateEnded }), "the pipeline has ended"},
+		{"cancelled", with(func(r *flowpipe.Record) { r.State = flowpipe.StateCancelled }), "the pipeline has ended"},
+		{"unplain id", with(func(r *flowpipe.Record) { r.ID = "../x" }), "the pipeline's id is not a plain name"},
+		{"ghost account", with(func(r *flowpipe.Record) { r.Account = "ghost" }), "the pipeline's account: account \"ghost\" isn't registered"},
+	}
+	for _, r := range rows {
+		env, err := f.m.pipelineEnv(f.inst, r.rec)
+		assert.Nil(t, env, r.name)
+		if assert.Error(t, err, r.name) {
+			assert.Contains(t, err.Error(), r.want, r.name)
+			assert.NotErrorIs(t, err, errGitDirUnknown, r.name)
+		}
+	}
 }
