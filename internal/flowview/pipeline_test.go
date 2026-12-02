@@ -375,3 +375,27 @@ func TestFind_AnUnreadableRecordInsideTheTreeHasARelativePlan(t *testing.T) {
 	assert.Equal(t, "st/pipelines/bad.json", s.Plan)
 	assert.Equal(t, filepath.Join(repo, "st", "pipelines", "bad.json"), s.PipelinePath)
 }
+
+func TestDetail_AnUnreadablePipelineRecordHasNoBoard(t *testing.T) {
+	repo, base, records, _ := planRepo(t)
+	// The state dir is outside the tree, as the unreadable-summary test's is.
+	state, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	writeFile(t, repo, ".claude/flow.toml", "[paths]\nstate = '"+state+"'\n")
+	require.NoError(t, os.MkdirAll(flowpipe.Dir(state), 0o700))
+	bad := filepath.Join(flowpipe.Dir(state), "bad.json")
+	require.NoError(t, os.WriteFile(bad, []byte("{"), 0o600))
+
+	d, err := Detail(repo, base, records, bad)
+	require.NoError(t, err)
+	assert.Equal(t, bad, d.Plan)
+	assert.Equal(t, "pipeline bad", d.Title)
+	assert.Equal(t, bad, d.PipelinePath)
+	assert.Contains(t, d.PipelineErr, "bad JSON")
+	assert.Empty(t, d.Stages, "no guessed strip")
+	assert.Empty(t, d.Stories)
+	assert.Empty(t, d.Stage)
+
+	_, err = ReadDoc(repo, base, records, bad, DocPlan)
+	assert.ErrorContains(t, err, "unreadable")
+}

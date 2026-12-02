@@ -112,6 +112,10 @@ func Detail(top, base, recordsDir, plan string) (FlowDetail, error) {
 	if err != nil {
 		return FlowDetail{}, err
 	}
+	if f.badPipe != nil {
+		// An unreadable record is its summary alone: nothing is derived from it.
+		return FlowDetail{Summary: unreadablePipeline(top, f.badPipe.file, f.badPipe.mod)}, nil
+	}
 	stages := stagesOf(f)
 	d := FlowDetail{Summary: summaryOf(f, stages), Stages: stages, Design: f.header.DesignStage}
 	// The engine not shown is every state of the other kind and the shown
