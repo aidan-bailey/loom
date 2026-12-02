@@ -250,6 +250,22 @@ func (claudeAdapter) ApplySettingsFlag(program, path string) string {
 	return insertAfterCommand(program, "--settings '"+path+"'")
 }
 
+// ApplyMCPConfigFlag inserts "--mcp-config '<path>'" after "claude". The path
+// is single-quoted as ApplySettingsFlag quotes it, so a path holding a single
+// quote is refused (hooks.SafePath's rule). Loom's own flag+path is
+// idempotent; a different --mcp-config of the user's is left and loom's is
+// still added.
+func (claudeAdapter) ApplyMCPConfigFlag(program, path string) string {
+	if path == "" || len(strings.Fields(program)) == 0 || strings.Contains(path, "'") {
+		return program
+	}
+	flag := "--mcp-config '" + path + "'"
+	if strings.Contains(program, flag) {
+		return program
+	}
+	return insertAfterCommand(program, flag)
+}
+
 // ApplyClaudePluginDir inserts "--plugin-dir '<dir>'" after "claude": the
 // loom mod for this launch (session/claudemod). dir must hold no single quote
 // (hooks.SafePath).

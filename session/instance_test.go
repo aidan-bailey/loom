@@ -108,3 +108,35 @@ func TestStart_CutsTheBranchFromBaseRef(t *testing.T) {
 	require.NoError(t, inst.Kill())
 	assert.Empty(t, branchTip(t, repoDir, branch), "so the kill deletes it")
 }
+
+func TestInstance_CreatedByPersistsThroughInstanceData(t *testing.T) {
+	inst, err := FromInstanceData(InstanceData{SchemaVersion: CurrentSchemaVersion, Title: "owned", Program: "claude", Status: Paused, IsWorkspaceTerminal: true, CreatedBy: "weaver"}, t.TempDir())
+	require.NoError(t, err)
+	assert.Equal(t, "weaver", inst.CreatedBy())
+	assert.Equal(t, "weaver", inst.Snapshot().CreatedBy)
+
+	inst.SetCreatedBy("other")
+	assert.Equal(t, "other", inst.CreatedBy())
+	assert.Equal(t, "other", inst.Snapshot().CreatedBy)
+}
+
+func TestStorage_CreatedByIsWrittenOnlyWhenSet(t *testing.T) {
+	mock := &trackingMockStorage{}
+	s, err := NewStorage(mock, "")
+	require.NoError(t, err)
+
+	owned := &Instance{Title: "owned", Status: Running, program: "claude"}
+	owned.setStarted(true)
+	owned.SetCreatedBy("weaver")
+	plain := &Instance{Title: "plain", Status: Running, program: "claude"}
+	plain.setStarted(true)
+
+	require.NoError(t, s.SaveInstances([]*Instance{owned, plain}))
+	require.Len(t, mock.saved, 1)
+
+	var records []json.RawMessage
+	require.NoError(t, json.Unmarshal(mock.saved[0], &records))
+	require.Len(t, records, 2)
+	assert.Contains(t, string(records[0]), `"created_by":"weaver"`)
+	assert.NotContains(t, string(records[1]), "created_by")
+}

@@ -35,6 +35,24 @@ func (l *Loop) TouchDevice(name string) {
 	l.webCall(func(m *Model) bool { return m.TouchDevice(name) })
 }
 
+// IntegrationTokenByHash runs Model.IntegrationTokenByHash on the loop. After
+// Stop it answers ("", false), as DeviceByToken does.
+func (l *Loop) IntegrationTokenByHash(hash [32]byte) (name string, ok bool) {
+	l.do(func(m *Model) { name, ok = m.IntegrationTokenByHash(hash) })
+	return name, ok
+}
+
+// TouchIntegrationToken runs Model.TouchIntegrationToken on the loop; it wakes
+// the client only when it wrote, since it runs on every authenticated request.
+func (l *Loop) TouchIntegrationToken(name string) {
+	l.webCall(func(m *Model) bool { return m.TouchIntegrationToken(name) })
+}
+
+// IntegrationServing runs Model.IntegrationServing on the loop.
+func (l *Loop) IntegrationServing(rev uint64, addr string, err error) {
+	l.webCall(func(m *Model) bool { return m.IntegrationServing(rev, addr, err) })
+}
+
 // SetNotify runs Model.SetNotify on the loop. After Stop it answers ErrWebOff.
 func (l *Loop) SetNotify(name string, c NotifyChange) (dev WebDevice, err error) {
 	err = ErrWebOff

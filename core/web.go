@@ -35,6 +35,27 @@ type WebView struct {
 	// open a session's worktree shell (Core.SetWebTerminal). It is not part
 	// of Rev: changing it never rebinds the listener.
 	Terminal bool
+	// Integration is the integration listener's settings and tokens: independent
+	// of the phone web's Rev, Serving and Error.
+	Integration IntegrationView
+}
+
+// IntegrationToken is a token of the integration API as a client sees it: its
+// hash stays in the model.
+type IntegrationToken struct {
+	Name     string
+	Created  time.Time
+	LastUsed time.Time // zero: never used
+}
+
+// IntegrationView is the integration listener as a client sees it.
+type IntegrationView struct {
+	Listen  string             // "172.17.0.1:7421"; "" when off
+	Serving bool               // the listener is up
+	Addr    string             // what it listens on, while Serving
+	Error   string             // why it is not serving, or why web.json was left alone
+	Tokens  []IntegrationToken // sorted by Name; no hashes
+	Rev     uint64             // bumped by every ConfigureIntegration; the layer rebinds when it changes
 }
 
 // WebDevice is a paired device as a client sees it: its token hash and its
@@ -109,12 +130,16 @@ const (
 	PairingMaxPending = 4
 	PairingMaxMisses  = 5
 	MaxWebDevices     = 16
-	WebFile           = "web.json" // in the global dir
+	// MaxIntegrationTokens is the most tokens the integration API keeps.
+	MaxIntegrationTokens = 16
+	WebFile              = "web.json" // in the global dir
 )
 
 const (
 	maxWebOrigin     = 255 // bytes
 	maxDeviceNameLen = 32  // characters
+
+	maxIntegrationTokenNameLen = 32 // characters
 )
 
 // The errors the web requests answer with; those that name a device wrap
@@ -126,6 +151,14 @@ var (
 	ErrDeviceExists   = errors.New("pairing: a device has that name already")
 	ErrTooManyDevices = errors.New("pairing: 16 devices are paired; revoke one first")
 	ErrNoDevice       = errors.New("no device has that name")
+)
+
+// The errors the integration token requests answer with; the model wraps
+// ErrIntegrationTokenExists and ErrNoIntegrationToken with the quoted name.
+var (
+	ErrIntegrationTokenExists   = errors.New("integration: a token has that name already")
+	ErrTooManyIntegrationTokens = errors.New("integration: 16 tokens exist; revoke one first")
+	ErrNoIntegrationToken       = errors.New("integration: no token has that name")
 )
 
 // The bounds on the quick replies a user sets (NormalizeQuickReplies).
@@ -241,6 +274,29 @@ func ValidateWebListen(listen string) error {
 	return nil
 }
 
+// ValidateIntegrationListen checks the integration listener's address: an IP
+// literal, any address, written as net.JoinHostPort writes it, with a port from
+// 1 to 65535 (172.17.0.1:7421, 0.0.0.0:7421, [::]:7421). A host name could
+// resolve to anything at bind time, so it is refused with a unix socket, a zone,
+// a bracketed IPv4 address and any non-canonical spelling.
+func ValidateIntegrationListen(listen string) error {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return fmt.Errorf("listen %q: want an IP address and a port, like 172.17.0.1:7421 or [::]:7421", listen)
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil || addr.String() != host || addr.Zone() != "" {
+		return fmt.Errorf("listen %q: the address must be an IP literal in its canonical spelling, not a host name", listen)
+	}
+	if !validPort(port) {
+		return fmt.Errorf("listen %q: the port must be a number from 1 to 65535", listen)
+	}
+	if want := net.JoinHostPort(host, port); listen != want {
+		return fmt.Errorf("listen %q: write it as %s", listen, want)
+	}
+	return nil
+}
+
 // LocalOrigin is the origin a browser on the daemon's machine reaches a bound
 // listener at: http://loom.localhost:<port> for addr 127.0.0.1:<port> or
 // [::1]:<port>, written as net.JoinHostPort writes them (what a listener's
@@ -317,6 +373,26 @@ func ValidateDeviceName(name string) (string, error) {
 	for _, r := range name {
 		if unicode.IsControl(r) {
 			return "", errors.New("device name: no control characters")
+		}
+	}
+	return name, nil
+}
+
+// ValidateIntegrationTokenName checks an integration token name and returns it
+// trimmed: ValidateDeviceName's rule, 1 to 32 characters, none of them a control
+// character. Whether a token has it already is for the model to say
+// (ErrIntegrationTokenExists).
+func ValidateIntegrationTokenName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if !utf8.ValidString(name) {
+		return "", errors.New("token name: not valid UTF-8")
+	}
+	if n := utf8.RuneCountInString(name); n < 1 || n > maxIntegrationTokenNameLen {
+		return "", fmt.Errorf("token name: want 1 to %d characters, got %d", maxIntegrationTokenNameLen, n)
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return "", errors.New("token name: no control characters")
 		}
 	}
 	return name, nil

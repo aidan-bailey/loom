@@ -103,13 +103,14 @@ export interface Block {
 }
 
 export interface CreateBody {
-  workspace?: number;
+  workspace?: unknown;
   title?: string;
   prompt?: string;
   account?: string;
   model?: string;
   permission_mode?: string;
   effort?: string;
+  mcp_servers?: Record<string, McpServer>;
 }
 
 export interface Created {
@@ -409,6 +410,12 @@ export interface LiveFlow {
   flow: FlowSummary;
 }
 
+export interface McpServer {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+}
+
 export interface MdNode {
   t: string;
   v?: string;
@@ -645,6 +652,11 @@ export interface Workspace {
   shown: boolean;
 }
 
+export interface WorkspaceEntry {
+  name: string;
+  label: string;
+}
+
 export interface Workspaces {
   workspaces: Workspace[] | null;
   badge: number;
@@ -704,6 +716,8 @@ export interface Client {
   answer(id: number, ask: string, body: AnswerBody): Promise<Outcome<Notices>>;
   create(body: CreateBody): Promise<Outcome<Created>>;
   launchDefaults(query?: Partial<LaunchDefaultsParams>): Promise<Outcome<LaunchDefaults>>;
+  workspaces(): Promise<Outcome<WorkspaceEntry[]>>;
+  session(id: number): Promise<Outcome<Session>>;
   putDevice(body: DeviceBody): Promise<Outcome<Device>>;
   putQuickReplies(body: QuickRepliesBody): Promise<Outcome<QuickReplies>>;
   postPush(body: SubscriptionBody): Promise<Outcome<Device>>;
@@ -754,6 +768,8 @@ export function createClient(t: Transport): Client {
     answer: (id, ask, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/asks/${encodeURIComponent(ask)}/answer`, undefined, body),
     create: (body) => t.send<Created>("POST", "/api/v1/sessions", undefined, body),
     launchDefaults: (query) => t.send<LaunchDefaults>("GET", "/api/v1/launch-defaults", queryOf(query), undefined),
+    workspaces: () => t.send<WorkspaceEntry[]>("GET", "/api/v1/workspaces", undefined, undefined),
+    session: (id) => t.send<Session>("GET", `/api/v1/sessions/${id}`, undefined, undefined),
     putDevice: (body) => t.send<Device>("PUT", "/api/v1/device", undefined, body),
     putQuickReplies: (body) => t.send<QuickReplies>("PUT", "/api/v1/quick-replies", undefined, body),
     postPush: (body) => t.send<Device>("POST", "/api/v1/device/push", undefined, body),

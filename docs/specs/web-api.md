@@ -178,7 +178,7 @@ A control of one of the session's jobs (the job controls spec): `action` is `sta
 
 ### `POST /api/v1/sessions`
 
-`{workspace, title, prompt}` and the optional `account`, `model`, `permission_mode`, `effort`: creates and starts a session as `loom session new` does; 201 `{id, notices}`. The prompt is at most 64 KiB and the title as `core.CheckNewTitle` says; an override that is no registered account, no model in `config.ClaudeModelAliases()`, no mode in `config.ClaudePermissionModes` or no effort in `config.ClaudeEfforts` is 400, and a workspace that is full or read-only, a title the workspace holds, or remote control the account's login can't use is 409.
+`{workspace, title, prompt}` (`workspace` is an ID as a JSON number or a registered name as a JSON string) and the optional `account`, `model`, `permission_mode`, `effort` and `mcp_servers` (`{<name>: {command, args, env}}`, at most 8 servers, a Claude workspace only; the limits are `session.ValidateMCPServers`'s): creates and starts a session as `loom session new` does, owned by the integration token that asks; 201 `{id, notices}`. The prompt is at most 64 KiB; a bad override or `mcp_servers` is 400 with a text that quotes no value, and a full or read-only workspace, a taken title or remote control the login can't use is 409.
 
 - Auth: the device cookie
 - Success: 201
@@ -195,6 +195,24 @@ A control of one of the session's jobs (the job controls spec): `action` is `sta
 - Client: `launchDefaults`
 - Query: `LaunchDefaultsParams`
 - Response: `LaunchDefaults`
+
+### `GET /api/v1/workspaces`
+
+`[{name, label}]`: the registered workspaces the daemon serves, in registry order, after rereading the registry. The unnamed global workspace is left out. An unreadable registry is 503.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `workspaces`
+- Response: `WorkspaceEntry[]`
+
+### `GET /api/v1/sessions/{id}`
+
+The `Session` object the stream's snapshot carries for that session, with its jobs. An unknown session or a workspace terminal is 404.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `session`
+- Response: `Session`
 
 ### `PUT /api/v1/device`
 
@@ -384,13 +402,14 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 
 ### `CreateBody`
 
-- `workspace?`: `number`
+- `workspace?`: `unknown`
 - `title?`: `string`
 - `prompt?`: `string`
 - `account?`: `string`
 - `model?`: `string`
 - `permission_mode?`: `string`
 - `effort?`: `string`
+- `mcp_servers?`: `Record<string, McpServer>`
 
 ### `Created`
 
@@ -689,6 +708,12 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `title`: `string`
 - `flow`: `FlowSummary`
 
+### `McpServer`
+
+- `command?`: `string`
+- `args?`: `string[]`
+- `env?`: `Record<string, string>`
+
 ### `MdNode`
 
 - `t`: `string`
@@ -924,6 +949,11 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `name`: `string`
 - `label`: `string`
 - `shown`: `boolean`
+
+### `WorkspaceEntry`
+
+- `name`: `string`
+- `label`: `string`
 
 ### `Workspaces`
 

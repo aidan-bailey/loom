@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -172,7 +173,7 @@ func TestInitWeb_LeavesAFileItCannotUseAlone(t *testing.T) {
 			m := webModel(t, tc.body)
 
 			assert.Contains(t, m.web.loadErr, tc.why)
-			assert.Equal(t, WebView{Error: m.web.loadErr}, m.Web(), "off, with the reason shown and nothing of the file held")
+			assert.Equal(t, WebView{Error: m.web.loadErr, Integration: IntegrationView{Error: m.web.loadErr}}, m.Web(), "off, with the reason shown and nothing of the file held")
 			var notices []string
 			for _, ev := range m.Drain().Events {
 				if n, ok := ev.(Notice); ok && n.Err != nil {
@@ -573,4 +574,151 @@ func TestSaveWeb_RoundTripsTheTerminalSwitchAndLeavesItOutWhileOff(t *testing.T)
 	m2.initWeb()
 	require.Empty(t, m2.web.loadErr)
 	assert.True(t, m2.Web().Terminal, "the next boot reads it back")
+}
+
+// integrationTokenJSON is one token of web.json's integration block.
+func integrationTokenJSON(name, sha string, lastUsed string) string {
+	return `{"name":` + strconv.Quote(name) + `,"sha256":"` + sha + `","created":"2026-10-01T09:00:00Z","last_used":"` + lastUsed + `"}`
+}
+
+// integrationWith is an enabled web.json with no devices and an integration
+// block: its listen, rev and tokens (integrationTokenJSON).
+func integrationWith(listen string, rev int, tokens ...string) string {
+	return `{"version":1,"listen":"127.0.0.1:7420","origin":"https://loom.example.com","devices":[],` +
+		`"integration":{"listen":"` + listen + `","rev":` + strconv.Itoa(rev) + `,"tokens":[` + strings.Join(tokens, ",") + `]}}`
+}
+
+// validIntegrationTokens is n tokens with distinct valid names and the
+// hashes %064x of i+1.
+func validIntegrationTokens(n int) []string {
+	var out []string
+	for i := 0; i < n; i++ {
+		out = append(out, integrationTokenJSON(fmt.Sprintf("t%02d", i), fmt.Sprintf("%064x", i+1), "0001-01-01T00:00:00Z"))
+	}
+	return out
+}
+
+func TestInitWeb_LoadsTheIntegrationBlock(t *testing.T) {
+	m := webModel(t, integrationWith("172.17.0.1:7421", 4,
+		integrationTokenJSON("zed", tokenA, "2026-10-02T10:30:00Z"),
+		integrationTokenJSON("alpha", tokenB, "0001-01-01T00:00:00Z")))
+	require.Empty(t, m.web.loadErr)
+
+	in := m.Web().Integration
+	assert.Equal(t, "172.17.0.1:7421", in.Listen)
+	assert.EqualValues(t, 4, in.Rev)
+	assert.False(t, in.Serving)
+	assert.Empty(t, in.Error)
+	require.Len(t, in.Tokens, 2)
+	assert.Equal(t, "alpha", in.Tokens[0].Name, "sorted by name")
+	assert.Equal(t, "zed", in.Tokens[1].Name)
+	assert.True(t, time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC).Equal(in.Tokens[0].Created))
+	assert.True(t, in.Tokens[0].LastUsed.IsZero())
+	assert.True(t, time.Date(2026, 10, 2, 10, 30, 0, 0, time.UTC).Equal(in.Tokens[1].LastUsed))
+	shown := fmt.Sprintf("%+v", m.Web())
+	assert.NotContains(t, shown, tokenA)
+	assert.NotContains(t, shown, tokenB)
+	assert.NotContains(t, shown, "[171 171", "no byte form of a hash either")
+}
+
+func TestInitWeb_LeavesAnIntegrationBlockItCannotUseAlone(t *testing.T) {
+	base := func(n int) []string { return validIntegrationTokens(n) }
+	tok := func(name, sha string) string { return integrationTokenJSON(name, sha, "0001-01-01T00:00:00Z") }
+	h := func(i int) string { return fmt.Sprintf("%064x", i) }
+	for _, tc := range []struct{ name, body, wantErr string }{
+		{"a host-name listen", integrationWith("localhost:7421", 1, base(2)...), "listen"},
+		{"a port of zero", integrationWith("127.0.0.1:0", 1, base(2)...), "port"},
+		{"seventeen tokens", integrationWith("172.17.0.1:7421", 1, base(MaxIntegrationTokens+1)...), "at most 16"},
+		{"a control character in a name", integrationWith("172.17.0.1:7421", 1, tok("a\tb", h(1))), "control"},
+		{"spaces around a name", integrationWith("172.17.0.1:7421", 1, tok(" a", h(1))), "spaces"},
+		{"a name twice", integrationWith("172.17.0.1:7421", 1, tok("a", h(1)), tok("a", h(2))), "twice"},
+		{"a hash twice", integrationWith("172.17.0.1:7421", 1, tok("a", h(1)), tok("b", h(1))), "shares a hash"},
+		{"a 63-digit hash", integrationWith("172.17.0.1:7421", 1, tok("a", h(1)[1:])), "64 hex digits"},
+		{"a hash that is not hex", integrationWith("172.17.0.1:7421", 1, tok("a", strings.Repeat("zz", 32))), "64 hex digits"},
+		{"the zero hash", integrationWith("172.17.0.1:7421", 1, tok("a", h(0))), "zero"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := webModel(t, tc.body)
+
+			require.NotEmpty(t, m.web.loadErr)
+			assert.Contains(t, m.web.loadErr, tc.wantErr)
+			assert.Equal(t, m.web.loadErr, m.Web().Integration.Error)
+			assert.Empty(t, m.Web().Listen, "the phone web is off too")
+			assert.False(t, m.Web().Serving)
+			assert.Error(t, m.saveWeb())
+			assert.Equal(t, tc.body, string(webFileBytes(t, m)), "the file is as it was")
+		})
+	}
+	t.Run("the control row, made valid", func(t *testing.T) {
+		m := webModel(t, integrationWith("172.17.0.1:7421", 1, base(3)...))
+		assert.Empty(t, m.web.loadErr)
+		assert.Equal(t, "127.0.0.1:7420", m.Web().Listen)
+		assert.Len(t, m.Web().Integration.Tokens, 3)
+	})
+}
+
+func TestSaveWeb_RoundTripsTheIntegrationBlock(t *testing.T) {
+	m := webModel(t, "")
+	created := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	m.web.integration.listen = "172.17.0.1:7421"
+	m.web.integration.rev = 2
+	m.web.integration.tokens = []*integrationToken{
+		{name: "a", hash: [32]byte{1}, created: created, lastUsed: created.Add(time.Hour)},
+		{name: "b", hash: [32]byte{2}, created: created},
+	}
+	require.NoError(t, m.saveWeb())
+
+	m2 := NewForTest(Options{})
+	m2.initWeb()
+	require.Empty(t, m2.web.loadErr)
+	assert.Equal(t, m.Web(), m2.Web())
+	assert.Equal(t, m.web.integration.tokens[0].hash, m2.web.integration.tokens[0].hash)
+	assert.Equal(t, m.web.integration.tokens[1].hash, m2.web.integration.tokens[1].hash)
+
+	var f struct {
+		Integration struct {
+			Listen string `json:"listen"`
+			Rev    uint64 `json:"rev"`
+			Tokens []struct {
+				Name     string    `json:"name"`
+				SHA256   string    `json:"sha256"`
+				Created  time.Time `json:"created"`
+				LastUsed time.Time `json:"last_used"`
+			} `json:"tokens"`
+		} `json:"integration"`
+	}
+	require.NoError(t, json.Unmarshal(webFileBytes(t, m), &f))
+	tk := f.Integration.Tokens[0]
+	assert.Equal(t, "a", tk.Name)
+	assert.Len(t, tk.SHA256, 64)
+	assert.True(t, created.Equal(tk.Created))
+	assert.True(t, created.Add(time.Hour).Equal(tk.LastUsed))
+	assert.EqualValues(t, 2, f.Integration.Rev)
+	info, err := os.Stat(m.web.path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}
+
+func TestSaveWeb_AFileThatNeverUsedTheFeatureHasNoIntegrationBlock(t *testing.T) {
+	m := webModel(t, webWith())
+	require.NoError(t, m.saveWeb())
+
+	var f map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(webFileBytes(t, m), &f))
+	assert.NotContains(t, f, "integration")
+}
+
+func TestSaveWeb_AnEmptyBlockWithTokensOnlyIsKept(t *testing.T) {
+	m := webModel(t, "")
+	m.web.integration.tokens = []*integrationToken{{name: "a", hash: [32]byte{1}, created: webT0}}
+	require.NoError(t, m.saveWeb())
+
+	var f map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(webFileBytes(t, m), &f))
+	assert.Contains(t, f, "integration")
+	m2 := NewForTest(Options{})
+	m2.initWeb()
+	require.Empty(t, m2.web.loadErr)
+	require.Len(t, m2.Web().Integration.Tokens, 1)
+	assert.Equal(t, "a", m2.Web().Integration.Tokens[0].Name)
 }

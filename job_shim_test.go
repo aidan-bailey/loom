@@ -21,3 +21,14 @@ func TestJobShimCmd_IsHiddenTakesOneArgumentAndIsRegistered(t *testing.T) {
 	assert.Same(t, jobShimCmd, found, "registered on rootCmd under the name the runner starts")
 	assert.Equal(t, []string{"/jobs/j1"}, rest)
 }
+
+func TestRootCmd_HasLoomIntegration(t *testing.T) {
+	found, rest, err := rootCmd.Find([]string{"integration", "token", "add", "weaver"})
+	require.NoError(t, err)
+	assert.Equal(t, "add", found.Name())
+	assert.Equal(t, []string{"weaver"}, rest)
+
+	found, _, err = rootCmd.Find([]string{"integration", "enable"})
+	require.NoError(t, err)
+	assert.Equal(t, "enable", found.Name())
+}

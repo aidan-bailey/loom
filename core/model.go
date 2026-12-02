@@ -69,6 +69,11 @@ type Model struct {
 	workspaces []*Workspace
 	booted     bool
 
+	// mcpHeld counts, per MCP config path, the failed starts whose removal
+	// job is in flight (deliverStart adds, Deliver's mcpReleased subtracts).
+	// createWS refuses a create over a held path. Loop goroutine only.
+	mcpHeld map[string]int
+
 	// rcAuth is the default account's remote-control auth: detected at
 	// boot (Boot) and refreshed by the accounts refresh
 	// (deliverAccountsRefreshed), and read by every launch decision.
@@ -497,6 +502,12 @@ func (m *Model) Deliver(msg any) {
 		m.deliverResume(msg)
 	case RecoverResult:
 		m.deliverRecover(msg)
+	case mcpReleased:
+		if m.mcpHeld[msg.path] > 1 {
+			m.mcpHeld[msg.path]--
+		} else {
+			delete(m.mcpHeld, msg.path)
+		}
 	case KillResult:
 		m.deliverKill(msg)
 	case PauseResult:

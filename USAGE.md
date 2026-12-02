@@ -1076,6 +1076,19 @@ and the restarted daemon adopts the jobs that are still running (see
 | No notifications | The app is not installed to the Home Screen, notifications are off or paused for the device, the origin is a development `http://127.0.0.1:<port>` or `http://localhost:<port>` (push needs `https`), or `loom web devices` shows `expired` or `failing` |
 | `loom web enable` says the daemon did not say whether it serves | The web layer may have stopped (a panic, or it failed to start with the daemon, which is only logged), and `loom web status` then shows `Serving: no` with no reason. Restart the daemon to start it again (`systemctl --user restart loom`, or see [The Loom Daemon](#the-loom-daemon)); sessions keep running; the daemon's `serve.log` says what happened |
 
+### Integration API
+
+A second listener for programs on this machine, such as Weaver. It takes a bearer token only: no cookie, no Host or Origin check, plain HTTP. The phone web's listener still refuses a bearer.
+
+Set it up with `loom integration enable --listen 127.0.0.1:7421` and `loom integration token add weaver`, then send `Authorization: Bearer <token>` with each request.
+
+It serves nine routes, and every other path is a 404: `GET /api/v1/workspaces`, `POST /api/v1/sessions`, `GET /api/v1/sessions/{id}`, `GET /api/v1/sessions/{id}/turns`, `POST /api/v1/sessions/{id}/send`, `POST /api/v1/sessions/{id}/asks/{ask}/answer`, and `POST /api/v1/sessions/{id}/pause`, `/resume` and `/kill`. Their bodies are in [`docs/specs/web-api.md`](docs/specs/web-api.md).
+
+- **Create.** `workspace` is an ID or a registered name. `mcp_servers` (`{<name>: {command, args, env}}`, at most 8, a Claude workspace only) is written 0600 to the workspace's config dir under `mcp/` and removed with the session.
+- **Ownership.** A token reaches only the sessions it created; any other is a 404 `no such session`. Revoking a token and adding one under the same name reaches them again.
+- **Statuses.** 401 `this token is not valid`; 400 `an integration route takes no cookie`; 503 `the request did not finish in time`, where the phone gets a 202.
+- **Security.** A token is a credential for whatever the sessions it creates can do, and a non-loopback bind exposes it to that network.
+
 ### The Work Queue
 
 Builds, test suites and benchmarks from several sessions at once can starve a host. The daemon keeps a per-host queue: a session (or you) submits a command with `loom job`, the daemon starts it when its claim fits what the host has left, runs it detached from the daemon, and tells the submitting session's Claude when it ends. Loom's Claude context tells agents to use it. Nothing rewrites an agent's commands, so work not submitted through `loom job` competes as before. The scheduler is not available on Windows.
@@ -1499,6 +1512,17 @@ Inside a session loom launched, each tool runs from the session's own copy (`$LO
 | `web revoke <name>` or `web revoke --all` | Unpair a device, or every device: its app returns to pairing and its push subscription is dropped |
 | `web status` | The settings, whether the web app serves or why not, its local origin (the `Local:` row), the number of devices and the `Terminal:` switch |
 
+### Integration Subcommands
+
+| Command | Description |
+|---------|-------------|
+| `integration enable --listen <addr>` | Turn the integration API on, or move it: `--listen` is any IP address and port, such as `127.0.0.1:7421`. The daemon applies it at once and retries a failed bind every 30 s; the command waits up to 5 s and says whether it serves. It warns on stderr for a non-loopback address, and more strongly for `0.0.0.0` and `[::]`. The same values while it serves change nothing |
+| `integration disable` | Turn the integration API off; its tokens are kept |
+| `integration status` | The settings, whether it serves (its address, or why not) and each token's created and last-used times |
+| `integration token add <name>` | Mint a token: it is the only thing printed on stdout, once, and stderr says it is not shown again. At most 16 tokens, names of 1 to 32 characters |
+| `integration token list [--json]` | Each token's name, when it was made and when it was last used (never the token) |
+| `integration token revoke <name>` | Revoke a token: its bearer is refused from then on |
+
 ### Worker Subcommands
 
 | Command | Description |
@@ -1536,6 +1560,10 @@ loom session send fix-login -w my-project --from po --wait --text "Status?"
 # Serve the fleet to a phone, then pair it
 loom web enable --listen 127.0.0.1:7420 --origin https://loom.example.com
 loom web pair --name iPhone
+
+# Serve the integration API to a program on this machine, and mint its token
+loom integration enable --listen 127.0.0.1:7421
+loom integration token add weaver
 ```
 
 ---

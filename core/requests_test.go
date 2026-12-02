@@ -1,14 +1,21 @@
 package core
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/aidan-bailey/loom/cmd/cmd_test"
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/log"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/github"
 	"github.com/aidan-bailey/loom/session/launch"
@@ -733,6 +740,73 @@ func TestCreate_PassesBaseRefToTheInstance(t *testing.T) {
 	assert.Equal(t, baseRefSHA, insts[0].BaseRef())
 }
 
+func TestCreate_CreatedByReachesTheInstanceAndItsView(t *testing.T) {
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	m.SetWorkspacesForTest(ws)
+
+	m.createWS(ws, NewInstance{Title: "owned", Path: t.TempDir(), Program: "claude", CreatedBy: "weaver"}, 5)
+	rs := replies(m.Drain())
+
+	require.Len(t, rs, 1)
+	require.NoError(t, rs[0].Err)
+	insts := ws.instances()
+	require.Len(t, insts, 1)
+	assert.Equal(t, "weaver", insts[0].CreatedBy())
+	assert.Equal(t, "weaver", insts[0].Snapshot().CreatedBy, "a save carries it")
+	v, ok := m.View(rs[0].ID)
+	require.True(t, ok)
+	assert.Equal(t, "weaver", v.CreatedBy)
+}
+
+func TestCreate_CreatedByIsKeptByAStartedCreate(t *testing.T) {
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	m.SetWorkspacesForTest(ws)
+
+	m.createWS(ws, NewInstance{Title: "owned", Path: t.TempDir(), Program: "claude", Start: true,
+		Launch: launch.Options{BranchPrefix: "me/"}, CreatedBy: "weaver"}, 6)
+	rs := replies(m.Drain())
+
+	require.Len(t, rs, 1)
+	require.NoError(t, rs[0].Err)
+	v, ok := m.View(rs[0].ID)
+	require.True(t, ok)
+	assert.Equal(t, session.Loading, v.Status)
+	assert.Equal(t, "weaver", v.CreatedBy)
+	insts := ws.instances()
+	require.Len(t, insts, 1)
+	assert.Equal(t, "weaver", insts[0].CreatedBy())
+}
+
+func TestCreate_WithoutCreatedByStaysEmpty(t *testing.T) {
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	m.SetWorkspacesForTest(ws)
+
+	m.createWS(ws, NewInstance{Title: "plain", Path: t.TempDir(), Program: "claude"}, 7)
+	first := replies(m.Drain())
+	require.Len(t, first, 1)
+	require.NoError(t, first[0].Err)
+
+	m.createWS(ws, NewInstance{Title: "owned", Path: t.TempDir(), Program: "claude", CreatedBy: "weaver"}, 8)
+	second := replies(m.Drain())
+	require.Len(t, second, 1)
+	require.NoError(t, second[0].Err)
+
+	v, ok := m.View(first[0].ID)
+	require.True(t, ok)
+	assert.Equal(t, "", v.CreatedBy)
+	for _, inst := range ws.instances() {
+		if inst.Title == "plain" {
+			assert.Equal(t, "", inst.CreatedBy())
+		}
+	}
+	v2, ok := m.View(second[0].ID)
+	require.True(t, ok)
+	assert.Equal(t, "weaver", v2.CreatedBy)
+}
+
 func TestCreate_BaseRefWithAnExistingBranchIsRefused(t *testing.T) {
 	m := NewForTest(Options{})
 	ws := storedWorkspace(t, "a")
@@ -745,4 +819,278 @@ func TestCreate_BaseRefWithAnExistingBranchIsRefused(t *testing.T) {
 	assert.Zero(t, rs[0].ID)
 	assert.ErrorContains(t, rs[0].Err, "BaseRef")
 	assert.Empty(t, ws.instances(), "no row was added")
+}
+
+// mcpWS is a served workspace in a model, for the MCP create tests.
+func mcpWS(t *testing.T) (*Model, *Workspace) {
+	t.Helper()
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	m.SetWorkspacesForTest(ws)
+	return m, ws
+}
+
+func mcpFlag(ws *Workspace, title string) string {
+	return "--mcp-config '" + session.MCPConfigPath(ws.configDir(), title) + "'"
+}
+
+func TestCreate_MCPServersWriteTheFileAndTheFlag(t *testing.T) {
+	for _, start := range []bool{true, false} {
+		t.Run(fmt.Sprintf("start=%v", start), func(t *testing.T) {
+			m, ws := mcpWS(t)
+			servers := mcpServersFixture()
+
+			m.createWS(ws, NewInstance{Title: "new", Path: t.TempDir(), Program: "claude", Start: start,
+				Launch: launch.Options{BranchPrefix: "me/"}, MCPServers: servers}, 3)
+			rs := replies(m.Drain())
+
+			require.Len(t, rs, 1)
+			require.NotZero(t, rs[0].ID)
+			inst := ws.instances()[0]
+			flag := mcpFlag(ws, "new")
+			assert.Equal(t, 1, strings.Count(inst.Program(), flag), inst.Program())
+			assert.True(t, strings.HasPrefix(inst.Program(), "claude "+flag), "right after claude: %s", inst.Program())
+			assert.Contains(t, inst.Snapshot().Program, flag, "a save carries the flag")
+
+			path := session.MCPConfigPath(ws.configDir(), "new")
+			fi, err := os.Stat(path)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			var got struct {
+				MCPServers map[string]struct {
+					Command string
+					Args    []string
+					Env     map[string]string
+				} `json:"mcpServers"`
+			}
+			require.NoError(t, json.Unmarshal(data, &got))
+			require.Len(t, got.MCPServers, len(servers))
+			assert.Equal(t, servers["a"].Command, got.MCPServers["a"].Command)
+			assert.Equal(t, servers["a"].Args, got.MCPServers["a"].Args)
+			assert.Equal(t, servers["a"].Env, got.MCPServers["a"].Env)
+		})
+	}
+}
+
+func TestCreate_MCPServersAreRefused(t *testing.T) {
+	nine := map[string]session.MCPServer{}
+	for i := 0; i < 9; i++ {
+		nine[fmt.Sprintf("s%d", i)] = session.MCPServer{Command: "c"}
+	}
+	ok := map[string]session.MCPServer{"a": {Command: "c"}}
+	for _, tc := range []struct {
+		name    string
+		program string
+		servers map[string]session.MCPServer
+		prep    func(t *testing.T, ws *Workspace)
+		want    string
+		// writesDir marks the case whose refusal comes from the write
+		// itself, which leaves the mcp dir behind.
+		writesDir bool
+	}{
+		{"nine servers", "claude", nine, nil, "mcp_servers: at most 8 servers", false},
+		{"a bad name", "claude", map[string]session.MCPServer{"a b": {Command: "c"}}, nil, "a server name must be", false},
+		{"an empty command", "claude", map[string]session.MCPServer{"a": {}}, nil, "command is empty", false},
+		{"a non-Claude program", "aider", ok, nil, "mcp_servers: the workspace's program is not Claude", false},
+		{"an unwritable config dir", "claude", ok, func(t *testing.T, ws *Workspace) {
+			require.NoError(t, os.WriteFile(filepath.Join(ws.configDir(), "mcp"), nil, 0o600))
+		}, "mcp_servers: the config file could not be written", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, ws := mcpWS(t)
+			if tc.prep != nil {
+				tc.prep(t, ws)
+			}
+
+			id, ok := m.createWS(ws, NewInstance{Title: "new", Path: t.TempDir(), Program: tc.program, MCPServers: tc.servers}, 3)
+			rs := replies(m.Drain())
+
+			assert.False(t, ok)
+			assert.Zero(t, id)
+			require.Len(t, rs, 1)
+			assert.Zero(t, rs[0].ID)
+			assert.ErrorContains(t, rs[0].Err, tc.want)
+			assert.Empty(t, ws.instances())
+			if !tc.writesDir {
+				assert.NoDirExists(t, filepath.Join(ws.configDir(), "mcp"))
+			}
+		})
+	}
+
+	t.Run("a config dir holding a single quote", func(t *testing.T) {
+		m := NewForTest(Options{})
+		dir := filepath.Join(t.TempDir(), "it's")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		ws := storedWorkspace(t, "q")
+		ws.ctx.ConfigDir = dir
+		m.SetWorkspacesForTest(ws)
+
+		_, ok := m.createWS(ws, NewInstance{Title: "new", Path: t.TempDir(), Program: "claude", MCPServers: ok}, 3)
+		rs := replies(m.Drain())
+
+		assert.False(t, ok)
+		require.Len(t, rs, 1)
+		assert.ErrorContains(t, rs[0].Err, "mcp_servers: the config file could not be written")
+		assert.Empty(t, ws.instances())
+		assert.NoDirExists(t, filepath.Join(dir, "mcp"))
+	})
+}
+
+func TestCreate_MCPServersRefuseAHeldName(t *testing.T) {
+	clash := "mcp_servers: another session of the workspace holds this session's name"
+	holders := map[string]func(t *testing.T) *session.Instance{
+		"started": func(t *testing.T) *session.Instance { return startedInst(t, "fix login", "claude") },
+		"paused":  func(t *testing.T) *session.Instance { return pausedInst(t, "fix login") },
+		"loading": func(t *testing.T) *session.Instance {
+			inst := newInst(t, "fix login")
+			require.NoError(t, inst.TransitionTo(session.Loading))
+			return inst
+		},
+	}
+	for name, mk := range holders {
+		t.Run(name, func(t *testing.T) {
+			m, ws := mcpWS(t)
+			ws.add(mk(t))
+
+			_, ok := m.createWS(ws, NewInstance{Title: "fixlogin", Path: t.TempDir(), Program: "claude", MCPServers: mcpServersFixture()}, 3)
+			rs := replies(m.Drain())
+
+			assert.False(t, ok)
+			require.Len(t, rs, 1)
+			assert.EqualError(t, rs[0].Err, clash)
+			assert.NoFileExists(t, session.MCPConfigPath(ws.configDir(), "fixlogin"))
+		})
+	}
+
+	t.Run("a second create of one title", func(t *testing.T) {
+		m, ws := mcpWS(t)
+		_, ok := m.createWS(ws, NewInstance{Title: "one", Path: t.TempDir(), Program: "claude", MCPServers: mcpServersFixture()}, 3)
+		require.True(t, ok)
+		path := session.MCPConfigPath(ws.configDir(), "one")
+		before, err := os.ReadFile(path)
+		require.NoError(t, err)
+		m.Drain()
+
+		_, ok = m.createWS(ws, NewInstance{Title: "one", Path: t.TempDir(), Program: "claude",
+			MCPServers: map[string]session.MCPServer{"other": {Command: "x"}}}, 4)
+		rs := replies(m.Drain())
+
+		assert.False(t, ok)
+		require.Len(t, rs, 1)
+		assert.EqualError(t, rs[0].Err, clash)
+		after, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, before, after, "the first file's bytes are unchanged")
+	})
+
+	t.Run("a create without servers is not refused", func(t *testing.T) {
+		m, ws := mcpWS(t)
+		ws.add(pausedInst(t, "fix login"))
+
+		_, ok := m.createWS(ws, NewInstance{Title: "fixlogin", Path: t.TempDir(), Program: "claude"}, 3)
+
+		assert.True(t, ok)
+	})
+}
+
+func TestCreate_MCPServersRefuseAWorkspaceWhoseLoadFailed(t *testing.T) {
+	spec := NewInstance{Title: "new", Path: t.TempDir(), Program: "claude", MCPServers: mcpServersFixture()}
+	check := func(t *testing.T, m *Model, ws *Workspace) {
+		_, ok := m.createWS(ws, spec, 3)
+		rs := replies(m.Drain())
+
+		assert.False(t, ok)
+		require.Len(t, rs, 1)
+		assert.EqualError(t, rs[0].Err, "mcp_servers: the config file could not be written")
+		assert.NoFileExists(t, session.MCPConfigPath(ws.configDir(), "new"))
+		assert.Empty(t, ws.instances())
+	}
+	t.Run("a latched storage", func(t *testing.T) {
+		broken := workspaceDef(t, "broken", `{"not":"an array"}`, "true")
+		m := bootModel(t, broken)
+		m.boot()
+		ws := served(m, broken)
+		require.True(t, ws.storage.WritesRefused())
+		check(t, m, ws)
+	})
+	t.Run("a load error alone", func(t *testing.T) {
+		m, ws := mcpWS(t)
+		ws.loadErr = errors.New("unreadable")
+		require.False(t, ws.storage.WritesRefused())
+		check(t, m, ws)
+	})
+	t.Run("a healthy workspace still creates", func(t *testing.T) {
+		m, ws := mcpWS(t)
+		_, ok := m.createWS(ws, spec, 3)
+		assert.True(t, ok)
+	})
+}
+
+func TestCreate_MCPServersSurviveCompose(t *testing.T) {
+	m, ws := mcpWS(t)
+	_, ok := m.createWS(ws, NewInstance{Title: "new", Path: t.TempDir(), Program: "claude", Start: true,
+		Launch: launch.Options{BranchPrefix: "me/"}, MCPServers: mcpServersFixture()}, 3)
+	require.True(t, ok)
+	inst := ws.instances()[0]
+	flag := mcpFlag(ws, "new")
+
+	opts, base := launch.Parse(inst.Program())
+
+	assert.Contains(t, base, flag, "Parse keeps the flag and its quoted path in the base")
+	assert.Contains(t, launch.Compose(opts, session.RemoteControlAuth{}, base, inst.Title), flag)
+}
+
+func TestCreate_NoValueOfTheMapIsLogged(t *testing.T) {
+	path := log.LogFilePath()
+	require.NotEmpty(t, path, "the test log")
+	prev := slog.LevelError
+	for _, l := range []slog.Level{slog.LevelWarn, slog.LevelInfo, slog.LevelDebug} {
+		if log.For("core").Enabled(context.Background(), l) {
+			prev = l
+		}
+	}
+	log.SetLevel(slog.LevelDebug)
+	t.Cleanup(func() { log.SetLevel(prev) })
+	var before int64
+	if fi, err := os.Stat(path); err == nil {
+		before = fi.Size()
+	}
+
+	m, ws := mcpWS(t)
+	var texts []string
+	create := func(w *Workspace, spec NewInstance, req ReqID) {
+		m.createWS(w, spec, req)
+		for _, r := range replies(m.Drain()) {
+			if r.Err != nil {
+				texts = append(texts, r.Err.Error())
+			}
+		}
+	}
+	create(ws, NewInstance{Title: "ok", Path: t.TempDir(), Program: "claude", Start: true, MCPServers: mcpServersFixture()}, 1)
+	bad := mcpServersFixture()
+	bad["s3cret-token bad"] = session.MCPServer{Command: "s3cret-token"}
+	create(ws, NewInstance{Title: "bad", Path: t.TempDir(), Program: "claude", MCPServers: bad}, 2)
+	// ReqID 0 answers nobody, so its refusal is only logged (request.refused).
+	create(ws, NewInstance{Title: "aider", Path: t.TempDir(), Program: "aider", MCPServers: mcpServersFixture()}, 0)
+	create(ws, NewInstance{Title: "ok", Path: t.TempDir(), Program: "claude", MCPServers: mcpServersFixture()}, 4)
+	// A write that fails logs its error, which must hold no value either.
+	blocked := storedWorkspace(t, "blocked")
+	require.NoError(t, os.WriteFile(filepath.Join(blocked.configDir(), "mcp"), nil, 0o600))
+	m.SetWorkspacesForTest(ws, blocked)
+	create(blocked, NewInstance{Title: "w", Path: t.TempDir(), Program: "claude", MCPServers: mcpServersFixture()}, 5)
+	create(blocked, NewInstance{Title: "w0", Path: t.TempDir(), Program: "claude", MCPServers: mcpServersFixture()}, 0)
+	require.NotEmpty(t, texts, "the refusals' Reply texts were checked")
+	for _, text := range texts {
+		assert.NotContains(t, text, "s3cret")
+		assert.NotContains(t, text, "npx")
+	}
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	appended := string(data[min(int(before), len(data)):])
+	assert.Contains(t, appended, "request.refused", "a ReqID 0 refusal reached the log")
+	assert.NotContains(t, appended, "s3cret")
+	assert.NotContains(t, appended, "npx")
 }

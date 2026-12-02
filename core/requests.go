@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
 	"github.com/aidan-bailey/loom/log"
@@ -496,6 +497,13 @@ type NewInstance struct {
 	Branch  string // the branch picker's choice; "" for a new branch
 	Issue   int    // the GitHub issue it was made from, 0 for none
 	BaseRef string // a full commit SHA to cut the new branch from; "" for the base branch's tip. Excludes Branch
+	// CreatedBy is the integration token that makes the session, "" for
+	// every other creator; recorded whether or not Start is set.
+	CreatedBy string
+	// MCPServers are the MCP servers of the session's Claude config, written
+	// to a file at create (session/mcp_config.go). Their values are secrets,
+	// never logged; nil for no file.
+	MCPServers map[string]session.MCPServer
 	// Launch is the Session Launch Options choice. Its account and branch
 	// prefix are recorded on the instance; the rest is composed onto
 	// Program with the account's remote-control auth (applyLaunch). Only
@@ -525,6 +533,12 @@ func (m *Model) createWS(ws *Workspace, spec NewInstance, req ReqID) (InstanceID
 	if ws.ctx != nil {
 		cfgDir = ws.ctx.ConfigDir
 	}
+	if len(spec.MCPServers) > 0 {
+		if err := m.mcpCreateRefusal(ws, cfgDir, spec); err != nil {
+			m.refuse(req, 0, err)
+			return 0, false
+		}
+	}
 	inst, err := session.NewInstance(session.InstanceOptions{
 		Title:     spec.Title,
 		Path:      spec.Path,
@@ -541,6 +555,19 @@ func (m *Model) createWS(ws *Workspace, spec NewInstance, req ReqID) (InstanceID
 	if spec.Issue != 0 {
 		inst.SetIssue(spec.Issue)
 	}
+	inst.SetCreatedBy(spec.CreatedBy)
+	// Before ws.add, so no save can record a Program naming a missing file.
+	mcpPath := ""
+	if len(spec.MCPServers) > 0 {
+		var err error
+		mcpPath, err = session.WriteMCPConfig(cfgDir, inst.Title, spec.MCPServers)
+		if err != nil {
+			// The error names the step and the path, never a value.
+			log.For("core").Warn("create.mcp_write_failed", "title", spec.Title, "err", err)
+			m.refuse(req, 0, errMCPWrite)
+			return 0, false
+		}
+	}
 	if spec.Start {
 		m.applyLaunch(inst, spec.Launch, spec.Program)
 		// Always recorded, edited or not, so branch composition has a single
@@ -548,6 +575,19 @@ func (m *Model) createWS(ws *Workspace, spec NewInstance, req ReqID) (InstanceID
 		inst.SetBranchPrefix(spec.Launch.BranchPrefix)
 		if err := inst.TransitionTo(session.Loading); err != nil {
 			log.For("core").Warn("create.transition_failed", "title", spec.Title, "err", err)
+		}
+	}
+	if mcpPath != "" {
+		// After applyLaunch: SetLaunchOptions rebuilds Program from its base
+		// and would drop the flag.
+		program := inst.Program()
+		inst.SetProgram(session.BuildMCPConfigCommand(program, mcpPath))
+		if inst.Program() == program {
+			if err := os.Remove(mcpPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.For("core").Warn("create.mcp_remove_failed", "title", spec.Title, "err", err)
+			}
+			m.refuse(req, 0, errMCPWrite)
+			return 0, false
 		}
 	}
 	ws.add(inst)
@@ -561,6 +601,47 @@ func (m *Model) createWS(ws *Workspace, spec NewInstance, req ReqID) (InstanceID
 	}
 	return id, true
 }
+
+// errMCPWrite is the refusal when a create's MCP config file could not be
+// written or named: fixed text, since the real error may sit near a secret.
+var errMCPWrite = errors.New("mcp_servers: the config file could not be written")
+
+// mcpCreateRefusal is the refusal of a create that carries MCP servers, decided
+// from the spec before any file is written: invalid servers, a program that is
+// not Claude, a workspace with no config dir or whose load failed, or a title whose config path
+// another record (started, paused, starting or preserved) or a failed start's
+// unfinished removal holds. Texts are fixed and name no value.
+func (m *Model) mcpCreateRefusal(ws *Workspace, cfgDir string, spec NewInstance) error {
+	if err := session.ValidateMCPServers(spec.MCPServers); err != nil {
+		return err
+	}
+	if !session.IsClaudeProgram(spec.Program) {
+		return errors.New("mcp_servers: the workspace's program is not Claude")
+	}
+	if cfgDir == "" {
+		return errMCPWrite
+	}
+	// The clash check below reads the titles the storage holds, which a
+	// failed load leaves out: the file written could be an unreadable
+	// record's, so a latched workspace takes no MCP create.
+	if ws.loadErr != nil || (ws.storage != nil && ws.storage.WritesRefused()) {
+		return errMCPWrite
+	}
+	path := session.MCPConfigPath(cfgDir, spec.Title)
+	if m.mcpHeld[path] > 0 {
+		return errMCPClash
+	}
+	titles := make(map[string]bool)
+	claimTitles(titles, ws)
+	for title := range titles {
+		if session.MCPConfigPath(cfgDir, title) == path {
+			return errMCPClash
+		}
+	}
+	return nil
+}
+
+var errMCPClash = errors.New("mcp_servers: another session of the workspace holds this session's name")
 
 // applyLaunch records chosen launch options on inst: the program composed
 // from base with the chosen account's remote-control auth, the env toggles,

@@ -94,6 +94,7 @@ func (m *Model) viewOf(inst *session.Instance) InstanceView {
 		GitHub:              inst.GitHubState(),
 		Issue:               inst.IssueNumber(),
 		Account:             inst.Account(),
+		CreatedBy:           inst.CreatedBy(),
 		HeadroomProxy:       inst.HeadroomProxy(),
 		CacheTTL1h:          inst.CacheTTL1h(),
 		IsWorkspaceTerminal: inst.IsWorkspaceTerminal,

@@ -77,6 +77,11 @@ func Migrate(raw []byte) (InstanceData, error) {
 			// v7 → v8: Account added. Empty (the default account) is the
 			// correct default for pre-existing records — version stamp only.
 			data.SchemaVersion = 8
+		case 8:
+			// v8 → v9: CreatedBy added. Empty (not created through the
+			// integration listener) is the correct default for pre-existing
+			// records — version stamp only.
+			data.SchemaVersion = 9
 		default:
 			return InstanceData{}, fmt.Errorf("no upgrade path from schema version %d", data.SchemaVersion)
 		}
