@@ -1503,3 +1503,154 @@ func TestResolveWorkspace_IsExactAndNeverTheGlobalByName(t *testing.T) {
 		assert.False(t, ok, "%q", name)
 	}
 }
+
+// mcpSentinel is the secret value the MCP tests plant: no log line, error or
+// notice of the layer may hold it.
+const mcpSentinel = "s3cret-value"
+
+// mcpMap is a valid mcp_servers body holding the sentinel as an env value.
+func mcpMap() map[string]any {
+	return map[string]any{"files": map[string]any{
+		"command": "npx", "args": []string{"-y", "files-mcp"}, "env": map[string]string{"TOKEN": mcpSentinel},
+	}}
+}
+
+func TestAPI_CreateWithMCPServersReachesTheModelAndWritesItsFile(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	cfgDir := config.WorkspaceConfigDir(&env.def)
+
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "mcpone", "mcp_servers": mcpMap()})
+	require.Equal(t, http.StatusCreated, status, string(out))
+	var got createdJSON
+	require.NoError(t, json.Unmarshal(out, &got))
+
+	assert.Equal(t, 1, strings.Count(env.view(got.ID).Program, "--mcp-config"))
+	path := session.MCPConfigPath(cfgDir, "mcpone")
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"mcpServers": {"files": {"type": "stdio", "command": "npx", "args": ["-y", "files-mcp"], "env": {"TOKEN": "s3cret-value"}}}}`, string(data))
+
+	assert.Equal(t, []loggedAction{{device: "phone", name: "create", session: got.ID, result: "201 created"}}, env.logged())
+	assert.NotContains(t, fmt.Sprint(env.logged()), mcpSentinel)
+}
+
+func TestAPI_CreateRefusesAnMCPMapThatBreaksALimit(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	mcpDir := filepath.Join(config.WorkspaceConfigDir(&env.def), "mcp")
+	server := func(command string, args []string, envs map[string]string) map[string]any {
+		return map[string]any{"command": command, "args": args, "env": envs}
+	}
+	nine := map[string]any{}
+	for i := range 9 {
+		nine[fmt.Sprintf("s%d", i)] = server("npx", []string{mcpSentinel}, nil)
+	}
+	manyArgs := make([]string, 65)
+	for i := range manyArgs {
+		manyArgs[i] = mcpSentinel
+	}
+	manyEnv := map[string]string{}
+	for i := range 65 {
+		manyEnv[fmt.Sprintf("K%d", i)] = mcpSentinel
+	}
+	for name, servers := range map[string]map[string]any{
+		"nine servers":   nine,
+		"a bad name":     {"a b": server("npx", []string{mcpSentinel}, nil)},
+		"an empty cmd":   {"files": server("", []string{mcpSentinel}, nil)},
+		"a long command": {"files": server(strings.Repeat("x", 4097), nil, map[string]string{"A": mcpSentinel})},
+		"65 args":        {"files": server("npx", manyArgs, nil)},
+		"65 env entries": {"files": server("npx", nil, manyEnv)},
+		"a bad env key":  {"files": server("npx", nil, map[string]string{"1A": mcpSentinel})},
+	} {
+		before := len(env.layer.client.Views(env.ws))
+		status, out := env.created(map[string]any{"workspace": env.ws, "title": "limit", "mcp_servers": servers})
+		assert.Equal(t, http.StatusBadRequest, status, name)
+		msg := apiErrorOf(t, out)
+		assert.True(t, strings.HasPrefix(msg, "mcp_servers:"), "%s: %q", name, msg)
+		assert.NotContains(t, string(out), mcpSentinel, name)
+		assert.Len(t, env.layer.client.Views(env.ws), before, name)
+		assert.NoDirExists(t, mcpDir, name)
+	}
+}
+
+func TestAPI_CreateWithMCPServersOnANonClaudeWorkspaceIs400(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{workspaceConfig: `{"default_program":"aider"}`})
+	mcpDir := filepath.Join(config.WorkspaceConfigDir(&env.def), "mcp")
+
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "x", "mcp_servers": mcpMap()})
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Equal(t, "mcp_servers: the workspace's program is not Claude", apiErrorOf(t, out))
+	assert.Empty(t, env.layer.client.Views(env.ws))
+	assert.NoDirExists(t, mcpDir)
+
+	status, out = env.created(map[string]any{"workspace": env.ws, "title": "y", "mcp_servers": map[string]any{}})
+	assert.Equal(t, http.StatusCreated, status, string(out))
+}
+
+func TestAPI_CreateWithAnEmptyMCPMapWritesNoFile(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	mcpDir := filepath.Join(config.WorkspaceConfigDir(&env.def), "mcp")
+
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "empty", "mcp_servers": map[string]any{}})
+	require.Equal(t, http.StatusCreated, status, string(out))
+	var got createdJSON
+	require.NoError(t, json.Unmarshal(out, &got))
+	assert.NotContains(t, env.view(got.ID).Program, "--mcp-config")
+	assert.NoDirExists(t, mcpDir)
+}
+
+func TestAPI_CreateRefusesABodyThatNamesItsOwner(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "x", "created_by": "weaver"})
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Contains(t, apiErrorOf(t, out), "unknown field")
+	assert.Empty(t, env.layer.client.Views(env.ws))
+}
+
+func TestAPI_ACreateFromThePhoneRecordsNoOwner(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "mine"})
+	require.Equal(t, http.StatusCreated, status, string(out))
+	var got createdJSON
+	require.NoError(t, json.Unmarshal(out, &got))
+	assert.Equal(t, "", env.view(got.ID).CreatedBy)
+}
+
+func TestIntegration_ACreateRecordsItsTokenAndTheTokenReachesTheSession(t *testing.T) {
+	env, addr, tokens := integrationEnv(t, nil, "weaver", "other")
+	env.layer.reqs.timeout = 10 * time.Second
+	do := func(token, method, path string, body any) (int, []byte) {
+		t.Helper()
+		var raw string
+		if body != nil {
+			enc, err := json.Marshal(body)
+			require.NoError(t, err)
+			raw = string(enc)
+		}
+		return answerOf(t, integrationDo(t, addr, token, method, path, raw))
+	}
+
+	status, out := do(tokens["weaver"], http.MethodPost, "/api/v1/sessions", map[string]any{"workspace": "toy", "title": "w1", "mcp_servers": mcpMap()})
+	require.Equal(t, http.StatusCreated, status, string(out))
+	var got createdJSON
+	require.NoError(t, json.Unmarshal(out, &got))
+	assert.Equal(t, "weaver", env.view(got.ID).CreatedBy)
+
+	path := fmt.Sprintf("/api/v1/sessions/%d", got.ID)
+	status, out = do(tokens["weaver"], http.MethodGet, path, nil)
+	require.Equal(t, http.StatusOK, status, string(out))
+	var sess sessionJSON
+	require.NoError(t, json.Unmarshal(out, &sess))
+	assert.Equal(t, got.ID, sess.ID)
+	assert.Equal(t, "w1", sess.Title)
+
+	status, out = do(tokens["other"], http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusNotFound, status)
+	assert.Equal(t, "no such session", apiErrorOf(t, out))
+
+	status, out = do(tokens["weaver"], http.MethodGet, "/api/v1/workspaces", nil)
+	require.Equal(t, http.StatusOK, status, string(out))
+	assert.JSONEq(t, `[{"name":"toy","label":"toy"}]`, string(out))
+}

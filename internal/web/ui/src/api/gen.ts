@@ -110,6 +110,7 @@ export interface CreateBody {
   model?: string;
   permission_mode?: string;
   effort?: string;
+  mcp_servers?: Record<string, McpServer>;
 }
 
 export interface Created {
@@ -378,6 +379,12 @@ export interface LiveFlow {
   session: number;
   title: string;
   flow: FlowSummary;
+}
+
+export interface McpServer {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
 }
 
 export interface MdNode {

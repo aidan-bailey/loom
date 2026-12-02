@@ -168,7 +168,7 @@ A control of one of the session's jobs (the job controls spec): `action` is `sta
 
 ### `POST /api/v1/sessions`
 
-`{workspace, title, prompt}` (`workspace` is a workspace ID as a JSON number, or a registered workspace's name as a JSON string) and the optional `account`, `model`, `permission_mode`, `effort`: creates and starts a session as `loom session new` does; 201 `{id, notices}`. The prompt is at most 64 KiB and the title as `core.CheckNewTitle` says; an override that is no registered account, no model in `config.ClaudeModelAliases()`, no mode in `config.ClaudePermissionModes` or no effort in `config.ClaudeEfforts` is 400, and a workspace that is full or read-only, a title the workspace holds, or remote control the account's login can't use is 409.
+`{workspace, title, prompt}` (`workspace` is an ID as a JSON number or a registered name as a JSON string) and the optional `account`, `model`, `permission_mode`, `effort` and `mcp_servers` (`{<name>: {command, args, env}}`, at most 8 servers, a Claude workspace only; the limits are `session.ValidateMCPServers`'s): creates and starts a session as `loom session new` does, owned by the integration token that asks; 201 `{id, notices}`. The prompt is at most 64 KiB; a bad override or `mcp_servers` is 400 with a text that quotes no value, and a full or read-only workspace, a taken title or remote control the login can't use is 409.
 
 - Auth: the device cookie
 - Success: 201
@@ -399,6 +399,7 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `model?`: `string`
 - `permission_mode?`: `string`
 - `effort?`: `string`
+- `mcp_servers?`: `Record<string, McpServer>`
 
 ### `Created`
 
@@ -667,6 +668,12 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `session`: `number`
 - `title`: `string`
 - `flow`: `FlowSummary`
+
+### `McpServer`
+
+- `command?`: `string`
+- `args?`: `string[]`
+- `env?`: `Record<string, string>`
 
 ### `MdNode`
 

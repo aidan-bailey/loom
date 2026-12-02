@@ -234,6 +234,33 @@ type createBody struct {
 	Model          string          `json:"model"`
 	PermissionMode string          `json:"permission_mode"`
 	Effort         string          `json:"effort"`
+	// MCPServers are the MCP servers of the session's Claude config: secrets,
+	// which no log, error or notice of this layer holds.
+	MCPServers map[string]mcpServerJSON `json:"mcp_servers,omitempty"`
+}
+
+// mcpServerJSON is one stdio MCP server of a create's mcp_servers.
+type mcpServerJSON struct {
+	Command string            `json:"command"`
+	Args    []string          `json:"args,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+}
+
+// mcpServersOf is the servers as the model takes them, nil for none, and the
+// error of session.ValidateMCPServers as it is: it starts "mcp_servers:" and
+// quotes no value.
+func mcpServersOf(in map[string]mcpServerJSON) (map[string]session.MCPServer, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]session.MCPServer, len(in))
+	for name, s := range in {
+		out[name] = session.MCPServer{Command: s.Command, Args: s.Args, Env: s.Env}
+	}
+	if err := session.ValidateMCPServers(out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // workspaceOf is the workspace a create's `workspace` names. The JSON type
@@ -299,6 +326,14 @@ func (l *Layer) createSession(c *call, body createBody) (createdJSON, error) {
 	if err := core.CheckNewTitle(title, ws); err != nil {
 		return createdJSON{}, &statusError{http.StatusBadRequest, err.Error()}
 	}
+	program := ws.Settings.GetProgram()
+	servers, err := mcpServersOf(body.MCPServers)
+	if err != nil {
+		return createdJSON{}, &statusError{http.StatusBadRequest, err.Error()}
+	}
+	if len(servers) > 0 && !session.IsClaudeProgram(program) {
+		return createdJSON{}, &statusError{http.StatusBadRequest, "mcp_servers: the workspace's program is not Claude"}
+	}
 	views := l.client.Views(ws.ID)
 	for _, check := range []error{core.CheckRoom(len(views)), core.CheckWritable(ws)} {
 		if check != nil {
@@ -310,7 +345,6 @@ func (l *Layer) createSession(c *call, body createBody) (createdJSON, error) {
 			return createdJSON{}, &statusError{http.StatusConflict, fmt.Sprintf("%s already has a session titled %q", ws.Label, title)}
 		}
 	}
-	program := ws.Settings.GetProgram()
 	l.client.ReloadAccounts()
 	opts, notice, refused := l.launchOptions(ws, program, body)
 	if refused != nil {
@@ -319,9 +353,13 @@ func (l *Layer) createSession(c *call, body createBody) (createdJSON, error) {
 	if notice != "" {
 		c.notice(noticeOf(core.Notice{Info: notice}, l.now()))
 	}
+	// The owner is the authenticated caller's token name, from nowhere else
+	// (empty for a phone's device name).
+	owner, _ := callerToken(c.device)
 	return c.actCreated(func(req core.ReqID) {
 		l.client.Create(ws.ID, core.NewInstance{
 			Title: title, Path: ws.RepoPath, Program: program, Prompt: prompt, Launch: opts, Start: true,
+			CreatedBy: owner, MCPServers: servers,
 		}, req)
 	})
 }
