@@ -150,6 +150,10 @@ type Instance struct {
 	// launch resolves it to a CLAUDE_CONFIG_DIR (see launchEnv). Set with
 	// SetAccount alongside SetLaunchOptions; persisted (InstanceData v8).
 	account string
+	// createdBy is the name of the integration token that created this
+	// instance, "" for every session not made through the integration
+	// listener. Persisted (InstanceData v9).
+	createdBy string
 	// Height is the height of the instance.
 	Height int
 	// Width is the width of the instance.
@@ -334,6 +338,7 @@ func (i *Instance) Snapshot() InstanceData {
 		IsWorkspaceTerminal: i.IsWorkspaceTerminal,
 		Issue:               i.issue,
 		Account:             i.account,
+		CreatedBy:           i.createdBy,
 
 		ClaudeSessionID:      i.claude.sessionID,
 		ClaudeTranscriptPath: i.claude.transcriptPath,
@@ -401,6 +406,7 @@ func FromInstanceData(data InstanceData, configDir string) (*Instance, error) {
 		IsWorkspaceTerminal: data.IsWorkspaceTerminal,
 		issue:               data.Issue,
 		account:             acctName,
+		createdBy:           data.CreatedBy,
 		claude:              claudeState{sessionID: data.ClaudeSessionID, transcriptPath: data.ClaudeTranscriptPath},
 		logger:              log.For("instance", "title", data.Title),
 	}
@@ -802,6 +808,22 @@ func (i *Instance) SetAccount(name string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.account = name
+}
+
+// CreatedBy returns the name of the integration token that created this
+// instance, or "" when it was made any other way.
+func (i *Instance) CreatedBy() string {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.createdBy
+}
+
+// SetCreatedBy records the integration token that created this instance.
+// The name is stored as given.
+func (i *Instance) SetCreatedBy(name string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.createdBy = name
 }
 
 // launchEnv snapshots the launch fields under one lock, so a concurrent

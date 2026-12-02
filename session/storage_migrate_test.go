@@ -219,3 +219,19 @@ func TestMigrate_V7UpgradesToTheDefaultAccount(t *testing.T) {
 	assert.Equal(t, CurrentSchemaVersion, data.SchemaVersion)
 	assert.Equal(t, "", data.Account, "absent means the default account")
 }
+
+func TestMigrate_V8UpgradesToNoOwner(t *testing.T) {
+	raw := []byte(`{"schema_version":8,"title":"t","path":"/p","branch":"b","status":0,"height":1,"width":1,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","program":"claude","worktree":{},"diff_stats":{},"is_workspace_terminal":false}`)
+	data, err := Migrate(raw)
+	require.NoError(t, err)
+	assert.Equal(t, CurrentSchemaVersion, data.SchemaVersion)
+	assert.Equal(t, 9, data.SchemaVersion)
+	assert.Equal(t, "", data.CreatedBy, "absent means not created through the integration listener")
+}
+
+func TestMigrate_V9RoundTripsCreatedBy(t *testing.T) {
+	raw := []byte(`{"schema_version":9,"title":"t","created_by":"weaver","worktree":{},"diff_stats":{}}`)
+	data, err := Migrate(raw)
+	require.NoError(t, err)
+	assert.Equal(t, "weaver", data.CreatedBy)
+}

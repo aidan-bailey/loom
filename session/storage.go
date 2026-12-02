@@ -31,7 +31,7 @@ var ErrStorageLoadFailed = errors.New("instance storage could not be read; refus
 // CurrentSchemaVersion is the schema version written by the current
 // binary. Any on-disk InstanceData with a lower SchemaVersion is routed
 // through storage_migrate.go's Migrate before use.
-const CurrentSchemaVersion = 8
+const CurrentSchemaVersion = 9
 
 // InstanceData represents the serializable data of an Instance.
 //
@@ -69,6 +69,10 @@ type InstanceData struct {
 	// Account is the Claude account the session runs on ("" = default),
 	// resolved to a CLAUDE_CONFIG_DIR at every launch. Added in schema v8.
 	Account string `json:"account,omitempty"`
+	// CreatedBy names the integration token that created the session; empty
+	// for every session not made through the integration listener. Added in
+	// schema v9.
+	CreatedBy string `json:"created_by,omitempty"`
 }
 
 // GitWorktreeData represents the serializable data of a GitWorktree
