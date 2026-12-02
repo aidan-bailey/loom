@@ -55,6 +55,9 @@ type mcpRefusal struct {
 	// nameRefused marks the cases whose refusal is about the server name,
 	// so the sentinel test puts it there.
 	nameRefused bool
+	// envKeyRefused marks the cases whose refusal is about an env key, so
+	// the sentinel test builds the keys from it.
+	envKeyRefused bool
 }
 
 func mcpRefusals() []mcpRefusal {
@@ -75,9 +78,9 @@ func mcpRefusals() []mcpRefusal {
 		{name: "long command", servers: one("a", MCPServer{Command: strings.Repeat("c", MaxMCPCommandBytes+1)})},
 		{name: "65 args", servers: one("a", MCPServer{Command: "c", Args: nArgs(MaxMCPArgs + 1)})},
 		{name: "65 env", servers: one("a", MCPServer{Command: "c", Env: nEnv(MaxMCPEnv + 1)})},
-		{name: "env key 1A", servers: one("a", MCPServer{Command: "c", Env: map[string]string{"1A": "v"}})},
-		{name: "env key A-B", servers: one("a", MCPServer{Command: "c", Env: map[string]string{"A-B": "v"}})},
-		{name: "empty env key", servers: one("a", MCPServer{Command: "c", Env: map[string]string{"": "v"}})},
+		{name: "env key 1A", servers: one("a", MCPServer{Command: "c", Env: map[string]string{"1A": "v"}}), envKeyRefused: true},
+		{name: "env key A-B", servers: one("a", MCPServer{Command: "c", Env: map[string]string{"A-B": "v"}}), envKeyRefused: true},
+		{name: "empty env key", servers: one("a", MCPServer{Command: "c", Env: map[string]string{"": "v"}}), envKeyRefused: true},
 	}
 }
 
@@ -117,6 +120,9 @@ func TestValidateMCPServers_NeverQuotesAValue(t *testing.T) {
 					s2.Command = mcpSentinel
 				}
 				for k, v := range s.Env {
+					if tc.envKeyRefused {
+						k = mcpSentinel + k
+					}
 					s2.Env[k] = v + mcpSentinel
 				}
 				servers[name] = s2
