@@ -21,16 +21,27 @@ A second listener, for server-to-server callers (Weaver), serves the routes flag
 
 ## Detail behind the package rules
 
-Sentences moved out of `internal/web/CLAUDE.md` to keep it within its budget:
+Facts the rules in `internal/web/CLAUDE.md` rest on, by topic.
+
+**Listeners**
+
+- The phone listener's `guard`: 421 is for a Host other than the origin's or the listener's own `loom.localhost:<port>`; 403 for an unsafe method without one of those as its `Origin`; it also sets the security headers and caps bodies at `maxBody`. `http.NewResponseController(w).Flush()` is what the live stream calls, which a wrapper without `Unwrap` breaks.
+- A listener that stops by itself is reported through the drain (`phoneDown` for the phone's, `integrationDown` for the integration listener's), never through `fail`: the other listener, the hub and the layer go on, and the next `ConfigureWeb` or `ConfigureIntegration` (or the integration retry) binds again.
+
+**Authentication and pairing**
 
 - `authed`: the model stores only the hash of a device's token, so the layer never holds, logs or compares a token.
+- The app's pairing: the app tells a wrong code from a locked one by status (400 and 429).
+
+**Routes and the contract**
+
 - Route table: `readQuery` fills only `string` fields, and a plain `string` field gives the app no union to check.
+- `api.fields`: the generator only appends to it, so removing a line is a hand edit a review sees.
+
+**Workers and push**
+
 - Worker connections: orders reach a worker only through the worker set, from the event stream, and are dropped when it has no connection.
 - Push: the daemon connects to whatever host a subscription names, which is why `core.ValidatePushSubscription` gates every send.
-- The phone listener's `guard`: 421 is for a Host other than the origin's or the listener's own `loom.localhost:<port>`; 403 for an unsafe method without one of those as its `Origin`; it also sets the security headers and caps bodies at `maxBody`. `http.NewResponseController(w).Flush()` is what the live stream calls, which a wrapper without `Unwrap` breaks.
-- The app's pairing: the app tells a wrong code from a locked one by status (400 and 429).
-- `api.fields`: the generator only appends to it, so removing a line is a hand edit a review sees.
-- A listener that stops by itself is reported through the drain (`phoneDown` for the phone's, `integrationDown` for the integration listener's), never through `fail`: the other listener, the hub and the layer go on, and the next `ConfigureWeb` or `ConfigureIntegration` (or the integration retry) binds again.
 
 ## Adding a WebSocket route
 
