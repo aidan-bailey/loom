@@ -130,6 +130,14 @@ func (s originSet) allowsOrigin(header string) bool {
 	return false
 }
 
+// setSecurityHeaders sets the headers every answer of either listener carries:
+// the Content-Security-Policy, nosniff and no referrer.
+func setSecurityHeaders(h http.Header) {
+	h.Set("Content-Security-Policy", contentSecurityPolicy)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+}
+
 // guard is the door every route stands behind. It sets the security headers
 // on every answer, refuses a Host that is not a member of the origin set's
 // (421: DNS rebinding), refuses any request but a GET or HEAD without exactly
@@ -140,10 +148,7 @@ func (s originSet) allowsOrigin(header string) bool {
 // stream flushes through http.NewResponseController.
 func (l *Layer) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h := w.Header()
-		h.Set("Content-Security-Policy", contentSecurityPolicy)
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Referrer-Policy", "no-referrer")
+		setSecurityHeaders(w.Header())
 		rule := l.rule.Load()
 		if rule == nil || !rule.allowsHost(r.Host) {
 			writeError(w, http.StatusMisdirectedRequest, "this is not the host loom serves")

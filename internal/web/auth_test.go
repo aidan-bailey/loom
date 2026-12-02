@@ -39,6 +39,18 @@ type scriptedHost struct {
 	// TouchDevice remembers the devices it was told of.
 	touched []string
 
+	// integrationMu guards the integration fields below, which the layer's
+	// goroutines write while a test reads them.
+	integrationMu sync.Mutex
+
+	// IntegrationTokenByHash looks a hash up in integrationTokens (the SHA-256
+	// of a token's 32 bytes to its name; holdIntegration fills it) and
+	// remembers each hash it was asked; TouchIntegrationToken remembers the
+	// names it was told of.
+	integrationTokens  map[[32]byte]string
+	integrationAsked   [][32]byte
+	integrationTouched []string
+
 	// IntegrationServing remembers each report the layer made for the
 	// integration listener.
 	integrationServing []integrationServingCall
@@ -102,13 +114,44 @@ type integrationServingCall struct {
 }
 
 func (h *scriptedHost) IntegrationServing(rev uint64, addr string, err error) {
+	h.integrationMu.Lock()
+	defer h.integrationMu.Unlock()
 	h.integrationServing = append(h.integrationServing, integrationServingCall{rev, addr, err})
 }
 
-// IntegrationTokenByHash knows no token: Story 4's tests hold their own.
-func (h *scriptedHost) IntegrationTokenByHash([32]byte) (string, bool) { return "", false }
+// holdIntegration makes the host know the integration token called name by
+// deviceToken(seed), as the model does: by the SHA-256 of the token's 32
+// bytes, not of its text.
+func (h *scriptedHost) holdIntegration(name string, seed byte) {
+	h.integrationMu.Lock()
+	defer h.integrationMu.Unlock()
+	if h.integrationTokens == nil {
+		h.integrationTokens = map[[32]byte]string{}
+	}
+	h.integrationTokens[deviceTokenHash(seed)] = name
+}
 
-func (h *scriptedHost) TouchIntegrationToken(string) {}
+func (h *scriptedHost) IntegrationTokenByHash(hash [32]byte) (string, bool) {
+	h.integrationMu.Lock()
+	defer h.integrationMu.Unlock()
+	h.integrationAsked = append(h.integrationAsked, hash)
+	name, ok := h.integrationTokens[hash]
+	return name, ok
+}
+
+func (h *scriptedHost) TouchIntegrationToken(name string) {
+	h.integrationMu.Lock()
+	defer h.integrationMu.Unlock()
+	h.integrationTouched = append(h.integrationTouched, name)
+}
+
+// integrationState is a copy of what the integration methods were asked.
+func (h *scriptedHost) integrationState() (asked [][32]byte, touched []string, serving []integrationServingCall) {
+	h.integrationMu.Lock()
+	defer h.integrationMu.Unlock()
+	return append([][32]byte(nil), h.integrationAsked...), append([]string(nil), h.integrationTouched...),
+		append([]integrationServingCall(nil), h.integrationServing...)
+}
 
 // hold makes the host know the device called name by the token
 // deviceToken(seed), as the model does: by the SHA-256 of the token's 32
