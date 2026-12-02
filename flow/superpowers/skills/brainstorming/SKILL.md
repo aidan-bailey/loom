@@ -160,8 +160,11 @@ ones, including any that work against why they want it and any the
 existing work rules out. Sketch the two or three that remain concretely
 enough to picture, grounded in what the project actually does, with what
 each trades off. Recommend one and say why, then ask which way they want
-to go; if they've handed you the how, say you'll go with your pick
-instead. When there's genuinely one sensible way, say so in that
+to go with AskUserQuestion: your pick first, labelled "(Recommended)", each
+option's description carrying its trade-off (the dialog can hide your
+message), and a preview for a code or layout comparison. If they've handed
+you the how, say you'll go with your pick instead. Open questions, like
+why they want it or getting them describing, stay plain text. When there's genuinely one sensible way, say so in that
 message and explain why the others don't fit; the design comes in the
 next one. This is for how it gets built; for what they want, get them
 describing first.

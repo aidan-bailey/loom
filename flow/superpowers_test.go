@@ -33,7 +33,7 @@ var skillSizeTargets = map[string]int{"subagent-driven-development": 16000, "exe
 
 // substitutionAllowed counts the intended $N and $ARGUMENTS in a SKILL.md, by
 // path: Claude Code substitutes them when the skill loads.
-var substitutionAllowed = map[string]int{}
+var substitutionAllowed = map[string]int{"superpowers/skills/delegated-subagent-driven-development/SKILL.md": 1}
 
 // removedFiles are files loom deleted from upstream; no shipped file may name
 // one.
@@ -41,6 +41,7 @@ var removedFiles = []string{
 	"codex-tools.md", "gemini-tools.md", "pi-tools.md", "antigravity-tools.md", "hermes-tools.md", "muse-tools.md",
 	"run-hook.cmd", "hooks-cursor.json", "gemini-extension.json",
 	"implementer-prompt.md", "task-reviewer-prompt.md", "re-review-prompt.md", "code-reviewer.md", "builder-check-prompt.md",
+	"claude-code-tools.md",
 }
 
 // shippedDirs are the parts of superpowers/ that flow.Write ships.
@@ -266,9 +267,6 @@ func TestSuperpowers_DispatchesNameTheirAgents(t *testing.T) {
 		}
 	}
 	for name := range agentPins {
-		if name == "sdd-controller" {
-			continue // the delegated controller's skill names it (part 2's last task)
-		}
 		assert.Contains(t, all.String(), "superpowers:"+name, "no skill dispatches superpowers:%s", name)
 	}
 	for _, p := range []string{
@@ -390,4 +388,33 @@ func TestSuperpowersSessionStart_NoGitOnPath(t *testing.T) {
 	got := hookRun(t, "compact", repo, "PATH="+t.TempDir())
 	assert.Contains(t, got, bootstrap)
 	assert.NotContains(t, got, "SDD")
+}
+
+// The delegated controller runs SDD one layer down: a forked skill on the
+// sdd-controller agent, which carries the model, with the plan as its argument.
+func TestSuperpowers_DelegatedControllerForks(t *testing.T) {
+	p := "superpowers/skills/delegated-subagent-driven-development/SKILL.md"
+	fm, body := frontmatter(t, p)
+	assert.Equal(t, "delegated-subagent-driven-development", fm["name"])
+	assert.Equal(t, "fork", fm["context"])
+	assert.Equal(t, "superpowers:sdd-controller", fm["agent"])
+	assert.Equal(t, 1, strings.Count(body, "$ARGUMENTS"), "the plan path, once")
+	assert.Contains(t, body, "Rulings I made")
+}
+
+// A skill's model or effort would override the session's while it runs.
+func TestSuperpowers_MainSessionSkillsSetNoModel(t *testing.T) {
+	for _, p := range skillFiles(t) {
+		fm, _ := frontmatter(t, p)
+		for _, key := range []string{"model", "effort"} {
+			_, has := fm[key]
+			assert.False(t, has, "%s sets %s", p, key)
+		}
+	}
+}
+
+func TestSuperpowers_PickPointsUseAskUserQuestion(t *testing.T) {
+	for _, skill := range []string{"brainstorming", "writing-plans", "finishing-a-development-branch", "using-git-worktrees"} {
+		assert.Contains(t, read(t, "superpowers/skills/"+skill+"/SKILL.md"), "AskUserQuestion", skill)
+	}
 }

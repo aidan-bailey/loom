@@ -75,8 +75,9 @@ Implementation complete. You're on a detached HEAD (externally managed workspace
 Which option?
 ```
 
-Present the menu exactly as written — concise, with every option coming
-from the list above. Discarding the work happens only in response to your
+Present the menu exactly as written, as an AskUserQuestion with exactly
+those options (the text above is its question and labels) — concise, with
+every option coming from the list above. Discarding the work happens only in response to your
 human partner explicitly asking for it (see "If your human partner asks to
 discard the work" below). Wait for their answer; the integration decision
 is theirs.
@@ -198,7 +199,7 @@ Which?
 Carry out the choice, then remove the worktree.
 
 **Otherwise:** The host environment owns this workspace — leave it in
-place. If your platform provides a workspace-exit tool, use it.
+place. A worktree you entered with `EnterWorktree` is left with `ExitWorktree`.
 
 ## Quick Reference
 

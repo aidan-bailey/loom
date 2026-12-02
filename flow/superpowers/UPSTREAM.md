@@ -68,3 +68,8 @@ Each change loom made to upstream, with the spec section that asks for it.
    Process" moved whole into `references/when-to-use.md` and `references/process.md`, and executing-plans'
    "The Process" into `references/process.md`, each with a pointer where it stood; both skills are under 16,000
    characters (`TestSuperpowers_SkillsFitTheCompactionCut`).
+8. **AskUserQuestion at the four pick points; Claude Code's worktree tools (spec §6.1, §7.1).** Brainstorming's
+   approach pick, writing-plans' execution choice (plus options the session's instructions add), finishing's
+   menu and using-git-worktrees' consent question are AskUserQuestion dialogs; open questions, the typed
+   `discard` and the worktree-removal choice stay text. using-git-worktrees names `EnterWorktree` as the
+   native tool; finishing leaves an entered worktree with `ExitWorktree`.
