@@ -663,3 +663,129 @@ func TestStop_AFailedLayerReportsBothListenersOff(t *testing.T) {
 	assert.Equal(t, serving.Rev, i.Rev, "the report carries the Rev last applied")
 	s.layer.Close() // a second stop returns
 }
+
+// ownedInstance is a running fixture session created by the integration token
+// by ("" for a phone's).
+func ownedInstance(t *testing.T, title, by string) *session.Instance {
+	t.Helper()
+	inst := apiInstance(t, title, session.Running)
+	inst.SetCreatedBy(by)
+	return inst
+}
+
+// integrationEnv is a newAPIEnv model with the integration listener serving at
+// addr and a token for each name; the layer waits 100 ms for a request's reply.
+func integrationEnv(t *testing.T, insts []*session.Instance, names ...string) (env *apiEnv, addr string, tokens map[string]string) {
+	t.Helper()
+	env = newAPIEnv(t, apiFixture{insts: insts})
+	env.layer.reqs.timeout = 100 * time.Millisecond
+	tui := env.connect(t)
+	tokens = map[string]string{}
+	for _, name := range names {
+		token, err := tui.AddIntegrationToken(name)
+		require.NoError(t, err)
+		tokens[name] = token
+	}
+	addr = freeLoopbackAddr(t)
+	require.NoError(t, tui.ConfigureIntegration(addr))
+	env.waitIntegration(t, func(v core.IntegrationView) bool { return v.Serving && v.Addr == addr })
+	return env, addr, tokens
+}
+
+// answerOf is a response's status and body.
+func answerOf(t *testing.T, resp *http.Response) (int, []byte) {
+	t.Helper()
+	return resp.StatusCode, []byte(bodyText(t, resp))
+}
+
+func TestIntegrationListener_ASessionAnotherCallerCreatedIs404OnEveryIDRoute(t *testing.T) {
+	env, addr, tokens := integrationEnv(t, []*session.Instance{
+		ownedInstance(t, "mine", "weaver"), ownedInstance(t, "theirs", "other"), ownedInstance(t, "phones", ""),
+	}, "weaver", "other")
+	routes := []struct{ method, suffix, body string }{
+		{http.MethodGet, "turns", ""},
+		{http.MethodPost, "send", `{"text":"hi"}`},
+		{http.MethodPost, "asks/x/answer", `{"allow":true}`},
+		{http.MethodPost, "pause", ""},
+		{http.MethodPost, "resume", ""},
+		{http.MethodPost, "kill", ""},
+	}
+	do := func(title, suffix, method, body string) (int, []byte) {
+		return answerOf(t, integrationDo(t, addr, tokens["weaver"], method, fmt.Sprintf("/api/v1/sessions/%d/%s", env.ids[title], suffix), body))
+	}
+
+	for _, r := range routes {
+		var first []byte
+		for _, title := range []string{"theirs", "phones"} {
+			status, body := do(title, r.suffix, r.method, r.body)
+			assert.Equal(t, http.StatusNotFound, status, "%s %s of %s", r.method, r.suffix, title)
+			assert.Equal(t, "no such session", apiErrorOf(t, body))
+			if first == nil {
+				first = body
+			}
+			assert.Equal(t, string(first), string(body), "one identical body")
+		}
+	}
+	assert.Empty(t, env.rb.sent)
+	assert.Empty(t, env.rb.answered)
+	assert.Empty(t, env.loop.JobsForTest(), "no route reached the model")
+
+	for _, r := range routes {
+		status, body := do("mine", r.suffix, r.method, r.body)
+		assert.NotEqual(t, http.StatusUnauthorized, status, "%s %s: %s", r.method, r.suffix, body)
+		assert.NotEqual(t, http.StatusNotFound, status, "%s %s: %s", r.method, r.suffix, body)
+	}
+}
+
+func TestIntegrationListener_RevokingAndAddingTheNameAgainRotatesTheCredential(t *testing.T) {
+	env, addr, tokens := integrationEnv(t, []*session.Instance{ownedInstance(t, "mine", "weaver")}, "weaver")
+	tui := env.connect(t)
+	reach := func(token string) int {
+		resp := integrationDo(t, addr, token, http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/send", env.ids["mine"]), `{"text":"hi"}`)
+		status, _ := answerOf(t, resp)
+		return status
+	}
+	old := tokens["weaver"]
+	require.NotEqual(t, http.StatusUnauthorized, reach(old))
+
+	require.NoError(t, tui.RevokeIntegrationToken("weaver"))
+	assert.Equal(t, http.StatusUnauthorized, reach(old), "a revoked token is refused")
+
+	fresh, err := tui.AddIntegrationToken("weaver")
+	require.NoError(t, err)
+	require.NotEqual(t, old, fresh)
+	status := reach(fresh)
+	assert.NotEqual(t, http.StatusUnauthorized, status, "the new token under the same name reaches the session again")
+	assert.NotEqual(t, http.StatusNotFound, status)
+	assert.Equal(t, http.StatusUnauthorized, reach(old), "the old one stays refused")
+}
+
+func TestIntegrationListener_AnActionStillRunningAfterTheWaitIs503ForATokenAnd202ForAPhone(t *testing.T) {
+	env, addr, tokens := integrationEnv(t, []*session.Instance{
+		ownedInstance(t, "mine", "weaver"), ownedInstance(t, "phones", ""),
+	}, "weaver")
+
+	status, body := answerOf(t, integrationDo(t, addr, tokens["weaver"], http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/pause", env.ids["mine"]), ""))
+	assert.Equal(t, http.StatusServiceUnavailable, status, string(body))
+	assert.Equal(t, "the request did not finish in time", apiErrorOf(t, body))
+
+	status, body = env.do(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/pause", env.ids["phones"]), nil)
+	assert.Equal(t, http.StatusAccepted, status, string(body))
+	assert.JSONEq(t, `{"pending":true}`, string(body))
+}
+
+func TestIntegrationListener_ThePhoneListenerStillRefusesABearer(t *testing.T) {
+	env, addr, tokens := integrationEnv(t, nil, "weaver")
+
+	resp := httpDo(t, env.addr, http.MethodGet, "/api/v1/launch-defaults", "", func(r *http.Request) {
+		r.Header.Set("Authorization", "Bearer "+tokens["weaver"])
+	})
+	status, body := answerOf(t, resp)
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Equal(t, "a browser route takes no bearer token", apiErrorOf(t, body))
+
+	resp = integrationDo(t, addr, tokens["weaver"], http.MethodPost, "/api/v1/sessions", `{}`, func(r *http.Request) { r.AddCookie(env.cookie) })
+	status, body = answerOf(t, resp)
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Equal(t, "an integration route takes no cookie", apiErrorOf(t, body))
+}
