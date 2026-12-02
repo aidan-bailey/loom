@@ -16,6 +16,8 @@ type fixWork struct {
 	// note is appended to the fixer's brief: the file the findings are in,
 	// and what kind of job it is.
 	note string
+	// prefix names the job's steps: FixPrefix when it is nil.
+	prefix func(story string) string
 }
 
 // fixJobs runs one fix job a story of work, all at once (Track.Each), each a
@@ -38,7 +40,11 @@ func (e *engine) fixJobs(t *flowcore.Track, work []fixWork) error {
 				fs = append(fs, *f)
 			}
 		}
-		name, r, err := e.fixJob(ft, s, fixBrief(e.st, s, e.profile, fs, w.note != "")+w.note)
+		prefix := w.prefix
+		if prefix == nil {
+			prefix = FixPrefix
+		}
+		name, r, err := e.fixJob(ft, s, prefix(s.ID), fixBrief(e.st, s, e.profile, fs, w.note != "")+w.note)
 		if err != nil {
 			return err
 		}
@@ -53,13 +59,14 @@ func (e *engine) fixJobs(t *flowcore.Track, work []fixWork) error {
 	return nil
 }
 
-// fixJob runs fix agent steps of story s from brief until one reports done,
-// and is its step name and report. A fixer that fails, or asks for context
-// (a fix job's findings are decided before it starts), asks agent-failed on t
-// (the owner, on a fork), and the retry or decision starts another.
-func (e *engine) fixJob(t *flowcore.Track, s *Story, brief string) (string, flowcore.Report, error) {
+// fixJob runs fix agent steps of story s, named from prefix, from brief until
+// one reports done, and is its step name and report. A fixer that fails, or
+// asks for context (a fix job's findings are decided before it starts), asks
+// agent-failed on t (the owner, on a fork), and the retry or decision starts
+// another.
+func (e *engine) fixJob(t *flowcore.Track, s *Story, prefix, brief string) (string, flowcore.Report, error) {
 	for {
-		name := t.Next(FixPrefix(s.ID))
+		name := t.Next(prefix)
 		r, err := t.Agent(name, "drafter", "", brief, e.scope(s))
 		if err != nil {
 			return name, r, err

@@ -165,7 +165,8 @@ func recheckID(v string) string {
 // applyRecheck applies story s's re-check report r: a finding it says is
 // FIXED is fixed, one that is OPEN is open with its reason, each new FINDING
 // is an R<story>.<n> finding (its plan line is a line of the plan as joined
-// now, e.jm), and the report is appended to findings/review-S<id>.md. Only the
+// now, e.jm), its id kept in e.rechecked, and the report is appended to
+// findings/review-S<id>.md. Only the
 // findings asked (the story's own, in asked) are flipped: a FIXED or OPEN line
 // for any other id is logged in the review file and changes nothing.
 func (e *engine) applyRecheck(s *Story, jr Joined, r flowcore.Report, asked []Finding) error {
@@ -209,6 +210,7 @@ func (e *engine) applyRecheck(s *Story, jr Joined, r flowcore.Report, asked []Fi
 			draftLine = l.Plan - jr.Start + 1
 		}
 		id := e.st.addFinding(Finding{Source: SourceReview, Severity: l.Severity, Stories: []string{s.ID}, Line: draftLine, Text: l.Text})
+		e.rechecked = append(e.rechecked, id)
 		fmt.Fprintf(&b, "%s: FINDING %s plan:%d (draft line %d): %s\n", id, l.Severity, l.Plan, draftLine, l.Text)
 	}
 	fmt.Fprintf(&b, "\nCOVERAGE %s\n", coverage)
