@@ -23,7 +23,7 @@ Claude namespaces a plugin's names: the skills are `/flow:init`, `/flow:draft`, 
 
 ## A launch's copy
 
-`session` writes a copy into each Claude launch's hooks folder, `<hooks folder>/flow/`, as `Write` lays it out: `plugin/`, `lib/` without its tests, `superpowers/` (its manifest, hooks, skills and licence; scripts keep their execute bit), and `ROSTER`, the roster ID (`loom flow roster <12 hex>`, the SHA-256 over `plugin/`'s files). The launch gets `--plugin-dir <hooks folder>/flow/plugin` and `--plugin-dir <hooks folder>/flow/superpowers` (Claude loads that copy in place of an installed superpowers), `LOOM_FLOW_ROOT=<hooks folder>/flow`, and a PreToolUse hook on Bash, Write and Edit running `loom flow guard`, which runs `lib/git_guard.py` for the agents `lib/guarded-agents.txt` lists. The `flow` setting (`config.json`, default on) turns all of it off.
+`session` writes a copy into each Claude launch's hooks folder, `<hooks folder>/flow/`, as `Write` lays it out: `plugin/`, `lib/` without its tests, `superpowers/` (its manifest, agents, hooks, skills and licence; scripts keep their execute bit), and `ROSTER`, the roster ID (`loom flow roster <12 hex>`, the SHA-256 over `plugin/`'s files). The launch gets `--plugin-dir <hooks folder>/flow/plugin` and `--plugin-dir <hooks folder>/flow/superpowers` (Claude loads that copy in place of an installed superpowers), `LOOM_FLOW_ROOT=<hooks folder>/flow`, and a PreToolUse hook on Bash, Write and Edit running `loom flow guard`, which runs `lib/git_guard.py` for the agents `lib/guarded-agents.txt` lists. The `flow` setting (`config.json`, default on) turns all of it off.
 
 ## Tools
 

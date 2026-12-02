@@ -79,8 +79,9 @@ func newFlowCmd() *cobra.Command {
 
 // flowRoot is the flow root a tool runs from, and its cleanup: the
 // launch's (flow.EnvRoot) inside a session, else this binary's copy
-// without superpowers (flow.WriteTools), written to a temp dir for the call. A set EnvRoot that is not a flow
-// root is refused, so a tool never runs another copy than its prompts'.
+// without superpowers (flow.WriteTools), written to a temp dir for the
+// call. A set EnvRoot that is not a flow root is refused, so a tool never
+// runs another copy than its prompts'.
 func flowRoot() (string, func(), error) {
 	if dir := os.Getenv(flow.EnvRoot); dir != "" {
 		if !flow.IsRoot(dir) {

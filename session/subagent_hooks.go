@@ -175,9 +175,9 @@ func (i *Instance) recoveryLaunch() (launch string, env []string, err error) {
 // adds --plugin-dir (prepareMod). When flow is on for the config dir, it
 // also writes flow into the folder and adds its plugin dir, loom's
 // superpowers plugin dir (which Claude loads in place of an installed
-// superpowers) and the guard hook (prepareFlow, flowGuardCommand). A non-empty brief is what each of the
-// launch's subagents but a fork is told at its start (subagentBrief,
-// hooks.Prepare).
+// superpowers) and the guard hook (prepareFlow, flowGuardCommand). A
+// non-empty brief is what each of the launch's subagents but a fork is told
+// at its start (subagentBrief, hooks.Prepare).
 func (i *Instance) prepareHooks(program, claudeConfigDir, brief string) string {
 	if i.ConfigDir == "" || runtime.GOOS == "windows" || !IsClaudeProgram(program) {
 		return program

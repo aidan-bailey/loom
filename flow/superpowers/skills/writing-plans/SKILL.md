@@ -184,8 +184,9 @@ them to review the plan and confirm it captures what they want; wait for that
 review before implementation, then use the preserved method. Otherwise, ask
 them to review the plan and choose an execution method before implementation,
 as an AskUserQuestion: the options below (your recommendation first, labelled
-"(Recommended)", each description as written) plus any option your session's
-instructions add, within the dialog's four.
+"(Recommended)", each description as written, the recommended one's ending
+with your one-sentence reason, since the dialog can hide your message) plus
+any option your session's instructions add, within the dialog's four.
 
 **When no execution method has already been supplied:**
 

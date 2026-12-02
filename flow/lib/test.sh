@@ -22,16 +22,25 @@ status=0
 python3 -m unittest -q "${tests[@]}" || status=1
 bash "$here/check-agents.sh" || status=1
 
+# Each upstream test's output is kept and its tail shown when it fails, so a
+# CI failure says why without a rerun.
 sp="$here/../superpowers/tests"
+out="$(mktemp)"
+trap 'rm -f "$out"' EXIT
+failed() {
+  echo "FAIL [superpowers] $1" >&2
+  tail -n 40 "$out" | sed 's/^/  | /' >&2
+  status=1
+}
 for script in "$sp"/claude-code/test-sdd-workspace.sh "$sp"/claude-code/test-executing-plans-scripts.sh; do
-  bash "$script" >/dev/null || { echo "FAIL [superpowers] $script" >&2; status=1; }
+  bash "$script" >"$out" 2>&1 || failed "$script"
 done
 companion="$sp/brainstorm-server"
 if command -v node >/dev/null && [[ -d "$companion/node_modules/ws" ]]; then
   # The default-branding tests expect telemetry on; a loom session sets
   # CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, which turns it off.
-  (cd "$companion" && env -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC -u DISABLE_TELEMETRY -u SUPERPOWERS_DISABLE_TELEMETRY npm test >/dev/null 2>&1) \
-    || { echo "FAIL [superpowers] companion tests (cd $companion && npm test)" >&2; status=1; }
+  (cd "$companion" && env -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC -u DISABLE_TELEMETRY -u SUPERPOWERS_DISABLE_TELEMETRY npm test) >"$out" 2>&1 \
+    || failed "companion tests (cd $companion && npm test)"
 else
   echo "SKIPPED [companion] needs node and its ws dependency (npm ci in flow/superpowers/tests/brainstorm-server)"
 fi

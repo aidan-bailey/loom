@@ -14,7 +14,7 @@ agent `superpowers:code-reviewer`, on `opus`. Point it at
 the ledger's deferred-minor and parked lines so it can triage which must be
 fixed before merge.
 
-If the final whole-branch review returns findings, dispatch ONE fix subagent
+If the final whole-branch review returns findings, dispatch ONE fix subagent, a `superpowers:implementer`,
 with the complete findings list — not one fixer per finding.
 Per-finding fixers each rebuild context and re-run suites; a real
 session's final-review fix wave cost more than all its tasks combined.

@@ -82,3 +82,6 @@ Each change loom made to upstream, with the spec section that asks for it.
     diagnosing-superpowers names Claude Code's history paths (`session-discovery.md`) and the current session's
     id (`${CLAUDE_SESSION_ID}`, in its SKILL.md); writing-skills names Claude Code's frontmatter fields, its
     1,536-character listing cap, the compaction cut and the argument-substitution trap.
+11. **The final review's polish (2026-12-02 review minors).** `final-review.md`'s fix wave dispatches a
+    `superpowers:implementer`; SDD says "the reviewer agent" where it said template; writing-plans' recommended
+    option's description ends with the one-sentence reason, since the dialog can hide the message.
