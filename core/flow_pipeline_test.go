@@ -1524,3 +1524,24 @@ func TestPipelineCopies_ARefusedRemovalIsLoggedAndTriedAgain(t *testing.T) {
 	assert.Equal(t, 1, *calls, "the next look queues another job")
 	assert.NoDirExists(t, copyDir)
 }
+
+func TestPipelineCopies_AQueuedRemovalIsNotQueuedAgainByTheNextLook(t *testing.T) {
+	f := pipeFixture(t)
+	calls := copyCalls(t)
+	copyDir := writeCopy(t, f.gitDir, "p")
+	rec := f.load(t)
+	rec.State = flowpipe.StateCancelled
+	f.sums = []flowview.Summary{f.pipeSummary(rec, nil, nil)}
+
+	first := f.afterLook(t)
+	require.Len(t, first, 1, "the first look queues the removal")
+	assert.DirExists(t, copyDir, "the removal has not run")
+	assert.True(t, f.m.flows[f.id].removing["p"])
+
+	assert.Empty(t, f.afterLook(t), "a look while the removal is queued queues no second one")
+
+	deliverJobs(f.m, first)
+	assert.NoDirExists(t, copyDir)
+	assert.Equal(t, 1, *calls)
+	assert.Empty(t, f.m.flows[f.id].removing, "the flag clears with the result")
+}
