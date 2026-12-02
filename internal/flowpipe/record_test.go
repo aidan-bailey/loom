@@ -383,3 +383,133 @@ func TestCreate_OneOfTwoWritersWins(t *testing.T) {
 	assert.Equal(t, fmt.Sprint(winner), got.Title)
 	assert.Equal(t, []string{"p.json"}, entries(t, dir))
 }
+
+func writeFile(t *testing.T, path, body string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+}
+
+func TestList(t *testing.T) {
+	state := t.TempDir()
+	files, err := List(state)
+	require.NoError(t, err)
+	assert.Empty(t, files)
+
+	require.NoError(t, Save(Path(state, "b"), fullRecord("b")))
+	require.NoError(t, Save(Path(state, "a"), fullRecord("a")))
+	writeFile(t, Path(state, "bad"), "{")
+	writeFile(t, filepath.Join(Dir(state), "notes.txt"), "x")
+	writeFile(t, filepath.Join(Dir(state), "c.json.tmp.1"), "{}")
+	files, err = List(state)
+	require.NoError(t, err)
+	require.Len(t, files, 3)
+	for i, stem := range []string{"a", "b", "bad"} {
+		assert.Equal(t, Path(state, stem), files[i].Path)
+	}
+	assert.NoError(t, files[0].Err)
+	assert.Equal(t, "a", files[0].Rec.ID)
+	assert.Equal(t, "b", files[1].Rec.ID)
+	assert.Error(t, files[2].Err)
+	assert.Nil(t, files[2].Rec)
+
+	plain := t.TempDir()
+	writeFile(t, Dir(plain), "x")
+	_, err = List(plain)
+	assert.Error(t, err)
+}
+
+func snapshot(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	require.NoError(t, filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		require.NoError(t, err)
+		if d.IsDir() {
+			out[p] = "dir"
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		require.NoError(t, err)
+		out[p] = string(b)
+		return nil
+	}))
+	return out
+}
+
+func TestNextID_SkipsHeldIds(t *testing.T) {
+	state := t.TempDir()
+	next := func() string {
+		t.Helper()
+		before := snapshot(t, state)
+		id, err := NextID(state, "plan")
+		require.NoError(t, err)
+		assert.Equal(t, before, snapshot(t, state))
+		return id
+	}
+	assert.Equal(t, "plan", next())
+	writeFile(t, Path(state, "plan"), "{}")
+	assert.Equal(t, "plan-2", next())
+	writeFile(t, Path(state, "plan-2"), "{")
+	assert.Equal(t, "plan-3", next())
+
+	other := t.TempDir()
+	writeFile(t, Path(other, "plan"), "{}")
+	writeFile(t, Path(other, "plan-3"), "{}")
+	id, err := NextID(other, "plan")
+	require.NoError(t, err)
+	assert.Equal(t, "plan-2", id)
+
+	bad := t.TempDir()
+	writeFile(t, Path(bad, "plan"), "{")
+	id, err = NextID(bad, "plan")
+	require.NoError(t, err)
+	assert.Equal(t, "plan-2", id)
+}
+
+func TestNextID_SkipsIdsEngineStatesName(t *testing.T) {
+	for _, sub := range []string{"runs", "drafts"} {
+		t.Run(sub, func(t *testing.T) {
+			state := t.TempDir()
+			writeFile(t, filepath.Join(state, sub, "x.json"), `{"pipeline":"plan"}`)
+			id, err := NextID(state, "plan")
+			require.NoError(t, err)
+			assert.Equal(t, "plan-2", id)
+		})
+	}
+	state := t.TempDir()
+	writeFile(t, filepath.Join(state, "runs", "r1.json"), `{"pipeline":"plan"}`)
+	writeFile(t, filepath.Join(state, "drafts", "d1.json"), `{"pipeline":"plan-2"}`)
+	id, err := NextID(state, "plan")
+	require.NoError(t, err)
+	assert.Equal(t, "plan-3", id)
+
+	quiet := t.TempDir()
+	writeFile(t, filepath.Join(quiet, "runs", "a.json"), `{"pipeline":""}`)
+	writeFile(t, filepath.Join(quiet, "runs", "b.json"), `{"pipeline":"other"}`)
+	writeFile(t, filepath.Join(quiet, "runs", "torn.json"), `{`)
+	writeFile(t, filepath.Join(quiet, "drafts", "notes.txt"), `{"pipeline":"plan"}`)
+	id, err = NextID(quiet, "plan")
+	require.NoError(t, err)
+	assert.Equal(t, "plan", id)
+}
+
+func TestNextID_RefusesWhatItCannotProve(t *testing.T) {
+	for _, stem := range []string{"", ".a", "a/b", "../x"} {
+		_, err := NextID(t.TempDir(), stem)
+		assert.Error(t, err, stem)
+	}
+	for _, name := range []string{"runs", "drafts", "pipelines"} {
+		state := t.TempDir()
+		writeFile(t, filepath.Join(state, name), "x")
+		id, err := NextID(state, "plan")
+		assert.Error(t, err, name)
+		assert.Empty(t, id, name)
+	}
+	for _, sub := range []string{"runs", "drafts"} {
+		state := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(state, sub, "x.json"), 0o755))
+		id, err := NextID(state, "plan")
+		assert.Error(t, err, sub)
+		assert.Empty(t, id, sub)
+	}
+}

@@ -324,3 +324,85 @@ func Create(path string, r *Record) error {
 	}
 	return nil
 }
+
+// File is one entry of List: the record at Path, or why it did not load.
+type File struct {
+	Path string
+	Rec  *Record
+	Err  error
+}
+
+// List reads every *.json in Dir(stateDir), by name. A record that fails Load
+// is a File with Err set and Rec nil, never dropped. A missing directory is no
+// files and no error.
+func List(stateDir string) ([]File, error) {
+	es, err := os.ReadDir(Dir(stateDir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list pipelines: %w", err)
+	}
+	var files []File
+	for _, e := range es {
+		if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		p := Path(stateDir, strings.TrimSuffix(e.Name(), ".json"))
+		rec, err := Load(p)
+		files = append(files, File{Path: p, Rec: rec, Err: err})
+	}
+	return files, nil
+}
+
+// NextID is stem, else stem-2, stem-3 and on: the first that no file of Dir
+// holds (an unreadable record still holds its id) and that no engine state
+// under runs and drafts names in its pipeline key, so an id a removed record
+// once gave an engine is never given again. It reads and reserves nothing: the
+// caller writes the record with Create, which refuses an id another writer took
+// meanwhile. An id that cannot be proved free is an error.
+func NextID(stateDir string, stem string) (string, error) {
+	if !PlainID(stem) {
+		return "", fmt.Errorf("pipeline id %q is not a plain id", stem)
+	}
+	taken := map[string]bool{}
+	es, err := os.ReadDir(Dir(stateDir))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read pipelines: %w", err)
+	}
+	for _, e := range es {
+		if name, ok := strings.CutSuffix(e.Name(), ".json"); ok {
+			taken[name] = true
+		}
+	}
+	for _, sub := range []string{"runs", "drafts"} {
+		dir := filepath.Join(stateDir, sub)
+		es, err := os.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("read %s: %w", sub, err)
+		}
+		for _, e := range es {
+			if !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				return "", fmt.Errorf("read %s/%s: %w", sub, e.Name(), err)
+			}
+			var named struct {
+				Pipeline string `json:"pipeline"`
+			}
+			if json.Unmarshal(b, &named) == nil && named.Pipeline != "" {
+				taken[named.Pipeline] = true
+			}
+		}
+	}
+	id := stem
+	for n := 2; taken[id]; n++ {
+		id = fmt.Sprintf("%s-%d", stem, n)
+	}
+	return id, nil
+}
