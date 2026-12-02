@@ -495,6 +495,9 @@ type NewInstance struct {
 	Branch  string // the branch picker's choice; "" for a new branch
 	Issue   int    // the GitHub issue it was made from, 0 for none
 	BaseRef string // a full commit SHA to cut the new branch from; "" for the base branch's tip. Excludes Branch
+	// CreatedBy is the integration token that makes the session, "" for
+	// every other creator; recorded whether or not Start is set.
+	CreatedBy string
 	// Launch is the Session Launch Options choice. Its account and branch
 	// prefix are recorded on the instance; the rest is composed onto
 	// Program with the account's remote-control auth (applyLaunch). Only
@@ -540,6 +543,7 @@ func (m *Model) createWS(ws *Workspace, spec NewInstance, req ReqID) (InstanceID
 	if spec.Issue != 0 {
 		inst.SetIssue(spec.Issue)
 	}
+	inst.SetCreatedBy(spec.CreatedBy)
 	if spec.Start {
 		m.applyLaunch(inst, spec.Launch, spec.Program)
 		// Always recorded, edited or not, so branch composition has a single

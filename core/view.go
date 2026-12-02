@@ -95,6 +95,7 @@ type InstanceView struct {
 	ParityKnown         bool
 	Issue               int
 	Account             string
+	CreatedBy           string // the integration token that created the session, "" for every other
 	HeadroomProxy       bool
 	CacheTTL1h          bool
 	IsWorkspaceTerminal bool

@@ -731,6 +731,73 @@ func TestCreate_PassesBaseRefToTheInstance(t *testing.T) {
 	assert.Equal(t, baseRefSHA, insts[0].BaseRef())
 }
 
+func TestCreate_CreatedByReachesTheInstanceAndItsView(t *testing.T) {
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	m.SetWorkspacesForTest(ws)
+
+	m.createWS(ws, NewInstance{Title: "owned", Path: t.TempDir(), Program: "claude", CreatedBy: "weaver"}, 5)
+	rs := replies(m.Drain())
+
+	require.Len(t, rs, 1)
+	require.NoError(t, rs[0].Err)
+	insts := ws.instances()
+	require.Len(t, insts, 1)
+	assert.Equal(t, "weaver", insts[0].CreatedBy())
+	assert.Equal(t, "weaver", insts[0].Snapshot().CreatedBy, "a save carries it")
+	v, ok := m.View(rs[0].ID)
+	require.True(t, ok)
+	assert.Equal(t, "weaver", v.CreatedBy)
+}
+
+func TestCreate_CreatedByIsKeptByAStartedCreate(t *testing.T) {
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	m.SetWorkspacesForTest(ws)
+
+	m.createWS(ws, NewInstance{Title: "owned", Path: t.TempDir(), Program: "claude", Start: true,
+		Launch: launch.Options{BranchPrefix: "me/"}, CreatedBy: "weaver"}, 6)
+	rs := replies(m.Drain())
+
+	require.Len(t, rs, 1)
+	require.NoError(t, rs[0].Err)
+	v, ok := m.View(rs[0].ID)
+	require.True(t, ok)
+	assert.Equal(t, session.Loading, v.Status)
+	assert.Equal(t, "weaver", v.CreatedBy)
+	insts := ws.instances()
+	require.Len(t, insts, 1)
+	assert.Equal(t, "weaver", insts[0].CreatedBy())
+}
+
+func TestCreate_WithoutCreatedByStaysEmpty(t *testing.T) {
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	m.SetWorkspacesForTest(ws)
+
+	m.createWS(ws, NewInstance{Title: "plain", Path: t.TempDir(), Program: "claude"}, 7)
+	first := replies(m.Drain())
+	require.Len(t, first, 1)
+	require.NoError(t, first[0].Err)
+
+	m.createWS(ws, NewInstance{Title: "owned", Path: t.TempDir(), Program: "claude", CreatedBy: "weaver"}, 8)
+	second := replies(m.Drain())
+	require.Len(t, second, 1)
+	require.NoError(t, second[0].Err)
+
+	v, ok := m.View(first[0].ID)
+	require.True(t, ok)
+	assert.Equal(t, "", v.CreatedBy)
+	for _, inst := range ws.instances() {
+		if inst.Title == "plain" {
+			assert.Equal(t, "", inst.CreatedBy())
+		}
+	}
+	v2, ok := m.View(second[0].ID)
+	require.True(t, ok)
+	assert.Equal(t, "weaver", v2.CreatedBy)
+}
+
 func TestCreate_BaseRefWithAnExistingBranchIsRefused(t *testing.T) {
 	m := NewForTest(Options{})
 	ws := storedWorkspace(t, "a")
