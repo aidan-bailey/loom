@@ -29,7 +29,7 @@ const skillSizeCap = 20000
 
 // skillSizeTargets are tighter caps, by skill name, leaving room for flow's
 // later injections.
-var skillSizeTargets = map[string]int{}
+var skillSizeTargets = map[string]int{"subagent-driven-development": 16000, "executing-plans": 16000}
 
 // substitutionAllowed counts the intended $N and $ARGUMENTS in a SKILL.md, by
 // path: Claude Code substitutes them when the skill loads.

@@ -64,3 +64,7 @@ Each change loom made to upstream, with the spec section that asks for it.
    notifications (ListAgents when one seems lost) instead of bounded waits; the "no subagent tool" branches
    (SDD's When-to-Use node, executing-plans' description and When-to-Use bullet and graph label, SDD's
    "without bash" fallback) are gone.
+7. **SDD and executing-plans fit the compaction cut with room (spec §4.1).** SDD's "When to Use" and "The
+   Process" moved whole into `references/when-to-use.md` and `references/process.md`, and executing-plans'
+   "The Process" into `references/process.md`, each with a pointer where it stood; both skills are under 16,000
+   characters (`TestSuperpowers_SkillsFitTheCompactionCut`).
