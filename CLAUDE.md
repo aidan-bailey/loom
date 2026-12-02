@@ -51,7 +51,7 @@ It was forked from claude-squad at v1.0.17 and has diverged since: [`NOTICE.md`]
 
 Not exhaustive: the package `CLAUDE.md` files name the tests that guard each rule.
 
-- `CGO_ENABLED=0 go test ./...`. Builds run with CGO off, and a plain `go test` fails with `cgo: C compiler "gcc" not found` where only clang is installed. The Go version is `go.mod`'s `go` directive; there is no `toolchain` line.
+- `CGO_ENABLED=0 go test -timeout 30m ./...`, as CI runs it. Builds run with CGO off; a plain `go test` fails with `cgo: C compiler "gcc" not found` where only clang is installed. The Go version is `go.mod`'s `go` directive; there is no `toolchain` line.
 - Race: `CC=clang CGO_ENABLED=1 go test -race ./...` (drop `CC=clang` where gcc exists). CI runs it.
 - Format: `gofmt -w $(git ls-files '*.go' | grep -v '^vendor/')`, and check with `gofmt -l` on the same list. Never `gofmt -w .`: it rewrites vendored files.
 - Lint: CI pins golangci-lint v1 in `.github/workflows/lint.yml`. The dev shell's v2 rejects the repo's `.golangci.yml` and `--fast`, so run `CGO_ENABLED=0 go vet ./...` locally, say plainly that golangci-lint was skipped, and leave the config alone; or run the pinned release binary from GitHub with `--fast --new-from-rev=origin/main` (else only typecheck errors). CI checks only the lines a push changes, so a gofmt realignment of an aligned block of one-line methods brings its undocumented neighbours into revive's scope: keep the block's widest line, or document what moves.

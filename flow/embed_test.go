@@ -23,10 +23,64 @@ func TestWrite_WritesThePluginAndToolsButNoTests(t *testing.T) {
 	assert.FileExists(t, filepath.Join(dir, "lib", "flowconf.py"))
 	assert.FileExists(t, filepath.Join(dir, "lib", "guarded-agents.txt"))
 	assert.NoFileExists(t, filepath.Join(dir, "lib", "flowconf_test.py"))
+	sp := filepath.Join(dir, SuperpowersDir)
+	for _, shipped := range []string{".claude-plugin/plugin.json", "agents/implementer.md", "hooks/hooks.json", "skills/brainstorming/SKILL.md", "LICENSE"} {
+		assert.FileExists(t, filepath.Join(sp, filepath.FromSlash(shipped)), "superpowers ships %s", shipped)
+	}
+	assert.NoDirExists(t, filepath.Join(sp, "tests"), "superpowers' tests don't ship")
+	for _, kept := range []string{"README.md", "RELEASE-NOTES.md", "UPSTREAM.md"} {
+		assert.NoFileExists(t, filepath.Join(sp, kept), "%s stays in the repo only", kept)
+	}
 	roster, err := os.ReadFile(filepath.Join(dir, RosterFile))
 	require.NoError(t, err)
 	assert.Equal(t, RosterID()+"\n", string(roster))
 	assert.NoDirExists(t, dir+".partial")
+}
+
+// A script superpowers runs directly (its hook, its skills' helpers) keeps
+// its execute bit, which an embedded file loses; anything else stays 0600.
+func TestWrite_KeepsScriptsRunnable(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "flow")
+	require.NoError(t, Write(dir))
+
+	var scripts []string
+	require.NoError(t, filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		if strings.HasPrefix(string(b), "#!") {
+			scripts = append(scripts, filepath.ToSlash(rel))
+			assert.NotZero(t, info.Mode().Perm()&0o100, "%s starts with #! and must be executable", rel)
+		} else {
+			assert.Equal(t, fs.FileMode(0o600), info.Mode().Perm(), "%s", rel)
+		}
+		return nil
+	}))
+	assert.Contains(t, scripts, "superpowers/hooks/session-start")
+	assert.Contains(t, scripts, "superpowers/skills/executing-plans/scripts/task-start")
+}
+
+// A tool's temporary copy (loom flow outside a session) runs lib/ and
+// reads plugin/, and never loads superpowers, so WriteTools leaves it out.
+func TestWriteTools_LeavesOutSuperpowers(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "flow")
+	require.NoError(t, WriteTools(dir))
+
+	assert.True(t, IsRoot(dir))
+	assert.FileExists(t, filepath.Join(dir, "plugin", "agents", "verifier.md"))
+	assert.FileExists(t, filepath.Join(dir, "lib", "flowconf.py"))
+	assert.NoDirExists(t, filepath.Join(dir, SuperpowersDir))
+	assert.NoDirExists(t, dir+".partial")
+	assert.Error(t, WriteTools(dir), "it refuses a dir that exists, as Write does")
 }
 
 func TestWrite_RefusesADirThatExistsAndLeavesIt(t *testing.T) {

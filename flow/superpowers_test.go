@@ -1,0 +1,465 @@
+package flow
+
+import (
+	"bufio"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// The checks on loom's copy of superpowers (superpowers/, spec
+// docs/superpowers/specs/2026-12-02-claude-specialised-superpowers-design.md).
+// They read the source tree, by slash paths from this package's dir.
+
+// skillSizeCap is where Claude Code cuts a skill it re-attaches after a
+// compaction (about 5,000 tokens); a rule past it is lost for the rest of the
+// session.
+const skillSizeCap = 20000
+
+// skillSizeTargets are tighter caps, by skill name, leaving room for flow's
+// later injections.
+var skillSizeTargets = map[string]int{"subagent-driven-development": 16000, "executing-plans": 16000}
+
+// substitutionAllowed counts the intended $N and $ARGUMENTS in a SKILL.md, by
+// path: Claude Code substitutes them when the skill loads.
+var substitutionAllowed = map[string]int{"superpowers/skills/delegated-subagent-driven-development/SKILL.md": 1}
+
+// removedFiles are files loom deleted from upstream; no shipped file may name
+// one.
+var removedFiles = []string{
+	"codex-tools.md", "gemini-tools.md", "pi-tools.md", "antigravity-tools.md", "hermes-tools.md", "muse-tools.md",
+	"run-hook.cmd", "hooks-cursor.json", "gemini-extension.json",
+	"implementer-prompt.md", "task-reviewer-prompt.md", "re-review-prompt.md", "code-reviewer.md", "builder-check-prompt.md",
+	"claude-code-tools.md",
+}
+
+// shippedDirs are the parts of superpowers/ that flow.Write ships.
+var shippedDirs = []string{"superpowers/.claude-plugin", "superpowers/agents", "superpowers/hooks", "superpowers/skills"}
+
+// shippedFiles is every file flow.Write ships from superpowers/, by slash path
+// from this package's dir, sorted.
+func shippedFiles(t *testing.T) []string {
+	t.Helper()
+	out := []string{"superpowers/LICENSE"}
+	for _, dir := range shippedDirs {
+		err := filepath.WalkDir(filepath.FromSlash(dir), func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() {
+				out = append(out, filepath.ToSlash(p))
+			}
+			return nil
+		})
+		if os.IsNotExist(err) {
+			continue
+		}
+		require.NoError(t, err)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// read is a source file's text.
+func read(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.FromSlash(p))
+	require.NoError(t, err)
+	return string(b)
+}
+
+// frontmatter is a Markdown file's YAML front matter as top-level keys (a list
+// value joined with ", ") and the body after it.
+func frontmatter(t *testing.T, p string) (map[string]string, string) {
+	t.Helper()
+	text := read(t, p)
+	rest, ok := strings.CutPrefix(text, "---\n")
+	require.True(t, ok, "%s has no front matter", p)
+	fm, body, ok := strings.Cut(rest, "\n---\n")
+	require.True(t, ok, "%s's front matter is unterminated", p)
+	out := map[string]string{}
+	var key string
+	sc := bufio.NewScanner(strings.NewReader(fm))
+	for sc.Scan() {
+		line := sc.Text()
+		if item, ok := strings.CutPrefix(strings.TrimSpace(line), "- "); ok && key != "" && strings.HasPrefix(line, " ") {
+			if out[key] != "" {
+				out[key] += ", "
+			}
+			out[key] += item
+			continue
+		}
+		if strings.HasPrefix(line, " ") || !strings.Contains(line, ":") {
+			continue
+		}
+		k, v, _ := strings.Cut(line, ":")
+		key = k
+		out[k] = strings.Trim(strings.TrimSpace(v), `"`)
+	}
+	return out, body
+}
+
+// skillFiles is every superpowers/skills/<name>/SKILL.md, by name.
+func skillFiles(t *testing.T) map[string]string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.FromSlash("superpowers/skills/*/SKILL.md"))
+	require.NoError(t, err)
+	require.NotEmpty(t, paths)
+	out := map[string]string{}
+	for _, p := range paths {
+		p = filepath.ToSlash(p)
+		out[path.Base(path.Dir(p))] = p
+	}
+	return out
+}
+
+func TestSuperpowers_SkillsFitTheCompactionCut(t *testing.T) {
+	for name, p := range skillFiles(t) {
+		n := utf8.RuneCountInString(read(t, p))
+		limit := skillSizeCap
+		if target, ok := skillSizeTargets[name]; ok {
+			limit = target
+		}
+		t.Logf("%-36s %6d characters, %6d to spare under %d", name, n, limit-n, limit)
+		assert.LessOrEqual(t, n, limit, "%s is past %d characters", p, limit)
+	}
+}
+
+// mdLink is a Markdown link's target.
+var mdLink = regexp.MustCompile(`\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
+
+func TestSuperpowers_RelativeLinksResolve(t *testing.T) {
+	for _, p := range shippedFiles(t) {
+		if !strings.HasSuffix(p, ".md") {
+			continue
+		}
+		fenced := false
+		for i, line := range strings.Split(read(t, p), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "```") {
+				fenced = !fenced
+				continue
+			}
+			if fenced {
+				continue
+			}
+			for _, m := range mdLink.FindAllStringSubmatch(line, -1) {
+				target := strings.Trim(m[1], "<>")
+				if strings.Contains(target, "://") || strings.HasPrefix(target, "mailto:") || strings.HasPrefix(target, "#") {
+					continue
+				}
+				target, _, _ = strings.Cut(target, "#")
+				resolved := path.Join(path.Dir(p), target)
+				_, err := os.Stat(filepath.FromSlash(resolved))
+				assert.NoError(t, err, "%s:%d links %q, which doesn't exist", p, i+1, m[1])
+			}
+		}
+	}
+}
+
+// substitution is what Claude Code replaces in a SKILL.md as it loads.
+var substitution = regexp.MustCompile(`\$[0-9]|\$ARGUMENTS`)
+
+func TestSuperpowers_NoUnintendedSubstitution(t *testing.T) {
+	for _, p := range skillFiles(t) {
+		got := len(substitution.FindAllString(read(t, p), -1))
+		assert.Equal(t, substitutionAllowed[p], got, "%s holds %d of $N or $ARGUMENTS, which Claude Code would substitute", p, got)
+	}
+}
+
+func TestSuperpowers_NoMentionOfRemovedFiles(t *testing.T) {
+	for _, p := range shippedFiles(t) {
+		text := read(t, p)
+		for _, gone := range removedFiles {
+			assert.NotContains(t, text, gone, "%s names %s, which loom removed", p, gone)
+		}
+	}
+}
+
+// The names loom's context (session/loom_context_flow.md), flow's dispatch
+// guide and loom flow's skeleton tools rely on.
+func TestSuperpowers_NamesLoomReliesOn(t *testing.T) {
+	plans := read(t, "superpowers/skills/writing-plans/SKILL.md")
+	for _, want := range []string{"Subagent-driven", "Native", "**Spec:**", "## Global Constraints", "## Review Focus", "docs/superpowers/plans/"} {
+		assert.Contains(t, plans, want, "writing-plans")
+	}
+	brainstorming := read(t, "superpowers/skills/brainstorming/SKILL.md")
+	for _, want := range []string{"A small change", "A project", "Builder check", "docs/superpowers/specs/"} {
+		assert.Contains(t, brainstorming, want, "brainstorming")
+	}
+}
+
+// agentPin is what spec §3 pins for one of superpowers' agents (the owner's
+// defaults, 2026-12-02): tools "" means no tools line, so every tool.
+type agentPin struct{ model, effort, tools, skills string }
+
+var agentPins = map[string]agentPin{
+	"implementer":    {"sonnet", "high", "Bash, Read, Write, Edit, SendMessage, ToolSearch", "superpowers:test-driven-development, superpowers:verification-before-completion"},
+	"task-reviewer":  {"sonnet", "high", "Bash, Read, SendMessage", ""},
+	"re-reviewer":    {"sonnet", "high", "Bash, Read, SendMessage", ""},
+	"code-reviewer":  {"opus", "high", "Bash, Read, SendMessage", ""},
+	"builder-check":  {"sonnet", "high", "Bash, Read, SendMessage", ""},
+	"sdd-controller": {"sonnet", "high", "", ""},
+}
+
+func TestSuperpowers_AgentsCarryTheirPins(t *testing.T) {
+	paths, err := filepath.Glob(filepath.FromSlash("superpowers/agents/*.md"))
+	require.NoError(t, err)
+	var names []string
+	for _, p := range paths {
+		names = append(names, strings.TrimSuffix(filepath.Base(p), ".md"))
+	}
+	var want []string
+	for name := range agentPins {
+		want = append(want, name)
+	}
+	assert.ElementsMatch(t, want, names, "superpowers ships exactly the agents spec §3 names")
+	for name, pin := range agentPins {
+		p := "superpowers/agents/" + name + ".md"
+		if _, err := os.Stat(filepath.FromSlash(p)); err != nil {
+			continue // reported above
+		}
+		fm, body := frontmatter(t, p)
+		assert.Equal(t, name, fm["name"], p)
+		assert.NotEmpty(t, fm["description"], p)
+		assert.NotEmpty(t, strings.TrimSpace(body), p)
+		assert.Equal(t, pin.model, fm["model"], "%s model", p)
+		assert.Equal(t, pin.effort, fm["effort"], "%s effort", p)
+		tools, hasTools := fm["tools"]
+		if pin.tools == "" {
+			assert.False(t, hasTools, "%s has every tool, so no tools line", p)
+		} else {
+			assert.Equal(t, pin.tools, tools, "%s tools", p)
+			assert.NotContains(t, strings.Split(tools, ", "), "Agent", "%s must not dispatch subagents", p)
+		}
+		assert.Equal(t, pin.skills, fm["skills"], "%s preloads", p)
+		for _, skill := range strings.Split(pin.skills, ", ") {
+			if skill == "" {
+				continue
+			}
+			assert.FileExists(t, filepath.FromSlash("superpowers/skills/"+strings.TrimPrefix(skill, "superpowers:")+"/SKILL.md"), "%s preloads %s", p, skill)
+		}
+		for _, ignored := range []string{"hooks", "mcpServers", "permissionMode"} {
+			_, has := fm[ignored]
+			assert.False(t, has, "%s sets %s, which Claude ignores in a plugin agent", p, ignored)
+		}
+	}
+}
+
+// Another plugin's agent can share a bare name (feature-dev:code-reviewer), so
+// every skill dispatches superpowers' agents by their namespaced names, and
+// none of the dispatches these agents replaced goes to a general-purpose one.
+func TestSuperpowers_DispatchesNameTheirAgents(t *testing.T) {
+	var all strings.Builder
+	for _, p := range shippedFiles(t) {
+		if strings.HasPrefix(p, "superpowers/skills/") && strings.HasSuffix(p, ".md") {
+			all.WriteString(read(t, p))
+		}
+	}
+	for name := range agentPins {
+		assert.Contains(t, all.String(), "superpowers:"+name, "no skill dispatches superpowers:%s", name)
+	}
+	for _, p := range []string{
+		"superpowers/skills/subagent-driven-development/SKILL.md",
+		"superpowers/skills/requesting-code-review/SKILL.md",
+		"superpowers/skills/brainstorming/SKILL.md",
+		"superpowers/skills/executing-plans/SKILL.md",
+	} {
+		assert.NotContains(t, read(t, p), "general-purpose", "%s still dispatches a general-purpose subagent for a pinned agent's job", p)
+	}
+}
+
+// hookRun runs superpowers' SessionStart hook as Claude does: the event on
+// stdin, CLAUDE_PLUGIN_ROOT the plugin and CLAUDE_PROJECT_DIR the project. It
+// returns the injected context, "" when the hook printed nothing.
+func hookRun(t *testing.T, source, project string, env ...string) string {
+	t.Helper()
+	bash, err := exec.LookPath("bash")
+	require.NoError(t, err)
+	root, err := filepath.Abs("superpowers")
+	require.NoError(t, err)
+	cmd := exec.Command(bash, filepath.Join(root, "hooks", "session-start"))
+	cmd.Stdin = strings.NewReader(`{"session_id":"s","hook_event_name":"SessionStart","source":"` + source + `"}`)
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "CLAUDE_PLUGIN_ROOT=" + root, "CLAUDE_PROJECT_DIR=" + project}, env...)
+	out, err := cmd.Output()
+	require.NoError(t, err, "the hook exits 0")
+	if strings.TrimSpace(string(out)) == "" {
+		return ""
+	}
+	var got struct {
+		HookSpecificOutput struct {
+			HookEventName     string `json:"hookEventName"`
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	require.NoError(t, json.Unmarshal(out, &got), "the hook prints JSON: %s", out)
+	assert.Equal(t, "SessionStart", got.HookSpecificOutput.HookEventName)
+	return got.HookSpecificOutput.AdditionalContext
+}
+
+// gitRepo is a fresh repository with a ledger per plan name, each holding its
+// first line, and returns its resolved root.
+func gitRepo(t *testing.T, ledgers map[string]string) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, exec.Command("git", "-C", dir, "init", "-q").Run())
+	for name, first := range ledgers {
+		p := filepath.Join(dir, ".superpowers", "sdd", name, "progress.md")
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
+		require.NoError(t, os.WriteFile(p, []byte(first+"\nTask 1: complete\n"), 0o600))
+	}
+	return dir
+}
+
+func ledgerLine(plan, ledger string) string {
+	root, _ := filepath.Abs("superpowers")
+	return "SDD in flight: plan " + plan + ", ledger " + ledger + ". If you are executing that plan, read the ledger and " +
+		root + "/skills/subagent-driven-development/references/resuming.md before your next dispatch or task."
+}
+
+const bootstrap = "You have superpowers"
+
+func TestSuperpowersSessionStart_StartupAndClearInjectOnlyTheBootstrap(t *testing.T) {
+	repo := gitRepo(t, map[string]string{"a": "# SDD ledger — plan: docs/a.md"})
+	for _, source := range []string{"startup", "clear"} {
+		got := hookRun(t, source, repo)
+		assert.Contains(t, got, bootstrap, source)
+		assert.NotContains(t, got, "SDD in flight", "%s lists no ledger", source)
+	}
+}
+
+func TestSuperpowersSessionStart_CompactListsEachLedger(t *testing.T) {
+	repo := gitRepo(t, map[string]string{"a": "# SDD ledger — plan: docs/a.md", "b": "# SDD ledger — plan: docs/b.md"})
+	got := hookRun(t, "compact", repo)
+	assert.Contains(t, got, bootstrap)
+	assert.Contains(t, got, ledgerLine("docs/a.md", filepath.Join(repo, ".superpowers/sdd/a/progress.md")))
+	assert.Contains(t, got, ledgerLine("docs/b.md", filepath.Join(repo, ".superpowers/sdd/b/progress.md")))
+}
+
+func TestSuperpowersSessionStart_ResumeListsLedgersWithoutTheBootstrap(t *testing.T) {
+	repo := gitRepo(t, map[string]string{"a": "# SDD ledger — plan: docs/a.md"})
+	got := hookRun(t, "resume", repo)
+	assert.Contains(t, got, ledgerLine("docs/a.md", filepath.Join(repo, ".superpowers/sdd/a/progress.md")))
+	assert.NotContains(t, got, bootstrap, "the resumed transcript already holds it")
+
+	assert.Empty(t, hookRun(t, "resume", gitRepo(t, nil)), "nothing to inject, nothing printed")
+}
+
+func TestSuperpowersSessionStart_ALedgerThatNamesNoPlan(t *testing.T) {
+	repo := gitRepo(t, map[string]string{"stray": "notes"})
+	got := hookRun(t, "compact", repo)
+	assert.Contains(t, got, ledgerLine("(unnamed)", filepath.Join(repo, ".superpowers/sdd/stray/progress.md")))
+}
+
+func TestSuperpowersSessionStart_UnreadableLedger(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	repo := gitRepo(t, map[string]string{"a": "# SDD ledger — plan: docs/a.md"})
+	ledger := filepath.Join(repo, ".superpowers/sdd/a/progress.md")
+	require.NoError(t, os.Chmod(ledger, 0))
+	got := hookRun(t, "compact", repo)
+	assert.Contains(t, got, "SDD ledger unreadable: "+ledger+".")
+	assert.Contains(t, got, bootstrap)
+}
+
+func TestSuperpowersSessionStart_NotARepo(t *testing.T) {
+	got := hookRun(t, "compact", t.TempDir())
+	assert.Contains(t, got, bootstrap)
+	assert.NotContains(t, got, "SDD")
+}
+
+// A SessionStart:startup hook can run with a broken PATH
+// (anthropics/claude-code#43127): no git means no ledger lines, and the
+// bootstrap still lands.
+func TestSuperpowersSessionStart_NoGitOnPath(t *testing.T) {
+	repo := gitRepo(t, map[string]string{"a": "# SDD ledger — plan: docs/a.md"})
+	got := hookRun(t, "compact", repo, "PATH="+t.TempDir())
+	assert.Contains(t, got, bootstrap)
+	assert.NotContains(t, got, "SDD")
+}
+
+// The delegated controller runs SDD one layer down: a forked skill on the
+// sdd-controller agent, which carries the model, with the plan as its argument.
+func TestSuperpowers_DelegatedControllerForks(t *testing.T) {
+	p := "superpowers/skills/delegated-subagent-driven-development/SKILL.md"
+	fm, body := frontmatter(t, p)
+	assert.Equal(t, "delegated-subagent-driven-development", fm["name"])
+	assert.Equal(t, "fork", fm["context"])
+	assert.Equal(t, "superpowers:sdd-controller", fm["agent"])
+	assert.Equal(t, 1, strings.Count(body, "$ARGUMENTS"), "the plan path, once")
+	assert.Contains(t, body, "Rulings I made")
+}
+
+// A skill's model or effort would override the session's while it runs.
+func TestSuperpowers_MainSessionSkillsSetNoModel(t *testing.T) {
+	for _, p := range skillFiles(t) {
+		fm, _ := frontmatter(t, p)
+		for _, key := range []string{"model", "effort"} {
+			_, has := fm[key]
+			assert.False(t, has, "%s sets %s", p, key)
+		}
+	}
+}
+
+func TestSuperpowers_PickPointsUseAskUserQuestion(t *testing.T) {
+	for _, skill := range []string{"brainstorming", "writing-plans", "finishing-a-development-branch", "using-git-worktrees"} {
+		assert.Contains(t, read(t, "superpowers/skills/"+skill+"/SKILL.md"), "AskUserQuestion", skill)
+	}
+}
+
+// hooks.json's own command, run as Claude does, with the broken startup PATH
+// anthropics/claude-code#43127 describes: it must start the script without
+// looking anything up on PATH, and say nothing on stderr.
+func TestSuperpowersSessionStart_HooksCommandNeedsNoPath(t *testing.T) {
+	var cfg struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Command string `json:"command"`
+				Shell   string `json:"shell"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(read(t, "superpowers/hooks/hooks.json")), &cfg))
+	require.Len(t, cfg.Hooks["SessionStart"], 1)
+	require.Len(t, cfg.Hooks["SessionStart"][0].Hooks, 1)
+	hook := cfg.Hooks["SessionStart"][0].Hooks[0]
+	assert.Equal(t, "bash", hook.Shell, "Claude Code resolves the shell itself")
+
+	bash, err := exec.LookPath("bash")
+	require.NoError(t, err)
+	root, err := filepath.Abs("superpowers")
+	require.NoError(t, err)
+	cmd := exec.Command(bash, "-c", hook.Command)
+	cmd.Stdin = strings.NewReader(`{"source":"startup"}`)
+	cmd.Env = []string{"PATH=", "CLAUDE_PLUGIN_ROOT=" + root, "CLAUDE_PROJECT_DIR=" + t.TempDir()}
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	require.NoError(t, cmd.Run(), "stderr: %s", stderr.String())
+	assert.Contains(t, stdout.String(), bootstrap)
+	assert.Empty(t, stderr.String())
+}
+
+// What superpowers' agents expect from their dispatch, SDD tells its
+// controller to give: the old templates carried these, and "only" lists would
+// drop them.
+func TestSuperpowers_SDDDispatchesGiveWhatItsAgentsAsk(t *testing.T) {
+	sdd := read(t, "superpowers/skills/subagent-driven-development/SKILL.md")
+	assert.NotContains(t, sdd, "carries only")
+	assert.Contains(t, sdd, "the task's number and name and the working tree to work from")
+	assert.Contains(t, sdd, "the BASE and HEAD commits")
+	fix := read(t, "superpowers/skills/subagent-driven-development/references/fix-loop.md")
+	assert.Contains(t, fix, "dispatch a fresh `superpowers:implementer`", "rounds 4-5 name the agent")
+}

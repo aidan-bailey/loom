@@ -48,6 +48,9 @@ type engine struct {
 	forms map[string]int
 	// reviews is each story's findings/review-S<id>.md as written.
 	reviews map[string]string
+	// rechecked is the ids of the findings the risk re-check raised, in
+	// order: askOpen gives its Minor ones to a fixer with no card.
+	rechecked []string
 }
 
 // drafterRun is a story's drafter step and the report it ended with.
@@ -276,7 +279,8 @@ func (e *engine) finish(t *flowcore.Track) error {
 // fixRound is the fix round, once: it saves the plan (the triage's entry
 // findings are fixed only when the round changed it), then the triage, the
 // fixers and the leftover, the join and check, the wave, the join and check
-// again, the risk re-check, and one question for each finding still open. The
+// again, the risk re-check, and one question for each finding still open but
+// the Minor ones the re-check raised, which go to a fixer with no card. The
 // phase is fixing.
 func (e *engine) fixRound(t *flowcore.Track) error {
 	e.st.Phase = PhaseFixing

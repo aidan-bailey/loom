@@ -265,6 +265,20 @@ func TestDocSet_Readmes(t *testing.T) {
 	assert.Equal(t, 1, n)
 }
 
+// A vendored tree's READMEs are its upstream's, linted there: flow/superpowers
+// is a subtree of obra/superpowers.
+func TestFindDocs_SkipsVendoredTrees(t *testing.T) {
+	gone := "[gone](gone.md)\n"
+	root := tree(t, with(minimal(),
+		"pkg/README.md", "# pkg\n",
+		"flow/superpowers/README.md", gone,
+		"flow/superpowers/tests/README.md", gone,
+		"flow/superpowersish/README.md", "# not vendored\n"))
+	found, err := findDocs(root)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"pkg/README.md", "flow/superpowersish/README.md"}, found.readmes)
+}
+
 func TestFences(t *testing.T) {
 	doc := func(s string) map[string]string { return with(minimal(), "pkg/CLAUDE.md", "# pkg\n\n"+s) }
 	const phrase = `: self-deferring phrase "see readme": state the rule inline`

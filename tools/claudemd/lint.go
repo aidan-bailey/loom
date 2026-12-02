@@ -184,7 +184,7 @@ func walk(root string, skip func(name string) bool, fn func(rel string) error) e
 
 // ours skips what the go tool skips (testdata/, _ and dot dirs: .git,
 // .claude, and .loom, whose worktrees are other checkouts of this repo) and
-// vendor/ and node_modules/ (third-party).
+// vendor/ and node_modules/ (third-party). findDocs also skips vendored.
 func ours(name string) bool {
 	return name == "vendor" || name == "node_modules" || name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
 }
@@ -196,10 +196,29 @@ type docFiles struct {
 	readmes []string // every README.md but the root's, which is for users
 }
 
-// findDocs walks the tree (see ours) for CLAUDE.md and README.md files.
+// vendored are third-party trees, by slash path from the root, whose docs are
+// their upstream's and linted there: flow/superpowers is a subtree of
+// obra/superpowers.
+var vendored = []string{"flow/superpowers"}
+
+// isVendored reports whether rel lies in one of the vendored trees.
+func isVendored(rel string) bool {
+	for _, v := range vendored {
+		if rel == v || strings.HasPrefix(rel, v+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// findDocs walks the tree (see ours and vendored) for CLAUDE.md and README.md
+// files.
 func findDocs(root string) (docFiles, error) {
 	var d docFiles
 	err := walk(root, ours, func(rel string) error {
+		if isVendored(rel) {
+			return nil
+		}
 		switch path.Base(rel) {
 		case "CLAUDE.md":
 			d.claude = append(d.claude, rel)

@@ -22,12 +22,20 @@ import (
 
 // files is the flow tree. all: keeps plugin/.claude-plugin, which a plain
 // pattern skips; plain lib leaves out a __pycache__ a local test run left.
+// Of superpowers/ only what a session runs ships: its manifest, agents,
+// hooks, skills and licence; its README, release notes, UPSTREAM.md and tests
+// stay in the repo.
 //
-//go:embed all:plugin lib
+//go:embed all:plugin lib all:superpowers/.claude-plugin superpowers/agents superpowers/hooks superpowers/skills superpowers/LICENSE
 var files embed.FS
 
 // EnvRoot names a launch's flow root in its environment.
 const EnvRoot = "LOOM_FLOW_ROOT"
+
+// SuperpowersDir is loom's superpowers plugin in a flow root: superpowers/ in
+// this package, specialised for Claude Code, which a launch with flow loads
+// with its own --plugin-dir.
+const SuperpowersDir = "superpowers"
 
 // RosterFile is the file in a flow root that holds its roster ID.
 const RosterFile = "ROSTER"
@@ -36,10 +44,17 @@ const RosterFile = "ROSTER"
 // agent's name, as TestRealClaude_FlowPluginContract saw it (P1).
 const probedPrefix = "flow:"
 
-// Write writes the flow tree into dir: plugin/, lib/ without its tests, and
-// RosterFile. It refuses a dir that exists, and writes a sibling first and
-// renames it into place, so dir never holds part of a copy.
-func Write(dir string) error {
+// Write writes a launch's flow tree into dir: plugin/, lib/ without its
+// tests, SuperpowersDir, and RosterFile. It refuses a dir that exists, and
+// writes a sibling first and renames it into place, so dir never holds part
+// of a copy.
+func Write(dir string) error { return write(dir, true) }
+
+// WriteTools writes the flow tree a tool runs from outside a session: Write's
+// without SuperpowersDir, which only a launch loads.
+func WriteTools(dir string) error { return write(dir, false) }
+
+func write(dir string, superpowers bool) error {
 	if _, err := os.Lstat(dir); err == nil {
 		return fmt.Errorf("flow: write %s: it exists", dir)
 	}
@@ -47,7 +62,7 @@ func Write(dir string) error {
 	if err := os.RemoveAll(partial); err != nil {
 		return fmt.Errorf("flow: clear %s: %w", partial, err)
 	}
-	if err := writeTree(partial); err != nil {
+	if err := writeTree(partial, superpowers); err != nil {
 		_ = os.RemoveAll(partial)
 		return fmt.Errorf("flow: write %s: %w", dir, err)
 	}
@@ -58,10 +73,13 @@ func Write(dir string) error {
 	return nil
 }
 
-func writeTree(dst string) error {
+func writeTree(dst string, superpowers bool) error {
 	err := fs.WalkDir(files, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if !superpowers && p == SuperpowersDir {
+			return fs.SkipDir
 		}
 		if !d.IsDir() && strings.HasSuffix(d.Name(), "_test.py") {
 			return nil
@@ -74,12 +92,22 @@ func writeTree(dst string) error {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(target, b, 0o600)
+		return os.WriteFile(target, b, fileMode(b))
 	})
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dst, RosterFile), []byte(RosterID()+"\n"), 0o600)
+}
+
+// fileMode is a written file's mode: a script (its bytes start with #!) keeps
+// the execute bit an embedded file loses, since superpowers' hook and its
+// skills' helpers run directly; anything else is 0600.
+func fileMode(b []byte) os.FileMode {
+	if bytes.HasPrefix(b, []byte("#!")) {
+		return 0o700
+	}
+	return 0o600
 }
 
 // IsRoot reports whether dir is a flow root Write made.

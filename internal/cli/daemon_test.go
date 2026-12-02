@@ -77,6 +77,10 @@ func serveDaemon(t *testing.T, program string) *testDaemon {
 }
 
 // serveDaemonOn is serveDaemon with ex as the daemon's executor.
+// testCadence is the test daemon's health tick and queue cadence
+// (core.Model.SetCadencesForTest).
+const testCadence = 50 * time.Millisecond
+
 func serveDaemonOn(t *testing.T, program string, ex cmd.Executor) *testDaemon {
 	t.Helper()
 	requireIsolatedClaude(t)
@@ -89,6 +93,10 @@ func serveDaemonOn(t *testing.T, program string, ex cmd.Executor) *testDaemon {
 	// A job here is a real process group: its runner is this test binary
 	// (sched.TestRunner), installed before Boot, which adopts and starts jobs.
 	model.SetJobRunnerForTest(sched.TestRunner())
+	// The tick and the queue run every 50 ms, not production's 3 s: each job
+	// a test queues is admitted and settled on them, and at 3 s apiece the
+	// package took 15 minutes.
+	model.SetCadencesForTest(testCadence, testCadence)
 	model.Boot()
 	loop := core.Start(model)
 	srv := rpc.NewServer(loop)

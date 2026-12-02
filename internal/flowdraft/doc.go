@@ -64,7 +64,9 @@ func StateDoc(st *State) string {
 // many stories were drafted, each source's findings and what became of them,
 // which stories the plan review read and which it skipped, the wave's jobs,
 // the **Parallel:** pairs dropped, the findings the owner left
-// open, and the cost against the budget. It is never empty.
+// open, the re-check's Minor findings sent to a fixer with no card (when there were
+// any) and those of them left open, and the cost against the budget. It is
+// never empty.
 func SummaryText(st *State) string {
 	sm := st.Summary
 	var b strings.Builder
@@ -84,6 +86,15 @@ func SummaryText(st *State) string {
 	fmt.Fprintf(&b, "Fix wave: %d wave jobs.\n", sm.WaveJobs)
 	fmt.Fprintf(&b, "Parallel pairs dropped: %s.\n", listOrNone(sm.Dropped))
 	fmt.Fprintf(&b, "Left open by the owner: %s.\n", listOrNone(sm.Open))
+	if len(sm.Minors) > 0 {
+		var left []string
+		for _, id := range sm.Minors {
+			if f := st.findingByID(id); f != nil && f.State == FindingAccepted {
+				left = append(left, id)
+			}
+		}
+		fmt.Fprintf(&b, "Re-check Minors sent to a fixer with no card: %s; left open: %s.\n", strings.Join(sm.Minors, ", "), listOrNone(left))
+	}
 	if l := flowcore.DiscussedLine(st.Answers); l != "" {
 		b.WriteString(l + "\n")
 	}

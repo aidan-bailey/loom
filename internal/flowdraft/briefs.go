@@ -213,6 +213,18 @@ func ownerNote(path string) string {
 	return fmt.Sprintf("\nThe owner decided what to do about these findings, and each carries the owner's decision: apply it. They are in the file %s. Your fix is joined and checked once and is not reviewed again.\n", path)
 }
 
+// minorNote is what a fix job's brief says of the re-check's Minor findings,
+// which no one has decided: the file they are in, and that one the fixer
+// leaves unapplied stays as it is. alone is set when the job carries no owner's
+// decision, whose note says the rest.
+func minorNote(path string, alone bool) string {
+	text := fmt.Sprintf("\nThe risk re-check raised the Minor findings in the file %s after the fix round: fix each as it says. Report one you can't fix in your draft, or whose fix would change a name, a type or a behaviour another story's draft uses, as `UNAPPLIED: <finding id>: <why>`: it is left as it stands.", path)
+	if alone {
+		text += " Your fix is joined and checked once and is not reviewed again."
+	}
+	return text + "\n"
+}
+
 // recheckBrief is a risk reviewer's brief for the re-check of story s after
 // its fixes: the review's brief without its select line (the reviewer reads
 // the tasks the diff touches), the diff to run, and the story's earlier

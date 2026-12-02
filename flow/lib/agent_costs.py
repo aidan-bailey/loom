@@ -782,7 +782,7 @@ STORY_TOKEN_RE = re.compile(r"\bS([0-9]\w*)\b|\bStor(?:y|ies) ([0-9]\w*)")
 NO_FORM_TYPES = frozenset({"skeleton-reviewer", "plan-reviewer", "risk-reviewer"})
 FORM_ORDER = ("full", "mechanical", "brief")
 # The draft engine's rows a form's figure holds: a story's drafter and fixer rows (both run as flow:drafter, named
-# `<draft>-s<story>-draft<k>` and `-fix<k>`). The risk reviews (`-risk<k>`, `-recheck<k>`), the skeleton review, the
+# `<draft>-s<story>-draft<k>`, `-fix<k>` and `-minorfix<k>`). The risk reviews (`-risk<k>`, `-recheck<k>`), the skeleton review, the
 # manager, the seams recon and the premise checks belong to no form, each with its own figure.
 DRAFT_FORM_ROLES = frozenset({"drafter"})
 # What flowcore.StoryPrefix turns a story id's other characters into.
@@ -794,7 +794,7 @@ def draft_json(draft: str) -> str:
     priced: the draft is its agent records), plus the skeleton review's, the risk review's, the manager's, the seams
     recon's and the premise checks' logged USD, the total with estimated thinking, and the per-form split: each form
     a story has, with its story count and the USD of its stories' drafter and fixer rows
-    (`<draft>-s<story>-<draft|fix><k>`); the risk review, skeleton review, manager, recon and premise rows are in no
+    (`<draft>-s<story>-<draft|fix|minorfix><k>`); the risk review, skeleton review, manager, recon and premise rows are in no
     form, so a form's figures plus those five and the rest sum to the total."""
     out, st = figures_and_state(draft, {}, "drafts")
     rows = out["agents"]

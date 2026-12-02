@@ -94,7 +94,9 @@ type Row struct {
 
 // Summary is what the draft's hand-over says; the engine fills it as the
 // draft ends. Dropped is the **Parallel:** pairs dropped, Open the ids of
-// the findings the owner accepted open.
+// the findings the owner accepted open, Minors the ids of the re-check's
+// Minor findings a fixer got with no card (one it left unapplied is accepted
+// but not in Open).
 type Summary struct {
 	Drafted  int           `json:"drafted,omitempty"`
 	Sources  []SourceCount `json:"sources,omitempty"`
@@ -103,6 +105,7 @@ type Summary struct {
 	WaveJobs int           `json:"wave_jobs,omitempty"`
 	Dropped  []string      `json:"dropped,omitempty"`
 	Open     []string      `json:"open,omitempty"`
+	Minors   []string      `json:"minors,omitempty"`
 	USD      float64       `json:"usd,omitempty"`
 }
 

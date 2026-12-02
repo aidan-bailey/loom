@@ -129,7 +129,7 @@ func newLoopPanic(v any) *LoopPanic {
 // From here on only the loop touches m, which is booted already
 // (Model.Boot). The health tick and the hook timer start with Begin; Stop
 // ends the loop.
-func Start(m *Model) *Loop { return startLoopTimed(m, false, tickInterval(), hookInterval) }
+func Start(m *Model) *Loop { return startLoopTimed(m, false, m.tickCadence(), hookInterval) }
 
 // startLoop starts a loop over m with no hook timer: hold keeps its jobs
 // for the test, and interval is the tick's period (0: no tick of its own).
