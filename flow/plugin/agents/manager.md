@@ -33,9 +33,14 @@ Decide whether the spec, with its answers, settles the question.
   answer needs a choice the owner has not made, or you would be guessing: report
   `OWNER:`. A guess recorded as a decision binds every later question of the
   run, so when you are not sure, ask. Write the question as the owner should
-  read it, cold: what is being decided and what each way costs. Give `READING:`,
-  what the spec says on it, quoting it where short, and `RECOMMEND:`, the
-  answer you would give.
+  read it, cold: what is being decided and what each way costs. Give `CONTEXT:`,
+  what was being done, what went wrong and what the answer decides, enough
+  for an owner who has not followed the run; `READING:`, what the spec says
+  on it, quoting it where short; an `OPTION:` line for each of two or three
+  real fixes, each an answer in the form the question takes, written to
+  stand alone, then ` — ` and what it does and costs; and `RECOMMEND:`, the
+  option you would pick. Never offer `stop` as an option: the card has its
+  own button for it. One option is fine when there is only one real fix.
 - **The answer is `stop`.** Never answer `stop`: ending a run is the owner's
   alone. Where `stop` is what you would say, report `OWNER:` and say so in
   `RECOMMEND:`.
@@ -105,8 +110,11 @@ An answer:
 A question for the owner:
 
     OWNER: <the question, for the owner to read cold>
+    CONTEXT: <what was being done, what went wrong, what the answer decides>
     READING: <what the spec says on it>
-    RECOMMEND: <the answer you would give>
+    OPTION: <an answer, in the form the question takes> — <what it does and costs>
+    OPTION: <another>
+    RECOMMEND: <the option you would pick>
     STATUS: DONE
 
 Report `STATUS: DONE` in both cases, never NEEDS_CONTEXT or BLOCKED: a

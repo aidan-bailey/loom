@@ -101,3 +101,25 @@ func TestParseVerdict(t *testing.T) {
 		})
 	}
 }
+
+func TestParseVerdict_ContextAndOptions(t *testing.T) {
+	v, err := ParseVerdict("OWNER: which?\nCONTEXT: S2's check failed on a renamed field.\nREADING: silent\nOPTION: rename it back — keeps the contract; one fixer\nOPTION: keep the new name -- the contract changes\nRECOMMEND: rename it back\nSTATUS: DONE", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "S2's check failed on a renamed field.", v.Context)
+	assert.Equal(t, []Option{{Answer: "rename it back", Note: "keeps the contract; one fixer"}, {Answer: "keep the new name", Note: "the contract changes"}}, v.Options)
+	assert.Equal(t, "rename it back", v.Recommend)
+}
+
+func TestParseVerdict_AReportWithoutTheNewLinesReadsAsBefore(t *testing.T) {
+	v, err := ParseVerdict("OWNER: which?\nREADING: silent\nRECOMMEND: blue\nSTATUS: DONE", nil)
+	require.NoError(t, err)
+	assert.Empty(t, v.Context)
+	assert.Nil(t, v.Options)
+	assert.Equal(t, "which?", v.Ask)
+}
+
+func TestParseOption_NoSeparatorIsAllAnswer(t *testing.T) {
+	assert.Equal(t, Option{Answer: "accept"}, ParseOption("accept"))
+	assert.Equal(t, Option{Answer: "a", Note: "b — c"}, ParseOption("a — b — c"), "only the first separator splits")
+	assert.Equal(t, Option{Answer: "x-y", Note: "z"}, ParseOption("  x-y  --  z "))
+}

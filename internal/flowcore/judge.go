@@ -86,6 +86,60 @@ type Judge struct {
 	// and last are the names of the question's first and last manager steps.
 	// Nil drops nothing.
 	Drop func(first string, last string) (saved string, err error)
+	// Redo says an owner's text answer goes back to the manager (the draft's
+	// rounds, whose next round applies it): a question the judge gives up on
+	// over form alone is offered a ready redo answer (RedoText). Without it
+	// (the run, where an owner's text goes to the developer) the card offers
+	// the manager's own answer instead, when its question takes it.
+	Redo bool
+}
+
+// check is the host's check of an answer to kind: Answers, else CheckAnswer.
+func (j *Judge) check(kind, answer string) (string, error) {
+	if j.Answers != nil {
+		return j.Answers(kind, answer)
+	}
+	return CheckAnswer(kind, answer)
+}
+
+// options is opts as q's card offers them: each one whose answer q takes,
+// never stop (the card's own button), and on a draft's last round only
+// continue, the one answer there that is not stop.
+func (j *Judge) options(q Question, opts []Option) []Option {
+	var out []Option
+	for _, o := range opts {
+		switch {
+		case o.Answer == "" || o.Answer == WordStop:
+			continue
+		case q.Last:
+			if o.Answer != WordContinue {
+				continue
+			}
+		default:
+			if _, err := j.check(q.Kind, o.Answer); err != nil {
+				continue
+			}
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
+// RedoText is the ready answer to a question the judge gave up on over form
+// alone (spec 2026-12-02 §4): keep the settlement of the manager's step
+// (report, its report), re-apply the edit the engine saved (saved), and fix
+// problem. A clause whose path is "" is left out.
+func RedoText(step, report, saved, problem string) string {
+	var b strings.Builder
+	b.WriteString("Redo: keep your settlement from " + step)
+	if report != "" {
+		b.WriteString(" (its report " + report + ")")
+	}
+	if saved != "" {
+		b.WriteString(", re-apply " + saved)
+	}
+	b.WriteString(", and fix: " + oneLine(problem))
+	return b.String()
 }
 
 // managed reports whether this host's manager answers kind.
@@ -539,6 +593,7 @@ func (j *Judge) verdict(t *Track, q *Question, a attempted) (string, error) {
 	v := a.v
 	if v.Answer == "" {
 		q.Ask, q.Reading, q.Recommend = v.Ask, v.Reading, v.Recommend
+		q.Context, q.Options, q.Manager = v.Context, j.options(*q, v.Options), a.name
 		if v.Ask == "" && v.Reading != "" && a.path != "" {
 			q.Paths = append(slices.Clone(q.Paths), a.path) // a run that said nothing readable: its report
 		}
@@ -565,9 +620,10 @@ func (j *Judge) verdict(t *Track, q *Question, a attempted) (string, error) {
 // in Reading, the manager's last wording kept, its answer (when it gave one)
 // as the recommendation, and the rejected plan edit saved and dropped.
 func (j *Judge) giveUp(t *Track, q *Question, a attempted, problem string) error {
+	var saved string
 	if a.pm.PlanOpen {
-		saved, err := j.dropped(t, q.Key, a.name)
-		if err != nil {
+		var err error
+		if saved, err = j.dropped(t, q.Key, a.name); err != nil {
 			return err
 		}
 		if saved != "" {
@@ -578,6 +634,20 @@ func (j *Judge) giveUp(t *Track, q *Question, a attempted, problem string) error
 	if q.Recommend == "" {
 		q.Recommend = a.v.Answer
 	}
+	q.Context, q.Manager = a.v.Context, a.name
+	var opts []Option
+	// The attempt's report read (an answer or a hand-over), so its problem
+	// is one of form: a refused answer or a failed check, never a run that
+	// did not finish.
+	if read := a.v.Answer != "" || a.hand; read {
+		switch {
+		case j.Redo:
+			opts = append(opts, Option{Answer: RedoText(a.name, a.path, saved, problem), Redo: true})
+		case a.v.Answer != "":
+			opts = append(opts, Option{Answer: a.v.Answer, Note: "the manager's answer; its plan edit was rejected: " + oneLine(problem)})
+		}
+	}
+	q.Options = j.options(*q, append(opts, a.v.Options...))
 	return nil
 }
 

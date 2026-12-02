@@ -92,6 +92,7 @@ func (e *engine) newJudge() *flowcore.Judge {
 		Plan:    st.Plan,
 		Spec:    st.Spec,
 		Open:    true,
+		Redo:    true,
 		Tags:    []string{"SETTLED:", "CLOSE:", "SPLIT:", "FIX:", "WAVE:"},
 		Managed: managed,
 		Answers: flowcore.CheckDraftAnswer,

@@ -71,6 +71,14 @@ type Question struct {
 	Ask       string `json:"ask,omitempty"`
 	Reading   string `json:"reading,omitempty"`
 	Recommend string `json:"recommend,omitempty"`
+	// Context and Options are the manager's CONTEXT: and OPTION: lines when
+	// it handed the question over, the options its question refuses
+	// dropped, and a ready redo first when the judge gave up on form
+	// (Judge.Redo). Manager is the name of the last manager step that
+	// handled the question, whose Claude session a discussion continues.
+	Context string   `json:"context,omitempty"`
+	Options []Option `json:"options,omitempty"`
+	Manager string   `json:"manager,omitempty"`
 
 	// Last marks the last round of a draft question (the fifth), which takes
 	// only stop or continue whatever its kind. It is set by the engine that
