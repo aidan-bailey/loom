@@ -309,3 +309,69 @@ func TestFind_OtherStatesHaveNoGateText(t *testing.T) {
 		assert.Empty(t, summaryOfPlan(t, got).GateText)
 	})
 }
+
+func TestFind_AnUnreadableRecordIsASummaryOfItsOwn(t *testing.T) {
+	repo, base, records, _ := planRepo(t)
+	// The state dir is outside the tree (the default one, under .git, is inside it).
+	state, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	writeFile(t, repo, ".claude/flow.toml", "[paths]\nstate = '"+state+"'\n")
+	saveRec(t, state, "p", flowpipe.StateSubmitted, nil)
+	dir := flowpipe.Dir(state)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "bad.json"), []byte("{"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "q.json"),
+		[]byte(`{"schema":1,"id":"p","state":"submitted","plan":"`+planP+`"}`), 0o600))
+	when := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	for _, name := range []string{"bad.json", "q.json"} {
+		require.NoError(t, os.Chtimes(filepath.Join(dir, name), when, when))
+	}
+
+	got, err := Find(repo, base, records)
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	plan := summaryOfPlan(t, got)
+	require.NotNil(t, plan.Pipeline)
+	assert.Equal(t, "p", plan.Pipeline.ID)
+	assert.Empty(t, plan.PipelineErr)
+	for name, why := range map[string]string{"bad": "bad JSON", "q": "is not the file's name"} {
+		path := filepath.Join(dir, name+".json")
+		var s Summary
+		for _, c := range got {
+			if c.Title == "pipeline "+name {
+				s = c
+			}
+		}
+		require.Equal(t, "pipeline "+name, s.Title)
+		assert.Equal(t, path, s.Plan)
+		assert.Equal(t, path, s.PipelinePath)
+		assert.Contains(t, s.PipelineErr, why)
+		assert.True(t, when.Equal(s.Updated), "Updated is the file's mtime: %v", s.Updated)
+		assert.Empty(t, s.Stage)
+		assert.Empty(t, s.Status)
+		assert.Empty(t, s.Kind)
+		assert.Empty(t, s.Run)
+		assert.Empty(t, s.Unreadable)
+		assert.Nil(t, s.Pipeline)
+	}
+}
+
+func TestFind_AnUnreadableRecordInsideTheTreeHasARelativePlan(t *testing.T) {
+	repo, base, records := branchRepo(t)
+	commitFile(t, repo, planP, joined(specP, "", "1"))
+	writeFile(t, repo, ".claude/flow.toml", "[paths]\nstate = \"st\"\n")
+	writeFile(t, repo, "st/pipelines/bad.json", "{")
+	// The state dir is in the tree: keep it out of the plan files' way.
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "info", "exclude"), []byte(".flow/\nst/\n.claude/\n"), 0o644))
+
+	got, err := Find(repo, base, records)
+	require.NoError(t, err)
+	var s Summary
+	for _, c := range got {
+		if c.Title == "pipeline bad" {
+			s = c
+		}
+	}
+	require.Equal(t, "pipeline bad", s.Title)
+	assert.Equal(t, "st/pipelines/bad.json", s.Plan)
+	assert.Equal(t, filepath.Join(repo, "st", "pipelines", "bad.json"), s.PipelinePath)
+}

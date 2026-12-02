@@ -2,6 +2,7 @@ package flowview
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -81,6 +82,20 @@ func pickRecord(recs []pipeRec) pipeRec {
 		}
 	}
 	return best
+}
+
+// unreadablePipeline is the summary of a record file that failed to load: its
+// path from top (the path itself when the state dir is outside the tree, as a
+// torn state's is), a title naming the file, the file and why it can't be
+// read, and when it was last written; nothing else is derived from it.
+func unreadablePipeline(top string, file flowpipe.File, mod time.Time) Summary {
+	return Summary{
+		Plan:         rel(top, file.Path),
+		Title:        "pipeline " + strings.TrimSuffix(filepath.Base(file.Path), ".json"),
+		Updated:      mod,
+		PipelinePath: file.Path,
+		PipelineErr:  file.Err.Error(),
+	}
 }
 
 // pipelineFields fills s's record fields from f's chosen record and the engine

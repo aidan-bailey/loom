@@ -141,6 +141,8 @@ type flow struct {
 	rec     *flowpipe.Record // the plan's chosen pipeline record, nil for none
 	recPath string           // its file, absolute
 	recMod  time.Time        // its file's mtime, zero when the file was gone
+
+	badPipe *pipeBad // a pipeline record that failed to load: this flow is its summary alone
 }
 
 // run is f's shown run: its newest run state, nil for none.
@@ -214,6 +216,10 @@ func Find(top, base, recordsDir string) ([]Summary, error) {
 	}
 	out := make([]Summary, 0, len(flows))
 	for _, f := range flows {
+		if f.badPipe != nil {
+			out = append(out, unreadablePipeline(top, f.badPipe.file, f.badPipe.mod))
+			continue
+		}
 		out = append(out, summaryOf(f, stagesOf(f)))
 	}
 	return out, nil
@@ -331,8 +337,9 @@ func gather(top, base, recordsDir string) ([]*flow, error) {
 	runs, torn := readRuns(top, state)
 	drafts, tornDrafts := readDraftStates(top, state)
 	var records map[string][]pipeRec
+	var badRecords []pipeBad
 	if profErr == nil {
-		if records, _, err = readPipelines(top, state); err != nil {
+		if records, badRecords, err = readPipelines(top, state); err != nil {
 			return nil, err
 		}
 	}
@@ -444,6 +451,10 @@ func gather(top, base, recordsDir string) ([]*flow, error) {
 	}
 	for _, d := range tornDrafts {
 		flows = append(flows, &flow{plan: rel(top, d.path), drafts: []draftFile{d}, stateDir: state, updated: d.mod})
+	}
+	for i := range badRecords {
+		b := &badRecords[i]
+		flows = append(flows, &flow{plan: rel(top, b.file.Path), stateDir: state, updated: b.mod, badPipe: b})
 	}
 	sort.SliceStable(flows, func(i, j int) bool { return flows[i].updated.After(flows[j].updated) })
 	return flows, nil
