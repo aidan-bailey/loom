@@ -11,7 +11,9 @@ import (
 	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowpipe"
+	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
+	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -927,4 +929,363 @@ func TestRemovePipeline_AnOkErrorAMissingOrATornFileKeepsTheRecord(t *testing.T)
 	require.Len(t, calls, 1)
 	assert.Error(t, calls[0])
 	assert.Empty(t, f.m.Drain().Jobs)
+}
+
+// launchFixture is a flow fixture (a model with a queue and a started session
+// that no look has read yet, as after a restart) whose look reads the git dir
+// gitDir. f.sums is what its looks find.
+func launchFixture(t *testing.T) *flowFixture {
+	t.Helper()
+	f := newFlowFixture(t)
+	f.sums = nil
+	dir := t.TempDir()
+	swap(t, &lookGitDir, func(string) (string, error) { return dir, nil })
+	return f
+}
+
+// look runs a look to the end.
+func (f *flowFixture) look(t *testing.T) {
+	t.Helper()
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+}
+
+// launchOf is the launch of pipeline pipe of f's session.
+func (f *flowFixture) launchOf(pipe string) string {
+	return flowpipe.LaunchOf(uint64(f.id), pipe)
+}
+
+// pipeRec is a record id of state st on launch.
+func pipeRec(id, st, launch string) *flowpipe.Record {
+	return &flowpipe.Record{Schema: flowpipe.Schema, ID: id, State: st, Plan: "docs/p.md", Launch: launch, Submitted: "2026-11-25T11:00:00Z"}
+}
+
+// recSum is the summary of plan docs/p.md that shows rec's pipeline, its shown
+// engine being job engine of pipeline enginePipeline.
+func recSum(rec *flowpipe.Record, engine int64, enginePipeline string) flowview.Summary {
+	return flowview.Summary{
+		Plan: "docs/p.md", Kind: flowview.KindRun, Run: "r", Status: flowrun.Running, Engine: engine,
+		Pipeline: rec, PipelinePath: "/state/pipelines/" + rec.ID + ".json", EnginePipeline: enginePipeline,
+	}
+}
+
+// ownerOf is the session jobOwner gives launch, 0 and whether it was unknown.
+func (f *flowFixture) ownerOf(launch string) (InstanceID, bool) {
+	return f.m.jobOwner(launch)
+}
+
+func TestInstByLaunch_APipelineLaunchResolvesThroughTheTable(t *testing.T) {
+	f := launchFixture(t)
+	adoptLaunch(t, f.m, f.inst, "L1", time.Now())
+	l := f.launchOf("p")
+	assert.Nil(t, f.m.instByLaunch(l), "the table does not hold it yet")
+	f.m.holdLaunch(l, f.id)
+	assert.Same(t, f.inst, f.m.instByLaunch(l))
+	require.NoError(t, f.inst.TransitionTo(session.Paused))
+	assert.Same(t, f.inst, f.m.instByLaunch(l), "whatever its status")
+
+	assert.Nil(t, f.m.instByLaunch(flowpipe.LaunchOf(uint64(f.id)+1, "p")), "another session's launch")
+	assert.Nil(t, f.m.instByLaunch(f.launchOf("q")), "a launch of the session that the table lacks")
+	assert.Nil(t, f.m.instByLaunch("pipeline:abc"), "no valid shape: as a hook launch, which none holds")
+	assert.Same(t, f.inst, f.m.instByLaunch("L1"), "the session's own hook launch resolves as before")
+}
+
+func TestPipelineLaunches_AreSetFromEachDeliveredLook(t *testing.T) {
+	f := launchFixture(t)
+	l := f.launchOf("p")
+	f.sums = []flowview.Summary{recSum(pipeRec("p", flowpipe.StateDrafting, l), 0, "")}
+	f.look(t)
+	owner, unknown := f.ownerOf(l)
+	assert.Equal(t, f.id, owner)
+	assert.False(t, unknown)
+
+	f.job(7, sched.KindRun, 0, sched.Running)
+	f.sums = []flowview.Summary{recSum(pipeRec("p", flowpipe.StateEnded, l), 7, "p")}
+	f.look(t)
+	_, unknown = f.ownerOf(l)
+	assert.False(t, unknown, "an ended record's entry stays while its engine job runs")
+	f.setState(7, sched.Done)
+	f.look(t)
+	_, unknown = f.ownerOf(l)
+	assert.True(t, unknown, "and goes once job 7 ended")
+
+	// A launch naming another session is not entered.
+	other := flowpipe.LaunchOf(uint64(f.id)+9, "p")
+	f.sums = []flowview.Summary{recSum(pipeRec("p", flowpipe.StateDrafting, other), 0, "")}
+	f.look(t)
+	_, unknown = f.ownerOf(other)
+	assert.True(t, unknown)
+	_, unknown = f.ownerOf(l)
+	assert.True(t, unknown)
+
+	// A failed look leaves the table as it was.
+	f.sums = []flowview.Summary{recSum(pipeRec("p", flowpipe.StateDrafting, l), 0, "")}
+	f.look(t)
+	_, unknown = f.ownerOf(l)
+	require.False(t, unknown)
+	swap(t, &findFlows, func(string, string, string) ([]flowview.Summary, error) { return nil, errors.New("git is wedged") })
+	f.look(t)
+	_, unknown = f.ownerOf(l)
+	assert.False(t, unknown, "a failed look drops nothing")
+}
+
+func TestPipelineLaunches_ALookStartedBeforeTheHoldDoesNotDropIt(t *testing.T) {
+	f := launchFixture(t)
+	l := f.launchOf("p")
+	f.look(t) // seq 1: the session has looked
+	f.m.wantFlowLook(f.inst)
+	out := f.m.Drain()
+	require.Len(t, out.Jobs, 1)
+	f.m.holdLaunch(l, f.id)
+	deliverJobs(f.m, out.Jobs) // the old look, which read no record
+	_, unknown := f.ownerOf(l)
+	assert.False(t, unknown, "a look started before the hold cannot have read the record that carries the launch")
+	f.look(t)
+	_, unknown = f.ownerOf(l)
+	assert.True(t, unknown, "a look started after it, with no record, drops it")
+}
+
+func TestPipelineLaunches_AMarkedPipelinesEntryOutlivesALookThatReadNoLaunch(t *testing.T) {
+	f := launchFixture(t)
+	l := f.launchOf("p")
+	f.look(t)
+	require.True(t, f.m.markPipeline(f.id, "p"))
+	f.m.holdLaunch(l, f.id)
+	f.sums = []flowview.Summary{recSum(pipeRec("p", flowpipe.StateSubmitted, ""), 0, "")}
+	f.look(t) // started after the hold, read a record with no Launch
+	_, unknown := f.ownerOf(l)
+	assert.False(t, unknown, "the mark keeps the entry")
+	assert.Same(t, f.inst, f.m.instByLaunch(l))
+
+	f.sums = []flowview.Summary{recSum(pipeRec("p", flowpipe.StateDrafting, l), 0, "")}
+	f.m.unmarkPipeline(f.id, "p")
+	f.pump(t)
+	assert.False(t, f.m.pipelineActing(f.id, "p"), "the look started after the release cleared the mark")
+	_, unknown = f.ownerOf(l)
+	assert.False(t, unknown, "the record now carries it")
+
+	require.True(t, f.m.markPipeline(f.id, "p"))
+	f.sums = nil
+	f.m.unmarkPipeline(f.id, "p")
+	f.pump(t)
+	assert.False(t, f.m.pipelineActing(f.id, "p"))
+	_, unknown = f.ownerOf(l)
+	assert.True(t, unknown, "with the record missing the entry goes")
+}
+
+func TestPipelineMark_ClearsOnlyOnALookStartedAfterTheRelease(t *testing.T) {
+	f := launchFixture(t)
+	f.look(t)
+	assert.True(t, f.m.markPipeline(f.id, "p"))
+	assert.False(t, f.m.markPipeline(f.id, "p"))
+	assert.True(t, f.m.markPipeline(f.id, "q"))
+
+	f.m.wantFlowLook(f.inst)
+	older := f.m.Drain()
+	require.Len(t, older.Jobs, 1)
+	f.m.unmarkPipeline(f.id, "p")
+	assert.True(t, f.m.pipelineActing(f.id, "p"), "the mark is not cleared at the call")
+	assert.False(t, f.m.markPipeline(f.id, "p"), "nor free to take while its release is pending")
+
+	failing := false
+	swap(t, &findFlows, func(string, string, string) ([]flowview.Summary, error) {
+		if failing {
+			return nil, errors.New("git is wedged")
+		}
+		return nil, nil
+	})
+	olderResult := older.Jobs[0]() // the older look succeeds
+	failing = true
+	f.m.Deliver(olderResult)
+	assert.True(t, f.m.pipelineActing(f.id, "p"), "an older look does not clear it")
+
+	asked := f.m.Drain() // the look the call asked for, started after it
+	require.Len(t, asked.Jobs, 1)
+	deliverJobs(f.m, asked.Jobs) // fails
+	assert.True(t, f.m.pipelineActing(f.id, "p"), "a failed look keeps it")
+
+	f.m.maybeFlowLooks()
+	retry := f.m.Drain()
+	require.Len(t, retry.Jobs, 1, "the tick asks for another look while a release is pending")
+	failing = false
+	deliverJobs(f.m, retry.Jobs)
+	assert.False(t, f.m.pipelineActing(f.id, "p"), "a look started after the release, delivered without an error, clears it")
+	assert.True(t, f.m.markPipeline(f.id, "p"))
+	assert.True(t, f.m.pipelineActing(f.id, "q"), "another pipeline's mark is its own")
+}
+
+// submitUnder submits a plain job under launch as request req.
+func submitUnder(t *testing.T, m *Model, launch string, req ReqID) {
+	t.Helper()
+	sub := wqJob(t, "true")
+	sub.Launch = launch
+	m.SubmitJob(sub, req)
+}
+
+func TestSubmitJob_APipelineJobIsOwnedByItsSession(t *testing.T) {
+	f := launchFixture(t)
+	f.look(t)
+	l := f.launchOf("p")
+	f.m.holdLaunch(l, f.id)
+	sub := wqJob(t, "true")
+	sub.Launch, sub.Kind = l, sched.KindRun
+	f.m.SubmitJob(sub, 5)
+	r := requestReply(t, f.m, 5)
+	require.NoError(t, r.Err)
+	rec := wqRecord(t, f.m, r.Job)
+	assert.Equal(t, uint64(f.id), rec.Owner)
+
+	f.m.cancelOwnerJobs(map[InstanceID]bool{f.id: true}, "paused", true)
+	assert.Empty(t, wqRecord(t, f.m, r.Job).CancelReason, "a pause spares a run job")
+	f.m.cancelOwnerJobs(map[InstanceID]bool{f.id: true}, "killed", false)
+	assert.Equal(t, "killed", wqRecord(t, f.m, r.Job).CancelReason, "a kill cancels it")
+}
+
+func TestSubmitJob_AJobWhosePipelineIsNotLiveIsRefused(t *testing.T) {
+	f := launchFixture(t)
+	f.look(t)
+	before := len(f.m.queue.store.Jobs)
+	submitUnder(t, f.m, f.launchOf("p"), 5)
+	r := requestReply(t, f.m, 5)
+	assert.ErrorIs(t, r.Err, ErrRefused)
+	assert.Contains(t, r.Err.Error(), "the launch is no live pipeline's")
+	assert.Len(t, f.m.queue.store.Jobs, before, "nothing is queued")
+
+	submitUnder(t, f.m, "", 6)
+	r = requestReply(t, f.m, 6)
+	require.NoError(t, r.Err)
+	assert.Zero(t, wqRecord(t, f.m, r.Job).Owner, "a job with no launch queues with owner 0")
+	submitUnder(t, f.m, "L9", 7)
+	r = requestReply(t, f.m, 7)
+	require.NoError(t, r.Err)
+	assert.Zero(t, wqRecord(t, f.m, r.Job).Owner, "so does one with an unknown ordinary launch")
+	assert.Error(t, r.Notice, "with its warning")
+}
+
+func TestSubmitJob_ASubmissionBeforeTheFirstLookIsHeldUntilIt(t *testing.T) {
+	f := launchFixture(t)
+	l := f.launchOf("p")
+	f.sums = []flowview.Summary{recSum(pipeRec("p", flowpipe.StateDrafting, l), 0, "")}
+	submitUnder(t, f.m, l, 5)
+	submitUnder(t, f.m, l, 6)
+	out := f.m.Drain()
+	assert.Nil(t, replyTo(out.Events, 5), "no reply yet")
+	assert.Nil(t, replyTo(out.Events, 6))
+	assert.Empty(t, f.m.queue.store.Jobs, "nothing is queued")
+	require.Len(t, out.Jobs, 1, "one look is asked for")
+
+	deliverJobs(f.m, out.Jobs)
+	events := f.pump(t)
+	var order []ReqID
+	for _, e := range events {
+		if r, ok := e.(Reply); ok {
+			order = append(order, r.Req)
+			require.NoError(t, r.Err)
+			assert.Equal(t, uint64(f.id), wqRecord(t, f.m, r.Job).Owner)
+		}
+	}
+	assert.Equal(t, []ReqID{5, 6}, order, "each is judged once, in order")
+	assert.Empty(t, f.m.heldSubmits)
+
+	// A look that shows no record refuses it instead.
+	g := launchFixture(t)
+	submitUnder(t, g.m, g.launchOf("p"), 5)
+	out = g.m.Drain()
+	require.Len(t, out.Jobs, 1)
+	deliverJobs(g.m, out.Jobs)
+	r := requestReply(t, g.m, 5)
+	assert.ErrorIs(t, r.Err, ErrRefused)
+	assert.Empty(t, g.m.queue.store.Jobs)
+
+	// A plain submission is never held.
+	submitUnder(t, g.m, "", 6)
+	assert.NotNil(t, replyTo(g.m.Drain().Events, 6))
+}
+
+func TestSubmitJob_AHeldSubmissionOfASessionThatWentIsRefused(t *testing.T) {
+	for _, how := range []string{"its own look", "the tick", "another session's look"} {
+		f := launchFixture(t)
+		submitUnder(t, f.m, f.launchOf("p"), 5)
+		out := f.m.Drain()
+		require.Len(t, out.Jobs, 1)
+		f.m.removeEverywhere(f.inst)
+		f.m.Sync()
+		require.NotContains(t, f.m.flows, f.id, "publishViews forgot the session's flow state")
+		switch how {
+		case "the tick":
+			f.m.maybeFlowLooks()
+		case "its own look":
+			deliverJobs(f.m, out.Jobs)
+		default:
+			other := activeInst(t, f.m, "other")
+			swap(t, &findFlows, func(string, string, string) ([]flowview.Summary, error) { return nil, nil })
+			f.m.wantFlowLook(other)
+			look := f.m.Drain()
+			require.Len(t, look.Jobs, 1)
+			deliverJobs(f.m, look.Jobs)
+		}
+		r := requestReply(t, f.m, 5)
+		assert.ErrorIs(t, r.Err, ErrRefused, how)
+		assert.Empty(t, f.m.queue.store.Jobs)
+		assert.Empty(t, f.m.heldSubmits)
+	}
+}
+
+func TestSubmitJob_ASubmissionIsHeldWhateverTheStatusOfASessionALookWillServe(t *testing.T) {
+	f := launchFixture(t)
+	l := f.launchOf("p")
+	f.sums = []flowview.Summary{recSum(pipeRec("p", flowpipe.StateDrafting, l), 0, "")}
+	require.NoError(t, f.inst.TransitionTo(session.Loading))
+	submitUnder(t, f.m, l, 5)
+	out := f.m.Drain()
+	assert.Nil(t, replyTo(out.Events, 5), "held with no reply")
+	assert.Empty(t, out.Jobs, "no look can be spawned for a Loading session")
+	require.NoError(t, f.inst.TransitionTo(session.Running))
+	f.m.maybeFlowLooks()
+	events := f.pump(t)
+	r := replyTo(events, 5)
+	require.NotNil(t, r)
+	require.NoError(t, r.Err)
+	assert.Equal(t, uint64(f.id), wqRecord(t, f.m, r.Job).Owner)
+
+	// Sessions no look will serve are refused at once, and nothing is held.
+	g := launchFixture(t)
+	recoverable := statusInst(t, "orphan", session.Recoverable)
+	hold(g.m, recoverable)
+	deleting := activeInst(t, g.m, "going")
+	require.NoError(t, deleting.TransitionTo(session.Deleting))
+	term := startedInst(t, "term", "claude")
+	term.IsWorkspaceTerminal = true
+	hold(g.m, term)
+	bare := baselessInst(t, g.m, "bare", "L3")
+	for i, inst := range []*session.Instance{recoverable, deleting, term, bare} {
+		req := ReqID(10 + i)
+		submitUnder(t, g.m, flowpipe.LaunchOf(uint64(g.m.idOf(inst)), "p"), req)
+		out := g.m.Drain()
+		rr := replyTo(out.Events, req)
+		require.NotNil(t, rr, inst.Title)
+		assert.ErrorIs(t, rr.Err, ErrRefused, inst.Title)
+		assert.Contains(t, rr.Err.Error(), "the launch is no live pipeline's", inst.Title)
+		assert.Empty(t, g.m.heldSubmits, inst.Title)
+	}
+
+	// A list left behind a delivered first look is released by the tick.
+	k := launchFixture(t)
+	k.look(t)
+	k.m.heldSubmits = map[InstanceID][]heldSubmit{k.id: {{spec: func() sched.Submit { s := wqJob(t, "true"); s.Launch = k.launchOf("p"); return s }(), req: 5}}}
+	k.m.maybeFlowLooks()
+	rk := replyTo(k.m.Drain().Events, 5)
+	require.NotNil(t, rk)
+	assert.ErrorIs(t, rk.Err, ErrRefused)
+
+	// Held while Loading, then the session goes: refused on the next tick.
+	h := launchFixture(t)
+	require.NoError(t, h.inst.TransitionTo(session.Loading))
+	submitUnder(t, h.m, h.launchOf("p"), 5)
+	require.Nil(t, replyTo(h.m.Drain().Events, 5))
+	require.NoError(t, h.inst.TransitionTo(session.Deleting))
+	h.m.maybeFlowLooks()
+	rr := replyTo(h.m.Drain().Events, 5)
+	require.NotNil(t, rr)
+	assert.ErrorIs(t, rr.Err, ErrRefused)
 }

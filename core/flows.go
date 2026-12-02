@@ -81,6 +81,15 @@ type flowState struct {
 	// for none (a worktree's git dir does not change, so a look that read
 	// none keeps it).
 	gitDir string
+	// launches is the session's pipeline launches (flow_pipeline.go): each with
+	// the number of the first look that may drop it, 0 for any.
+	launches map[string]uint64
+	// lookSeq counts the looks started; acting is the gate marks by pipeline
+	// id, and unmarking each mark's release with the number of the first look
+	// that may clear it (markPipeline).
+	lookSeq   uint64
+	acting    map[string]bool
+	unmarking map[string]uint64
 	// lost is the engine jobs whose automatic resume did not queue them
 	// again (by id): each is an engine-lost card while a look shows its run
 	// running on it.
@@ -118,6 +127,16 @@ func flowRecordsDir() string {
 	return filepath.Join(dir, "flow", "records")
 }
 
+// flowLookServes reports whether a flow look can come for inst: one flowLookable
+// accepts, or a session still Loading that is no workspace terminal (the tick
+// looks at it once it is flowLookable).
+func flowLookServes(inst *session.Instance) bool {
+	if _, _, ok := flowLookable(inst); ok {
+		return true
+	}
+	return !inst.IsWorkspaceTerminal && inst.GetStatus() == session.Loading
+}
+
 // flowLookable reports whether inst may have flows to look for: a session
 // with a worktree and a base, not a workspace terminal, not a placeholder
 // or a row being started or torn down.
@@ -143,6 +162,7 @@ type flowLookResult struct {
 	sums   []flowview.Summary
 	err    error
 	gitDir string // the worktree's git dir, "" when the look read none
+	seq    uint64 // the look's number: flowState.lookSeq when it started
 }
 
 // wantFlowLook spawns a look at inst's flows, or marks one wanted when one
@@ -161,10 +181,12 @@ func (m *Model) wantFlowLook(inst *session.Instance) {
 		return
 	}
 	fs.looking = true
+	fs.lookSeq++
+	seq := fs.lookSeq
 	records := flowRecordsDir()
 	m.spawnBackground(func() any {
 		sums, err := findFlows(worktree, base, records)
-		res := flowLookResult{inst: inst, sums: sums, err: err}
+		res := flowLookResult{inst: inst, sums: sums, err: err, seq: seq}
 		if err == nil && hasPipeline(sums) {
 			dir, derr := lookGitDir(worktree)
 			if derr != nil {
@@ -190,6 +212,7 @@ func hasPipeline(sums []flowview.Summary) bool {
 // deliverFlowLook stores a look's summaries, keeping the last ones when it
 // failed, and runs one more when a trigger came during it.
 func (m *Model) deliverFlowLook(r flowLookResult) {
+	m.releaseGoneSubmits()
 	id := m.idOf(r.inst)
 	if id == 0 {
 		return
@@ -202,10 +225,13 @@ func (m *Model) deliverFlowLook(r flowLookResult) {
 		if r.gitDir != "" {
 			fs.gitDir = r.gitDir
 		}
+		fs.clearMarks(r.seq)
+		m.rebuildLaunches(id, fs, r)
 		fs.sums = r.sums
 		fs.forgetEngines()
 		m.resumeLostEngines(r.inst, fs)
 	}
+	m.releaseHeldSubmits(id)
 	if fs.dirty {
 		fs.dirty = false
 		m.wantFlowLook(r.inst)
@@ -238,13 +264,14 @@ func (m *Model) flowJobKeys() map[InstanceID]string {
 // at, or whose run jobs moved since its last look.
 func (m *Model) maybeFlowLooks() {
 	keys := m.flowJobKeys()
+	m.releaseStrandedSubmits()
 	for _, inst := range m.allInstances() {
 		if _, _, ok := flowLookable(inst); !ok {
 			continue
 		}
 		id := m.idOf(inst)
 		fs := m.flowsOf(id)
-		if (!fs.looked && !fs.looking) || keys[id] != fs.jobsKey {
+		if (!fs.looked && !fs.looking) || keys[id] != fs.jobsKey || (len(fs.unmarking) > 0 && !fs.looking) {
 			fs.jobsKey = keys[id]
 			m.wantFlowLook(inst)
 		}

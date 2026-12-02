@@ -289,6 +289,10 @@ type Model struct {
 	// publishViews forgets once no workspace holds the session.
 	pipeWrites map[string]*pipeWrite
 
+	// heldSubmits is the job submissions waiting for their session's first
+	// flow look (holdSubmit), by session: in the model for the same reason.
+	heldSubmits map[InstanceID][]heldSubmit
+
 	// out holds the events and the jobs queued since the last take; bgJobs
 	// the background jobs (spawnBackground), kept apart so a loop stopping
 	// can wait for the others alone (takeJobsSplit).

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/log"
 	"github.com/aidan-bailey/loom/sched"
 )
@@ -22,7 +23,8 @@ import (
 var errQueueNotLoaded = errors.New("the work queue isn't loaded")
 
 // jobOwner resolves a submitter's $LOOM_LAUNCH to the session whose current
-// launch it is (spec §6.2): that session's ID, or 0 for a plain shell (no
+// launch it is (spec §6.2), or, for a pipeline's launch, whose table of
+// pipeline launches holds it: that session's ID, or 0 for a plain shell (no
 // launch) and for a launch no served session holds, which is also reported
 // (unknown) so the caller can warn.
 func (m *Model) jobOwner(launch string) (owner InstanceID, unknown bool) {
@@ -57,6 +59,10 @@ func (m *Model) submitJob(s sched.Submit) (id sched.JobID, warning string, err e
 	}
 	if err := s.Validate(); err != nil {
 		return 0, "", err
+	}
+	if _, _, ok := flowpipe.ParseLaunch(s.Launch); ok && m.instByLaunch(s.Launch) == nil {
+		// Never queued with owner 0: nothing would cancel it with its session.
+		return 0, "", errors.New("the launch is no live pipeline's")
 	}
 	if s.Key != "" {
 		// Sent again by a client that lost the daemon mid-submit: the job

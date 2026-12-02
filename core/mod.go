@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/log"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
@@ -460,9 +461,24 @@ func (m *Model) signer(msg Message) string {
 	return title + " (workspace " + m.holding(inst).Label() + ")"
 }
 
-// instByLaunch is the served instance whose current launch is launch.
+// instByLaunch is the served instance whose current launch is launch. A
+// pipeline's launch (flowpipe.ParseLaunch accepts it) resolves only through
+// the session's table of pipeline launches (holdLaunch and each delivered
+// flow look), to that session whatever its status, and to nil when the table
+// lacks it, never by falling through to the hook launches; every other launch
+// is the one a session's hooks report.
 func (m *Model) instByLaunch(launch string) *session.Instance {
 	if launch == "" {
+		return nil
+	}
+	if sess, _, ok := flowpipe.ParseLaunch(launch); ok {
+		id := InstanceID(sess)
+		inst, _ := m.lookup(id)
+		if fs := m.flows[id]; inst != nil && fs != nil {
+			if _, held := fs.launches[launch]; held {
+				return inst
+			}
+		}
 		return nil
 	}
 	for _, ws := range m.workspaces {

@@ -18,6 +18,7 @@ import (
 	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/log"
+	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/claudemod"
 )
@@ -439,5 +440,194 @@ func (m *Model) deliverPipelineSave(r pipelineSaveResult) {
 	}
 	if r.done != nil {
 		r.done(r.err)
+	}
+}
+
+// heldSubmit is a job submission waiting for its session's first flow look.
+type heldSubmit struct {
+	spec sched.Submit
+	req  ReqID
+}
+
+// flowSeq numbering: a look started by wantFlowLook has the number
+// flowState.lookSeq gave it, and the table of pipeline launches and the gate
+// marks use it to tell a look that may have read what they await from one that
+// cannot have.
+
+// markPipeline takes the gate mark of pipeline pipe of session id: the loop
+// holds it while a gate word's action runs, and the look makes no move of the
+// record meanwhile. It reports false, changing nothing, when the mark is
+// already set (also while its release is pending).
+func (m *Model) markPipeline(id InstanceID, pipe string) bool {
+	fs := m.flowsOf(id)
+	if fs.acting[pipe] {
+		return false
+	}
+	if fs.acting == nil {
+		fs.acting = map[string]bool{}
+	}
+	fs.acting[pipe] = true
+	return true
+}
+
+// pipelineActing reports whether pipe's gate mark is set.
+func (m *Model) pipelineActing(id InstanceID, pipe string) bool {
+	fs := m.flows[id]
+	return fs != nil && fs.acting[pipe]
+}
+
+// unmarkPipeline releases pipe's mark, not at once: the action's own start or
+// cancel changed the engine states and no look has seen it. It records the
+// number of the first look that may clear the mark (one started after this
+// call) and asks for a look; deliverFlowLook clears the mark when that look is
+// delivered without an error.
+func (m *Model) unmarkPipeline(id InstanceID, pipe string) {
+	fs := m.flowsOf(id)
+	if fs.unmarking == nil {
+		fs.unmarking = map[string]uint64{}
+	}
+	fs.unmarking[pipe] = fs.lookSeq + 1
+	if inst, _ := m.lookup(id); inst != nil {
+		m.wantFlowLook(inst)
+	}
+}
+
+// clearMarks clears the marks whose release a successful look numbered seq
+// may clear, each with its pending release.
+func (fs *flowState) clearMarks(seq uint64) {
+	for pipe, first := range fs.unmarking {
+		if seq >= first {
+			delete(fs.unmarking, pipe)
+			delete(fs.acting, pipe)
+		}
+	}
+}
+
+// holdLaunch records launch, a pipeline launch of session id that approve just
+// minted, in the table instByLaunch answers from: only a look started after
+// this call may judge it, since one already in flight cannot have read the
+// record that carries it. Approve writes the record's Launch in a later job,
+// so the entry is also kept while its pipeline's mark is set.
+func (m *Model) holdLaunch(launch string, id InstanceID) {
+	fs := m.flowsOf(id)
+	if fs.launches == nil {
+		fs.launches = map[string]uint64{}
+	}
+	fs.launches[launch] = fs.lookSeq + 1
+}
+
+// engineJobEnded reports whether engine job's queue record is finished or
+// gone; a queue that is not loaded has no opinion, so false.
+func (m *Model) engineJobEnded(job int64) bool {
+	q := m.queue
+	if q == nil || !q.ready() {
+		return false
+	}
+	i := q.index(sched.JobID(job))
+	return i < 0 || q.store.Jobs[i].State.Finished()
+}
+
+// rebuildLaunches replaces the session's table of pipeline launches after a
+// successful look: the launches of the look's records that carry
+// LaunchOf(id, <their id>) and are live, or not live while the pipeline's
+// shown engine job has not ended in the queue; plus every old entry that only
+// a later look may judge (its number is above the look's) and every old entry
+// whose pipeline's mark is set.
+func (m *Model) rebuildLaunches(id InstanceID, fs *flowState, r flowLookResult) {
+	next := map[string]uint64{}
+	for _, s := range r.sums {
+		rec := s.Pipeline
+		if rec == nil || rec.Launch == "" || rec.Launch != flowpipe.LaunchOf(uint64(id), rec.ID) {
+			continue
+		}
+		engine := s.EnginePipeline == rec.ID && s.Engine != 0 && !m.engineJobEnded(s.Engine)
+		if rec.Live() || engine {
+			next[rec.Launch] = 0
+		}
+	}
+	for launch, n := range fs.launches {
+		if _, ok := next[launch]; ok {
+			continue
+		}
+		_, pipe, _ := flowpipe.ParseLaunch(launch)
+		if n > r.seq || fs.acting[pipe] {
+			next[launch] = n
+		}
+	}
+	fs.launches = next
+}
+
+// holdSubmit holds spec, a job submission whose launch is a pipeline's, off
+// the loop's wait until its session's first flow look since boot is
+// delivered, and asks for that look: a submission before it cannot be judged
+// against a table no look has built. It reports whether it held. Nothing is
+// held for a session no look will serve (it is refused at once), nor once a
+// look was delivered. The list lives in the model, never the session's
+// flowState, which publishViews forgets.
+func (m *Model) holdSubmit(spec sched.Submit, req ReqID) bool {
+	if !flowLooksOn {
+		return false
+	}
+	sess, _, ok := flowpipe.ParseLaunch(spec.Launch)
+	if !ok {
+		return false
+	}
+	id := InstanceID(sess)
+	inst, _ := m.lookup(id)
+	if inst == nil || !flowLookServes(inst) {
+		return false
+	}
+	if fs := m.flows[id]; fs != nil && fs.looked {
+		return false
+	}
+	if m.heldSubmits == nil {
+		m.heldSubmits = map[InstanceID][]heldSubmit{}
+	}
+	m.heldSubmits[id] = append(m.heldSubmits[id], heldSubmit{spec: spec, req: req})
+	m.wantFlowLook(inst)
+	return true
+}
+
+// releaseHeldSubmits judges session id's held submissions, in order, through
+// SubmitJob.
+func (m *Model) releaseHeldSubmits(id InstanceID) {
+	held := m.heldSubmits[id]
+	delete(m.heldSubmits, id)
+	for _, h := range held {
+		m.SubmitJob(h.spec, h.req)
+	}
+}
+
+// heldIDs is the sessions with held submissions, in order.
+func (m *Model) heldIDs() []InstanceID {
+	ids := make([]InstanceID, 0, len(m.heldSubmits))
+	for id := range m.heldSubmits {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// releaseGoneSubmits releases the held submissions of every session no
+// workspace holds any more: a refusal, since the hold is not made for it.
+func (m *Model) releaseGoneSubmits() {
+	for _, id := range m.heldIDs() {
+		if inst, _ := m.lookup(id); inst == nil {
+			m.releaseHeldSubmits(id)
+		}
+	}
+}
+
+// releaseStrandedSubmits, on the tick, releases the held submissions of each
+// session that is forgotten, that no look will serve any more (it went
+// Recoverable or Deleting) or whose first look has been delivered, so no
+// request waits on a look that never comes.
+func (m *Model) releaseStrandedSubmits() {
+	for _, id := range m.heldIDs() {
+		inst, _ := m.lookup(id)
+		fs := m.flows[id]
+		if inst == nil || !flowLookServes(inst) || (fs != nil && fs.looked) {
+			m.releaseHeldSubmits(id)
+		}
 	}
 }
