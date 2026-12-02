@@ -455,15 +455,19 @@ func TestNextID_SkipsHeldIds(t *testing.T) {
 	other := t.TempDir()
 	writeFile(t, Path(other, "plan"), "{}")
 	writeFile(t, Path(other, "plan-3"), "{}")
+	before := snapshot(t, other)
 	id, err := NextID(other, "plan")
 	require.NoError(t, err)
 	assert.Equal(t, "plan-2", id)
+	assert.Equal(t, before, snapshot(t, other))
 
 	bad := t.TempDir()
 	writeFile(t, Path(bad, "plan"), "{")
+	before = snapshot(t, bad)
 	id, err = NextID(bad, "plan")
 	require.NoError(t, err)
 	assert.Equal(t, "plan-2", id)
+	assert.Equal(t, before, snapshot(t, bad))
 }
 
 func TestNextID_SkipsIdsEngineStatesName(t *testing.T) {
@@ -616,6 +620,25 @@ func TestRemoveCopy_FollowsNoLinkOut(t *testing.T) {
 		t.Cleanup(func() { beforeCopyRemoval = nil })
 		assert.Error(t, RemoveCopy(g, "p"))
 		assert.True(t, exists(filepath.Join(out, "p", "keep")))
+	})
+	t.Run("loom-flow is a relative link inside the git dir", func(t *testing.T) {
+		g := filepath.Join(t.TempDir(), "g")
+		writeFile(t, filepath.Join(g, "objects", "p", "keep"), "x")
+		require.NoError(t, os.Symlink("objects", filepath.Join(g, "loom-flow")))
+		assert.Error(t, RemoveCopy(g, "p"))
+		assert.True(t, exists(filepath.Join(g, "objects", "p", "keep")))
+	})
+	t.Run("loom-flow swapped for a relative in-root link before the roots open", func(t *testing.T) {
+		g := filepath.Join(t.TempDir(), "g")
+		writeFile(t, filepath.Join(g, "loom-flow", "p", "f"), "x")
+		writeFile(t, filepath.Join(g, "objects", "p", "keep"), "x")
+		beforeCopyRemoval = func() {
+			require.NoError(t, os.Rename(filepath.Join(g, "loom-flow"), filepath.Join(g, "loom-flow.old")))
+			require.NoError(t, os.Symlink("objects", filepath.Join(g, "loom-flow")))
+		}
+		t.Cleanup(func() { beforeCopyRemoval = nil })
+		assert.Error(t, RemoveCopy(g, "p"))
+		assert.True(t, exists(filepath.Join(g, "objects", "p", "keep")))
 	})
 	t.Run("loom-flow swapped for a link after the copy is open", func(t *testing.T) {
 		tmp := t.TempDir()
