@@ -532,7 +532,7 @@ Result: `{}`
 
 Params: `{}`
 
-Result: `{"value":{"Listen":"","Origin":"","Serving":false,"Addr":"","Error":"","Devices":null,"Rev":0,"QuickReplies":null,"Terminal":false}}`
+Result: `{"value":{"Listen":"","Origin":"","Serving":false,"Addr":"","Error":"","Devices":null,"Rev":0,"QuickReplies":null,"Terminal":false,"Integration":{"Listen":"","Serving":false,"Addr":"","Error":"","Tokens":null,"Rev":0}}}`
 
 ### ConfigureWeb (request)
 
@@ -734,7 +734,7 @@ Result: `{}`
 
 ### ModelChanged
 
-`{"View":{"RCAuth":{"State":0,"Reason":"","Identity":{"loggedIn":false,"authMethod":"","email":"","orgName":"","subscriptionType":"","configDirectory":""}},"Registry":{"Workspaces":null,"Open":null,"LastUsed":""},"Web":{"Listen":"","Origin":"","Serving":false,"Addr":"","Error":"","Devices":null,"Rev":0,"QuickReplies":null,"Terminal":false},"BuildSweep":{"AfterHours":0}}}`
+`{"View":{"RCAuth":{"State":0,"Reason":"","Identity":{"loggedIn":false,"authMethod":"","email":"","orgName":"","subscriptionType":"","configDirectory":""}},"Registry":{"Workspaces":null,"Open":null,"LastUsed":""},"Web":{"Listen":"","Origin":"","Serving":false,"Addr":"","Error":"","Devices":null,"Rev":0,"QuickReplies":null,"Terminal":false,"Integration":{"Listen":"","Serving":false,"Addr":"","Error":"","Tokens":null,"Rev":0}},"BuildSweep":{"AfterHours":0}}}`
 
 ### Notice
 

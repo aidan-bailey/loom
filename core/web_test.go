@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,6 +106,53 @@ func TestValidateDeviceName(t *testing.T) {
 	} {
 		_, err := ValidateDeviceName(in)
 		assert.Error(t, err, "%q", in)
+	}
+}
+
+func TestValidateIntegrationListen(t *testing.T) {
+	for _, ok := range []string{"172.17.0.1:7421", "0.0.0.0:7421", "[::]:7421", "[::1]:7421", "127.0.0.1:1", "10.0.0.5:65535"} {
+		assert.NoError(t, ValidateIntegrationListen(ok), ok)
+	}
+	for _, bad := range []string{
+		"", "localhost:7421", "unix:/x", "127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:07421",
+		"[127.0.0.1]:7421", "127.0.0.1", "[::ffff:7f00:1]:7421", "[::1%lo]:7421",
+	} {
+		err := ValidateIntegrationListen(bad)
+		require.Error(t, err, "%q", bad)
+		assert.Contains(t, err.Error(), bad)
+	}
+}
+
+func TestValidateIntegrationListen_TheWebListenKeepsItsLoopbackRule(t *testing.T) {
+	assert.Error(t, ValidateWebListen("172.17.0.1:7421"))
+	assert.NoError(t, ValidateIntegrationListen("172.17.0.1:7421"))
+}
+
+func TestValidateIntegrationTokenName(t *testing.T) {
+	got, err := ValidateIntegrationTokenName("  weaver ")
+	require.NoError(t, err)
+	assert.Equal(t, "weaver", got)
+	for _, ok := range []string{strings.Repeat("x", 32), strings.Repeat("é", 32)} {
+		_, err := ValidateIntegrationTokenName(ok)
+		assert.NoError(t, err, ok)
+	}
+	for _, bad := range []string{"", "   ", strings.Repeat("x", 33), "a\tb", "a\nb", "\xff"} {
+		_, err := ValidateIntegrationTokenName(bad)
+		require.Error(t, err, "%q", bad)
+		assert.True(t, strings.HasPrefix(err.Error(), "token name:"), err.Error())
+	}
+}
+
+func TestIntegrationErrors_AreDistinctSentinels(t *testing.T) {
+	all := []error{ErrIntegrationTokenExists, ErrTooManyIntegrationTokens, ErrNoIntegrationToken}
+	for i, a := range all {
+		require.NotNil(t, a)
+		assert.True(t, errors.Is(fmt.Errorf("%w: %q", a, "x"), a))
+		for j, b := range all {
+			if i != j {
+				assert.False(t, errors.Is(a, b))
+			}
+		}
 	}
 }
 
