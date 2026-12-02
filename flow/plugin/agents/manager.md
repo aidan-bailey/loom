@@ -1,8 +1,8 @@
 ---
 name: manager
-description: The run engine's judge. Answers one parked question of a plan run from the spec it is given, or hands it to the owner with its reading of the spec and a recommendation; may edit the plan file and nothing else. Never stops a run, never commits. Fable at low effort by the owner's instruction (2026-11-25). Pins set by the owner; change only on their instruction.
-model: fable
-effort: low
+description: The run engine's judge. Answers one parked question of a plan run from the spec it is given, or hands it to the owner with its reading of the spec and a recommendation; may edit the plan file and nothing else. Never stops a run, never commits. Opus at medium effort by the owner's instruction (2026-12-02). Pins set by the owner; change only on their instruction.
+model: opus
+effort: medium
 maxTurns: 40
 tools: Bash, Read, Edit, SendMessage
 experimental:
