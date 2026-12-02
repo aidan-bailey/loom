@@ -33,3 +33,6 @@ Each change loom made to upstream, with the spec section that asks for it.
    `writing-skills` and `executing-plans` lost their links to the removed references. The companion
    (`server.cjs`) reads its version from `.claude-plugin/plugin.json` instead of the Codex manifest, and
    `branding.test.js` follows.
+2. **The companion's stop tests run on Nix (loom's tests).** `tests/brainstorm-server/stop-server.test.sh`'s
+   three impostor processes sleep in node instead of a renamed `sleep(1)`, which a multicall coreutils runs as
+   the program its argv[0] names and so exits at once.

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# lib/test.sh — loom's gate for flow's tools: every unit test in lib/, then the
-# agent lint. CI runs it (.github/workflows/flow.yml); run it after changing
-# flow/.
+# lib/test.sh — loom's gate for flow's tools: every unit test in lib/, the
+# agent lint, then the upstream tests of loom's superpowers copy that still
+# apply (its SDD and executing-plans helper scripts, and its companion server,
+# which needs node and its ws dependency: SKIPPED without them). CI runs it
+# (.github/workflows/flow.yml), with the companion's dependency installed; run
+# it after changing flow/.
 
 set -uo pipefail
 # No __pycache__ in the worktree: loom's diff probe would give it index entries.
@@ -18,4 +21,18 @@ fi
 status=0
 python3 -m unittest -q "${tests[@]}" || status=1
 bash "$here/check-agents.sh" || status=1
+
+sp="$here/../superpowers/tests"
+for script in "$sp"/claude-code/test-sdd-workspace.sh "$sp"/claude-code/test-executing-plans-scripts.sh; do
+  bash "$script" >/dev/null || { echo "FAIL [superpowers] $script" >&2; status=1; }
+done
+companion="$sp/brainstorm-server"
+if command -v node >/dev/null && [[ -d "$companion/node_modules/ws" ]]; then
+  # The default-branding tests expect telemetry on; a loom session sets
+  # CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, which turns it off.
+  (cd "$companion" && env -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC -u DISABLE_TELEMETRY -u SUPERPOWERS_DISABLE_TELEMETRY npm test >/dev/null 2>&1) \
+    || { echo "FAIL [superpowers] companion tests (cd $companion && npm test)" >&2; status=1; }
+else
+  echo "SKIPPED [companion] needs node and its ws dependency (npm ci in flow/superpowers/tests/brainstorm-server)"
+fi
 exit "$status"

@@ -19,13 +19,13 @@ import (
 // --project-dir), and holds Find and Fetch to what it writes and serves:
 // its session dir and server-info, its page's type and marker, the waiting
 // screen, and stop-server.sh's stop. The companion is superpowers' and
-// changes with it, so this is the reader's guard. It needs node and runs
-// only with LOOM_TEST_REAL_COMPANION set to the skill's scripts dir
-// (…/skills/brainstorming/scripts).
+// changes with it, so this is the reader's guard. It runs loom's own copy
+// (flow/superpowers), or the scripts dir LOOM_TEST_REAL_COMPANION names
+// (…/skills/brainstorming/scripts of another release), and needs node.
 func TestRealCompanion_FindAndFetch(t *testing.T) {
 	scripts := os.Getenv("LOOM_TEST_REAL_COMPANION")
 	if scripts == "" {
-		t.Skip("set LOOM_TEST_REAL_COMPANION to the brainstorming skill's scripts dir")
+		scripts = filepath.Join("..", "..", "flow", "superpowers", "skills", "brainstorming", "scripts")
 	}
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node not installed")

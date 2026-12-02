@@ -124,8 +124,10 @@ case "$OUT" in
 esac
 
 # --- Test 4: a node server.cjs impostor with missing instance id is spared ---
+# Each impostor sleeps in node, not sleep(1): a multicall coreutils (Nix) runs
+# the program its argv[0] names, so a renamed sleep exits at once.
 SESS="$(mktemp -d)"; track_dir "$SESS"; mkdir -p "$SESS/state"
-( exec -a "node server.cjs" sleep 600 ) &
+( exec -a "node server.cjs" node -e "setTimeout(() => {}, 600000)" ) &
 IMPOSTOR=$!
 track_pid "$IMPOSTOR"
 disown "$IMPOSTOR" 2>/dev/null || true
@@ -145,7 +147,7 @@ SESS="$(mktemp -d)"; track_dir "$SESS"; mkdir -p "$SESS/state"
 EXPECTED_ID="$(new_server_id)"
 WRONG_ID="$(new_server_id)"
 printf '%s\n' "$EXPECTED_ID" > "$SESS/state/server-instance-id"
-( exec -a "node server.cjs --brainstorm-server-id=$WRONG_ID" sleep 600 ) &
+( exec -a "node server.cjs --brainstorm-server-id=$WRONG_ID" node -e "setTimeout(() => {}, 600000)" ) &
 IMPOSTOR=$!
 track_pid "$IMPOSTOR"
 disown "$IMPOSTOR" 2>/dev/null || true
@@ -163,7 +165,7 @@ fi
 # --- Test 6: malformed instance id is fail-closed ---
 SESS="$(mktemp -d)"; track_dir "$SESS"; mkdir -p "$SESS/state"
 printf '%s\n' 'bad id with spaces' > "$SESS/state/server-instance-id"
-( exec -a "node server.cjs --brainstorm-server-id=bad-id-with-spaces" sleep 600 ) &
+( exec -a "node server.cjs --brainstorm-server-id=bad-id-with-spaces" node -e "setTimeout(() => {}, 600000)" ) &
 IMPOSTOR=$!
 track_pid "$IMPOSTOR"
 disown "$IMPOSTOR" 2>/dev/null || true
