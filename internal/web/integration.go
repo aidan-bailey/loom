@@ -203,7 +203,7 @@ func (l *Layer) bindIntegration(listen string) (string, error) {
 	}
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("the integration listener cannot listen on %s: %w", listen, err)
 	}
 	srv := &http.Server{
 		Handler:           l.integrationGuard(l.integrationMux()),
@@ -257,8 +257,9 @@ func (l *Layer) serveIntegration(srv *http.Server, ln net.Listener) {
 // address and a failure are always reported; "off" only when the layer had
 // reported something to undo, so a web.json the model left alone keeps its
 // reason. A failure of net.Listen (or of a serve) is retried; an address the
-// validator refuses can never bind, so it is reported once. errLayerClosed
-// reports nothing.
+// validator refuses can never bind, so it is reported once. err is reported as
+// given: bindIntegration names a bind failure, and integrationStopped a serve
+// that stopped by itself. errLayerClosed reports nothing.
 func (l *Layer) integrationOutcome(addr string, err error) {
 	i := &l.integ
 	rev := i.rev.Load()
@@ -268,7 +269,7 @@ func (l *Layer) integrationOutcome(addr string, err error) {
 	case err != nil:
 		log.For("web").Warn("web.integration_listen_failed", "listen", i.listen, "err", err)
 		i.reported = true
-		l.reportIntegration(rev, "", fmt.Errorf("the integration listener cannot listen on %s: %w", i.listen, err))
+		l.reportIntegration(rev, "", err)
 		if !errors.Is(err, errIntegrationRefused) {
 			l.armIntegrationRetry()
 		}

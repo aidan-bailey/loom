@@ -230,6 +230,24 @@ func TestIntegrationMux_MountsOnlyTheFlaggedRoutesBehindTheBearer(t *testing.T) 
 	assert.NotZero(t, flagged)
 }
 
+func TestReqs_ALateNoticeForAnIntegrationCallerIsLoggedWithItsTokenAndText(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	buf := &logBuf{}
+	env.layer.reqs.logger = plainLog(buf)
+
+	env.layer.reqs.toHub(integrationCaller("weaver"), noticeJSON{Text: "stashed work as abc123"})
+
+	out := buf.String()
+	assert.Contains(t, out, "web.integration_notice_dropped")
+	assert.Contains(t, out, "token=weaver")
+	assert.Contains(t, out, `text="stashed work as abc123"`)
+
+	buf2 := &logBuf{}
+	env.layer.reqs.logger = plainLog(buf2)
+	env.layer.reqs.toHub("phone", noticeJSON{Text: "phone-note"})
+	assert.Empty(t, buf2.String(), "a phone's notice goes to its stream and is not logged here")
+}
+
 func TestReqs_ALateNoticeForAnIntegrationCallerReachesNoStreamAndIsNotKept(t *testing.T) {
 	env := newAPIEnv(t, apiFixture{})
 	phone, _ := env.openStream()
@@ -575,9 +593,10 @@ func TestIntegrationListener_StoppingByItselfIsReportedAndLeavesThePhoneListener
 	require.NotNil(t, ln)
 	require.NoError(t, ln.Close())
 
-	s.waitIntegration(t, func(v core.IntegrationView) bool {
+	stopped := s.waitIntegration(t, func(v core.IntegrationView) bool {
 		return !v.Serving && strings.Contains(v.Error, "the integration listener stopped")
 	})
+	assert.NotContains(t, stopped.Error, "cannot listen on", "a stop is not a bind failure")
 	assert.Equal(t, http.StatusNotFound, httpProbe(phone, "/nowhere", ""), "the phone listener still answers")
 	s.waitIntegration(t, func(v core.IntegrationView) bool { return v.Serving && v.Addr == a && v.Error == "" })
 }
