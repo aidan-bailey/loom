@@ -1136,3 +1136,50 @@ func TestRoutes_TheWorkerConnectIsAWorkerPageEntryForAWebSocket(t *testing.T) {
 	assert.Nil(t, rt.query)
 	assert.Nil(t, rt.body)
 }
+
+func TestRoutes_TheIntegrationFlagIsOnTheSevenAndNothingMutatingElse(t *testing.T) {
+	want := map[string]bool{
+		"POST /api/v1/sessions":                        true,
+		"GET /api/v1/sessions/{id}/turns":              true,
+		"POST /api/v1/sessions/{id}/send":              true,
+		"POST /api/v1/sessions/{id}/asks/{ask}/answer": true,
+		"POST /api/v1/sessions/{id}/pause":             true,
+		"POST /api/v1/sessions/{id}/resume":            true,
+		"POST /api/v1/sessions/{id}/kill":              true,
+	}
+	readOnly := map[string]bool{"GET /api/v1/workspaces": true, "GET /api/v1/sessions/{id}": true}
+	seen := map[string]bool{}
+	for _, rt := range (&Layer{}).routes() {
+		if !rt.spec.integration {
+			continue
+		}
+		key := rt.spec.method + " " + rt.spec.path
+		seen[key] = true
+		assert.False(t, rt.spec.open || rt.spec.worker || rt.page, "%s is a browser's JSON route", key)
+		assert.True(t, want[key] || readOnly[key], "%s must not be flagged for the integration listener", key)
+	}
+	for key := range want {
+		assert.True(t, seen[key], "%s is flagged", key)
+	}
+}
+
+func TestTyped_AnIntegrationCallerIsNever202(t *testing.T) {
+	l, got := newRouteLayer()
+	rt := typed(l, spec{method: http.MethodGet, path: "/api/v1/echo", log: "echo", client: "echo", ok: http.StatusOK},
+		func(c *call, _ struct{}) (echoOut, error) { return echoOut{}, errPending })
+	serve := func(device string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		rt.serve(rec, httptest.NewRequest(http.MethodGet, "/api/v1/echo", nil), device)
+		return rec
+	}
+
+	rec := serve(integrationCaller("weaver"))
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.JSONEq(t, `{"error":"the request did not finish in time"}`, rec.Body.String())
+	assert.Equal(t, "503 the request did not finish in time", (*got)[0].result)
+
+	rec = serve("phone")
+	assert.Equal(t, http.StatusAccepted, rec.Code)
+	assert.JSONEq(t, `{"pending":true}`, rec.Body.String())
+	assert.Equal(t, "202 pending", (*got)[1].result)
+}

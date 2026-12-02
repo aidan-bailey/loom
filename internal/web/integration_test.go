@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/aidan-bailey/loom/session"
 	"github.com/stretchr/testify/assert"
@@ -182,4 +184,87 @@ func TestIntegrationAuthed_OnlyTheCreatorReachesAnIDRoute(t *testing.T) {
 	}
 	assert.False(t, rec.ran, "the handler never ran for a session that is not the caller's")
 	assert.Empty(t, env.loop.JobsForTest(), "the model's loop was given no job")
+}
+
+func TestIntegrationMux_MountsOnlyTheFlaggedRoutesBehindTheBearer(t *testing.T) {
+	h := &scriptedHost{}
+	h.holdIntegration("weaver", 7)
+	l := &Layer{host: h}
+	mux := l.integrationMux()
+	serve := func(method, path, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+
+	for _, c := range []struct{ method, path string }{
+		{http.MethodPost, "/api/v1/sessions/1/merge"},
+		{http.MethodGet, "/api/v1/sessions/1/diff"},
+		{http.MethodPost, "/api/v1/pair"},
+		{http.MethodGet, "/api/v1/stream"},
+		{http.MethodGet, "/api/v1/sessions/1/terminal"},
+		{http.MethodGet, "/"},
+	} {
+		assert.Equal(t, http.StatusNotFound, serve(c.method, c.path, deviceToken(7)).Code, c.method+" "+c.path)
+	}
+
+	flagged := 0
+	for _, rt := range l.routes() {
+		if !rt.spec.integration {
+			continue
+		}
+		flagged++
+		path := strings.NewReplacer("{id}", "1", "{ask}", "x").Replace(rt.spec.path)
+		w := serve(rt.spec.method, path, "")
+		assert.Equal(t, http.StatusUnauthorized, w.Code, rt.spec.method+" "+path)
+		assert.Equal(t, msgIntegrationToken, apiErrorOf(t, w.Body.Bytes()), "not the phone's refusal")
+	}
+	assert.NotZero(t, flagged)
+}
+
+func TestReqs_ALateNoticeForAnIntegrationCallerReachesNoStreamAndIsNotKept(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	phone, _ := env.openStream()
+
+	// A stream for the integration caller, as the hub would hold one: the hub
+	// subscribes only a device it has read, so borrow the phone's record.
+	key := integrationCaller("weaver")
+	hub := env.layer.hub
+	hub.mu.Lock()
+	hub.devices[key] = hub.devices["phone"]
+	hub.mu.Unlock()
+	sub, err := hub.subscribe(key)
+	require.NoError(t, err)
+	t.Cleanup(func() { hub.release(sub) })
+	<-sub.out // its snapshot
+
+	env.layer.reqs.toHub(key, noticeJSON{Text: "secret-note"})
+	select {
+	case f := <-sub.out:
+		t.Fatalf("the integration caller's stream was sent %s", f.event)
+	case <-time.After(200 * time.Millisecond):
+	}
+	hub.mu.Lock()
+	for _, n := range hub.notices {
+		assert.NotContains(t, n.Text, "secret-note", "kept among the recent notices")
+	}
+	hub.mu.Unlock()
+
+	env.layer.reqs.toHub("phone", noticeJSON{Text: "phone-note"})
+	// The phone's stream may carry other events; the first notice on it is the
+	// phone's own, so the other never reached it.
+	var f streamFrame
+	for f = phone.next(); f.Event != "notice"; f = phone.next() {
+	}
+	assert.Contains(t, string(f.Data), "phone-note")
+	_, snap := env.openStream()
+	var texts []string
+	for _, n := range snap.Notices {
+		texts = append(texts, n.Text)
+	}
+	assert.Equal(t, []string{"phone-note"}, texts, "a later snapshot carries the phone's notice and not the other")
 }

@@ -92,6 +92,11 @@ func (r *reqs) toHub(device string, n noticeJSON) {
 	if r.l.hub == nil {
 		return
 	}
+	if _, integ := callerToken(device); integ {
+		// An integration caller has no stream, and hub.sendTo would keep the
+		// notice among the recent ones every phone's snapshot carries.
+		return
+	}
 	if device == "" {
 		r.l.hub.publish("notice", n)
 		return
