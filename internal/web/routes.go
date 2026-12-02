@@ -360,6 +360,10 @@ func (l *Layer) routes() []route {
 			doc: "`?workspace=<id>`: what the new-session sheet pre-fills (`account`, `model`, `permission_mode`, `effort`) and the choices it offers (`accounts`, `models`, `permission_modes`, `efforts`), from the account registry, `config.ClaudeModelAliases()`, `config.ClaudePermissionModes` and `config.ClaudeEfforts`, so the app hard-codes none. An unknown workspace is 400.",
 		}, l.launchDefaults),
 		typed(l, spec{
+			method: http.MethodGet, path: "/api/v1/workspaces", log: "workspaces", client: "workspaces", ok: http.StatusOK, integration: true,
+			doc: "`[{name, label}]`: the registered workspaces the daemon serves, in registry order, after rereading the registry. The unnamed global workspace is left out. An unreadable registry is 503.",
+		}, l.listWorkspaces),
+		typed(l, spec{
 			method: http.MethodPut, path: "/api/v1/device", log: "notify", client: "putDevice", ok: http.StatusOK,
 			doc: "`{waiting, finished, pause}`: this device's notification settings, each field optional and a missing one left as it is; `pause` is `\"1h\"` (until an hour from now) or `\"none\"` (ends a pause), any other value is 400. Answers the device as the model stored it.",
 		}, l.putDevice),

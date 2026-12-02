@@ -132,6 +132,8 @@ type apiEnv struct {
 	ws     core.WorkspaceID
 	ids    map[string]core.InstanceID
 	rb     *recordingBackend
+	// def is the workspace "toy"'s registry entry.
+	def config.Workspace
 
 	actMu   sync.Mutex
 	actions []loggedAction
@@ -150,6 +152,9 @@ func newAPIEnv(t *testing.T, f apiFixture) *apiEnv {
 	def := config.Workspace{Name: "toy", Path: t.TempDir()}
 	cfgDir := config.WorkspaceConfigDir(&def)
 	require.NoError(t, os.MkdirAll(cfgDir, 0o755))
+	// The registry the daemon would hold: without the file a ReloadRegistry
+	// reads none, takes that for an empty registry and unloads "toy".
+	require.NoError(t, config.SaveWorkspaceRegistry(&config.WorkspaceRegistry{Workspaces: []config.Workspace{def}}))
 	wsConfig := f.workspaceConfig
 	if wsConfig == "" {
 		wsConfig = `{"default_program":"claude"}`
@@ -200,7 +205,7 @@ func newAPIEnv(t *testing.T, f apiFixture) *apiEnv {
 	})
 	_ = s.loop.JobsForTest() // what the boot queued is never run
 	s.start(t)
-	env := &apiEnv{webStack: s, t: t, ws: ws.ID, ids: ids, rb: rb}
+	env := &apiEnv{webStack: s, t: t, ws: ws.ID, ids: ids, rb: rb, def: def}
 	s.layer.onAction = func(a actionLog, result string) {
 		env.actMu.Lock()
 		defer env.actMu.Unlock()

@@ -326,6 +326,26 @@ func (l *Layer) launchOptions(ws core.WorkspaceView, program string, body create
 	return opts, notice, nil
 }
 
+// servedFor is the view the daemon serves for the registry entry def: the
+// view whose config dir is the entry's. It never matches by the view's name
+// alone: a name re-registered to a new directory while the daemon still serves
+// the old one under it must not resolve to the old directory, and a directory
+// registered twice resolves by either entry (the daemon serves it under the
+// name it first served it by). An entry with no name and a view with none (the
+// global workspace) never match: a caller cannot name the global workspace.
+func servedFor(def config.Workspace, served []core.WorkspaceView) (core.WorkspaceView, bool) {
+	if def.Name == "" {
+		return core.WorkspaceView{}, false
+	}
+	dir := session.CanonicalPath(config.WorkspaceConfigDir(&def))
+	for _, v := range served {
+		if v.Name != "" && v.ConfigDir != "" && session.CanonicalPath(v.ConfigDir) == dir {
+			return v, true
+		}
+	}
+	return core.WorkspaceView{}, false
+}
+
 // launchDefaultsJSON is what the new-session sheet pre-fills, the account
 // names it offers and the lists it picks from.
 type launchDefaultsJSON struct {

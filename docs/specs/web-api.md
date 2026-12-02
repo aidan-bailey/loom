@@ -186,6 +186,15 @@ A control of one of the session's jobs (the job controls spec): `action` is `sta
 - Query: `LaunchDefaultsParams`
 - Response: `LaunchDefaults`
 
+### `GET /api/v1/workspaces`
+
+`[{name, label}]`: the registered workspaces the daemon serves, in registry order, after rereading the registry. The unnamed global workspace is left out. An unreadable registry is 503.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `workspaces`
+- Response: `WorkspaceEntry[]`
+
 ### `PUT /api/v1/device`
 
 `{waiting, finished, pause}`: this device's notification settings, each field optional and a missing one left as it is; `pause` is `"1h"` (until an hour from now) or `"none"` (ends a pause), any other value is 400. Answers the device as the model stored it.
@@ -885,6 +894,11 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `name`: `string`
 - `label`: `string`
 - `shown`: `boolean`
+
+### `WorkspaceEntry`
+
+- `name`: `string`
+- `label`: `string`
 
 ### `Workspaces`
 

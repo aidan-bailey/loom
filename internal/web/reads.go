@@ -308,3 +308,30 @@ func (l *Layer) readDiff(c *call, _ struct{}) (patchJSON, error) {
 	}
 	return patchOf(reply.Diff), nil
 }
+
+// workspaceEntryJSON is what a caller can name a workspace by: its registered
+// name, and the label the daemon shows it under.
+type workspaceEntryJSON struct {
+	Name  string `json:"name"`
+	Label string `json:"label"`
+}
+
+// workspaceListJSON is GET /api/v1/workspaces's answer, a JSON array.
+type workspaceListJSON []workspaceEntryJSON
+
+// listWorkspaces answers GET /api/v1/workspaces: the registered workspaces the
+// daemon serves, in registry order, after rereading the registry. A registry
+// that can't be read is a fixed 503 (the model's error can carry a path).
+func (l *Layer) listWorkspaces(_ *call, _ struct{}) (workspaceListJSON, error) {
+	if err := l.client.ReloadRegistry(); err != nil {
+		return nil, &statusError{http.StatusServiceUnavailable, "the workspace registry could not be read"}
+	}
+	served := l.client.Workspaces()
+	out := workspaceListJSON{}
+	for _, def := range l.client.Registry().Workspaces {
+		if view, ok := servedFor(def, served); ok {
+			out = append(out, workspaceEntryJSON{Name: def.Name, Label: view.Label})
+		}
+	}
+	return out, nil
+}
