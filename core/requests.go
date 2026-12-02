@@ -607,7 +607,7 @@ var errMCPWrite = errors.New("mcp_servers: the config file could not be written"
 
 // mcpCreateRefusal is the refusal of a create that carries MCP servers, decided
 // from the spec before any file is written: invalid servers, a program that is
-// not Claude, a workspace with no config dir, or a title whose config path
+// not Claude, a workspace with no config dir or whose load failed, or a title whose config path
 // another record (started, paused, starting or preserved) or a failed start's
 // unfinished removal holds. Texts are fixed and name no value.
 func (m *Model) mcpCreateRefusal(ws *Workspace, cfgDir string, spec NewInstance) error {
@@ -618,6 +618,12 @@ func (m *Model) mcpCreateRefusal(ws *Workspace, cfgDir string, spec NewInstance)
 		return errors.New("mcp_servers: the workspace's program is not Claude")
 	}
 	if cfgDir == "" {
+		return errMCPWrite
+	}
+	// The clash check below reads the titles the storage holds, which a
+	// failed load leaves out: the file written could be an unreadable
+	// record's, so a latched workspace takes no MCP create.
+	if ws.loadErr != nil || ws.storage.WritesRefused() {
 		return errMCPWrite
 	}
 	path := session.MCPConfigPath(cfgDir, spec.Title)
