@@ -318,7 +318,7 @@ func newIntegrationTokenRevokeCmd() *cobra.Command {
 				if err := d.RevokeIntegrationToken(args[0]); err != nil {
 					return err
 				}
-				fmt.Fprintf(c.OutOrStdout(), "Revoked %s. The sessions it created stay recorded under that name: a token added again under it reaches them.\n", args[0])
+				fmt.Fprintf(c.OutOrStdout(), "Revoked %s. The sessions it created stay recorded under that name: a token added again under it reaches them.\n", strings.TrimSpace(args[0]))
 				return nil
 			})
 		},
