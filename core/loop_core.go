@@ -236,6 +236,21 @@ func (l *Loop) RevokeDevice(name string) error {
 	return get(l, func(m *Model) error { return m.RevokeDevice(name) })
 }
 
+// ConfigureIntegration runs Model.ConfigureIntegration on the loop.
+func (l *Loop) ConfigureIntegration(listen string) error {
+	return get(l, func(m *Model) error { return m.ConfigureIntegration(listen) })
+}
+
+// AddIntegrationToken runs Model.AddIntegrationToken on the loop.
+func (l *Loop) AddIntegrationToken(name string) (string, error) {
+	return get2(l, func(m *Model) (string, error) { return m.AddIntegrationToken(name) })
+}
+
+// RevokeIntegrationToken runs Model.RevokeIntegrationToken on the loop.
+func (l *Loop) RevokeIntegrationToken(name string) error {
+	return get(l, func(m *Model) error { return m.RevokeIntegrationToken(name) })
+}
+
 // SetWebTerminal runs Model.SetWebTerminal on the loop.
 func (l *Loop) SetWebTerminal(on bool) error {
 	return get(l, func(m *Model) error { return m.SetWebTerminal(on) })
