@@ -1238,6 +1238,10 @@ func TestFlowDraft_StartPipelineRefusesARecordNotAtItsGate(t *testing.T) {
 		{"no launch", "plan", func(t *testing.T, env *draftEnv) {
 			savePipelineRecord(t, env.state, flowpipe.StateSubmitted, func(r *flowpipe.Record) { r.Launch = "" })
 		}, "pipeline plan was not approved"},
+		{"no launch on either side", "plan", func(t *testing.T, env *draftEnv) {
+			t.Setenv(claudemod.EnvLaunch, "")
+			savePipelineRecord(t, env.state, flowpipe.StateSubmitted, func(r *flowpipe.Record) { r.Launch = "" })
+		}, "pipeline plan was not approved"},
 		{"another launch", "plan", func(t *testing.T, env *draftEnv) {
 			savePipelineRecord(t, env.state, flowpipe.StateSubmitted, func(r *flowpipe.Record) { r.Launch = "pipeline:8:plan" })
 		}, "pipeline plan was not approved"},
@@ -1261,6 +1265,9 @@ func TestFlowDraft_StartPipelineRefusesARecordNotAtItsGate(t *testing.T) {
 			_, _, err := runDraft(t, "", "start", "docs/plan.md", "--pipeline", c.id)
 			assert.Equal(t, exitUsage, exitCode(t, err))
 			assert.ErrorContains(t, err, "loom flow draft start: "+c.want)
+			if c.name == "a torn file" {
+				assert.ErrorContains(t, err, "bad JSON")
+			}
 			assert.Equal(t, drafts, dirFiles(t, filepath.Join(env.state, "drafts")), "no state written")
 			assert.Equal(t, tools, dirFiles(t, env.tools.root), "the drafts directory as it was")
 			assert.Len(t, env.d.jobs(), jobs, "nothing queued")

@@ -1060,6 +1060,10 @@ func TestFlowRun_StartPipelineRefusesARecordNotAtItsGate(t *testing.T) {
 		{"ended", "plan", record(flowpipe.StateEnded, nil), "pipeline plan is ended, not drafted; nothing was started"},
 		{"a bad id", "../x", func(*testing.T, string) {}, "bad pipeline id"},
 		{"no launch", "plan", record(flowpipe.StateDrafted, func(r *flowpipe.Record) { r.Launch = "" }), "pipeline plan was not approved"},
+		{"no launch on either side", "plan", func(t *testing.T, state string) {
+			t.Setenv(claudemod.EnvLaunch, "")
+			savePipelineRecord(t, state, flowpipe.StateDrafted, func(r *flowpipe.Record) { r.Launch = "" })
+		}, "pipeline plan was not approved"},
 		{"another launch", "plan", record(flowpipe.StateDrafted, func(r *flowpipe.Record) { r.Launch = "pipeline:8:plan" }), "pipeline plan was not approved"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1072,6 +1076,9 @@ func TestFlowRun_StartPipelineRefusesARecordNotAtItsGate(t *testing.T) {
 			_, _, err := runRun(t, "", "start", "docs/plan.md", "--pipeline", c.id)
 			assert.Equal(t, exitUsage, exitCode(t, err))
 			assert.ErrorContains(t, err, "loom flow run start: "+strings.TrimPrefix(c.want, "loom flow run start: "))
+			if c.name == "a torn file" {
+				assert.ErrorContains(t, err, "bad JSON")
+			}
 			assert.Equal(t, runs, dirFiles(t, filepath.Join(state, "runs")), "no state written")
 			assert.Len(t, d.jobs(), jobs, "nothing queued")
 		})
