@@ -39,6 +39,10 @@ type scriptedHost struct {
 	// TouchDevice remembers the devices it was told of.
 	touched []string
 
+	// IntegrationServing remembers each report the layer made for the
+	// integration listener.
+	integrationServing []integrationServingCall
+
 	// WebServing remembers each report the layer made.
 	serving []servingCall
 
@@ -88,6 +92,23 @@ type servingCall struct {
 func (h *scriptedHost) WebServing(addr string, err error) {
 	h.serving = append(h.serving, servingCall{addr, err})
 }
+
+// integrationServingCall is one IntegrationServing report: the revision the
+// layer acted on, the address and the error.
+type integrationServingCall struct {
+	rev  uint64
+	addr string
+	err  error
+}
+
+func (h *scriptedHost) IntegrationServing(rev uint64, addr string, err error) {
+	h.integrationServing = append(h.integrationServing, integrationServingCall{rev, addr, err})
+}
+
+// IntegrationTokenByHash knows no token: Story 4's tests hold their own.
+func (h *scriptedHost) IntegrationTokenByHash([32]byte) (string, bool) { return "", false }
+
+func (h *scriptedHost) TouchIntegrationToken(string) {}
 
 // hold makes the host know the device called name by the token
 // deviceToken(seed), as the model does: by the SHA-256 of the token's 32

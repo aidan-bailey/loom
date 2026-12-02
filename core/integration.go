@@ -3,6 +3,7 @@ package core
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
 	"slices"
@@ -109,4 +110,68 @@ func (m *Model) RevokeIntegrationToken(name string) error {
 	}
 	log.For("core").Info("web.integration_token_revoked", "name", name)
 	return nil
+}
+
+// IntegrationTokenByHash finds the token whose hash is hash, the SHA-256 of the
+// bearer's 32 raw bytes (WebHost). A zero hash matches nothing, so a hand-edited
+// record with no hash answers to no one; while web.json is left alone no token
+// is loaded. Loop goroutine only.
+func (m *Model) IntegrationTokenByHash(hash [32]byte) (string, bool) {
+	found := ""
+	for _, t := range m.web.integration.tokens {
+		if t.hash != [32]byte{} && subtle.ConstantTimeCompare(t.hash[:], hash[:]) == 1 {
+			found = t.name
+		}
+	}
+	return found, found != ""
+}
+
+// TouchIntegrationToken records that the token called name was used, writing
+// web.json at most once a minute per token (WebHost), and reports whether it
+// did, so the loop wakes its client only then. A write that fails is logged and
+// left to the next minute: the time stays in memory. Loop goroutine only.
+func (m *Model) TouchIntegrationToken(name string) bool {
+	i := slices.IndexFunc(m.web.integration.tokens, func(t *integrationToken) bool { return t.name == name })
+	if i < 0 {
+		return false
+	}
+	t := m.web.integration.tokens[i]
+	now := m.web.clock()
+	if now.Sub(t.lastUsed) < webTouchInterval {
+		return false
+	}
+	t.lastUsed = now
+	if err := m.saveWeb(); err != nil {
+		log.For("core").Warn("web.integration_touch_unsaved", "name", name, "err", err.Error())
+	}
+	return true
+}
+
+// IntegrationServing records where the integration listener listens, or why it
+// does not (WebHost), for the revision rev the layer acted on. A report for any
+// other revision is dropped: an older attempt's outcome must not land over a
+// newer ConfigureIntegration's clear. Serving means no error and an address.
+// No Notice is raised, and the revision is left alone, so a failed bind is not
+// retried by its own report. It reports whether the view changed, and logs only
+// when the error text did. Loop goroutine only.
+func (m *Model) IntegrationServing(rev uint64, addr string, err error) bool {
+	in := &m.web.integration
+	if rev != in.rev {
+		return false
+	}
+	serving := err == nil && addr != ""
+	if !serving {
+		addr = ""
+	}
+	errText := ""
+	if err != nil {
+		errText = err.Error()
+	}
+	changed := serving != in.serving || addr != in.addr || errText != in.servingErr
+	told := errText != "" && errText != in.servingErr
+	in.serving, in.addr, in.servingErr = serving, addr, errText
+	if told {
+		log.For("core").Warn("web.integration_not_serving", "err", errText)
+	}
+	return changed
 }

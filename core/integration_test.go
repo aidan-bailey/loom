@@ -5,11 +5,14 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aidan-bailey/loom/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -260,4 +263,183 @@ func TestIntegration_PublishesWithTheModelView(t *testing.T) {
 		call()
 		assert.Equal(t, m.Web().Integration, m.modelView().Web.Integration)
 	}
+}
+
+// integrationHostModel is a model with one token added, its clock a
+// webHostClock the test moves. It returns the token's text and hash.
+func integrationHostModel(t *testing.T) (*Model, *webHostClock, string, [32]byte) {
+	t.Helper()
+	m, clk := webHostModel(t)
+	dir, err := config.GetGlobalConfigDir()
+	require.NoError(t, err)
+	m.web.path = filepath.Join(dir, WebFile) // webHostModel never ran initWeb
+	tok := addTokens(t, m, "weaver")[0]
+	return m, clk, tok, integrationHashOf(t, tok)
+}
+
+// integrationHashOf is the SHA-256 of the 32 raw bytes tok decodes to.
+func integrationHashOf(t *testing.T, tok string) [32]byte {
+	t.Helper()
+	raw, err := base64.RawURLEncoding.DecodeString(tok)
+	require.NoError(t, err)
+	return sha256.Sum256(raw)
+}
+
+func TestIntegrationTokenByHash_FindsATokenByTheHashOfItsRawBytes(t *testing.T) {
+	m, _, tok, hash := integrationHostModel(t)
+	other := addTokens(t, m, "other")[0]
+
+	name, ok := m.IntegrationTokenByHash(hash)
+	assert.True(t, ok)
+	assert.Equal(t, "weaver", name)
+	_, ok = m.IntegrationTokenByHash(sha256.Sum256([]byte(tok)))
+	assert.False(t, ok, "not the hash of its text")
+	name, ok = m.IntegrationTokenByHash(integrationHashOf(t, other))
+	assert.True(t, ok)
+	assert.Equal(t, "other", name, "a different token finds its own name")
+	_, ok = m.IntegrationTokenByHash([32]byte{})
+	assert.False(t, ok, "the zero hash finds nothing")
+
+	m.web.integration.tokens[0].hash = [32]byte{} // a hand-edited record with no hash
+	_, ok = m.IntegrationTokenByHash([32]byte{})
+	assert.False(t, ok)
+
+	require.NoError(t, m.RevokeIntegrationToken("other"))
+	_, ok = m.IntegrationTokenByHash(integrationHashOf(t, other))
+	assert.False(t, ok, "a revoked token no longer does")
+}
+
+func TestIntegrationTokenByHash_ARevokedAndReAddedNameIsANewCredential(t *testing.T) {
+	m, _, _, oldHash := integrationHostModel(t)
+	require.NoError(t, m.RevokeIntegrationToken("weaver"))
+	fresh := addTokens(t, m, "weaver")[0]
+
+	_, ok := m.IntegrationTokenByHash(oldHash)
+	assert.False(t, ok)
+	name, ok := m.IntegrationTokenByHash(integrationHashOf(t, fresh))
+	assert.True(t, ok)
+	assert.Equal(t, "weaver", name)
+}
+
+func TestIntegrationTokenByHash_AFileLeftAloneLoadsNoToken(t *testing.T) {
+	m := webModel(t, `{"version":2}`)
+
+	_, ok := m.IntegrationTokenByHash([32]byte{1})
+	assert.False(t, ok)
+}
+
+func TestTouchIntegrationToken_WritesAtMostOnceAMinute(t *testing.T) {
+	m, clk, _, _ := integrationHostModel(t)
+	stamp := func() string { return readIntegrationFile(t, m).Tokens[0].LastUsed }
+
+	assert.True(t, m.TouchIntegrationToken("weaver"), "a zero lastUsed writes at once")
+	assert.Equal(t, clk.at.UTC().Format(time.RFC3339Nano), stamp())
+	before := webFileBytes(t, m)
+
+	clk.at = clk.at.Add(59 * time.Second)
+	assert.False(t, m.TouchIntegrationToken("weaver"))
+	assert.Equal(t, before, webFileBytes(t, m))
+
+	clk.at = clk.at.Add(time.Second)
+	assert.True(t, m.TouchIntegrationToken("weaver"), "a minute later it writes again")
+	assert.Equal(t, clk.at.UTC().Format(time.RFC3339Nano), stamp())
+	assert.False(t, m.TouchIntegrationToken("nobody"))
+}
+
+func TestTouchIntegrationToken_AFailedWriteKeepsTheTimeInMemory(t *testing.T) {
+	m, clk, _, _ := integrationHostModel(t)
+	blockWebPath(t, m)
+
+	assert.True(t, m.TouchIntegrationToken("weaver"))
+
+	assert.True(t, clk.at.Equal(m.Web().Integration.Tokens[0].LastUsed))
+}
+
+func TestIntegrationServing_ReportsWithoutTouchingTheRevision(t *testing.T) {
+	m, _, _, _ := integrationHostModel(t)
+	require.NoError(t, m.ConfigureIntegration("127.0.0.1:7421"))
+	rev := m.Web().Integration.Rev
+	m.Drain()
+
+	assert.True(t, m.IntegrationServing(rev, "127.0.0.1:7421", nil))
+	in := m.Web().Integration
+	assert.True(t, in.Serving)
+	assert.Equal(t, "127.0.0.1:7421", in.Addr)
+	assert.Empty(t, in.Error)
+	assert.False(t, m.IntegrationServing(rev, "127.0.0.1:7421", nil), "the same report changes nothing")
+
+	assert.True(t, m.IntegrationServing(rev, "", errors.New("bind: refused")))
+	in = m.Web().Integration
+	assert.False(t, in.Serving)
+	assert.Empty(t, in.Addr)
+	assert.Equal(t, "bind: refused", in.Error)
+	assert.Empty(t, m.Drain().Events, "no Notice")
+
+	assert.True(t, m.IntegrationServing(rev, "", nil))
+	in = m.Web().Integration
+	assert.False(t, in.Serving)
+	assert.Empty(t, in.Addr)
+	assert.Empty(t, in.Error)
+	assert.Equal(t, rev, in.Rev, "a report never moves the revision")
+}
+
+func TestIntegrationServing_AReportForAnOlderRevisionChangesNothing(t *testing.T) {
+	m, _, _, _ := integrationHostModel(t)
+	require.NoError(t, m.ConfigureIntegration("172.17.0.1:7421"))
+	require.NoError(t, m.ConfigureIntegration("172.17.0.1:7421"))
+	old := m.Web().Integration.Rev - 1
+	before := m.Web().Integration
+	require.EqualValues(t, 2, before.Rev, "fixture: two configures")
+
+	assert.False(t, m.IntegrationServing(old, "", errors.New("bind: refused")))
+	assert.False(t, m.IntegrationServing(old, "172.17.0.1:7421", nil))
+	assert.Equal(t, before, m.Web().Integration)
+
+	assert.True(t, m.IntegrationServing(m.web.integration.rev, "172.17.0.1:7421", nil))
+	assert.True(t, m.Web().Integration.Serving)
+	assert.Equal(t, "172.17.0.1:7421", m.Web().Integration.Addr)
+	assert.False(t, m.IntegrationServing(old, "", nil))
+	assert.True(t, m.Web().Integration.Serving, "a stale clear leaves them set")
+	assert.Equal(t, "172.17.0.1:7421", m.Web().Integration.Addr)
+}
+
+func TestIntegrationServing_TheLoadErrorShowsBeforeTheReport(t *testing.T) {
+	m := webModel(t, `{"version":2}`)
+
+	m.IntegrationServing(m.web.integration.rev, "1.2.3.4:5", nil)
+
+	assert.Equal(t, m.web.loadErr, m.Web().Integration.Error)
+	assert.NotEmpty(t, m.web.loadErr)
+}
+
+func TestLoop_IntegrationHostMethodsRunOnTheLoop(t *testing.T) {
+	m := bootModel(t)
+	l := StartForTest(m)
+	t.Cleanup(l.Stop)
+	l.Sync()
+	require.NoError(t, l.ConfigureIntegration("127.0.0.1:7421"))
+	tok, err := l.AddIntegrationToken("weaver")
+	require.NoError(t, err)
+	rev := l.Web().Integration.Rev
+
+	l.IntegrationServing(rev, "127.0.0.1:7421", nil)
+
+	var view *ModelView
+	for _, ev := range l.Sync() {
+		if mc, ok := ev.(ModelChanged); ok {
+			v := mc.View
+			view = &v
+		}
+	}
+	require.NotNil(t, view)
+	assert.True(t, view.Web.Integration.Serving)
+	assert.Equal(t, "127.0.0.1:7421", view.Web.Integration.Addr)
+	name, ok := l.IntegrationTokenByHash(integrationHashOf(t, tok))
+	assert.True(t, ok)
+	assert.Equal(t, "weaver", name)
+
+	l.Stop()
+	name, ok = l.IntegrationTokenByHash(integrationHashOf(t, tok))
+	assert.False(t, ok)
+	assert.Empty(t, name)
 }
