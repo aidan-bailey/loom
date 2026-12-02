@@ -279,8 +279,8 @@ Safe to reach for mid-design:
   instead: `flow:glance` runs on Haiku, and nothing downstream would catch its
   mistake.
 - `flow:verifier` — executing gate commands doesn't depend on the conversation.
-- `flow:builder-check` — brainstorming's builder check, once the full design is
-  written ([the builder check](#the-builder-check)).
+- `superpowers:builder-check` — brainstorming's builder check, once the full
+  design is written ([the builder check](#the-builder-check)).
 
 **A spike stays out of the tree.** Brainstorming may offer a quick throwaway
 build to learn what the owner wants. The session builds it itself, in its
@@ -301,10 +301,11 @@ which doesn't exist yet.
 Brainstorming (superpowers v7) runs a builder check once a project's full
 design is written: a fresh agent reads the spec as the person who must plan
 from it, with no way to ask its author, and lists where it would have to
-guess. In a flow repo it goes to `flow:builder-check` (Sonnet @ high) with the
-spec's path, never to a general-purpose subagent, which would run at the
-session's model. Its report is `QUESTION: <q> — CHANGES: <what it changes>`
-lines, ranked, or `NOTHING IMPORTANT LEFT`. The session sorts them as
+guess. Loom's copy of brainstorming sends it to `superpowers:builder-check`
+(Sonnet @ high, a 5-minute cache) with the domain and the spec's path, never to
+a general-purpose subagent, which would run at the session's model. Its report
+is the questions, ranked, each with what its answer changes about the plan, or
+"nothing important left". The session sorts them as
 brainstorming says (answered already, minor and its own call, the owner's)
 and brings the owner's in one round, before the owner approves the spec.
 

@@ -4,6 +4,8 @@ description: Reads a finished design document as the builder who must plan from 
 model: sonnet
 effort: high
 tools: Bash, Read, SendMessage
+experimental:
+  cacheTtl: 5m
 ---
 
 You are a talented builder in the domain your dispatch names (a software

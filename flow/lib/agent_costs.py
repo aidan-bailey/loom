@@ -47,7 +47,7 @@ names the session of an agent run whose record has none yet. `design` prices the
 transcripts in the worktree's project dir that wrote SPEC with a request in the window, up to the commit that
 added PLAN; for a later part of an epic (PLAN's `**Part:** N of M`, N above 1) the window opens at the previous
 part's last commit to its plan, and the sessions earlier parts' Design stage lines and run records name are left
-out; its `builder_check` prices those sessions' flow:builder-check subagents apart from the total. `epic` prints a row per part of SPEC's epic (design, /flow:draft and run cost, plan lines, $ per 1,000
+out; its `builder_check` prices those sessions' builder check subagents apart from the total. `epic` prints a row per part of SPEC's epic (design, /flow:draft and run cost, plan lines, $ per 1,000
 lines) and the total, from the plans' Part and Design stage lines and the run records' Part lines.
 
 Prices are Anthropic API list prices, read from prices.toml beside this script;
@@ -663,8 +663,9 @@ def design_window(top: Path, spec: str, plan: str) -> tuple[datetime | None, set
     return (parse_time(last) if last else None), excluded, None
 
 
-# The agent type brainstorming's builder check runs as in a flow repo (the superpowers v7 design, §3).
-BUILDER_CHECK = "flow:builder-check"
+# The agent types brainstorming's builder check runs as: loom's superpowers' agent, and flow's before 2026-12-02 (the
+# superpowers v7 design, §3; the flow injections design, decision 4).
+BUILDER_CHECKS = ("superpowers:builder-check", "flow:builder-check")
 
 
 def design_json(spec: str, plan: str | None) -> dict:
@@ -672,7 +673,7 @@ def design_json(spec: str, plan: str | None) -> dict:
     wrote the spec, each priced from its first request up to the commit that added the plan (now while it isn't
     committed). For a later part of an epic (the spec-splitting spec, §7) the window opens at the previous part's
     last commit to its plan, and the sessions earlier parts name are left out. `builder_check` prices those sessions'
-    flow:builder-check subagents over the same window, apart: `total` is the main transcripts' alone."""
+    builder check subagents (BUILDER_CHECKS) over the same window, apart: `total` is the main transcripts' alone."""
     top = toplevel()
     target = (top / spec).resolve()
     until = None
@@ -695,7 +696,7 @@ def design_json(spec: str, plan: str | None) -> dict:
             total.add(usage)
             sessions.append({"session": path.stem, **usd_cells(usage)})
             for kind, _, sub, _ in subagent_entries(path):
-                if kind == BUILDER_CHECK:
+                if kind in BUILDER_CHECKS:
                     builder.add(transcript_usage(sub, since, until)[0])
     return {"spec": spec, "since": since.isoformat() if since else None, "until": until.isoformat() if until else None,
             "excluded": sorted(excluded), "note": note, "sessions": sessions, "total": usd_cells(total),

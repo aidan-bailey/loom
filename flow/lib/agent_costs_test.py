@@ -948,7 +948,13 @@ class DesignTest(unittest.TestCase):
             self.assertGreater(one["total"]["usd"], out["total"]["usd"], "without a plan, every request counts")
 
     def test_prices_the_builder_check_apart_from_the_sessions(self):
-        """A design session's flow:builder-check subagent is its own figure; other subagents and the total are untouched."""
+        """A design session's builder check subagent is its own figure, under either name (superpowers', and flow's
+        before 2026-12-02); other subagents and the total are untouched."""
+        for check in ("superpowers:builder-check", "flow:builder-check"):
+            with self.subTest(check=check):
+                self.check_builder_check_priced(check)
+
+    def check_builder_check_priced(self, check: str):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / "repo"
@@ -964,7 +970,7 @@ class DesignTest(unittest.TestCase):
             subagents.mkdir(parents=True)
             same = dict(input_tokens=1000, output_tokens=100)
             (project / "writer.jsonl").write_text(reply("w1", "claude-opus-5-5", "2026-11-09T11:00:00Z", write, **same))
-            for n, kind in ((1, "flow:builder-check"), (2, "flow:recon")):
+            for n, kind in ((1, check), (2, "flow:recon")):
                 (subagents / f"agent-{n}.jsonl").write_text(reply(f"a{n}", "claude-opus-5-5", "2026-11-09T11:05:00Z", write, **same))
                 (subagents / f"agent-{n}.meta.json").write_text(json.dumps({"agentType": kind}))
             result = subprocess.run([sys.executable, str(SCRIPT), "design", "docs/x-design.md", "--json"],

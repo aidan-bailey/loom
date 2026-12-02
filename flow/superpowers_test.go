@@ -200,16 +200,17 @@ func TestSuperpowers_NamesLoomReliesOn(t *testing.T) {
 }
 
 // agentPin is what spec §3 pins for one of superpowers' agents (the owner's
-// defaults, 2026-12-02): tools "" means no tools line, so every tool.
-type agentPin struct{ model, effort, tools, skills string }
+// defaults, 2026-12-02): tools "" means no tools line, so every tool, and
+// cacheTTL "" means no experimental.cacheTtl, so Claude's default.
+type agentPin struct{ model, effort, tools, skills, cacheTTL string }
 
 var agentPins = map[string]agentPin{
-	"implementer":    {"sonnet", "high", "Bash, Read, Write, Edit, SendMessage, ToolSearch", "superpowers:test-driven-development, superpowers:verification-before-completion"},
-	"task-reviewer":  {"sonnet", "high", "Bash, Read, SendMessage", ""},
-	"re-reviewer":    {"sonnet", "high", "Bash, Read, SendMessage", ""},
-	"code-reviewer":  {"opus", "high", "Bash, Read, SendMessage", ""},
-	"builder-check":  {"sonnet", "high", "Bash, Read, SendMessage", ""},
-	"sdd-controller": {"sonnet", "high", "", ""},
+	"implementer":    {"sonnet", "high", "Bash, Read, Write, Edit, SendMessage, ToolSearch", "superpowers:test-driven-development, superpowers:verification-before-completion", ""},
+	"task-reviewer":  {"sonnet", "high", "Bash, Read, SendMessage", "", ""},
+	"re-reviewer":    {"sonnet", "high", "Bash, Read, SendMessage", "", ""},
+	"code-reviewer":  {"opus", "high", "Bash, Read, SendMessage", "", ""},
+	"builder-check":  {"sonnet", "high", "Bash, Read, SendMessage", "", "5m"}, // the owner, 2026-12-02: flow's builder check's pin
+	"sdd-controller": {"sonnet", "high", "", "", ""},
 }
 
 func TestSuperpowers_AgentsCarryTheirPins(t *testing.T) {
@@ -243,6 +244,13 @@ func TestSuperpowers_AgentsCarryTheirPins(t *testing.T) {
 			assert.NotContains(t, strings.Split(tools, ", "), "Agent", "%s must not dispatch subagents", p)
 		}
 		assert.Equal(t, pin.skills, fm["skills"], "%s preloads", p)
+		raw, _, _ := strings.Cut(read(t, p), "\n---\n")
+		raw += "\n"
+		if pin.cacheTTL == "" {
+			assert.NotContains(t, raw, "cacheTtl", "%s keeps Claude's default cache lifetime", p)
+		} else {
+			assert.Contains(t, raw, "\nexperimental:\n  cacheTtl: "+pin.cacheTTL+"\n", "%s cache lifetime", p)
+		}
 		for _, skill := range strings.Split(pin.skills, ", ") {
 			if skill == "" {
 				continue

@@ -9,7 +9,7 @@ Moved into loom from the private claude-flow repo at d937675 on 2026-11-05. Its 
 | Path | What |
 |---|---|
 | `plugin/.claude-plugin/plugin.json` | the plugin's manifest, name `flow` |
-| `plugin/agents/` | the 16 pinned agents: `builder-check`, `drafter`, `junior-dev`, `intermediate-dev`, `senior-dev`, `doc-writer`, `verifier`, `spec-reviewer`, `code-quality-reviewer`, `story-reviewer`, `skeleton-reviewer`, `risk-reviewer`, `premise-check`, `recon`, `glance`, `manager` |
+| `plugin/agents/` | the 15 pinned agents: `drafter`, `junior-dev`, `intermediate-dev`, `senior-dev`, `doc-writer`, `verifier`, `spec-reviewer`, `code-quality-reviewer`, `story-reviewer`, `skeleton-reviewer`, `risk-reviewer`, `premise-check`, `recon`, `glance`, `manager` |
 | `plugin/skills/` | `init`, `draft`, `run` and `retro` (owner-started, `disable-model-invocation: true`) and `habits` (preloaded by the developers) |
 | `plugin/docs/` | `plugin/docs/dispatch.md`, `plugin/docs/records.md` |
 | `lib/` | the Python and bash tools, their tests (`*_test.py`, `lib/test.sh`), `lib/guarded-agents.txt`, `lib/banned-tokens.txt`, `lib/prices.toml`, `lib/estimates.toml` (the mechanical form's code cap) |

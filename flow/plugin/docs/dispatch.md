@@ -384,7 +384,6 @@ divert that spend:
 | Enumeration sweeps, `file:line` inventories, verifying a claim against source, absence claims, live-endpoint probes | `flow:recon` |
 | Settling the plan premises `loom flow premises` flags (missing paths, stale "current" blocks, clashing definitions) | `flow:premise-check` |
 | Reviewing a story's risky tasks in `/flow:draft`'s plan review, and re-checking their fixes | `flow:risk-reviewer` |
-| Brainstorming's builder check, once the full design is written | `flow:builder-check` |
 | Reviewing the design a spec and skeleton fix, in `/flow:draft`'s question round | `flow:skeleton-reviewer` |
 | Writing a plan's stories from its skeleton, and fixing the drafts | `flow:drafter`, from `/flow:draft` |
 | Every re-review of a fix round under `supervised`, a story's or the final round's | `flow:story-reviewer` |

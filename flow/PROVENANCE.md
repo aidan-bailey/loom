@@ -36,6 +36,7 @@ Pin changes from the move into loom on, 2026-11-05. Each entry goes under its ag
 
 ## builder-check
 
+- 2026-12-02, retired on the owner's instruction (the flow injections design, `docs/superpowers/specs/2026-12-02-flow-injections-into-superpowers-design.md` decision 4): loom's copy of brainstorming dispatches its own `superpowers:builder-check`, which takes this agent's pins and its `cacheTtl: 5m` (see "Superpowers' agents" below), and `loom flow costs design` prices both names.
 - 2026-11-30, a new agent at `model: sonnet`, `effort: high`, `cacheTtl: 5m`, on the owner's instruction in the superpowers v7 design (`docs/superpowers/specs/2026-11-30-superpowers-v7-flow-design.md` §3). It takes brainstorming v7's builder check, which upstream sends to a general-purpose subagent at the session's model: it reads the finished spec as its builder and lists the gaps a builder would have to guess at. Not Opus: a gap it misses surfaces later as a `flow:manager` `OWNER:` card, an interruption rather than a defect, and `lib/prices.toml` prices Opus 5.5 at twice Sonnet 5.5. High: the drafters' effort for judging a spec. `5m`: it never waits on a gate. **Wrong if:** `OWNER:` cards per story don't fall over the next five Supervised runs.
 
 ## code-quality-reviewer
@@ -129,11 +130,13 @@ Pin changes from the move into loom on, 2026-11-05. Each entry goes under its ag
 
 Set by the owner in the design session (spec `docs/superpowers/specs/2026-12-02-claude-specialised-superpowers-design.md` §3), each matching the flow agent tuned for the same job. A dispatch's own `model` and `effort` override them (superpowers' Model Selection); the pin is what a dispatch naming neither gets.
 
-| Agent | Model | Effort | Tools |
-|---|---|---|---|
-| implementer | sonnet | high | Bash, Read, Write, Edit, SendMessage, ToolSearch |
-| task-reviewer | sonnet | high | Bash, Read, SendMessage |
-| re-reviewer | sonnet | high | Bash, Read, SendMessage |
-| code-reviewer | opus | high | Bash, Read, SendMessage |
-| builder-check | sonnet | high | Bash, Read, SendMessage |
-| sdd-controller | sonnet | high | all |
+| Agent | Model | Effort | Tools | Cache |
+|---|---|---|---|---|
+| implementer | sonnet | high | Bash, Read, Write, Edit, SendMessage, ToolSearch | default |
+| task-reviewer | sonnet | high | Bash, Read, SendMessage | default |
+| re-reviewer | sonnet | high | Bash, Read, SendMessage | default |
+| code-reviewer | opus | high | Bash, Read, SendMessage | default |
+| builder-check | sonnet | high | Bash, Read, SendMessage | 5m |
+| sdd-controller | sonnet | high | all | default |
+
+- 2026-12-02, builder-check takes flow's builder check's `cacheTtl: 5m` on the owner's instruction, as flow's agent retires (flow injections design, decision 4): it never waits on a gate.
