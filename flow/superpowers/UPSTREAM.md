@@ -93,3 +93,9 @@ Each change loom made to upstream, with the spec section that asks for it.
     premises to `flow:recon`, never Explore or a developer, and its spike stays in the scratchpad. `builder-check`
     carries `experimental.cacheTtl: 5m`, the owner's pin from flow's retired builder check. This steering lived in loom's
     context fragment (`session/loom_context_flow.md`) before.
+13. **The builder check reads the repo and weighs owner-only gaps (2026-12-02, the owner's instruction after the
+    flow injections' final review).** `agents/builder-check.md` gains flow's retired builder check's two paragraphs:
+    for a software design in the repo it also reads the code the design names and each touched package's CLAUDE.md,
+    and it weighs a gap only the partner could close as important, since a plan's agents settle open questions from
+    the design alone; plus a read-only line for its Bash. Unproven: `flow/PROVENANCE.md` holds the measurement that
+    keeps or drops it.

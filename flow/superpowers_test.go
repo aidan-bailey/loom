@@ -226,6 +226,16 @@ func TestSuperpowers_BrainstormingRoutesItsLookups(t *testing.T) {
 	}
 }
 
+// The builder check reads the repo's code and rules and weighs a gap only the
+// owner could close as important: flow's retired builder check's paragraphs,
+// ported on the owner's instruction (2026-12-02, PROVENANCE).
+func TestSuperpowers_BuilderCheckReadsTheRepoAndWeighsOwnerGaps(t *testing.T) {
+	check := read(t, "superpowers/agents/builder-check.md")
+	for _, want := range []string{"the CLAUDE.md of each package", "only your human partner could close", "read-only"} {
+		assert.Contains(t, check, want, "builder-check")
+	}
+}
+
 // agentPin is what spec §3 pins for one of superpowers' agents (the owner's
 // defaults, 2026-12-02): tools "" means no tools line, so every tool, and
 // cacheTTL "" means no experimental.cacheTtl, so Claude's default.

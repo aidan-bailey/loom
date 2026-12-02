@@ -301,9 +301,11 @@ which doesn't exist yet.
 ## The builder check
 
 Brainstorming (superpowers v7) runs a builder check once a project's full
-design is written: a fresh agent reads the spec as the person who must plan
-from it, with no way to ask its author, and lists where it would have to
-guess. Loom's copy of brainstorming sends it to `superpowers:builder-check`
+design is written: a fresh agent reads the spec, the code it names and the
+CLAUDE.md of each package the work would touch, as the person who must plan
+from it with no way to ask its author, and lists where it would have to
+guess, weighing a gap only the owner could close as important.
+Loom's copy of brainstorming sends it to `superpowers:builder-check`
 (Sonnet @ high, a 5-minute cache) with the domain and the spec's path, never to
 a general-purpose subagent, which would run at the session's model. Its report
 is the questions, ranked, each with what its answer changes about the plan, or
