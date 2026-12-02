@@ -143,7 +143,7 @@ func TestFlowOf_TheQuestionIsTheCard(t *testing.T) {
 		"meanings": map[string]any{"retry": "runs it again", "stop": "ends the run here"},
 		"thread": []any{turn(true, "why?", []any{}, false, ""), turn(false, "no room", []any{opt("hide it", "simple", false, false)}, false, ""),
 			turn(true, "and?", []any{}, false, ""), turn(false, "", []any{}, true, ""), turn(false, "", []any{}, false, "a usage limit")},
-		"discuss": true, "replying": true}, got["question"])
+		"discuss": true, "replying": true, "earlier": float64(0)}, got["question"])
 }
 
 func TestFlowOf_ACardWithNoPathsOrWordsSendsEmptyLists(t *testing.T) {
@@ -316,4 +316,24 @@ func TestFlowSummaryOf_AsksFollowsTheCardWhenTheSummaryHasNoQuestion(t *testing.
 	assert.Equal(t, flowQuestionKind("engine-lost"), flowSummaryOf(f).Asks)
 	f.Card = nil
 	assert.Equal(t, flowQuestionKind(""), flowSummaryOf(f).Asks)
+}
+
+// The fleet's flow summary changes when the manager starts or stops replying,
+// which is what reads the board again (flowKey): a reply that lands in the
+// same second as the owner's message moves no Updated stamp.
+func TestFlowSummaryOf_SaysWhenTheManagerIsReplying(t *testing.T) {
+	assert.False(t, flowSummaryOf(core.FlowSummary{}).Replying)
+	assert.False(t, flowSummaryOf(core.FlowSummary{Card: &core.FlowCard{Run: "r"}}).Replying)
+	got := flowSummaryOf(core.FlowSummary{Card: &core.FlowCard{Run: "r", Replying: true}})
+	assert.True(t, got.Replying)
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"replying":true`)
+}
+
+func TestFlowOf_TheCardSaysHowManyEarlierEntriesItLeftOut(t *testing.T) {
+	view := core.FlowView{Detail: flowview.FlowDetail{Question: &flowrun.Question{Key: "k1", Kind: flowrun.KindBlocked}}}
+	raw, err := json.Marshal(flowOf(view, false, &core.FlowCard{Run: "r", Key: "k1", Kind: "blocked", Thread: []core.FlowTurn{{Owner: true, Text: "q"}}, Earlier: 6}))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"earlier":6`)
 }

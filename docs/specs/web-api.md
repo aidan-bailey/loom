@@ -529,6 +529,7 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `thread`: `FlowTurn[] | null`
 - `discuss`: `boolean`
 - `replying`: `boolean`
+- `earlier`: `number`
 
 ### `FlowResumeBody`
 
@@ -590,6 +591,7 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `updated`: `string`
 - `unreadable`: `string`
 - `spent`: `number | null`
+- `replying`: `boolean`
 
 ### `FlowTurn`
 

@@ -267,4 +267,6 @@ func TestWordMeaning_EveryWordOfEveryKindHasOne(t *testing.T) {
 	}
 	assert.Contains(t, WordMeaning(KindTriage, WordContinue, true), "no cross-story decisions")
 	assert.Empty(t, WordMeaning(KindTriage, "nope", true))
+	assert.Equal(t, lastContinue, LastRoundMeaning(WordContinue), "a last round's continue runs the check on the skeleton as it stands")
+	assert.Equal(t, draftStop, LastRoundMeaning(WordStop))
 }

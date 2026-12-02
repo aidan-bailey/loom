@@ -55,6 +55,19 @@ var draftMeanings = map[string]map[string]string{
 	KindDesignFinding: {WordContinue: "goes on as the skeleton stands; the finding gets no fix"},
 }
 
+// LastRoundMeaning is what word does on a draft's last round, whose question
+// takes only continue and stop whatever its kind: continue runs the
+// question's check on the skeleton as it stands, and stop ends the draft.
+func LastRoundMeaning(word string) string {
+	switch word {
+	case WordContinue:
+		return lastContinue
+	case WordStop:
+		return draftStop
+	}
+	return ""
+}
+
 // WordMeaning is what word does to a question of kind, in a draft when draft
 // is set: one line for the owner's card, or "" for a word the kind doesn't
 // take. In a draft stop always ends the draft, and continue on a kind

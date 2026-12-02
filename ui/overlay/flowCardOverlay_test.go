@@ -315,7 +315,7 @@ func TestFlowCardOverlay_ReplyingRefusesAnAsk(t *testing.T) {
 	assert.Equal(t, FlowCardNone, act, "the daemon would refuse a turn while one runs")
 	assert.Contains(t, renderFlowCard(o), "the manager is replying")
 
-	o.SetThread(nil, false)
+	o.SetThread(nil, 0, false)
 	_, text, act := o.HandleKeyPress(capsKey("enter"))
 	assert.Equal(t, FlowCardAsk, act, "the reply came: the text kept asks")
 	assert.Equal(t, "and now?", text)
@@ -406,13 +406,43 @@ func TestFlowCardOverlay_SetThreadWithNothingNewLeavesTheScrollAndTheNote(t *tes
 		o.HandleKeyPress(tea.KeyPressMsg{Code: tea.KeyPgUp})
 	}
 	o.SetAsked()
-	o.SetThread(c.Thread, false)
+	o.SetThread(c.Thread, 0, false)
 	out := renderFlowCard(o)
 	assert.Contains(t, out, "turn 00", "the same thread keeps the scroll")
 	assert.Contains(t, out, "asked the manager", "and the note")
 
-	o.SetThread(append(c.Thread, FlowCardTurn{Text: "a new reply"}), false)
+	o.SetThread(append(c.Thread, FlowCardTurn{Text: "a new reply"}), 0, false)
 	out = renderFlowCard(o)
 	assert.Contains(t, out, "a new reply", "a new entry goes back to the newest")
 	assert.NotContains(t, out, "asked the manager")
+}
+
+// Once the discussion has had its turns the card offers none, but Enter, which
+// asked twelve times, must not now send the text as the answer.
+func TestFlowCardOverlay_EnterNeverAnswersOnceTheDiscussionIsSpent(t *testing.T) {
+	c := discussCard()
+	c.Discuss = false
+	c.Thread = []FlowCardTurn{{Owner: true, Text: "why?"}, {Text: "because"}}
+	o := NewFlowCardOverlay(c)
+	o.HandleKeyPress(capsKey("tab"))
+	typeFlowCard(o, "rename it")
+	_, _, act := o.HandleKeyPress(capsKey("enter"))
+	assert.Equal(t, FlowCardNone, act)
+	out := renderFlowCard(o)
+	assert.Contains(t, out, "the discussion has had its turns")
+	assert.Contains(t, out, "ctrl+s send as the answer")
+	assert.NotContains(t, out, "enter send")
+	_, text, act := o.HandleKeyPress(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	assert.Equal(t, FlowCardAnswer, act)
+	assert.Equal(t, "rename it", text)
+}
+
+func TestFlowCardOverlay_SaysHowManyEarlierEntriesTheCardLeftOut(t *testing.T) {
+	c := discussCard()
+	c.Thread = []FlowCardTurn{{Owner: true, Text: "and the tests?"}, {Text: "they pass"}}
+	c.Earlier = 6
+	out := renderFlowCard(NewFlowCardOverlay(c))
+	assert.Contains(t, out, "6 earlier entries not shown")
+	c.Earlier = 0
+	assert.NotContains(t, renderFlowCard(NewFlowCardOverlay(c)), "earlier")
 }

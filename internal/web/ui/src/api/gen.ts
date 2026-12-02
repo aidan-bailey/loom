@@ -248,6 +248,7 @@ export interface FlowQuestion {
   thread: FlowTurn[] | null;
   discuss: boolean;
   replying: boolean;
+  earlier: number;
 }
 
 export interface FlowResumeBody {
@@ -309,6 +310,7 @@ export interface FlowSummary {
   updated: string;
   unreadable: string;
   spent: number | null;
+  replying: boolean;
 }
 
 export interface FlowTurn {

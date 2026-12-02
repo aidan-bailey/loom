@@ -219,7 +219,11 @@ func summaryOf(f *flow, stages []Stage) Summary {
 			s.Asks = r.st.Question.Kind
 			q := *r.st.Question
 			s.OpenQuestion = &q
-			s.Thread, s.Discuss = discussOf(f.stateDir, &r.st.Common, q, false)
+			var mod time.Time
+			s.Thread, s.Discuss, mod = discussOf(f.stateDir, &r.st.Common, q, false)
+			if mod.After(s.Updated) {
+				s.Updated = mod
+			}
 		}
 	} else if d := f.draft(); kind == KindDraft && d != nil && d.st != nil {
 		s.Kind = KindDraft
@@ -230,7 +234,11 @@ func summaryOf(f *flow, stages []Stage) Summary {
 			s.Asks = d.st.Question.Kind
 			q := *d.st.Question
 			s.OpenQuestion = &q
-			s.Thread, s.Discuss = discussOf(f.stateDir, &d.st.Common, q, true)
+			var mod time.Time
+			s.Thread, s.Discuss, mod = discussOf(f.stateDir, &d.st.Common, q, true)
+			if mod.After(s.Updated) {
+				s.Updated = mod
+			}
 		}
 	} else if f.supervised != "" {
 		s.Phase = f.supPhase

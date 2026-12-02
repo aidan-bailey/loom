@@ -151,8 +151,11 @@ type FlowCard struct {
 	Options   []FlowOption
 	Meanings  map[string]string
 	Thread    []FlowTurn
-	Discuss   bool
-	Replying  bool
+	// Earlier is how many older entries of the discussion Thread leaves out:
+	// a view carries only the newest within flowThreadMax.
+	Earlier  int
+	Discuss  bool
+	Replying bool
 }
 
 // FlowOption is one answer a card offers: Answer is what is sent as the

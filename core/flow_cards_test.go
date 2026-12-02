@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -896,7 +897,7 @@ func TestFlowCards_ARedoMakesContinueSayItDropsTheWork(t *testing.T) {
 	card := f.m.viewOf(f.inst).Flows[0].Card
 	require.NotNil(t, card)
 	assert.Equal(t, []FlowOption{{Answer: "Redo: keep your settlement from s, and fix: x", Note: "the manager's work, fixed", Redo: true}}, card.Options)
-	assert.True(t, strings.HasPrefix(card.Meanings["continue"], flowcore.WordMeaning(q.Kind, "continue", true)), card.Meanings["continue"])
+	assert.True(t, strings.HasPrefix(card.Meanings["continue"], flowcore.LastRoundMeaning("continue")), "a last round's continue: %s", card.Meanings["continue"])
 	assert.Contains(t, card.Meanings["continue"], "drops the manager's rejected work")
 	assert.NotContains(t, card.Meanings["stop"], "drops")
 }
@@ -977,4 +978,83 @@ func TestDiscussFlow_RefusesATextOverTheLimit(t *testing.T) {
 	f.m.DiscussFlow(f.id, "r", "k", strings.Repeat("x", flowcore.DiscussMax), 2)
 	f.pump(t)
 	assert.Len(t, f.calls, 1)
+}
+
+// A turn whose agent job has ended, but whose reply nobody read (its follower
+// died with the host, or was cancelled), is no longer replying: the owner can
+// ask again, and the ask reads the ended turn first.
+func TestFlowCards_AReplyingTurnWhoseJobEndedIsNoLongerReplying(t *testing.T) {
+	f := newFlowFixture(t)
+	q := flowrun.Question{Key: "k", Kind: flowrun.KindNeedsContext, Text: "Which port?"}
+	thread := []flowview.ThreadEntry{{Owner: true, Text: "Why?"}, {Replying: true, Run: "r-talk-1", Job: 41}}
+	f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindRun, Status: flowrun.Parked, Run: "r", Asks: q.Kind, OpenQuestion: &q, Thread: thread, Discuss: true}}
+	f.job(41, sched.KindAgent, 0, sched.Running)
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	card := f.m.viewOf(f.inst).Flows[0].Card
+	require.NotNil(t, card)
+	assert.True(t, card.Replying, "its job still runs")
+
+	f.setState(41, sched.Done)
+	card = f.m.viewOf(f.inst).Flows[0].Card
+	assert.False(t, card.Replying, "its job ended: nothing is replying")
+	assert.Equal(t, FlowTurn{Failed: flowTurnUnread}, card.Thread[1])
+
+	f.m.queue.store.Jobs = nil
+	card = f.m.viewOf(f.inst).Flows[0].Card
+	assert.False(t, card.Replying, "a job the queue no longer holds is no reply in progress")
+}
+
+// The view carries a discussion once, on the card, and only its newest
+// entries within flowThreadMax, counting the rest in Earlier: every view
+// change sends every client every session's flows.
+func TestFlowCards_TheViewCarriesTheThreadOnceAndBounded(t *testing.T) {
+	f := newFlowFixture(t)
+	q := flowrun.Question{Key: "k", Kind: flowrun.KindNeedsContext, Text: "Which port?"}
+	var thread []flowview.ThreadEntry
+	for i := range 12 {
+		thread = append(thread,
+			flowview.ThreadEntry{Owner: true, Text: fmt.Sprintf("q%02d %s", i, strings.Repeat("x", 3000))},
+			flowview.ThreadEntry{Text: fmt.Sprintf("a%02d %s", i, strings.Repeat("y", 6000)), Options: []flowcore.Option{{Answer: "4300", Note: "the default"}}})
+	}
+	f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindRun, Status: flowrun.Parked, Run: "r", Asks: q.Kind, OpenQuestion: &q, Thread: thread, Discuss: true}}
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	v := f.m.viewOf(f.inst)
+	assert.Nil(t, v.Flows[0].Thread, "the summary's own copy goes once the card holds it")
+	card := v.Flows[0].Card
+	require.NotNil(t, card)
+	size := 0
+	for _, e := range card.Thread {
+		size += len(e.Text) + len(e.Failed)
+		for _, o := range e.Options {
+			size += len(o.Answer) + len(o.Note)
+		}
+	}
+	assert.LessOrEqual(t, size, flowThreadMax)
+	require.NotEmpty(t, card.Thread)
+	assert.True(t, strings.HasPrefix(card.Thread[len(card.Thread)-1].Text, "a11 "), "the newest entries stay")
+	assert.Equal(t, 24-len(card.Thread), card.Earlier)
+	assert.Positive(t, card.Earlier)
+
+	f.sums[0].Thread = thread[:4]
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	card = f.m.viewOf(f.inst).Flows[0].Card
+	assert.Len(t, card.Thread, 4, "a short thread goes whole")
+	assert.Zero(t, card.Earlier)
+}
+
+// A draft's last round says what continue does there: it runs the question's
+// check on the skeleton as it stands, which the kind's own line doesn't say.
+func TestFlowCards_ALastRoundCardSaysWhatContinueDoesThere(t *testing.T) {
+	f := newFlowFixture(t)
+	q := flowrun.Question{Key: "settle:5", Kind: flowcore.KindSettle, Text: "Question.", Last: true}
+	f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindDraft, Status: flowrun.Parked, Run: "p-draft", Asks: q.Kind, OpenQuestion: &q}}
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	card := f.m.viewOf(f.inst).Flows[0].Card
+	require.NotNil(t, card)
+	assert.Equal(t, flowcore.LastRoundMeaning(flowcore.WordContinue), card.Meanings[flowcore.WordContinue])
+	assert.Equal(t, flowcore.LastRoundMeaning(flowcore.WordStop), card.Meanings[flowcore.WordStop])
 }

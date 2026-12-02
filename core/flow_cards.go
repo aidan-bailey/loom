@@ -55,6 +55,9 @@ func flowCardOf(run string, q flowrun.Question, draft bool, thread []flowview.Th
 	redo := slices.ContainsFunc(q.Options, func(o flowcore.Option) bool { return o.Redo })
 	for _, w := range words {
 		m := flowcore.WordMeaning(q.Kind, w, draft)
+		if q.Last {
+			m = flowcore.LastRoundMeaning(w)
+		}
 		if m == "" {
 			continue
 		}
@@ -70,7 +73,61 @@ func flowCardOf(run string, q flowrun.Question, draft bool, thread []flowview.Th
 		card.Thread = append(card.Thread, FlowTurn{Owner: e.Owner, Text: e.Text, Options: flowOptions(e.Options, ""), Replying: e.Replying, Failed: e.Failed})
 	}
 	card.Replying = len(thread) > 0 && thread[len(thread)-1].Replying
+	card.Thread, card.Earlier = newestTurns(card.Thread, flowThreadMax)
 	return card
+}
+
+// flowThreadMax is the most bytes of a discussion's text a card carries in a
+// view: every view change sends every client every session's flows, and a
+// thread can reach twelve turns of a 4 KiB message and a 6 KiB reply each.
+const flowThreadMax = 32 << 10
+
+// turnBytes is what turn costs a view: its texts and its options'.
+func turnBytes(t FlowTurn) int {
+	n := len(t.Text) + len(t.Failed)
+	for _, o := range t.Options {
+		n += len(o.Answer) + len(o.Note)
+	}
+	return n
+}
+
+// newestTurns is the newest entries of thread whose bytes fit within max,
+// the newest always, and how many older ones it leaves out.
+func newestTurns(thread []FlowTurn, max int) ([]FlowTurn, int) {
+	size, i := 0, len(thread)
+	for i > 0 {
+		n := turnBytes(thread[i-1])
+		if size+n > max && i < len(thread) {
+			break
+		}
+		size += n
+		i--
+	}
+	return thread[i:], i
+}
+
+// flowTurnUnread is a turn's entry when the record says it replies but its
+// agent job has ended: its follower ended first (a host crash, a cancel),
+// so nobody read the reply. The next ask reads it (flow_discuss.go's
+// settleLastTurn), so the card lets the owner ask.
+const flowTurnUnread = "the turn ended, but its reply was not read: ask again, and it is read first"
+
+// settleReplying marks c's replying turn as ended when its agent job (job,
+// from the look's thread) is no longer running in the queue, as engineLost
+// judges an engine: a queue that isn't loaded has no opinion.
+func (m *Model) settleReplying(c *FlowCard, job int64) {
+	if c == nil || !c.Replying || job == 0 || len(c.Thread) == 0 {
+		return
+	}
+	q := m.queue
+	if q == nil || !q.ready() {
+		return
+	}
+	if i := q.index(sched.JobID(job)); i >= 0 && !q.store.Jobs[i].State.Finished() {
+		return
+	}
+	c.Replying = false
+	c.Thread[len(c.Thread)-1] = FlowTurn{Failed: flowTurnUnread}
 }
 
 // redoContinue is added to continue's meaning on a card that offers the

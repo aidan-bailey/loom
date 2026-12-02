@@ -3,6 +3,7 @@ package flowview
 import (
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
 )
@@ -14,13 +15,16 @@ const replyMax = 6 << 10
 // ThreadEntry is one entry of a parked question's discussion as its card
 // shows it (spec docs/superpowers/specs/2026-12-02-manager-card-discussion-design.md
 // §5): the owner's message (Owner), or the manager's reply to it, read from
-// the turn's agent record: its text and options, Replying while the turn
-// runs, or Failed saying why it ended without one. Run names the turn.
+// the turn's agent record: its text and options, Replying while the record
+// says the turn runs, with Job its agent job (core, which holds the queue,
+// judges whether the job still runs), or Failed saying why it ended without
+// one. Run names the turn.
 type ThreadEntry struct {
 	Owner    bool
 	Text     string
 	Options  []flowcore.Option
 	Replying bool
+	Job      int64
 	Failed   string
 	Run      string
 }
@@ -45,6 +49,9 @@ func replyOf(agents, run string, keep func(flowcore.Option) bool) ThreadEntry {
 		return e
 	case !rec.Ended():
 		e.Replying = true
+		if n := len(rec.Jobs); n > 0 {
+			e.Job = int64(rec.Jobs[n-1].ID)
+		}
 		return e
 	}
 	path := filepath.Join(agents, run, "report.md")
@@ -67,6 +74,21 @@ func replyOf(agents, run string, keep func(flowcore.Option) bool) ThreadEntry {
 		}
 	}
 	return e
+}
+
+// threadMod is the newest mtime of turns' records and reports in agents, the
+// zero time for none: a reply lands in those files alone, and the flow's
+// Updated, which reads a board again on a client, must move with it.
+func threadMod(agents string, turns []flowcore.Turn) time.Time {
+	var t time.Time
+	for _, tu := range turns {
+		for _, p := range []string{flowcore.AgentPath(agents, tu.Run), filepath.Join(agents, tu.Run, "report.md")} {
+			if info, err := os.Stat(p); err == nil && info.ModTime().After(t) {
+				t = info.ModTime()
+			}
+		}
+	}
+	return t
 }
 
 // cutUTF8 is s cut to at most n bytes, never inside a rune.
@@ -96,9 +118,11 @@ func keepOption(q flowcore.Question, draft bool) func(flowcore.Option) bool {
 	}
 }
 
-// discussOf is the open question q's thread in c and whether its card
-// offers a discussion: the run has a spec and the thread is under its limit.
-func discussOf(stateDir string, c *flowcore.Common, q flowcore.Question, draft bool) ([]ThreadEntry, bool) {
+// discussOf is the open question q's thread in c, whether its card offers a
+// discussion (the run has a spec and the thread is under its limit), and
+// the newest mtime of its turns' files (threadMod).
+func discussOf(stateDir string, c *flowcore.Common, q flowcore.Question, draft bool) ([]ThreadEntry, bool, time.Time) {
 	turns := c.Threads[q.Key]
-	return threadOf(filepath.Join(stateDir, "agents"), turns, keepOption(q, draft)), c.Spec != "" && len(turns) < flowcore.DiscussTurns
+	agents := filepath.Join(stateDir, "agents")
+	return threadOf(agents, turns, keepOption(q, draft)), c.Spec != "" && len(turns) < flowcore.DiscussTurns, threadMod(agents, turns)
 }

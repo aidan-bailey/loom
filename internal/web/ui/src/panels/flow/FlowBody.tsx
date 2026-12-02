@@ -254,14 +254,17 @@ function Options({
 }
 
 // Thread is the card's discussion with the manager: each owner message, then each reply with its
-// options, "replying…" while its turn runs, or why it failed.
+// options, "replying…" while its turn runs, or why it failed. earlier counts the older entries the
+// card leaves out (a view carries only the newest).
 function Thread({
   turns,
+  earlier,
   session,
   run,
   qkey,
 }: {
   turns: FlowTurn[];
+  earlier: number;
   session: number;
   run: string;
   qkey: string;
@@ -269,6 +272,7 @@ function Thread({
   if (turns.length === 0) return null;
   return (
     <ol aria-label="discussion" className="mt-3 flex flex-col gap-2">
+      {earlier > 0 ? <li className={LEGEND}>{`${earlier} earlier entries not shown`}</li> : null}
       {turns.map((turn, i) => (
         <li key={i} className={turn.owner ? "self-end text-right" : ""}>
           <p className={LEGEND}>{turn.owner ? "you" : "manager"}</p>
@@ -356,7 +360,13 @@ function Question({ flow, id }: { flow: Flow; id: string }): ReactElement | null
         </div>
       ) : null}
       {lost ? null : (
-        <Thread turns={question.thread ?? []} session={session} run={run} qkey={question.key} />
+        <Thread
+          turns={question.thread ?? []}
+          earlier={question.earlier ?? 0}
+          session={session}
+          run={run}
+          qkey={question.key}
+        />
       )}
       {!lost && (question.free || question.discuss) ? (
         <Reply

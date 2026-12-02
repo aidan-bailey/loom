@@ -1,6 +1,8 @@
 package flowcore
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -122,4 +124,21 @@ func TestParseOption_NoSeparatorIsAllAnswer(t *testing.T) {
 	assert.Equal(t, Option{Answer: "accept"}, ParseOption("accept"))
 	assert.Equal(t, Option{Answer: "a", Note: "b — c"}, ParseOption("a — b — c"), "only the first separator splits")
 	assert.Equal(t, Option{Answer: "x-y", Note: "z"}, ParseOption("  x-y  --  z "))
+}
+
+func TestOptions_AreBoundedInCountAndSize(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("OWNER: which?\nOPTION: " + strings.Repeat("y", OptionMax) + " — too long to be a button\n")
+	for i := range OptionsMax + 2 {
+		fmt.Fprintf(&b, "OPTION: a%d — n\n", i)
+	}
+	report := b.String() + "STATUS: DONE"
+	v, err := ParseVerdict(report, nil)
+	require.NoError(t, err)
+	require.Len(t, v.Options, OptionsMax, "a manager's options are capped")
+	assert.Equal(t, "a0", v.Options[0].Answer, "an option over the size bound is dropped, not cut")
+
+	_, opts := ReadReply(report)
+	require.Len(t, opts, OptionsMax)
+	assert.Equal(t, "a0", opts[0].Answer)
 }

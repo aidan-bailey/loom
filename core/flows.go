@@ -234,6 +234,12 @@ func (m *Model) flowSummaries(id InstanceID) []FlowSummary {
 	out := make([]FlowSummary, 0, len(fs.sums))
 	for _, s := range fs.sums {
 		f := FlowSummary{Summary: s, Lost: m.engineLost(s), Card: fs.cardOf(s)}
+		if n := len(s.Thread); n > 0 {
+			m.settleReplying(f.Card, s.Thread[n-1].Job)
+		}
+		// The card carries the discussion; the summary's own copy would send
+		// it twice in every view.
+		f.Summary.Thread = nil
 		if pr, ok := fs.priced[s.Run]; ok && s.Run != "" && pr.p != nil && pr.err == "" {
 			f.Spent, f.Priced = pr.p.Total.USD, true
 		}

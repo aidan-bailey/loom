@@ -548,3 +548,22 @@ func TestFlowCard_ARefreshWithTheSameThreadKeepsTheScroll(t *testing.T) {
 	viewsChanged(m) // another session's change, or this one's with the same thread
 	assert.Contains(t, renderOpenCard(t, m), "turn 00", "an unchanged thread keeps where the owner scrolled to")
 }
+
+func TestFlowCard_TheOverlayTakesTheCardsEarlierCount(t *testing.T) {
+	c := discussCard()
+	c.Thread = []core.FlowTurn{{Owner: true, Text: "and?"}, {Text: "done"}}
+	c.Earlier = 4
+	m, w, inst := flowHome(t, c)
+	runAnswerFlowCard(m)
+	assert.Contains(t, renderOpenCard(t, m), "4 earlier entries not shown")
+
+	c2 := c
+	c2.Thread = []core.FlowTurn{{Text: "done"}, {Owner: true, Text: "next?"}, {Replying: true}}
+	c2.Earlier, c2.Replying = 5, true
+	w.setCard(idOf(m, inst), &c2)
+	viewsChanged(m)
+	for range 5 {
+		pressFlowCard(t, m, "pgup") // the count sits above the oldest entry shown
+	}
+	assert.Contains(t, renderOpenCard(t, m), "5 earlier entries not shown", "a refresh brings the new count")
+}

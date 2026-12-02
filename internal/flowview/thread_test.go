@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowrun"
@@ -61,7 +62,7 @@ func TestSummary_ThreadReadsRepliesFromTheTurnsRecords(t *testing.T) {
 		{Owner: true, Text: "Why not rename it?", Run: "r-talk-1"},
 		{Text: "Renaming breaks S3.", Options: []flowcore.Option{{Answer: "accept", Note: "leave it"}}, Run: "r-talk-1"},
 		{Owner: true, Text: "And the tests?", Run: "r-talk-2"},
-		{Replying: true, Run: "r-talk-2"},
+		{Replying: true, Run: "r-talk-2", Job: 1},
 	}, got[0].Thread)
 }
 
@@ -128,4 +129,33 @@ func TestSummary_ALongReplyIsCutWithItsPath(t *testing.T) {
 	text := got[0].Thread[1].Text
 	assert.LessOrEqual(t, len(text), replyMax+300)
 	assert.Contains(t, text, "… (the whole reply: "+filepath.Join(state, "agents", "r-talk-1", "report.md")+")")
+}
+
+func TestSummary_ASettledTurnMovesTheFlowsUpdated(t *testing.T) {
+	repo, base, records, state := parkedOn(t, designQ(), specP, flowcore.Turn{Text: "Why?", Run: "r-talk-1"})
+	writeTurn(t, state, "r-talk-1", flowcore.AgentRunning, "", "")
+	before, err := Find(repo, base, records)
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+
+	writeTurn(t, state, "r-talk-1", "DONE", "Because.\nSTATUS: DONE", "")
+	later := before[0].Updated.Add(time.Hour)
+	require.NoError(t, os.Chtimes(filepath.Join(state, "agents", "r-talk-1", "report.md"), later, later))
+	after, err := Find(repo, base, records)
+	require.NoError(t, err)
+	assert.True(t, after[0].Updated.Equal(later), "a reply landing is an update of its flow: %v", after[0].Updated)
+
+	latest := later.Add(time.Hour)
+	require.NoError(t, os.Chtimes(flowcore.AgentPath(filepath.Join(state, "agents"), "r-talk-1"), latest, latest))
+	after, err = Find(repo, base, records)
+	require.NoError(t, err)
+	assert.True(t, after[0].Updated.Equal(latest), "so is the turn's record changing")
+}
+
+func TestSummary_AReplyingTurnNamesItsJob(t *testing.T) {
+	repo, base, records, state := parkedOn(t, designQ(), specP, flowcore.Turn{Text: "Why?", Run: "r-talk-1"})
+	writeTurn(t, state, "r-talk-1", flowcore.AgentRunning, "", "")
+	got, err := Find(repo, base, records)
+	require.NoError(t, err)
+	assert.Equal(t, ThreadEntry{Replying: true, Run: "r-talk-1", Job: 1}, got[0].Thread[1], "core judges a replying turn by its job")
 }

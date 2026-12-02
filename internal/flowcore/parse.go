@@ -179,6 +179,25 @@ type Option struct {
 	Redo   bool   `json:"redo,omitempty"`
 }
 
+// OptionsMax is the most options a report gives a card, and OptionMax the
+// most bytes of an option's answer and note together: every view change
+// sends every client the open cards, and a card has no room for more.
+const (
+	OptionsMax = 6
+	OptionMax  = 1 << 10
+)
+
+// addOption is options with the OPTION: line value read onto its end, unless
+// options already hold OptionsMax or the option is over OptionMax, which is
+// dropped whole: a cut answer would be another answer.
+func addOption(options []Option, value string) []Option {
+	o := ParseOption(value)
+	if len(options) >= OptionsMax || len(o.Answer)+len(o.Note) > OptionMax {
+		return options
+	}
+	return append(options, o)
+}
+
 // ParseOption reads an OPTION: line's value: the answer before its first
 // " — " (else " -- "), the note after it, both trimmed. With no separator
 // all of it is the answer.
@@ -217,7 +236,7 @@ func ParseVerdict(report string, tags []string) (Verdict, error) {
 		} else if t, ok := TagLine(line, "CONTEXT:"); ok {
 			v.Context = t
 		} else if t, ok := TagLine(line, "OPTION:"); ok {
-			v.Options = append(v.Options, ParseOption(t))
+			v.Options = addOption(v.Options, t)
 		} else {
 			for _, tag := range tags {
 				if t, ok := TagLine(line, tag); ok {

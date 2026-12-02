@@ -75,9 +75,11 @@ type FlowCardView struct {
 	Meanings map[string]string
 	// FreeText says the kind takes a typed answer.
 	FreeText bool
-	// Thread is the card's discussion with the manager, Discuss says the
-	// card offers one, and Replying says the manager's turn still runs.
+	// Thread is the card's discussion with the manager (its newest
+	// entries; Earlier counts the older ones it leaves out), Discuss says
+	// the card offers one, and Replying says the manager's turn still runs.
 	Thread            []FlowCardTurn
+	Earlier           int
 	Discuss, Replying bool
 }
 
@@ -188,11 +190,12 @@ func (o *FlowCardOverlay) picks() []string {
 // changed neither changes nothing; one that did takes the window back to
 // the newest entry, and the note an ask left goes. Every view change in the
 // fleet brings a look, so resetting on each would undo the owner's scroll.
-func (o *FlowCardOverlay) SetThread(thread []FlowCardTurn, replying bool) {
-	if replying == o.card.Replying && slices.EqualFunc(thread, o.card.Thread, sameTurn) {
+func (o *FlowCardOverlay) SetThread(thread []FlowCardTurn, earlier int, replying bool) {
+	if replying == o.card.Replying && earlier == o.card.Earlier && slices.EqualFunc(thread, o.card.Thread, sameTurn) {
 		return
 	}
 	o.card.Thread = cloneThread(thread)
+	o.card.Earlier = earlier
 	o.card.Replying = replying
 	o.scroll = 0
 	o.note = ""
@@ -260,7 +263,7 @@ func (o *FlowCardOverlay) HandleKeyPress(msg tea.KeyPressMsg) (closed bool, text
 	switch key {
 	case "enter":
 		switch {
-		case typed == "":
+		case typed == "" || o.spent():
 		case !o.card.Discuss:
 			o.err = ""
 			return false, typed, FlowCardAnswer
@@ -289,6 +292,11 @@ func (o *FlowCardOverlay) HandleKeyPress(msg tea.KeyPressMsg) (closed bool, text
 	}
 	return false, "", FlowCardNone
 }
+
+// spent reports whether the card's discussion has had its turns: it has a
+// thread but offers no more. Enter, which asked until then, answers nothing
+// there; an answer takes ctrl+s, as an accidental answer can't be taken back.
+func (o *FlowCardOverlay) spent() bool { return !o.card.Discuss && len(o.card.Thread) > 0 }
 
 // edited clears what the last request left: its refusal, or its note.
 func (o *FlowCardOverlay) edited() {
@@ -426,6 +434,8 @@ func (o *FlowCardOverlay) Render() string {
 	switch {
 	case o.card.Replying:
 		foot.WriteString(flowCardHintStyle.Render("the manager is replying…") + "\n")
+	case o.spent():
+		foot.WriteString(flowCardHintStyle.Render("the discussion has had its turns: answer the question") + "\n")
 	case o.note != "":
 		foot.WriteString(flowCardHintStyle.Render(o.note) + "\n")
 	}
@@ -442,11 +452,14 @@ func (o *FlowCardOverlay) Render() string {
 	var discussion string
 	if len(thread) > 0 {
 		// The border and the padding take four lines, the label and the
-		// blank line above it two.
+		// blank line above it two, and the earlier count one more.
 		o.window = flowCardThreadLines
 		if o.height > 0 {
-			used := lipgloss.Height(top) + lipgloss.Height(field) + lipgloss.Height(foot.String())
-			o.window = max(o.height-4-2-used, flowCardThreadMin)
+			used := lipgloss.Height(top) + lipgloss.Height(field) + lipgloss.Height(foot.String()) + 4 + 2
+			if o.card.Earlier > 0 {
+				used++
+			}
+			o.window = max(o.height-used, flowCardThreadMin)
 		}
 		o.scroll = min(o.scroll, max(len(thread)-o.window, 0))
 		end := len(thread) - o.scroll
@@ -455,7 +468,11 @@ func (o *FlowCardOverlay) Render() string {
 		if len(thread) > o.window {
 			label = fmt.Sprintf("Discussion · lines %d-%d of %d", begin+1, end, len(thread))
 		}
-		discussion = "\n" + flowCardLabelStyle.Render(label) + "\n" + strings.Join(thread[begin:end], "\n") + "\n"
+		discussion = "\n" + flowCardLabelStyle.Render(label) + "\n"
+		if o.card.Earlier > 0 && begin == 0 {
+			discussion += flowCardHintStyle.Render(fmt.Sprintf("%d earlier entries not shown", o.card.Earlier)) + "\n"
+		}
+		discussion += strings.Join(thread[begin:end], "\n") + "\n"
 	}
 
 	border := lipgloss.NewStyle().
@@ -527,8 +544,8 @@ func (o *FlowCardOverlay) hints() string {
 	var h []string
 	picks := len(o.picks())
 	switch {
-	case o.typing && o.card.Discuss:
-		if !o.card.Replying {
+	case o.typing && (o.card.Discuss || o.spent()):
+		if o.card.Discuss && !o.card.Replying {
 			h = append(h, "enter ask the manager")
 		}
 		if o.card.FreeText {

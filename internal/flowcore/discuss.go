@@ -86,7 +86,7 @@ func ReadReply(report string) (text string, options []Option) {
 	var keep []string
 	for _, line := range strings.Split(report, "\n") {
 		if t, ok := TagLine(line, "OPTION:"); ok {
-			options = append(options, ParseOption(t))
+			options = addOption(options, t)
 			continue
 		}
 		if _, ok := TagLine(line, "STATUS:"); ok {

@@ -101,7 +101,7 @@ func (m *home) openFlowCard(v *core.InstanceView, c core.FlowCard) {
 		Session: v.Title, Run: c.Run, Kind: c.Kind, Story: c.Story, Context: c.Context,
 		Text: c.Text, Ask: c.Ask, Reading: c.Reading, Recommend: c.Recommend,
 		Paths: c.Paths, Options: flowCardOptions(c.Options), Words: c.Words, Meanings: c.Meanings, FreeText: c.FreeText,
-		Thread: flowCardThread(c.Thread), Discuss: c.Discuss, Replying: c.Replying,
+		Thread: flowCardThread(c.Thread), Earlier: c.Earlier, Discuss: c.Discuss, Replying: c.Replying,
 	})
 	o.SetSize(int(float32(m.lastWidth)*ui.OverlayWidthPercent), int(float32(m.lastHeight)*ui.OverlayHeightPercent))
 	m.flowCard = flowCardTarget{id: v.ID, run: c.Run, key: c.Key, kind: c.Kind}
@@ -206,5 +206,5 @@ func (m *home) refreshFlowCard() {
 	if c == nil || c.Run != t.run || c.Key != t.key {
 		return
 	}
-	o.SetThread(flowCardThread(c.Thread), c.Replying)
+	o.SetThread(flowCardThread(c.Thread), c.Earlier, c.Replying)
 }

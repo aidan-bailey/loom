@@ -665,6 +665,18 @@ describe("FlowBody boxes", () => {
     expect(screen.getByText(/a usage limit/)).toBeInTheDocument();
   });
 
+  it("says how many earlier entries the card left out, and nothing when it left none", () => {
+    const view = show({
+      flow: board((f) => {
+        if (f.question !== null) f.question.earlier = 6;
+      }),
+    });
+    expect(screen.getByText("6 earlier entries not shown")).toBeInTheDocument();
+    view.unmount();
+    show({ flow: board() });
+    expect(screen.queryByText(/earlier entries/)).toBeNull();
+  });
+
   it("sends the text through flowDiscuss on Ask and through flowAnswer on Answer with this", async () => {
     const flowDiscuss = vi.spyOn(api, "flowDiscuss").mockResolvedValue(noticesOk());
     const flowAnswer = vi.spyOn(api, "flowAnswer").mockResolvedValue(noticesOk());

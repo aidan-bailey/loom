@@ -44,6 +44,9 @@ type flowSummaryJSON struct {
 	Updated    string           `json:"updated"`
 	Unreadable string           `json:"unreadable"`
 	Spent      *float64         `json:"spent"`
+	// Replying says the manager is replying on the flow's card: its change
+	// is what reads a board again when a reply lands (flowKey).
+	Replying bool `json:"replying"`
 }
 
 func flowSummaryOf(f core.FlowSummary) flowSummaryJSON {
@@ -56,6 +59,7 @@ func flowSummaryOf(f core.FlowSummary) flowSummaryJSON {
 		// An engine-lost card has no open question in the summary, so its
 		// kind is what the flow tab's dot and the "Flow asks" list read.
 		s.Asks = flowQuestionKind(f.Card.Kind)
+		s.Replying = f.Card.Replying
 	}
 	if f.Lost {
 		s.Status = flowLost
@@ -154,6 +158,8 @@ type flowQuestionJSON struct {
 	Thread   []flowTurnJSON    `json:"thread"`
 	Discuss  bool              `json:"discuss"`
 	Replying bool              `json:"replying"`
+	// Earlier is how many older entries of the discussion thread leaves out.
+	Earlier int `json:"earlier"`
 }
 
 // flowOptionJSON is one answer a card offers (core.FlowOption): answer is
@@ -263,7 +269,7 @@ func flowOf(v core.FlowView, lost bool, card *core.FlowCard) flowJSON {
 			Paths: listOf(card.Paths), Ask: card.Ask, Reading: card.Reading, Recommend: card.Recommend,
 			Words: listOf(card.Words), Free: card.FreeText,
 			Context: card.Context, Options: flowOptionsOf(card.Options), Meanings: map[string]string{}, Thread: flowThreadOf(card.Thread),
-			Discuss: card.Discuss, Replying: card.Replying,
+			Discuss: card.Discuss, Replying: card.Replying, Earlier: card.Earlier,
 		}
 		maps.Copy(f.Question.Meanings, card.Meanings)
 	}

@@ -534,3 +534,5 @@ FlowTurn.owner: boolean
 FlowTurn.replying: boolean
 FlowTurn.text: string
 POST /api/v1/sessions/{id}/flow/discuss body=FlowDiscussBody resp=Notices ok=200
+FlowQuestion.earlier: number
+FlowSummary.replying: boolean

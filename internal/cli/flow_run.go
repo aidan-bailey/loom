@@ -933,8 +933,15 @@ func newFlowRunCancelCmd() *cobra.Command {
 						return err
 					}
 				}
-				if n := len(st.Agents); n > 0 && agentRecorded(dirs.agents, st.Agents[n-1]) {
-					if _, _, err := d.cancelAgentRun(dirs.agents, st.Agents[n-1]); err != nil {
+				// Every run in flight is cancelled, not the last named: a lane
+				// partner works while the run is parked, and a discussion turn
+				// is named after it. A step named before it started has no
+				// record and nothing to cancel.
+				for _, name := range st.Agents {
+					if !agentRecorded(dirs.agents, name) {
+						continue
+					}
+					if _, _, err := d.cancelAgentRun(dirs.agents, name); err != nil {
 						return err
 					}
 				}

@@ -15,6 +15,7 @@
     "updated": "now-4m",
     "unreadable": "",
     "spent": 4.71,
+    "replying": false,
     "part": ""
   },
   "stages": [
@@ -544,7 +545,8 @@
       }
     ],
     "discuss": true,
-    "replying": false
+    "replying": false,
+    "earlier": 0
   },
   "kept": [
     "Minor internal/flowview/detail.go:88 name the cache key"
@@ -559,6 +561,7 @@
   ],
   "costs": {
     "spent": 4.71,
+    "replying": false,
     "by_story": {
       "1": 1.41,
       "2": 1.1,
