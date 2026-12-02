@@ -409,9 +409,11 @@ func NextID(stateDir string, stem string) (string, error) {
 
 // Test seams, nil in production: beforeCopyRemoval runs between RemoveCopy's
 // check and the opening of its roots; afterCopyOpened after the copy's root is
-// open, just before the removal.
+// open, just before the removal; afterCopyChecked between the Lstat of the
+// copy's directory and the opening of its root.
 var (
 	beforeCopyRemoval func()
+	afterCopyChecked  func()
 	afterCopyOpened   func()
 )
 
@@ -470,6 +472,9 @@ func RemoveCopy(gitDir string, id string) error {
 	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("remove flow copy: %s is not a directory; nothing was removed", want)
 	}
+	if afterCopyChecked != nil {
+		afterCopyChecked()
+	}
 	flow, err := root.OpenRoot("loom-flow")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -478,6 +483,13 @@ func RemoveCopy(gitDir string, id string) error {
 		return fmt.Errorf("remove flow copy: %w", err)
 	}
 	defer flow.Close()
+	opened, err := flow.Stat(".")
+	if err != nil {
+		return fmt.Errorf("remove flow copy: %w", err)
+	}
+	if !os.SameFile(fi, opened) {
+		return fmt.Errorf("remove flow copy: %s changed while it was opened; nothing was removed", want)
+	}
 	if _, err := flow.Lstat(id); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {

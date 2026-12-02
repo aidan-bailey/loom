@@ -640,6 +640,18 @@ func TestRemoveCopy_FollowsNoLinkOut(t *testing.T) {
 		assert.Error(t, RemoveCopy(g, "p"))
 		assert.True(t, exists(filepath.Join(g, "objects", "p", "keep")))
 	})
+	t.Run("loom-flow swapped for a relative in-root link between the check and the open", func(t *testing.T) {
+		g := filepath.Join(t.TempDir(), "g")
+		writeFile(t, filepath.Join(g, "loom-flow", "p", "f"), "x")
+		writeFile(t, filepath.Join(g, "objects", "p", "keep"), "x")
+		afterCopyChecked = func() {
+			require.NoError(t, os.Rename(filepath.Join(g, "loom-flow"), filepath.Join(g, "loom-flow.old")))
+			require.NoError(t, os.Symlink("objects", filepath.Join(g, "loom-flow")))
+		}
+		t.Cleanup(func() { afterCopyChecked = nil })
+		assert.Error(t, RemoveCopy(g, "p"))
+		assert.True(t, exists(filepath.Join(g, "objects", "p", "keep")))
+	})
 	t.Run("loom-flow swapped for a link after the copy is open", func(t *testing.T) {
 		tmp := t.TempDir()
 		g := filepath.Join(tmp, "g")
