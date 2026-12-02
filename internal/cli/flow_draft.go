@@ -15,6 +15,7 @@ import (
 	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowdraft"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/spf13/cobra"
 )
@@ -164,13 +165,15 @@ func takeDraftsDir(tools draftTools, dirs *runDirs, plan, stem string, out io.Wr
 }
 
 func newFlowDraftStartCmd() *cobra.Command {
-	return &cobra.Command{
+	var pipeline string
+	cmd := &cobra.Command{
 		Use:   "start PLAN",
 		Short: "Check the repo and the plan's skeleton, write the draft's state, and queue its engine",
 		Long: "Refuses (exit 2) on a dirty tree, a doctor or skeleton-check FAIL, a plan that names no spec, a drafts " +
 			"directory holding files that no ended draft of this plan put there (one an ended draft names is moved aside " +
 			"to <dir>.<draft>), and while any run or draft here hasn't ended; exit 125 outside a session or when nothing " +
-			"was queued. Prints `started <draft>, job <N>`.",
+			"was queued. --pipeline ID stores the pipeline record's id in the state, and refuses (exit 2) a record that is " +
+			"missing, unreadable, newer, another plan's, not submitted, or not approved under this launch. Prints `started <draft>, job <N>`.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
@@ -210,6 +213,9 @@ func newFlowDraftStartCmd() *cobra.Command {
 			if err != nil {
 				return &ExitError{Code: exitUsage, Msg: "loom flow draft: the plan " + err.Error()}
 			}
+			if err := checkPipeline(dirs, engineDraft, pipeline, plan, flowpipe.StateSubmitted); err != nil {
+				return err
+			}
 			// The skeleton as the engine reads it: through its own effect, over a
 			// state that holds only the plan.
 			probe := newDraftFX(&runFX{cwd: cwd}, tools, &flowdraft.State{Common: flowcore.Common{Plan: plan}})
@@ -245,10 +251,11 @@ func newFlowDraftStartCmd() *cobra.Command {
 			st := &flowdraft.State{
 				Common: flowcore.Common{
 					Schema: flowdraft.Schema, Status: flowcore.Running, Plan: plan, Spec: spec, Base: base,
-					Start:   time.Now().UTC().Format(time.RFC3339),
-					Roster:  strings.TrimSpace(string(roster)), // the file holds the whole line (flow.RosterID)
-					Profile: blockLine(blocks["supervisor"], "Profile: "),
-					Memo:    map[string]json.RawMessage{},
+					Start:    time.Now().UTC().Format(time.RFC3339),
+					Roster:   strings.TrimSpace(string(roster)), // the file holds the whole line (flow.RosterID)
+					Profile:  blockLine(blocks["supervisor"], "Profile: "),
+					Memo:     map[string]json.RawMessage{},
+					Pipeline: pipeline,
 				},
 				Part: sk.Part, Budget: sk.BudgetDraft,
 			}
@@ -301,6 +308,8 @@ func newFlowDraftStartCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&pipeline, "pipeline", "", "the id of the pipeline record this draft belongs to")
+	return cmd
 }
 
 func newFlowDraftEngineCmd() *cobra.Command {
@@ -754,6 +763,9 @@ func newFlowDraftShowCmd() *cobra.Command {
 			}
 			w := c.OutOrStdout()
 			fmt.Fprintf(w, "%s: %s, %s\nplan: %s\n", st.ID, status, st.Phase, st.Plan)
+			if st.Pipeline != "" {
+				fmt.Fprintf(w, "pipeline: %s\n", st.Pipeline)
+			}
 			for _, s := range st.Stories {
 				printDraftRow(w, s)
 			}

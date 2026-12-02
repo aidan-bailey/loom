@@ -14,7 +14,9 @@ import (
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/sched"
+	"github.com/aidan-bailey/loom/session/claudemod"
 	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 )
@@ -47,6 +49,48 @@ func openRunDirs() (*runDirs, error) {
 		}
 	}
 	return d, nil
+}
+
+// checkPipeline refuses (exit 2, `loom flow <cmd> start: <line>`) a start
+// whose --pipeline id names a record that is not the one this start belongs
+// to: a bad id, no record, an unreadable or newer one, another plan's, one not
+// in the state wanted, and, last, one whose Launch is empty or is not
+// $LOOM_LAUNCH. It reads the record and writes nothing, makes no directory and
+// moves nothing, so a refusal leaves the engine's dirs as they were. An empty
+// id is no flag. The launch term guards against mistakes by the design session
+// and by shells (the daemon's start after an approve runs under the record's
+// launch); it is no secret: Launch is readable in the record, and a process
+// that copies it into $LOOM_LAUNCH passes.
+func checkPipeline(dirs *runDirs, cmd, id, plan, wanted string) error {
+	if id == "" {
+		return nil
+	}
+	refuse := func(format string, args ...any) error {
+		return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow %s start: ", cmd) + fmt.Sprintf(format, args...)}
+	}
+	if !flowpipe.PlainID(id) {
+		return refuse("bad pipeline id %q", id)
+	}
+	state, err := dirs.conf.State()
+	if err != nil {
+		return &ExitError{Code: exitNotRun, Msg: err.Error()}
+	}
+	rec, err := flowpipe.Load(flowpipe.Path(state, id))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return refuse("pipeline %s has no record", id)
+	case err != nil:
+		return refuse("pipeline %s: %v", id, err)
+	case rec.Newer():
+		return refuse("pipeline %s is from a newer loom", id)
+	case rec.Plan != plan:
+		return refuse("pipeline %s is for %s, not %s", id, rec.Plan, plan)
+	case rec.State != wanted:
+		return refuse("pipeline %s is %s, not %s; nothing was started", id, rec.State, wanted)
+	case rec.Launch == "" || rec.Launch != os.Getenv(claudemod.EnvLaunch):
+		return refuse("pipeline %s was not approved: --pipeline is the daemon's, run under the pipeline's launch", id)
+	}
+	return nil
 }
 
 // latestState is id checked, or dir's latest run or draft (cmd is engineRun
