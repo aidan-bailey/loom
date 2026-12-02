@@ -49,9 +49,15 @@ These thoughts mean STOP—you're rationalizing:
 | "This feels productive" | Undisciplined action wastes time. Skills prevent this. |
 | "I know what that means" | Knowing the concept ≠ using the skill. Invoke it. |
 
-## Claude Code
+## Running a plan one layer down
 
-Claude Code notes: `references/claude-code-tools.md`.
+Claude Code allows nested subagents, so when your human partner asks for it,
+or has said the session model is too expensive to spend on coordination,
+run a whole plan's subagent-driven development one layer down with
+superpowers:delegated-subagent-driven-development and the plan's path. Its
+final message carries a "Rulings I made" list: relay that list to your human
+partner verbatim, never summarised; it is how the decisions taken on their
+behalf reach them.
 
 ## User Instructions
 

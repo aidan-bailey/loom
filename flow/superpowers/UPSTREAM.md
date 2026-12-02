@@ -73,3 +73,7 @@ Each change loom made to upstream, with the spec section that asks for it.
    menu and using-git-worktrees' consent question are AskUserQuestion dialogs; open questions, the typed
    `discard` and the worktree-removal choice stay text. using-git-worktrees names `EnterWorktree` as the
    native tool; finishing leaves an entered worktree with `ExitWorktree`.
+9. **The delegated controller is a skill (spec §6.4).** `skills/delegated-subagent-driven-development/` is a
+   forked skill (`context: fork`, `agent: superpowers:sdd-controller`, the plan as its argument) carrying
+   `claude-code-tools.md`'s "controller one layer down" option, which using-superpowers now names in place of
+   the pointer to that file (deleted), with the rule to relay the rulings list verbatim.
