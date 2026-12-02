@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -176,4 +177,36 @@ func TestReconcileOrphans_KeepsHooksOfPreservedRecords(t *testing.T) {
 
 	assert.DirExists(t, preserved, "a preserved record's hooks folder must survive the sweep")
 	assert.NoDirExists(t, stray, "the sweep itself must still run")
+}
+
+func TestLoad_SweepsAnUnclaimedMCPConfig(t *testing.T) {
+	cfgDir := t.TempDir()
+	write := func(title string) string {
+		path, err := session.WriteMCPConfig(cfgDir, title, map[string]session.MCPServer{"a": {Command: "c"}})
+		require.NoError(t, err)
+		return path
+	}
+	ls := func(err error) cmd_test.MockCmdExec {
+		return cmd_test.MockCmdExec{
+			RunFunc: func(*exec.Cmd) error { return nil },
+			OutputFunc: func(*exec.Cmd) ([]byte, error) {
+				return nil, err
+			},
+		}
+	}
+	setup := func() (*Model, *Workspace, string, string) {
+		gone, kept := write("gone"), write("kept")
+		ws := NewWorkspace(WorkspaceParts{})
+		ws.add(newInst(t, "kept"))
+		return NewForTest(Options{}), ws, gone, kept
+	}
+
+	m, ws, gone, kept := setup()
+	m.reconcileOrphans(ws, cfgDir, "true", ls(errors.New("no server")))
+	assert.FileExists(t, gone, "tmux unanswered: nothing goes")
+	assert.FileExists(t, kept)
+
+	m.reconcileOrphans(ws, cfgDir, "true", ls(nil))
+	assert.NoFileExists(t, gone)
+	assert.FileExists(t, kept, "a claimed title's file stays")
 }

@@ -338,3 +338,107 @@ func TestKill_ASessionWhoseRepositoryIsGoneIsRemoved(t *testing.T) {
 	m.Deliver(res)
 	assert.NotContains(t, ws.instances(), inst, "the row is gone")
 }
+
+// mcpServersFixture is a server map whose values are the secrets a log must
+// never hold.
+func mcpServersFixture() map[string]session.MCPServer {
+	return map[string]session.MCPServer{
+		"a": {Command: "npx", Args: []string{"-y", "s3cret-token"}, Env: map[string]string{"TOKEN": "s3cret-token"}},
+		"b": {Command: "bare"},
+	}
+}
+
+// withMCPConfig writes inst's MCP config file under its config dir and gives
+// it the program that claims it.
+func withMCPConfig(t *testing.T, inst *session.Instance) string {
+	t.Helper()
+	path, err := session.WriteMCPConfig(inst.ConfigDir, inst.Title, mcpServersFixture())
+	require.NoError(t, err)
+	inst.SetProgram(session.BuildMCPConfigCommand("claude", path))
+	return path
+}
+
+// failedStartInst builds an unstarted instance in a fresh config dir whose
+// tmux new-session fails and whose has-session answers "can't find session"
+// (the usual failed start's shape), with its MCP config file on disk.
+func failedStartInst(t *testing.T, ws *Workspace, title string) (*session.Instance, string) {
+	t.Helper()
+	repo := gitRepo(t)
+	inst, err := session.NewInstance(session.InstanceOptions{Title: title, Path: repo, Program: "claude", ConfigDir: ws.configDir()})
+	require.NoError(t, err)
+	inst.SetBranchPrefix("t/")
+	path := withMCPConfig(t, inst)
+	srv := cmd_test.MockCmdExec{
+		RunFunc: func(c *exec.Cmd) error {
+			if cmd_test.TmuxSubcommand(c.Args) == "has-session" {
+				return errors.New("can't find session")
+			}
+			return nil
+		},
+		OutputFunc: func(*exec.Cmd) ([]byte, error) { return nil, nil },
+	}
+	inst.SetTmuxSessionForTest(tmux.NewSessionWithDeps(title, "claude", failingPtyFactory{}, srv))
+	return inst, path
+}
+
+// failingPtyFactory fails every tmux new-session, as a start that never
+// launches.
+type failingPtyFactory struct{}
+
+func (failingPtyFactory) Start(*exec.Cmd) (*os.File, error) {
+	return nil, errors.New("new-session failed")
+}
+func (failingPtyFactory) Close() {}
+
+func TestKillUnstarted_RemovesTheFailedStartsMCPConfig(t *testing.T) {
+	inst := newInst(t, "failed")
+	inst.ConfigDir = t.TempDir()
+	path := withMCPConfig(t, inst)
+
+	res := killUnstarted(inst)()
+
+	assert.NoFileExists(t, path)
+	assert.Equal(t, mcpReleased{path: path}, res)
+
+	other := newInst(t, "plain")
+	other.ConfigDir = t.TempDir()
+	otherPath := withMCPConfig(t, other)
+	other.SetProgram("claude")
+
+	killUnstarted(other)()
+
+	assert.FileExists(t, otherPath, "a record that never asked for the file keeps it")
+}
+
+func TestKillUnstarted_KeepsWhatKillKeptForAStartedInstance(t *testing.T) {
+	isolateTmux(t)
+	repo := gitRepo(t)
+	inst := pausedWorktreeInst(t, repo, "api", "b/api")
+	startHolder(t, "api", t.TempDir())
+	path := withMCPConfig(t, inst)
+
+	killUnstarted(inst)()
+
+	assert.FileExists(t, path, "a session started elsewhere holds the name")
+}
+
+func TestDeliverStart_AFailedStartRemovesTheMCPConfig(t *testing.T) {
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	m.SetWorkspacesForTest(ws)
+	inst, path := failedStartInst(t, ws, "boom")
+	ws.add(inst)
+
+	err := inst.Start(true)
+	require.Error(t, err)
+	require.FileExists(t, path, "precondition: the failed start left the file for the job")
+	m.Deliver(StartResult{Instance: inst, Owner: ws, Err: err})
+	out := m.Drain()
+	require.Len(t, out.Jobs, 1)
+	assert.Equal(t, 1, m.mcpHeld[path], "the path is reserved until the job reports")
+
+	m.Deliver(out.Jobs[0]())
+
+	assert.NoFileExists(t, path)
+	assert.Empty(t, m.mcpHeld)
+}
