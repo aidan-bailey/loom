@@ -224,6 +224,7 @@ func (l *Layer) bind(key webKey) (string, error) {
 		return "", err
 	}
 	origins := originsFor(rule, ln.Addr().String())
+	l.ln = ln
 	l.srv = &http.Server{
 		Handler:           l.guard(l.mux()),
 		ReadHeaderTimeout: readHeaderTimeout,
@@ -249,6 +250,7 @@ func (l *Layer) unbindLocked() {
 		_ = l.srv.Close()
 		l.srv = nil
 	}
+	l.ln = nil
 }
 
 // shutListener closes the listener for good: bind binds nothing after it.
@@ -257,6 +259,7 @@ func (l *Layer) shutListener() {
 	defer l.bindMu.Unlock()
 	l.closed = true
 	l.unbindLocked()
+	l.closeIntegration()
 }
 
 // serve serves ln until it closes. A listener that stops on its own is a

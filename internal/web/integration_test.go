@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -267,4 +270,280 @@ func TestReqs_ALateNoticeForAnIntegrationCallerReachesNoStreamAndIsNotKept(t *te
 		texts = append(texts, n.Text)
 	}
 	assert.Equal(t, []string{"phone-note"}, texts, "a later snapshot carries the phone's notice and not the other")
+}
+
+// waitIntegration waits until the published IntegrationView satisfies ok, and
+// returns it.
+func (s *webStack) waitIntegration(t *testing.T, ok func(core.IntegrationView) bool) core.IntegrationView {
+	t.Helper()
+	var view core.IntegrationView
+	require.Eventually(t, func() bool {
+		view = s.connect(t).Web().Integration
+		return ok(view)
+	}, 10*time.Second, 10*time.Millisecond, "the published integration settings never became what the test waits for")
+	return view
+}
+
+// integrationDo sends method path to the integration listener at addr as a
+// server-to-server caller does: a bearer token (none for ""), no Origin and no
+// cookie. mutate edits the request first. It returns the response, whose body
+// the test reads.
+func integrationDo(t *testing.T, addr, token, method, path, body string, mutate ...func(*http.Request)) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(method, "http://"+addr+path, strings.NewReader(body))
+	require.NoError(t, err)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for _, m := range mutate {
+		m(req)
+	}
+	resp, err := httpClient().Do(req)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp
+}
+
+// integServer is the http.Server the integration listener serves with now.
+func integServer(l *Layer) *http.Server {
+	l.integ.mu.Lock()
+	defer l.integ.mu.Unlock()
+	return l.integ.srv
+}
+
+// holdAddr listens on a free loopback address and returns it with a release.
+func holdAddr(t *testing.T) (addr string, release func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	var once sync.Once
+	release = func() { once.Do(func() { _ = ln.Close() }) }
+	t.Cleanup(release)
+	return ln.Addr().String(), release
+}
+
+// fastRetry makes the layer's bind retry quick, before the first configure.
+func fastRetry(s *webStack) { s.layer.integ.retryEvery.Store(int64(50 * time.Millisecond)) }
+
+// bareIntegrationLayer is a layer with a scripted host and no drain: the test
+// goroutine acts as the drain.
+func bareIntegrationLayer(t *testing.T) (*Layer, *scriptedHost) {
+	t.Helper()
+	h := &scriptedHost{}
+	l := &Layer{host: h, done: make(chan struct{})}
+	l.integ.down = make(chan integrationDown, 1)
+	t.Cleanup(func() {
+		l.stopIntegrationRetry()
+		l.closeIntegration()
+	})
+	return l, h
+}
+
+func TestApplyIntegration_ServesTheFlaggedRoutesWithThePhoneWebOff(t *testing.T) {
+	s := newWebStack(t)
+	s.start(t)
+	tui := s.connect(t)
+	token, err := tui.AddIntegrationToken("weaver")
+	require.NoError(t, err)
+	addr := freeLoopbackAddr(t)
+	require.NoError(t, tui.ConfigureIntegration(addr))
+	s.waitIntegration(t, func(v core.IntegrationView) bool { return v.Serving && v.Addr == addr })
+	assert.False(t, s.connect(t).Web().Serving, "the phone web is off")
+
+	resp := integrationDo(t, addr, token, http.MethodPost, "/api/v1/sessions", `{}`, func(r *http.Request) { r.Host = "evil.example" })
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "the handler's own answer, with no Host or Origin check: %s", bodyText(t, resp))
+	assert.NotEmpty(t, resp.Header.Get("Content-Security-Policy"))
+	assert.Equal(t, "nosniff", resp.Header.Get("X-Content-Type-Options"))
+
+	resp = integrationDo(t, addr, "", http.MethodPost, "/api/v1/sessions", `{}`)
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+}
+
+func TestApplyIntegration_ANonLoopbackAddressIsServed(t *testing.T) {
+	s := newWebStack(t)
+	s.start(t)
+	port := portOf(t, freeLoopbackAddr(t))
+	any := "0.0.0.0:" + port
+	require.Error(t, core.ValidateWebListen(any), "the phone listener refuses it")
+	require.NoError(t, s.connect(t).ConfigureIntegration(any))
+
+	s.waitIntegration(t, func(v core.IntegrationView) bool { return v.Serving })
+	resp := integrationDo(t, "127.0.0.1:"+port, "", http.MethodPost, "/api/v1/sessions", `{}`)
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+}
+
+func TestApplyIntegration_ChangingTheAddressMovesItAndDisablingStopsIt(t *testing.T) {
+	s := newWebStack(t)
+	s.start(t)
+	tui := s.connect(t)
+	a, b := freeLoopbackAddr(t), freeLoopbackAddr(t)
+	require.NoError(t, tui.ConfigureIntegration(a))
+	s.waitIntegration(t, func(v core.IntegrationView) bool { return v.Serving && v.Addr == a })
+
+	require.NoError(t, tui.ConfigureIntegration(b))
+	s.waitIntegration(t, func(v core.IntegrationView) bool { return v.Serving && v.Addr == b })
+	requireNoListener(t, a)
+
+	require.NoError(t, tui.ConfigureIntegration(""))
+	v := s.waitIntegration(t, func(v core.IntegrationView) bool { return !v.Serving && v.Listen == "" })
+	requireNoListener(t, b)
+	assert.Empty(t, v.Error)
+}
+
+func TestApplyIntegration_TheTwoListenersRebindApart(t *testing.T) {
+	s := newWebStack(t)
+	s.start(t)
+	tui := s.connect(t)
+	phone, _ := s.enable(t)
+	a := freeLoopbackAddr(t)
+	require.NoError(t, tui.ConfigureIntegration(a))
+	s.waitIntegration(t, func(v core.IntegrationView) bool { return v.Serving && v.Addr == a })
+	integ := integServer(s.layer)
+	require.NotNil(t, integ)
+
+	moved := freeLoopbackAddr(t)
+	require.NoError(t, tui.ConfigureWeb(moved, "http://"+moved))
+	s.waitWeb(t, func(v core.WebView) bool { return v.Serving && v.Addr == moved })
+	requireNoListener(t, phone)
+	assert.Same(t, integ, integServer(s.layer), "the web rebinding leaves the integration listener alone")
+	assert.Equal(t, http.StatusUnauthorized, integrationDo(t, a, "", http.MethodPost, "/api/v1/sessions", `{}`).StatusCode)
+
+	phoneSrv := boundServer(s.layer)
+	b := freeLoopbackAddr(t)
+	require.NoError(t, tui.ConfigureIntegration(b))
+	s.waitIntegration(t, func(v core.IntegrationView) bool { return v.Serving && v.Addr == b })
+	assert.Same(t, phoneSrv, boundServer(s.layer), "the integration listener moving leaves the phone's alone")
+}
+
+func TestApplyIntegration_AFailingBindIsReportedRetriedAndThenServed(t *testing.T) {
+	s := newWebStack(t)
+	s.start(t)
+	fastRetry(s)
+	addr, release := holdAddr(t)
+	require.NoError(t, s.connect(t).ConfigureIntegration(addr))
+
+	failed := s.waitIntegration(t, func(v core.IntegrationView) bool { return !v.Serving && strings.Contains(v.Error, addr) })
+	time.Sleep(150 * time.Millisecond) // a few retries, each reported again
+	failed2 := s.connect(t).Web().Integration
+	assert.Equal(t, failed.Rev, failed2.Rev, "a report never bumps Rev")
+
+	release()
+	served := s.waitIntegration(t, func(v core.IntegrationView) bool { return v.Serving && v.Addr == addr })
+	assert.Empty(t, served.Error)
+	assert.Equal(t, failed.Rev, served.Rev, "served by the retry, with no new configure")
+}
+
+func TestApplyIntegration_ANewRevDropsAPendingRetry(t *testing.T) {
+	s := newWebStack(t)
+	s.start(t)
+	fastRetry(s)
+	tui := s.connect(t)
+	a, release := holdAddr(t)
+	require.NoError(t, tui.ConfigureIntegration(a))
+	s.waitIntegration(t, func(v core.IntegrationView) bool { return strings.Contains(v.Error, a) })
+
+	b := freeLoopbackAddr(t)
+	require.NoError(t, tui.ConfigureIntegration(b))
+	s.waitIntegration(t, func(v core.IntegrationView) bool { return v.Serving && v.Addr == b })
+	srv := integServer(s.layer)
+	require.NotNil(t, srv)
+
+	release()
+	time.Sleep(3 * 50 * time.Millisecond)
+	c, err := net.DialTimeout("tcp", a, time.Second)
+	if err == nil {
+		_ = c.Close()
+	}
+	assert.Error(t, err, "the old address accepts nothing: its retry was dropped")
+	assert.Same(t, srv, integServer(s.layer), "a stale retry would have rebuilt the server")
+	v := s.connect(t).Web().Integration
+	assert.True(t, v.Serving)
+	assert.Equal(t, b, v.Addr)
+	assert.Empty(t, v.Error)
+}
+
+func TestApplyIntegration_ARetryIsDroppedByANewRevAndADisable(t *testing.T) {
+	l, h := bareIntegrationLayer(t)
+	a, _ := holdAddr(t)
+	b := freeLoopbackAddr(t)
+
+	l.applyIntegration(core.IntegrationView{Listen: a, Rev: 1})
+	assert.NotNil(t, l.integ.retryC, "a failed bind arms a retry")
+	l.applyIntegration(core.IntegrationView{Listen: b, Rev: 2})
+	assert.Nil(t, l.integ.retryC, "a new Rev drops it")
+	l.applyIntegration(core.IntegrationView{Listen: a, Rev: 3})
+	assert.NotNil(t, l.integ.retryC)
+	l.applyIntegration(core.IntegrationView{Listen: "", Rev: 4})
+	assert.Nil(t, l.integ.retryC, "a disable clears it")
+
+	_, _, got := h.integrationState()
+	require.Len(t, got, 4)
+	assert.Equal(t, uint64(1), got[0].rev)
+	assert.Error(t, got[0].err)
+	assert.Equal(t, integrationServingCall{rev: 2, addr: b}, got[1])
+	assert.Equal(t, uint64(3), got[2].rev)
+	assert.Error(t, got[2].err)
+	assert.Equal(t, integrationServingCall{rev: 4}, got[3])
+}
+
+func TestApplyIntegration_ACloseDropsAPendingRetryAndBindsNothingAfter(t *testing.T) {
+	s := newWebStack(t)
+	s.start(t)
+	fastRetry(s)
+	a, release := holdAddr(t)
+	require.NoError(t, s.connect(t).ConfigureIntegration(a))
+	s.waitIntegration(t, func(v core.IntegrationView) bool { return strings.Contains(v.Error, a) })
+
+	s.layer.Close()
+	release()
+	time.Sleep(3 * 50 * time.Millisecond)
+	requireNoListener(t, a)
+
+	before := s.connect(t).Web().Integration
+	_, err := s.layer.bindIntegration(a)
+	assert.ErrorIs(t, err, errLayerClosed)
+	requireNoListener(t, a)
+	after := s.connect(t).Web().Integration
+	assert.Equal(t, before.Serving, after.Serving)
+	assert.Equal(t, before.Error, after.Error, "no report after the close")
+	assert.Equal(t, before.Addr, after.Addr)
+}
+
+func TestApplyIntegration_AnAddressTheValidatorRefusesIsReportedOnceAndNotRetried(t *testing.T) {
+	l, h := bareIntegrationLayer(t)
+	l.applyIntegration(core.IntegrationView{Listen: "nonsense", Rev: 1})
+
+	_, _, got := h.integrationState()
+	require.Len(t, got, 1)
+	assert.Equal(t, uint64(1), got[0].rev)
+	assert.Empty(t, got[0].addr)
+	assert.ErrorIs(t, got[0].err, errIntegrationRefused)
+	assert.Nil(t, l.integ.retryC)
+	assert.Nil(t, l.integ.srv)
+
+	l.integ.retryEvery.Store(int64(20 * time.Millisecond))
+	time.Sleep(100 * time.Millisecond)
+	_, _, got = h.integrationState()
+	assert.Len(t, got, 1, "never retried: a refused address can never bind")
+}
+
+func TestApplyIntegration_ReportsOnlyWhatTheLayerDid(t *testing.T) {
+	l, h := bareIntegrationLayer(t)
+	addr := freeLoopbackAddr(t)
+	reports := func() []integrationServingCall {
+		_, _, got := h.integrationState()
+		return got
+	}
+
+	l.applyIntegration(core.IntegrationView{Rev: 1})
+	assert.Empty(t, reports(), "off over nothing reports nothing")
+	l.applyIntegration(core.IntegrationView{Listen: addr, Rev: 2})
+	assert.Equal(t, []integrationServingCall{{rev: 2, addr: addr}}, reports())
+	l.applyIntegration(core.IntegrationView{Rev: 3})
+	assert.Equal(t, integrationServingCall{rev: 3}, reports()[1])
+	require.Len(t, reports(), 2)
+	l.applyIntegration(core.IntegrationView{Rev: 4})
+	assert.Len(t, reports(), 2, "off again reports nothing")
+	l.applyIntegration(core.IntegrationView{Rev: 4})
+	assert.Len(t, reports(), 2, "the same Rev twice reports nothing")
 }
