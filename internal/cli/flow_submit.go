@@ -90,6 +90,100 @@ func submitNotRun(err error) error {
 	return &ExitError{Code: exitNotRun, Msg: "loom flow submit: " + err.Error()}
 }
 
+// checkSubmit makes the submit's checks in the order the command documents and
+// returns the request they clear, or the refusal (exit 2) or failure (125) that
+// stops it.
+func checkSubmit(arg string) (core.FlowSubmit, error) {
+	launch := os.Getenv(claudemod.EnvLaunch)
+	if launch == "" {
+		return core.FlowSubmit{}, submitUsage("runs inside a session loom launched: $LOOM_LAUNCH is not set")
+	}
+	root, err := flowRootOfSession()
+	if err != nil {
+		return core.FlowSubmit{}, err
+	}
+	cwd, here, err := atRepoTop()
+	if err != nil {
+		return core.FlowSubmit{}, submitNotRun(err)
+	}
+	plan, err := repoRelative(cwd, here, arg)
+	if err != nil {
+		return core.FlowSubmit{}, submitUsage("the plan %s", err)
+	}
+	tools := newDraftTools(root)
+	git := &runFX{cwd: cwd}
+
+	// The skeleton, as the draft engine reads it.
+	probe := newDraftFX(&runFX{cwd: cwd}, tools, &flowdraft.State{Common: flowcore.Common{Plan: plan}})
+	sk, fails, err := probe.Skeleton()
+	switch {
+	case err != nil:
+		return core.FlowSubmit{}, submitNotRun(err)
+	case fails != "":
+		return core.FlowSubmit{}, submitUsage("loom flow check-plan --skeleton failed:\n%s", fails)
+	case sk.Spec == "":
+		return core.FlowSubmit{}, submitUsage("the plan names no spec: its head needs a **Spec:** line")
+	}
+	spec, err := repoRelative(cwd, cwd, sk.Spec)
+	if err != nil {
+		return core.FlowSubmit{}, submitUsage("the spec %s", err)
+	}
+
+	// The Budget line: its value is the plan's own text.
+	text, err := os.ReadFile(filepath.Join(cwd, plan))
+	if err != nil {
+		return core.FlowSubmit{}, submitNotRun(err)
+	}
+	budget, ok := budgetValue(string(text))
+	if !ok || sk.BudgetDraft == 0 {
+		return core.FlowSubmit{}, submitUsage("the skeleton has no **Budget:** line (run loom flow estimate and paste its line under the title block)")
+	}
+
+	// A clean tree and a committed skeleton.
+	if status, err := git.git("status", "--porcelain"); err != nil {
+		return core.FlowSubmit{}, submitNotRun(err)
+	} else if status != "" {
+		return core.FlowSubmit{}, submitUsage("the tree isn't clean:\n%s", status)
+	}
+	for _, p := range []string{plan, spec} {
+		if _, err := git.git("cat-file", "-e", "HEAD:"+p); err != nil {
+			return core.FlowSubmit{}, submitUsage("%s is not committed", p)
+		}
+	}
+
+	if err := checkAgentMode("submit"); err != nil {
+		return core.FlowSubmit{}, err
+	}
+	out, ok, err := tools.Doctor()
+	switch {
+	case err != nil:
+		return core.FlowSubmit{}, submitNotRun(err)
+	case !ok:
+		return core.FlowSubmit{}, submitUsage("loom flow conf doctor failed:\n%s", failLines(out))
+	}
+	if _, err := os.Stat(filepath.Join(cwd, filepath.FromSlash(ownRosterFile))); err == nil {
+		return core.FlowSubmit{}, submitUsage("this repo defines its own roster (%s): flow's pipeline runs the plugin's, so remove it or run the plan by hand", ownRosterFile)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return core.FlowSubmit{}, submitNotRun(err)
+	}
+	estimate, err := submitEstimate(root, plan)
+	switch {
+	case err != nil:
+		return core.FlowSubmit{}, submitUsage("loom flow estimate failed: %v", err)
+	case len(estimate) > flowpipe.MaxEstimate:
+		return core.FlowSubmit{}, submitUsage("the estimate is %d bytes, over the %d the first gate stores", len(estimate), flowpipe.MaxEstimate)
+	}
+
+	stories := make([]flowpipe.Entry, 0, len(sk.Stories))
+	for _, s := range sk.Stories {
+		stories = append(stories, flowpipe.Entry{ID: s.ID, Title: s.Title, Tier: s.Tier, Form: s.Form})
+	}
+	return core.FlowSubmit{
+		Launch: launch, Worktree: cwd, Plan: plan, Spec: spec, Part: sk.Part,
+		Budget: budget, Stories: stories, Estimate: estimate,
+	}, nil
+}
+
 func newFlowSubmitCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "submit PLAN",
@@ -104,98 +198,14 @@ func newFlowSubmitCmd() *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			loomErrors(c)
-			launch := os.Getenv(claudemod.EnvLaunch)
-			if launch == "" {
-				return submitUsage("runs inside a session loom launched: $LOOM_LAUNCH is not set")
-			}
-			root, err := flowRootOfSession()
+			submit, err := checkSubmit(args[0])
 			if err != nil {
 				return err
-			}
-			cwd, here, err := atRepoTop()
-			if err != nil {
-				return submitNotRun(err)
-			}
-			plan, err := repoRelative(cwd, here, args[0])
-			if err != nil {
-				return submitUsage("the plan %s", err)
-			}
-			tools := newDraftTools(root)
-			git := &runFX{cwd: cwd}
-
-			// The skeleton, as the draft engine reads it.
-			probe := newDraftFX(&runFX{cwd: cwd}, tools, &flowdraft.State{Common: flowcore.Common{Plan: plan}})
-			sk, fails, err := probe.Skeleton()
-			switch {
-			case err != nil:
-				return submitNotRun(err)
-			case fails != "":
-				return submitUsage("loom flow check-plan --skeleton failed:\n%s", fails)
-			case sk.Spec == "":
-				return submitUsage("the plan names no spec: its head needs a **Spec:** line")
-			}
-			spec, err := repoRelative(cwd, cwd, sk.Spec)
-			if err != nil {
-				return submitUsage("the spec %s", err)
-			}
-
-			// The Budget line: its value is the plan's own text.
-			text, err := os.ReadFile(filepath.Join(cwd, plan))
-			if err != nil {
-				return submitNotRun(err)
-			}
-			budget, ok := budgetValue(string(text))
-			if !ok || sk.BudgetDraft == 0 {
-				return submitUsage("the skeleton has no **Budget:** line (run loom flow estimate and paste its line under the title block)")
-			}
-
-			// A clean tree and a committed skeleton.
-			if status, err := git.git("status", "--porcelain"); err != nil {
-				return submitNotRun(err)
-			} else if status != "" {
-				return submitUsage("the tree isn't clean:\n%s", status)
-			}
-			for _, p := range []string{plan, spec} {
-				if _, err := git.git("cat-file", "-e", "HEAD:"+p); err != nil {
-					return submitUsage("%s is not committed", p)
-				}
-			}
-
-			if err := checkAgentMode("submit"); err != nil {
-				return err
-			}
-			out, ok, err := tools.Doctor()
-			switch {
-			case err != nil:
-				return submitNotRun(err)
-			case !ok:
-				return submitUsage("loom flow conf doctor failed:\n%s", failLines(out))
-			}
-			if _, err := os.Stat(filepath.Join(cwd, filepath.FromSlash(ownRosterFile))); err == nil {
-				return submitUsage("this repo defines its own roster (%s): flow's pipeline runs the plugin's, so remove it or run the plan by hand", ownRosterFile)
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return submitNotRun(err)
-			}
-			estimate, err := submitEstimate(root, plan)
-			switch {
-			case err != nil:
-				return submitUsage("loom flow estimate failed: %v", err)
-			case len(estimate) > flowpipe.MaxEstimate:
-				return submitUsage("the estimate is %d bytes, over the %d the first gate stores", len(estimate), flowpipe.MaxEstimate)
-			}
-
-			stories := make([]flowpipe.Entry, 0, len(sk.Stories))
-			for _, s := range sk.Stories {
-				stories = append(stories, flowpipe.Entry{ID: s.ID, Title: s.Title, Tier: s.Tier, Form: s.Form})
-			}
-			submit := core.FlowSubmit{
-				Launch: launch, Worktree: cwd, Plan: plan, Spec: spec, Part: sk.Part,
-				Budget: budget, Stories: stories, Estimate: estimate,
 			}
 			if _, err := sendSubmit(c, submit); err != nil {
 				return err
 			}
-			fmt.Fprintf(c.OutOrStdout(), "submitted %s: the first gate is on the board; end your turn here\n", plan)
+			fmt.Fprintf(c.OutOrStdout(), "submitted %s: the first gate is on the board; end your turn here\n", submit.Plan)
 			return nil
 		},
 	}
