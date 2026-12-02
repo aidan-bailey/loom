@@ -258,6 +258,7 @@ A run's record copies the Part line, `loom flow costs design` prices a later
 part's design session without earlier parts' sessions, and
 `loom flow costs epic <spec>` gives each part's design, drafting and run
 cost.
+
 ## Dispatching during a brainstorm
 
 Agents get pulled into design conversations without any skill asking for it:

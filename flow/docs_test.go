@@ -78,3 +78,23 @@ func TestFlowDocs_LinksAndAnchorsResolve(t *testing.T) {
 		}
 	}
 }
+
+// A heading glued to the line above it is what a section moved between the
+// guides leaves at its seam, and some renderers then show it as text.
+func TestFlowDocs_HeadingsFollowABlankLine(t *testing.T) {
+	docs, err := filepath.Glob(filepath.FromSlash("plugin/docs/*.md"))
+	assert.NoError(t, err)
+	for _, doc := range docs {
+		p := filepath.ToSlash(doc)
+		fenced, prev := false, ""
+		for i, line := range strings.Split(read(t, p), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "```") {
+				fenced = !fenced
+			}
+			if !fenced && i > 0 && strings.HasPrefix(line, "#") && strings.HasPrefix(strings.TrimLeft(line, "#"), " ") {
+				assert.Empty(t, strings.TrimSpace(prev), "%s:%d: %q follows a line that isn't blank", p, i+1, line)
+			}
+			prev = line
+		}
+	}
+}

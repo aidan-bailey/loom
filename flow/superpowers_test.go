@@ -207,6 +207,14 @@ func TestSuperpowers_WritingPlansCarriesTheFlowBranch(t *testing.T) {
 	for _, want := range []string{"loom flow conf status", "CLAUDE.md", "already chose", "**Supervised**", "/flow:draft <plan>", "/flow:run <plan>", "small change", "loom flow path docs/design-session.md", "an earlier choice of Supervised"} {
 		assert.Contains(t, plans, want, "writing-plans")
 	}
+	// It asks before the plan is written, so it runs ahead of the plan's
+	// steps and the handoff; an upstream pull that moves it below them
+	// would ask only once a plan exists.
+	flow := strings.Index(plans, "\n## In a Repo with a Flow Profile\n")
+	require.NotEqual(t, -1, flow, "writing-plans has no flow section heading")
+	for _, later := range []string{"\n## Scope Check\n", "\n## Execution Handoff\n"} {
+		assert.Less(t, flow, strings.Index(plans, later), "the flow section comes before %q", strings.TrimSpace(later))
+	}
 }
 
 // brainstorming's lookups go to flow's pinned agents, and its spikes stay out
