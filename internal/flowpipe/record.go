@@ -7,10 +7,17 @@
 package flowpipe
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/aidan-bailey/loom/config"
 )
 
 // Schema is the record's current schema version.
@@ -182,3 +189,138 @@ type Seen struct {
 
 // ErrEngineGone is Move's error for a pipeline whose engine state is gone.
 var ErrEngineGone = errors.New("the pipeline's engine state is gone")
+
+// Load reads the record at path. It refuses a file over MaxRecord, bad JSON, an
+// empty id, an id that is not PlainID or not the file's stem and, unless the
+// record is Newer, a state outside the six. A missing file is an error wrapping
+// os.ErrNotExist. A Newer record loads as decoded, its state unchecked.
+func Load(path string) (*Record, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open pipeline record: %w", err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, MaxRecord+1))
+	if err != nil {
+		return nil, fmt.Errorf("%s: read: %w", path, err)
+	}
+	if len(b) > MaxRecord {
+		return nil, fmt.Errorf("%s: over %d KiB", path, MaxRecord>>10)
+	}
+	var r Record
+	if err := json.Unmarshal(b, &r); err != nil {
+		return nil, fmt.Errorf("%s: bad JSON: %v", path, err)
+	}
+	if r.ID == "" {
+		return nil, fmt.Errorf("%s: no id", path)
+	}
+	if !PlainID(r.ID) || r.ID != stem(path) {
+		return nil, fmt.Errorf("%s: id %q is not the file's name", path, r.ID)
+	}
+	if !r.Newer() && !knownState(r.State) {
+		return nil, fmt.Errorf("%s: unknown state %q", path, r.State)
+	}
+	return &r, nil
+}
+
+func stem(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), ".json")
+}
+
+func knownState(s string) bool {
+	switch s {
+	case StateSubmitted, StateDrafting, StateDrafted, StateRunning, StateEnded, StateCancelled:
+		return true
+	}
+	return false
+}
+
+// check is the refusals Save and Create share, in order, and the encoding.
+func check(path string, r *Record) ([]byte, error) {
+	if r.Newer() {
+		return nil, fmt.Errorf("%s: the record is from a newer loom (schema %d); not rewriting it", path, r.Schema)
+	}
+	if !PlainID(r.ID) || r.ID != stem(path) {
+		return nil, fmt.Errorf("%s: id %q is not the file's name", path, r.ID)
+	}
+	if !knownState(r.State) {
+		return nil, fmt.Errorf("%s: unknown state %q", path, r.State)
+	}
+	if len(r.Estimate) > MaxEstimate {
+		return nil, fmt.Errorf("%s: estimate over %d KiB", path, MaxEstimate>>10)
+	}
+	b, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("%s: encode: %w", path, err)
+	}
+	b = append(b, '\n')
+	if len(b) > MaxRecord {
+		return nil, fmt.Errorf("%s: record over %d KiB", path, MaxRecord>>10)
+	}
+	return b, nil
+}
+
+// Save writes r to path, whole and atomically, creating the directory (0o700)
+// when missing; the file is 0o600. It refuses what Load would refuse, writes
+// nothing on a refusal, and changes no field of r. The caller serialises
+// writes per pipeline.
+func Save(path string, r *Record) error {
+	b, err := check(path, r)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if err := config.AtomicWriteFile(path, b, 0o600); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
+}
+
+// Create writes a new record to a path no file holds yet: Save's refusals and
+// its write, with the check and the creation one atomic step (the temporary
+// file linked to path with os.Link, which refuses an existing name). When path
+// exists the error wraps os.ErrExist and that file is as it was.
+func Create(path string, r *Record) error {
+	b, err := check(path, r)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp.*")
+	if err != nil {
+		return fmt.Errorf("%s: create temp: %w", path, err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := io.Copy(tmp, bytes.NewReader(b)); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("%s: write temp: %w", path, err)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("%s: chmod temp: %w", path, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("%s: fsync temp: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("%s: close temp: %w", path, err)
+	}
+	if err := os.Link(tmpPath, path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%s: record exists: %w", path, os.ErrExist)
+		}
+		return fmt.Errorf("%s: link: %w", path, err)
+	}
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}

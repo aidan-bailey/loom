@@ -2,7 +2,13 @@ package flowpipe
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -97,4 +103,283 @@ func TestRecord_JSONKeys(t *testing.T) {
 	minimal := Record{}
 	assert.Equal(t, []string{"budget", "estimate", "id", "plan", "schema", "session", "spec", "state", "stories", "submitted", "title"},
 		jsonKeys(t, minimal))
+}
+
+func fullRecord(id string) *Record {
+	return &Record{
+		Schema: Schema, ID: id, State: StateRunning, Plan: "docs/p.md", Spec: "docs/s.md", Part: "1 of 2", Budget: "draft $1",
+		Session: 3, Title: "t", Account: "acc", Launch: LaunchOf(3, id), Draft: "d", Run: "r",
+		Submitted: "2026-11-30T00:00:00Z", Approved: "a", DraftedAt: "d", Started: "s", EndedAt: "e",
+		Outcome: "o", Dismissed: true, Failure: "f",
+		Stories: []Entry{{ID: "1", Title: "t", Tier: "x", Form: "brief"}}, Estimate: "est",
+	}
+}
+
+func entries(t *testing.T, dir string) []string {
+	t.Helper()
+	es, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	var names []string
+	for _, e := range es {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestSaveLoad_RoundTrip(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	path := Path(state, "p")
+	in := fullRecord("p")
+	require.NoError(t, Save(path, in))
+	out, err := Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, *in, *out)
+	di, err := os.Stat(Dir(state))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), di.Mode().Perm())
+	fi, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+}
+
+func TestSave_RefusesBadRecords(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "p.json")
+	first := fullRecord("p")
+	require.NoError(t, Save(path, first))
+
+	big := fullRecord("p")
+	for i := 0; i < 2000; i++ {
+		big.Stories = append(big.Stories, Entry{ID: "s", Title: strings.Repeat("x", 200), Tier: "t", Form: "f"})
+	}
+	newer := fullRecord("p")
+	newer.Schema = 2
+	bad := func(f func(r *Record)) *Record { r := fullRecord("p"); f(r); return r }
+	cases := map[string]*Record{
+		"newer":          newer,
+		"bad id":         bad(func(r *Record) { r.ID = "a/b" }),
+		"id is not stem": bad(func(r *Record) { r.ID = "q" }),
+		"empty state":    bad(func(r *Record) { r.State = "" }),
+		"unknown state":  bad(func(r *Record) { r.State = "paused" }),
+		"long estimate":  bad(func(r *Record) { r.Estimate = strings.Repeat("e", MaxEstimate+1) }),
+		"long encoding":  big,
+	}
+	for name, r := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Error(t, Save(path, r))
+			got, err := Load(path)
+			require.NoError(t, err)
+			assert.Equal(t, *first, *got)
+		})
+	}
+
+	t.Run("a refusal creates no directory", func(t *testing.T) {
+		for name, r := range cases {
+			missing := filepath.Join(t.TempDir(), "none", "p.json")
+			assert.Error(t, Save(missing, r), name)
+			_, err := os.Stat(filepath.Dir(missing))
+			assert.True(t, errors.Is(err, os.ErrNotExist), name)
+		}
+	})
+
+	t.Run("the bounds spare their edge", func(t *testing.T) {
+		r := fullRecord("p")
+		r.Estimate = strings.Repeat("e", MaxEstimate)
+		require.NoError(t, Save(path, r))
+
+		r = fullRecord("p")
+		r.Title = ""
+		enc, err := json.MarshalIndent(r, "", "  ")
+		require.NoError(t, err)
+		r.Title = strings.Repeat("x", MaxRecord-(len(enc)+1))
+		require.NoError(t, Save(path, r))
+		fi, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, int64(MaxRecord), fi.Size())
+		got, err := Load(path)
+		require.NoError(t, err)
+		assert.Equal(t, r.Title, got.Title)
+
+		over := *r
+		over.Title += "x"
+		assert.Error(t, Save(path, &over))
+		got, err = Load(path)
+		require.NoError(t, err)
+		assert.Equal(t, r.Title, got.Title)
+	})
+}
+
+func TestSave_ReplacesTheRecordWhole(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "p.json")
+	a, b := fullRecord("p"), fullRecord("p")
+	a.Title, b.Title = "first", "second"
+	require.NoError(t, Save(path, a))
+	require.NoError(t, Save(path, b))
+	assert.Equal(t, []string{"p.json"}, entries(t, dir))
+	got, err := Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, "second", got.Title)
+}
+
+func TestLoad_Refusals(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+		return p
+	}
+
+	_, err := Load(filepath.Join(dir, "missing.json"))
+	assert.True(t, errors.Is(err, os.ErrNotExist))
+	_, err = os.Stat(filepath.Join(dir, "missing.json"))
+	assert.True(t, errors.Is(err, os.ErrNotExist))
+
+	cases := []struct{ name, file, body, want string }{
+		{"over the bound", "big.json", strings.Repeat(" ", MaxRecord+1), "over 256 KiB"},
+		{"bad json", "bad.json", "{", "bad JSON"},
+		{"no id", "noid.json", `{"id":""}`, "no id"},
+		{"id not the stem", "p.json", `{"schema":1,"id":"q","state":"submitted"}`, `id "q" is not the file's name`},
+		{"id with a path", "r.json", `{"schema":1,"id":"../r","state":"submitted"}`, "is not the file's name"},
+		{"unknown state", "s.json", `{"schema":1,"id":"s","state":"paused"}`, `unknown state "paused"`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec, err := Load(write(c.file, c.body))
+			assert.Nil(t, rec)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), c.want)
+		})
+	}
+
+	t.Run("exactly the bound loads", func(t *testing.T) {
+		body := `{"schema":1,"id":"pad","state":"submitted"}`
+		body += strings.Repeat(" ", MaxRecord-len(body))
+		rec, err := Load(write("pad.json", body))
+		require.NoError(t, err)
+		assert.Equal(t, "pad", rec.ID)
+	})
+}
+
+func TestLoad_ANewerRecordLoads(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "n.json")
+	require.NoError(t, os.WriteFile(p, []byte(`{"schema":2,"id":"n","state":"frozen","future":true}`), 0o600))
+	rec, err := Load(p)
+	require.NoError(t, err)
+	assert.True(t, rec.Newer())
+	assert.Equal(t, "frozen", rec.State)
+
+	m := filepath.Join(dir, "m.json")
+	require.NoError(t, os.WriteFile(m, []byte(`{"schema":2,"id":"other","state":"frozen"}`), 0o600))
+	_, err = Load(m)
+	assert.Error(t, err)
+}
+
+func TestCreate_WritesAFreePath(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	path := Path(state, "p")
+	in := fullRecord("p")
+	require.NoError(t, Create(path, in))
+	out, err := Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, *in, *out)
+	di, err := os.Stat(Dir(state))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), di.Mode().Perm())
+	fi, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	assert.Equal(t, []string{"p.json"}, entries(t, Dir(state)))
+}
+
+func TestCreate_RefusesAnExistingFile(t *testing.T) {
+	for _, existing := range []string{"", "{"} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "p.json")
+		a, b := fullRecord("p"), fullRecord("p")
+		a.Title, b.Title = "A", "B"
+		if existing == "" {
+			require.NoError(t, Save(path, a))
+		} else {
+			require.NoError(t, os.WriteFile(path, []byte(existing), 0o600))
+		}
+		before, err := os.ReadFile(path)
+		require.NoError(t, err)
+
+		err = Create(path, b)
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, os.ErrExist))
+		assert.Contains(t, err.Error(), path)
+		after, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+		assert.Equal(t, []string{"p.json"}, entries(t, dir))
+		if existing == "" {
+			got, err := Load(path)
+			require.NoError(t, err)
+			assert.Equal(t, "A", got.Title)
+		}
+	}
+}
+
+func TestCreate_RefusesBadRecords(t *testing.T) {
+	big := fullRecord("p")
+	for i := 0; i < 2000; i++ {
+		big.Stories = append(big.Stories, Entry{ID: "s", Title: strings.Repeat("x", 200)})
+	}
+	newer := fullRecord("p")
+	newer.Schema = 2
+	bad := func(f func(r *Record)) *Record { r := fullRecord("p"); f(r); return r }
+	cases := map[string]*Record{
+		"newer":          newer,
+		"bad id":         bad(func(r *Record) { r.ID = "a/b" }),
+		"id is not stem": bad(func(r *Record) { r.ID = "q" }),
+		"empty state":    bad(func(r *Record) { r.State = "" }),
+		"long estimate":  bad(func(r *Record) { r.Estimate = strings.Repeat("e", MaxEstimate+1) }),
+		"long encoding":  big,
+	}
+	for name, r := range cases {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "none", "p.json")
+			assert.Error(t, Create(path, r))
+			_, err := os.Stat(filepath.Dir(path))
+			assert.True(t, errors.Is(err, os.ErrNotExist))
+		})
+	}
+}
+
+func TestCreate_OneOfTwoWritersWins(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "p.json")
+	const n = 16
+	errs := make([]error, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := fullRecord("p")
+			r.Title = fmt.Sprint(i)
+			<-start
+			errs[i] = Create(path, r)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	winner := -1
+	for i, err := range errs {
+		if err == nil {
+			assert.Equal(t, -1, winner, "two writers won")
+			winner = i
+			continue
+		}
+		assert.True(t, errors.Is(err, os.ErrExist), "%d: %v", i, err)
+	}
+	require.NotEqual(t, -1, winner)
+	got, err := Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, fmt.Sprint(winner), got.Title)
+	assert.Equal(t, []string{"p.json"}, entries(t, dir))
 }
