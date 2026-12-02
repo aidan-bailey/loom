@@ -35,6 +35,12 @@ func DraftPrefix(story string) string { return flowcore.StoryPrefix(story) + "-d
 // FixPrefix is the prefix of a story's fix jobs.
 func FixPrefix(story string) string { return flowcore.StoryPrefix(story) + "-fix" }
 
+// MinorFixPrefix is the prefix of a story's fix jobs after the re-check that
+// carry its Minor findings (askOpen): a prefix of their own, so a draft an
+// older build parked after its owner's fixers never takes one of those
+// fixers' results for a job it has not run.
+func MinorFixPrefix(story string) string { return flowcore.StoryPrefix(story) + "-minorfix" }
+
 // RiskPrefix is the prefix of a story's risk reviews.
 func RiskPrefix(story string) string { return flowcore.StoryPrefix(story) + "-risk" }
 

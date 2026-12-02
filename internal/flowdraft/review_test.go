@@ -400,3 +400,39 @@ func TestRun_AStateFromBeforeTheSeamsRemovalResumesAndCommits(t *testing.T) {
 		assert.Equal(t, base.st.Findings, h.st.Findings, "save %d", failAt)
 	}
 }
+
+// minorScript is fixScript with the re-check raising a Minor finding of Story
+// 3's draft, which goes to a fixer with no card.
+func minorScript(f *fakeFX) {
+	fixScript(f)
+	f.reports["p-draft-s3-recheck1"] = say("FIXED R3.1", "FINDING Minor plan:105: the comment names the old lock", "COVERAGE Tasks 3.2 read")
+}
+
+func TestRun_ARecheckMinorIsFixedWithNoCardAndRestartsAtEverySave(t *testing.T) {
+	base := newHarness(t, baseSkeleton())
+	minorScript(base.f)
+	presetEnd(t, base)
+	require.NoError(t, base.run())
+	assert.Equal(t, flowcore.Done, base.st.Status, "the draft asks the owner nothing")
+	assert.Contains(t, base.f.submitted(), "p-draft-s3-minorfix1")
+	assert.Equal(t, FindingFixed, base.st.findingByID("R3.3").State)
+	assert.Equal(t, []string{"R3.3"}, base.st.Summary.Minors)
+	want := base.f.summary()
+	total := base.f.saves
+	for failAt := 1; failAt <= total; failAt++ {
+		h := newHarness(t, baseSkeleton())
+		minorScript(h.f)
+		presetEnd(t, h)
+		h.f.failAt = failAt
+		require.ErrorIs(t, h.run(), errCrash, "save %d", failAt)
+		h.restart(t)
+		if h.st.Memo["end"] == nil {
+			presetEnd(t, h)
+		}
+		require.NoError(t, h.run(), "save %d", failAt)
+		assert.Equal(t, flowcore.Done, h.st.Status, "save %d", failAt)
+		assert.Equal(t, want, h.f.summary(), "a draft crashed at save %d submits the steps of one that never crashed, each once", failAt)
+		assert.Equal(t, base.st.Findings, h.st.Findings, "save %d", failAt)
+		assert.Equal(t, base.st.Summary, h.st.Summary, "save %d", failAt)
+	}
+}
