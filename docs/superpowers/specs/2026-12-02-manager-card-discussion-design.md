@@ -31,7 +31,7 @@ The pipeline spec (`2026-11-25-flow-pipeline-design.md`, Out of scope) deferred 
 ## Anti-goals
 
 - **A discussion that changes the run behind the owner's back.** A discussion turn edits nothing and answers nothing. Only the owner's tap or typed answer reaches the engine, through the same `answer` command as today.
-- **A discussion that starts cold.** It must reuse the manager's session and its cached spec prefix, not start a fresh conversation that reads the spec again at full price.
+- **A discussion that starts from nothing.** It must reuse the manager's session, with its reasoning about the question, and the same spec prefix bytes, so the cache serves the spec whenever it is still warm. A turn after the manager's one-hour cache has expired writes the prefix and the conversation again once, roughly $0.20–0.50 at Opus 5.5's one-hour write price (`flow/lib/prices.toml`); the card neither warns nor refuses (my call).
 - **A second writer of the run's state file**, which would race the engine and `answer`.
 
 ## Approaches
@@ -67,7 +67,9 @@ An `OWNER:` report gains two kinds of line. As today, each value is one physical
     RECOMMEND: <the option it would pick, or the answer it would give>
     STATUS: DONE
 
-The definition (`flow/plugin/agents/manager.md`) asks for two or three options where there are real alternatives, each written to stand alone (a later reader of `## Answers` needs nothing else), and never `stop`, which the card's own button covers. `OPTION:` and `CONTEXT:` lines are optional to the parser: a report without them reads as today. An option whose answer fails the question's check (`CheckAnswer`, `CheckDraftAnswer`) is dropped from the card and kept in the step's report.
+The definition (`flow/plugin/agents/manager.md`) asks for two or three options where there are real alternatives, each written to stand alone (a later reader of `## Answers` needs nothing else), and never `stop`, which the card's own button covers. `OPTION:` and `CONTEXT:` lines are optional to the parser: a report without them reads as today. An option whose answer fails the question's check is dropped from the card and kept in the step's report. The check is the one the engine's answer path applies to that question: `Judge.Answers` (the draft's `CheckDraftAnswer`, else `CheckAnswer`), and a draft's fifth round takes only `stop` or `continue`.
+
+`flowcore.Question` gains the context and the options, set where `Ask`, `Reading` and `Recommend` are set today (the judge's hand-over and `giveUp`).
 
 The manager's briefs (`flowrun.ManagerBrief`, the draft's briefs in `internal/flowdraft/briefs.go`) name the new lines in their report instructions.
 
@@ -85,7 +87,9 @@ When the judge gives up after the second attempt and the failure is one of form,
 - an `ANSWER:` the question's check refuses;
 - a plan edit that fails `check-plan`, or changes the story list.
 
-The answer reads: "Redo: keep your settlement from `<step>`, re-apply `<saved diff>`, and fix: `<the failure>`." It names the step whose work it keeps and the diff the engine saved, and is sent as owner text.
+The answer reads: "Redo: keep your settlement from `<step>` (its report `<report path>`), re-apply `<saved diff>`, and fix: `<the failure>`." It names the rejected step's report, which holds its `SETTLED:`, `FIX:`, `SPLIT:` and `WAVE:` lines, and the diff the engine saved, and is sent as owner text. The next round's brief lists both files among the paths the manager may read, so the manager re-reads its own settlement rather than relying on the text. The engine records the redo in `## Answers` as it records any owner answer, paths included: later manager calls of the same draft read them while the files exist (my call).
+
+To tell a failure of form from the others, the judge's problem memo records the failure's kind beside its text (today it is a bare string).
 
 A run that did not finish, or a report with neither an answer nor a hand-over, is not a failure of form and gets no redo.
 
@@ -93,22 +97,24 @@ The redo works where an owner's text goes back to the manager: the draft's round
 
 ### §5 Discussion
 
-A **Discuss** action on every question card opens a thread with the manager.
+A **Discuss** action on every question card of a run or draft that has a spec opens a thread with the manager. A run with no spec has no manager prefix, and its cards offer no Discuss (my call).
 
-- **Whose session.** The discussion resumes the session of the last manager step that handled the question (the second attempt, when there was one). A question no manager saw (`lane`, `tree-moved`, `commit-failed`, `usage-limit`, and any kind outside the host's `Managed`) starts a fresh manager run whose system prompt holds the same spec prefix, so the spec is still read from the cache; later turns resume it.
-- **A turn.** The owner's message is the resumed prompt, prefixed with a short frame saying the owner is discussing the question with it. The manager replies in prose. When it would propose an answer it ends with `OPTION:` lines in §2's form, which become buttons under that reply.
+- **Whose session.** The first turn continues the session of the last manager step that handled the question (the second attempt, when there was one). A question no manager saw (`lane`, `tree-moved`, `commit-failed`, `usage-limit`, and any kind outside the host's `Managed`) starts a fresh manager run whose system prompt holds the same spec prefix, so the spec is still read from the cache when it is warm. Each later turn continues the previous turn's session.
+- **A turn is an agent run of its own.** It has its own name (built from the question's key and the turn's number, as `MgrStep` builds a step's) and its own record, and is started with the earlier run's session id, `--resume`, and the spec prefix (`agentCommand` already passes both). This is a new way to start an agent run: today's `agent answer` resumes only a run parked at a question or its turn cap. The manager step whose session it continues is left untouched, since the engine replays its memoized record (my call).
+- **A turn.** The owner's message is the turn's prompt, prefixed with a short frame saying the owner is discussing the question with it. The manager replies in prose. When it would propose an answer it ends with `OPTION:` lines in §2's form, which become buttons under that reply, checked as §2 checks a card's options.
 - **No edits, no answers.** A discussion turn's job carries no `LOOM_FLOW_PLAN`, so the guard refuses every Write and Edit; its git is held to the read-only commands, as the manager's is. Nothing a turn says reaches the engine: only an answer the owner sends does, through `answer --key` as today.
 - **The definition.** `manager.md` gains a section on discussion: talk plainly and briefly, read code to check a claim, never edit, write every option to stand alone, and never offer `stop`.
-- **Where the thread lives.** On the open question in the engine's state (`flowcore.Question`), so a daemon restart and the board keep it, and an answered question's record keeps it (`Answer` embeds `Question`). Each entry: who (owner or manager), the text, the options of a manager reply, the agent run's name.
-- **The command.** `loom flow run discuss <run> --key <key>` and `loom flow draft discuss <draft> --key <key>`, the message on stdin. Like `answer`, it refuses when the open question is another one, and it writes the state file only under the run's lock. It records the owner's message, starts or resumes the manager as an agent job through the work queue, and records the reply when the job ends. It does not hold the lock while the turn runs.
-- **One turn at a time.** A message sent while a turn runs is refused with "the manager is still replying". An owner's answer while a turn runs is taken, and cancels the turn; its reply is never added to the thread (my call).
-- **Core.** `Core` gains `DiscussFlow(id, run, key, text)`, which runs the command in the session's worktree as `AnswerFlow` runs `answer`, through the same lookups and refusals (`core/flow_cards.go`). Adding a method bumps no protocol version. The generated `core/rpc/methods_gen.go` and `docs/specs/protocol.md` are regenerated, never edited.
+- **Where the thread lives.** In the engine's state beside the open question, keyed by the question's key, not in the `Question` fields the engine rebuilds when it parks: a re-park, a replay or a resume of the same question keeps the thread. When the question is answered, the answer's record keeps its thread.
+- **Nobody writes a reply.** The state holds only the owner's entries: the text and the turn's agent run name. A manager reply is read from that run's own report when the run ends, wherever a card is built (the board, the flow summary, `show`). A turn is running while its run has no report. So a daemon restart, or a client that went away, loses nothing, and the state file gains no new writer (my call).
+- **The command.** `loom flow run discuss <run> --key <key>` and `loom flow draft discuss <draft> --key <key>`, the message on stdin. Like `answer`, it refuses when the open question is another one, and it writes the state file only under the run's lock. It records the owner's entry, queues the turn's agent job through the work queue, and returns; it does not wait for the reply.
+- **One turn at a time.** A message sent while a turn runs is refused with "the manager is still replying". An owner's answer while a turn runs is taken, and cancels the turn's job; a cancelled turn shows no reply (my call).
+- **Core.** `Core` gains `DiscussFlow(id, run, key, text)`, which runs the command in the session's worktree as `AnswerFlow` runs `answer`, through the same lookups and refusals (`core/flow_cards.go`). Its Reply comes once the message is recorded and the turn queued, well inside `flowActTimeout`. The reply reaches the clients through the session's flow summary, which refreshes when the turn's job ends. Adding a method bumps no protocol version. The generated `core/rpc/methods_gen.go` and `docs/specs/protocol.md` are regenerated, never edited.
 - **Costs.** Each turn is an agent run in `Common.Agents`, priced in the manager's row. The run's and the draft's record count the questions discussed and the turns.
 
 ### §6 The clients
 
 - **The PWA** (`internal/web/ui/src/panels/flow/FlowBody.tsx`): the card shows Context, the options as buttons, each word's line, the thread, and a text field with two sends, **Ask** (to the manager) and **Answer with this** (today's typed answer). While a turn runs the card says the manager is replying, and Ask is disabled.
-- **The TUI** (`ui/overlay/flowCardOverlay.go`, `app/state_flow_card.go`): the same content, with the thread scrolling. Options and words are picked by key. In the text field, Enter asks the manager; sending the text as the answer takes a separate key the overlay names. An accidental question costs a turn, but an accidental answer can't be taken back, so Enter asks (my call).
+- **The TUI** (`ui/overlay/flowCardOverlay.go`, `app/state_flow_card.go`): the same content, with the thread scrolling. The overlay keeps its copy of the question as it opened, so what the owner is reading can't change under them, but it takes the thread and the "replying" state from each refresh of the same card key, so a reply appears without reopening it. Options and words are picked by key. In the text field, Enter asks the manager; sending the text as the answer takes a separate key the overlay names. An accidental question costs a turn, but an accidental answer can't be taken back, so Enter asks (my call).
 - **Finding `A`.** A selected session with a card says "A answer flow question" in its notice line and in the help bar.
 - **The wire.** The card (`core.FlowCard`, `flowQuestionJSON` in `internal/web/flow.go`, the TS types generated from it) carries Context, options, word lines and the thread. The per-session flow summary must stay small: when a thread is long, the summary carries its latest entries, and the board's read (`ReadFlow`) carries it whole (the builder sets the bound).
 
@@ -124,15 +130,16 @@ A **Discuss** action on every question card opens a thread with the manager.
 - The frame text of a discussion turn, and the exact wording of each word's line.
 - The TUI overlay's layout and keys, within §6.
 - The thread's bound in the per-session summary.
-- How `discuss` waits for its turn (following the agent job as `Resume` does), and how an answer cancels a running turn.
+- How an answer cancels a running turn's job.
 
 ## Tests
 
 - The parser: `CONTEXT:` and `OPTION:` read; a report without them reads as today; an option the question's check refuses is dropped.
 - The redo: offered for each failure of form, and not for a run that did not finish or a report with neither an answer nor a hand-over; draft only.
 - The word table: every word of every kind, in both engines, has a line.
-- `discuss`, both sides of each guard: refuses on another question's key and accepts its own; refuses while a turn runs and accepts after; an answer during a turn cancels it and its reply is not recorded; a turn's job carries no `LOOM_FLOW_PLAN`.
-- A discussion of a question the manager handled resumes its session; one the manager never saw starts a run with the same prefix bytes.
+- `discuss`, both sides of each guard: refuses on another question's key and accepts its own; refuses while a turn runs and accepts after; an answer during a turn cancels it and the card shows no reply; a turn's job carries no `LOOM_FLOW_PLAN`; a run with no spec offers no Discuss.
+- A discussion's first turn continues the session of the question's last manager step and leaves that step's record unchanged; one the manager never saw starts a run with the same prefix bytes; a later turn continues the previous turn.
+- The thread survives a re-park and a replay of the same question, and a reply that ended while no client watched shows on the next card built.
 - `Core.DiscussFlow`'s refusals mirror `AnswerFlow`'s.
 - Web tests for the card's options, word lines, thread and two sends; TUI overlay tests for the same; the `A` hint shown only for a session with a card.
 - `bash flow/lib/test.sh` for the definition's changes.
