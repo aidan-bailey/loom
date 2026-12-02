@@ -561,7 +561,6 @@
   ],
   "costs": {
     "spent": 4.71,
-    "replying": false,
     "by_story": {
       "1": 1.41,
       "2": 1.1,
