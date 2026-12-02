@@ -680,6 +680,7 @@ export interface Client {
   create(body: CreateBody): Promise<Outcome<Created>>;
   launchDefaults(query?: Partial<LaunchDefaultsParams>): Promise<Outcome<LaunchDefaults>>;
   workspaces(): Promise<Outcome<WorkspaceEntry[]>>;
+  session(id: number): Promise<Outcome<Session>>;
   putDevice(body: DeviceBody): Promise<Outcome<Device>>;
   putQuickReplies(body: QuickRepliesBody): Promise<Outcome<QuickReplies>>;
   postPush(body: SubscriptionBody): Promise<Outcome<Device>>;
@@ -730,6 +731,7 @@ export function createClient(t: Transport): Client {
     create: (body) => t.send<Created>("POST", "/api/v1/sessions", undefined, body),
     launchDefaults: (query) => t.send<LaunchDefaults>("GET", "/api/v1/launch-defaults", queryOf(query), undefined),
     workspaces: () => t.send<WorkspaceEntry[]>("GET", "/api/v1/workspaces", undefined, undefined),
+    session: (id) => t.send<Session>("GET", `/api/v1/sessions/${id}`, undefined, undefined),
     putDevice: (body) => t.send<Device>("PUT", "/api/v1/device", undefined, body),
     putQuickReplies: (body) => t.send<QuickReplies>("PUT", "/api/v1/quick-replies", undefined, body),
     postPush: (body) => t.send<Device>("POST", "/api/v1/device/push", undefined, body),

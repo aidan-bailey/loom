@@ -741,6 +741,7 @@ func TestRoutes_TheReadRoutesAreOnTheTable(t *testing.T) {
 		{http.MethodGet, "/api/v1/sessions/{id}/flow/doc", "flowDoc", http.StatusOK, reflect.TypeFor[flowDocParams](), nil, reflect.TypeFor[flowDocJSON]()},
 		{http.MethodGet, "/api/v1/flows", "flows", http.StatusOK, nil, nil, reflect.TypeFor[flowsJSON]()},
 		{http.MethodGet, "/api/v1/workspaces", "workspaces", http.StatusOK, nil, nil, reflect.TypeFor[workspaceListJSON]()},
+		{http.MethodGet, "/api/v1/sessions/{id}", "session", http.StatusOK, nil, nil, reflect.TypeFor[sessionJSON]()},
 	})
 }
 
@@ -930,6 +931,7 @@ func TestRoutes_TheTableHoldsExactlyTheRoutesOfTheAPI(t *testing.T) {
 		"GET /api/v1/push-key pushKey",
 		"POST /api/v1/sessions create",
 		"GET /api/v1/workspaces workspaces",
+		"GET /api/v1/sessions/{id} session",
 		"GET /api/v1/launch-defaults launchDefaults",
 		"POST /api/v1/sessions/{id}/send send",
 		"POST /api/v1/sessions/{id}/asks/{ask}/answer answer",

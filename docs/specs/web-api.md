@@ -195,6 +195,15 @@ A control of one of the session's jobs (the job controls spec): `action` is `sta
 - Client: `workspaces`
 - Response: `WorkspaceEntry[]`
 
+### `GET /api/v1/sessions/{id}`
+
+The `Session` object the stream's snapshot carries for that session, with its jobs. An unknown session or a workspace terminal is 404.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `session`
+- Response: `Session`
+
 ### `PUT /api/v1/device`
 
 `{waiting, finished, pause}`: this device's notification settings, each field optional and a missing one left as it is; `pause` is `"1h"` (until an hour from now) or `"none"` (ends a pause), any other value is 400. Answers the device as the model stored it.

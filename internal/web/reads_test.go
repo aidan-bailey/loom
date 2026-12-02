@@ -552,3 +552,69 @@ func TestAPI_WorkspacesWithAnUnreadableRegistryIs503(t *testing.T) {
 	assert.NotContains(t, string(out), global)
 	assert.NotContains(t, string(out), "workspaces.json")
 }
+
+func TestAPI_SessionIsTheObjectTheStreamCarries(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running), apiInstance(t, "two", session.Paused)}})
+	hubHolds := func(id core.InstanceID) (sessionJSON, bool) {
+		env.layer.hub.mu.Lock()
+		defer env.layer.hub.mu.Unlock()
+		for _, s := range env.layer.hub.fleet.sessions[env.ws] {
+			if s.ID == id {
+				return s, true
+			}
+		}
+		return sessionJSON{}, false
+	}
+	require.Eventually(t, func() bool {
+		_, one := hubHolds(env.ids["one"])
+		_, two := hubHolds(env.ids["two"])
+		return one && two
+	}, 5*time.Second, 10*time.Millisecond, "the hub never held both sessions")
+
+	for _, title := range []string{"one", "two"} {
+		id := env.ids[title]
+		status, out := env.do(http.MethodGet, fmt.Sprintf("/api/v1/sessions/%d", id), nil)
+		require.Equal(t, http.StatusOK, status, string(out))
+		mine, _ := hubHolds(id)
+		want, err := json.Marshal(mine)
+		require.NoError(t, err)
+		assert.JSONEq(t, string(want), string(out), title)
+		var got sessionJSON
+		require.NoError(t, json.Unmarshal(out, &got))
+		assert.Equal(t, env.ws, got.Workspace)
+	}
+}
+
+func TestAPI_SessionCarriesItsJobsBadge(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running)}})
+	id := env.ids["one"]
+	env.layer.hub.mu.Lock()
+	env.layer.hub.fleet.jobs = map[core.InstanceID]sessionJobs{id: {label: "2 running"}}
+	env.layer.hub.mu.Unlock()
+
+	status, out := env.do(http.MethodGet, fmt.Sprintf("/api/v1/sessions/%d", id), nil)
+	require.Equal(t, http.StatusOK, status, string(out))
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(out, &raw))
+	assert.JSONEq(t, `"2 running"`, string(raw["jobs_label"]))
+	assert.JSONEq(t, `[]`, string(raw["jobs"]))
+}
+
+func TestAPI_SessionOfAnUnknownIDOrAWorkspaceTerminalIs404(t *testing.T) {
+	term, err := session.NewInstance(session.InstanceOptions{Title: "term", Path: t.TempDir(), Program: "claude", IsWorkspaceTerminal: true})
+	require.NoError(t, err)
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{term}})
+	for _, id := range []string{fmt.Sprint(env.ids["term"]), "999999", "0", "abc", "9007199254740993"} {
+		status, out := env.do(http.MethodGet, "/api/v1/sessions/"+id, nil)
+		assert.Equal(t, http.StatusNotFound, status, id)
+		assert.Equal(t, "no such session", apiErrorOf(t, out), id)
+	}
+}
+
+func TestAPI_SessionNeedsADevice(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running)}})
+	status, out, _ := env.send(http.MethodGet, fmt.Sprintf("/api/v1/sessions/%d", env.ids["one"]), nil, false)
+	assert.Equal(t, http.StatusUnauthorized, status)
+	assert.NotEmpty(t, apiErrorOf(t, out))
+	assert.Empty(t, env.logged(), "the model saw nothing")
+}

@@ -309,6 +309,29 @@ func (l *Layer) readDiff(c *call, _ struct{}) (patchJSON, error) {
 	return patchOf(reply.Diff), nil
 }
 
+// getSession answers GET /api/v1/sessions/{id}: the object the stream's
+// snapshot carries for the session, with its jobs. It is built from the model's
+// replica, not the hub's copy: the hub learns of a session from the drain a
+// moment after the replica does, and a caller that has just created a session
+// must find it.
+func (l *Layer) getSession(c *call, _ struct{}) (sessionJSON, error) {
+	id, err := c.readSession()
+	if err != nil {
+		return sessionJSON{}, err
+	}
+	for _, w := range l.client.Workspaces() {
+		for _, v := range l.client.Views(w.ID) {
+			if v.ID != id {
+				continue
+			}
+			l.hub.mu.Lock()
+			defer l.hub.mu.Unlock()
+			return l.hub.fleet.withJobs(sessionOf(w.ID, v)), nil
+		}
+	}
+	return sessionJSON{}, &statusError{http.StatusNotFound, "no such session"}
+}
+
 // workspaceEntryJSON is what a caller can name a workspace by: its registered
 // name, and the label the daemon shows it under.
 type workspaceEntryJSON struct {

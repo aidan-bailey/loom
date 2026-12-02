@@ -364,6 +364,10 @@ func (l *Layer) routes() []route {
 			doc: "`[{name, label}]`: the registered workspaces the daemon serves, in registry order, after rereading the registry. The unnamed global workspace is left out. An unreadable registry is 503.",
 		}, l.listWorkspaces),
 		typed(l, spec{
+			method: http.MethodGet, path: "/api/v1/sessions/{id}", log: "session", client: "session", ok: http.StatusOK, integration: true,
+			doc: "The `Session` object the stream's snapshot carries for that session, with its jobs. An unknown session or a workspace terminal is 404.",
+		}, l.getSession),
+		typed(l, spec{
 			method: http.MethodPut, path: "/api/v1/device", log: "notify", client: "putDevice", ok: http.StatusOK,
 			doc: "`{waiting, finished, pause}`: this device's notification settings, each field optional and a missing one left as it is; `pause` is `\"1h\"` (until an hour from now) or `\"none\"` (ends a pause), any other value is 400. Answers the device as the model stored it.",
 		}, l.putDevice),
