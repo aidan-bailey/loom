@@ -120,7 +120,8 @@ func TestIntegrationSettled(t *testing.T) {
 		want bool
 	}{
 		{"the Rev read before the request, serving", core.IntegrationView{Rev: 3, Listen: listen, Serving: true, Addr: listen}, false},
-		{"past, another listen", core.IntegrationView{Rev: 4, Listen: "127.0.0.1:7422", Serving: true, Addr: "127.0.0.1:7422"}, false},
+		{"past, another listen, serving it", core.IntegrationView{Rev: 4, Listen: "127.0.0.1:7422", Serving: true, Addr: listen}, false},
+		{"past, another listen, an error", core.IntegrationView{Rev: 4, Listen: "127.0.0.1:7422", Error: "address already in use"}, false},
 		{"past, serving another address", core.IntegrationView{Rev: 4, Listen: listen, Serving: true, Addr: "127.0.0.1:7499"}, false},
 		{"past, an error", core.IntegrationView{Rev: 4, Listen: listen, Error: "address already in use"}, true},
 		{"past, serving it", core.IntegrationView{Rev: 4, Listen: listen, Serving: true, Addr: listen}, true},
@@ -193,6 +194,18 @@ func TestIntegrationEnable_PassesTheModelsRefusalOn(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), want.Error())
+	assert.Empty(t, errOut, "a refused address warns of nothing")
+	assert.Empty(t, integrationView(t, d).Listen)
+}
+
+func TestIntegrationEnable_ARefusedNonLoopbackAddressWarnsOfNothing(t *testing.T) {
+	d := webDaemon(t)
+
+	// 0.0.0.0:0 parses as an address and is not loopback, so a warning
+	// printed before the daemon's answer would reach stderr.
+	_, errOut, err := runIntegration(t, "enable", "--listen", "0.0.0.0:0")
+
+	require.Error(t, err)
 	assert.Empty(t, errOut, "a refused address warns of nothing")
 	assert.Empty(t, integrationView(t, d).Listen)
 }
