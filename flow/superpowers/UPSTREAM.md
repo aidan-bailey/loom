@@ -28,8 +28,8 @@ Each change loom made to upstream, with the spec section that asks for it.
    `skills/using-superpowers/references/*-tools.md`; upstream's project files (`AGENTS.md`, `.github/`,
    `CODE_OF_CONDUCT.md`, `.pre-commit-config.yaml`, `assets/`, `scripts/`, `docs/`); every test but
    `tests/brainstorm-server/` (less `windows-lifecycle.test.sh`) and `tests/claude-code/test-sdd-workspace.sh`
-   and `test-executing-plans-scripts.sh`. `hooks/hooks.json` runs `bash` on `session-start`, which emits
-   Claude Code's output only. `using-superpowers`' platform list became a pointer to `claude-code-tools.md`;
+   and `test-executing-plans-scripts.sh`. `hooks/hooks.json` runs `session-start` with `"$BASH"` under `"shell": "bash"` (no PATH lookup,
+   as upstream's `run-hook.cmd` did), and the script emits Claude Code's output only. `using-superpowers`' platform list became a pointer to `claude-code-tools.md`;
    `writing-skills` and `executing-plans` lost their links to the removed references. The companion
    (`server.cjs`) reads its version from `.claude-plugin/plugin.json` instead of the Codex manifest, and
    `branding.test.js` follows.

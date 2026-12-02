@@ -25,8 +25,8 @@ verbatim with SendMessage, to the name the ledger records
 (`task-<N>-impl`). Its context is intact: it knows the task, the code, and
 its own choices. The report file is its persistent memory.
 
-**Rounds 4-5 — dispatch a fresh implementer on a more capable model** (per
-SKILL.md's Model Selection), with the brief path, the report-file path, the open
+**Rounds 4-5 — dispatch a fresh `superpowers:implementer` on a more capable model** (per
+SKILL.md's Model Selection, named `task-<N>-impl-r<R>` in the ledger), with the brief path, the report-file path, the open
 findings, and this framing: "A prior implementer attempted this task
 [N] times; you own it now. Read the report file for what was tried." A loop
 that survives three resumes usually means the implementer cannot see its

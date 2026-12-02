@@ -418,3 +418,48 @@ func TestSuperpowers_PickPointsUseAskUserQuestion(t *testing.T) {
 		assert.Contains(t, read(t, "superpowers/skills/"+skill+"/SKILL.md"), "AskUserQuestion", skill)
 	}
 }
+
+// hooks.json's own command, run as Claude does, with the broken startup PATH
+// anthropics/claude-code#43127 describes: it must start the script without
+// looking anything up on PATH, and say nothing on stderr.
+func TestSuperpowersSessionStart_HooksCommandNeedsNoPath(t *testing.T) {
+	var cfg struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Command string `json:"command"`
+				Shell   string `json:"shell"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(read(t, "superpowers/hooks/hooks.json")), &cfg))
+	require.Len(t, cfg.Hooks["SessionStart"], 1)
+	require.Len(t, cfg.Hooks["SessionStart"][0].Hooks, 1)
+	hook := cfg.Hooks["SessionStart"][0].Hooks[0]
+	assert.Equal(t, "bash", hook.Shell, "Claude Code resolves the shell itself")
+
+	bash, err := exec.LookPath("bash")
+	require.NoError(t, err)
+	root, err := filepath.Abs("superpowers")
+	require.NoError(t, err)
+	cmd := exec.Command(bash, "-c", hook.Command)
+	cmd.Stdin = strings.NewReader(`{"source":"startup"}`)
+	cmd.Env = []string{"PATH=", "CLAUDE_PLUGIN_ROOT=" + root, "CLAUDE_PROJECT_DIR=" + t.TempDir()}
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	require.NoError(t, cmd.Run(), "stderr: %s", stderr.String())
+	assert.Contains(t, stdout.String(), bootstrap)
+	assert.Empty(t, stderr.String())
+}
+
+// What superpowers' agents expect from their dispatch, SDD tells its
+// controller to give: the old templates carried these, and "only" lists would
+// drop them.
+func TestSuperpowers_SDDDispatchesGiveWhatItsAgentsAsk(t *testing.T) {
+	sdd := read(t, "superpowers/skills/subagent-driven-development/SKILL.md")
+	assert.NotContains(t, sdd, "carries only")
+	assert.Contains(t, sdd, "the task's number and name and the working tree to work from")
+	assert.Contains(t, sdd, "the BASE and HEAD commits")
+	fix := read(t, "superpowers/skills/subagent-driven-development/references/fix-loop.md")
+	assert.Contains(t, fix, "dispatch a fresh `superpowers:implementer`", "rounds 4-5 name the agent")
+}
