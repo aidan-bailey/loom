@@ -58,6 +58,23 @@ func TestDispatchGuide_TeachesSubmitAndNamesNoRemovedSkill(t *testing.T) {
 	}
 }
 
+func TestPlugin_NoTextNamesARemovedSkillAsACommand(t *testing.T) {
+	read := func(p string) string {
+		b, err := fs.ReadFile(files, p)
+		require.NoError(t, err)
+		return string(b)
+	}
+	for _, p := range []string{"plugin/skills/init/SKILL.md", "plugin/agents/risk-reviewer.md", "plugin/agents/skeleton-reviewer.md"} {
+		text := read(p)
+		assert.NotContains(t, text, "/flow:draft", p)
+		assert.NotContains(t, text, "/flow:run", p)
+	}
+	records := read("plugin/docs/records.md")
+	assert.NotContains(t, records, "/flow:run")
+	assert.Equal(t, strings.Count(records, "/flow:draft session"), strings.Count(records, "/flow:draft"),
+		"the older shape's reader is the only /flow:draft left")
+}
+
 func TestWrite_RefusesADirThatExistsAndLeavesIt(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "flow")
 	require.NoError(t, Write(dir))

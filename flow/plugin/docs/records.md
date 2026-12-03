@@ -1,6 +1,6 @@
 # Run records
 
-One file per supervised plan run, written by loom's run engine (`/flow:run`)
+One file per supervised plan run, written by loom's run engine (`loom flow run`)
 when the run ends, whatever its end (a record from before 2026-11-11 may be a
 `/flow:supervise` manager's, written by hand), at
 `~/.loom/flow/records/<key>/<YYYY-MM-DD>-<plan stem without its leading date>.md`,
@@ -39,8 +39,8 @@ A record has four parts.
      digits of its hash, as the `Profile:` line of
      `loom flow conf show --for supervisor` prints them;
    - `- Design stage:` the text after the label of the plan's
-     `**Design stage:**` line, when the plan has one: `/flow:draft` writes it
-     as it commits the plan, with its sessions, their window, their logged
+     `**Design stage:**` line, when the plan has one: the draft engine writes it
+     as it commits the plan, and an older `/flow:draft session` did, with its sessions, their window, their logged
      cost and the plan's length. The line has two shapes:
      `/flow:draft session <ids>, <start> to <end> UTC: …` (a draft a session
      wrote, before 2026-11-26) and `draft run <id>, <start> to <end> UTC: …`
@@ -53,13 +53,13 @@ A record has four parts.
      fixer rows alone: the risk review, the skeleton review, the manager, the
      seams recon (a draft from before 2026-11-30) and the premise checks are in no form, each with its own
      figure (the first spreads its unowned rows over the forms). A plan written
-     without `/flow:draft` has none, and its record leaves the line out;
+     without a draft has none, and its record leaves the line out;
    - `- Part:` `N of M of <spec path>`, when the plan has a `**Part:**`
      line: the run is one part of an epic, and `loom flow costs epic <spec>`
      totals its parts.
 
    - `- Ended:` and `- Engine:`, in a record loom's run engine wrote
-     (`/flow:run`): how the run ended (`done`, `stopped` or `cancelled`), and
+     (`loom flow run`): how the run ended (`done`, `stopped` or `cancelled`), and
      `loom flow run (flow in loom part 3b)`. Its Cost is
      `loom flow costs run <run>`'s output, which prices the manager's sessions
      as `main` and each headless agent run by its role, and its Notes open
@@ -118,7 +118,7 @@ A record has four parts.
    written before 2026-11-20 also has a **Review** column (`vouched` or
    `full`), and one written before forms has no Form column, and
    `loom flow costs records` reads its stories as full. **Docs** and **Lessons** count the `DOC:` and `LESSON:` lines
-   of the story's doc pass, `—` for a run without one. Under `/flow:run`, a
+   of the story's doc pass, `—` for a run without one. Under `loom flow run`, a
    laned story's **Developer** ends `(lane)`, and the notes say how many of
    its commits were picked onto which head, and name any lane left.
 4. **Notes**: facts worth keeping, such as answers the spec settled or the owner gave
