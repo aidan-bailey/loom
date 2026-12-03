@@ -16,12 +16,28 @@ const (
 	// can be a paragraph, and an overlay taller than the screen is cut at
 	// both ends.
 	flowCardTextLines = 10
+	// flowCardGateLines is the same for a pipeline card, whose text is the
+	// gate's own lines (the skeleton's stories, the draft's summary).
+	flowCardGateLines = 20
 	// flowCardNoteLines is the same for the reading and the recommendation,
 	// which the manager writes as one line each.
 	flowCardNoteLines = 4
 	// flowCardPathLines is how many paths the card lists before "+N more".
 	flowCardPathLines = 6
 )
+
+// pipelineTitles names the cards of a pipeline by kind. They are literals
+// because ui/overlay imports no core; a kind not here is an engine's question.
+var pipelineTitles = map[string]string{
+	"gate-draft":          "Pipeline gate · the skeleton",
+	"gate-run":            "Pipeline gate · the draft",
+	"pipeline-ended":      "Pipeline ended",
+	"pipeline-unreadable": "Pipeline record unreadable",
+}
+
+// skeletonGate is the kind whose typed text is a note sent back to the
+// design session.
+const skeletonGate = "gate-draft"
 
 // FlowCardView is the question a FlowCardOverlay shows, copied from the
 // daemon's card (core.FlowCard) when the overlay opens: ui/overlay imports no
@@ -180,8 +196,22 @@ func (o *FlowCardOverlay) Render() string {
 		return flowCardNormalStyle.Render(clipLines(para.Render(ui.CleanText(s)), lines)) + "\n"
 	}
 
+	// lines keeps s's own line breaks (CleanText would turn them into
+	// spaces), cleaning and wrapping each line, and cuts to n rows.
+	lines := func(s string, n int) string {
+		var rows []string
+		for _, line := range strings.Split(s, "\n") {
+			rows = append(rows, para.Render(ui.CleanText(line)))
+		}
+		return flowCardNormalStyle.Render(clipLines(strings.Join(rows, "\n"), n)) + "\n"
+	}
+
 	var b strings.Builder
-	b.WriteString(flowCardTitleStyle.Render("Flow question · "+ui.CleanText(o.card.Kind)) + "\n")
+	title, pipeline := pipelineTitles[o.card.Kind]
+	if !pipeline {
+		title = "Flow question · " + o.card.Kind
+	}
+	b.WriteString(flowCardTitleStyle.Render(ui.CleanText(title)) + "\n")
 	var where []string
 	for _, p := range []string{o.card.Session, o.card.Run, o.card.Story} {
 		if p != "" {
@@ -197,7 +227,11 @@ func (o *FlowCardOverlay) Render() string {
 	if main == "" {
 		main = o.card.Text
 	}
-	b.WriteString(text(main, flowCardTextLines))
+	mainLines := flowCardTextLines
+	if pipeline {
+		mainLines = flowCardGateLines
+	}
+	b.WriteString(lines(main, mainLines))
 	for _, s := range []struct{ label, text string }{{"The spec says", o.card.Reading}, {"The manager recommends", o.card.Recommend}} {
 		if s.text != "" {
 			b.WriteString("\n" + flowCardLabelStyle.Render(s.label) + "\n")
@@ -226,6 +260,9 @@ func (o *FlowCardOverlay) Render() string {
 		b.WriteString(style.Render(fmt.Sprintf("  %d  %s", i+1, ui.CleanText(w))) + "\n")
 	}
 	if o.card.FreeText {
+		if o.card.Kind == skeletonGate {
+			b.WriteString(flowCardHintStyle.Render(para.Render("Or send the skeleton back with a note:")) + "\n")
+		}
 		line, style := "> "+ui.CleanText(string(o.text)), flowCardHintStyle
 		if o.typing {
 			line, style = line+"_", flowCardNormalStyle
@@ -264,6 +301,8 @@ func (o *FlowCardOverlay) hints() string {
 	if o.card.FreeText && len(o.card.Words) > 0 {
 		if o.typing {
 			h = append(h, "tab pick a word")
+		} else if o.card.Kind == skeletonGate {
+			h = append(h, "tab type a note")
 		} else {
 			h = append(h, "tab type an answer")
 		}

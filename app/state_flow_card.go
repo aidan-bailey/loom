@@ -101,8 +101,11 @@ func handleStateFlowCardKey(m *home, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		o.SetSending(true)
 		lost := t.kind == core.FlowCardEngineLost
 		done := "answered " + t.run
-		if lost {
+		switch {
+		case lost:
 			done = "resumed " + t.run
+		case isPipelineCard(t.kind):
+			done = "answered the gate of pipeline " + t.run
 		}
 		req := m.newReq(pendingReq{card: &pendingCard{form: o, done: done}})
 		if lost {
@@ -112,6 +115,16 @@ func handleStateFlowCardKey(m *home, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+// isPipelineCard reports whether kind is a pipeline's card, whose run is the
+// pipeline's id.
+func isPipelineCard(kind string) bool {
+	switch kind {
+	case core.FlowCardGateDraft, core.FlowCardGateRun, core.FlowCardPipelineEnded, core.FlowCardPipelineUnreadable:
+		return true
+	}
+	return false
 }
 
 // flowCardMovedOn reports whether the row the open overlay was opened on now
