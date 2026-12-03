@@ -61,7 +61,7 @@ All on the integration listener, with the token that created the session.
    poll `GET /api/v1/sessions/{id}` until `status` is `Paused`.
 2. `GET /api/v1/sessions/{id}/chats`: the index of every conversation and subagent transcript.
 3. For each conversation, `GET /api/v1/sessions/{id}/turns?of=<conversation>` and then `&before=<earlier>`
-   until `earlier` is 0; for each subagent, the same with `&agent=<agent>` added.
+   until `earlier` is null; for each subagent, the same with `&agent=<agent>` added.
 4. `GET /api/v1/sessions/{id}/chats/archive`: the zip. A 504 means the snapshot is still being written: retry
    after at least 30 s.
 5. `POST /api/v1/sessions/{id}/kill`.
