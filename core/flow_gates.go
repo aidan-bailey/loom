@@ -322,20 +322,24 @@ func gateJob(a *gateAction) *gateResult {
 	return a.refused(r, fmt.Errorf("%s is not wired yet", a.word))
 }
 
-// deliverGate settles a gate action's result on the loop: it drops the mark
-// (a look that saw the action's effect clears it), puts back a status whose
-// pause never ran, delivers the pause's result, and saves a failure or asks
-// for a look.
+// deliverGate settles a gate action's result on the loop: it puts back a status
+// whose pause never ran, delivers the pause's result, drops the mark (a look
+// that saw the action's effect clears it; the look the drop asks for is
+// skipped while the session is Loading, so the pause comes first), and saves a
+// failure or asks for a look.
 func (m *Model) deliverGate(r *gateResult) {
 	if r.note != "" {
 		m.deliverSendBack(r)
 	}
 	// A successful cancel keeps its mark until its cancelled save has landed.
 	cancelled := r.word == flowpipe.WordCancel && !r.failed && r.err == nil
-	if !cancelled && m.flows[r.id] != nil {
-		m.unmarkPipeline(r.id, r.pipe)
+	unmark := func() {
+		if !cancelled && m.flows[r.id] != nil {
+			m.unmarkPipeline(r.id, r.pipe)
+		}
 	}
 	if m.holding(r.inst) == nil {
+		unmark()
 		return
 	}
 	if r.revert {
@@ -353,6 +357,7 @@ func (m *Model) deliverGate(r *gateResult) {
 	if r.pause != nil {
 		m.Deliver(r.pause)
 	}
+	unmark()
 	if r.failed {
 		from, cause := r.from, r.cause
 		m.savePipeline(r.inst, r.path, func(rec *flowpipe.Record) bool {
