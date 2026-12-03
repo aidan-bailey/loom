@@ -609,7 +609,8 @@ func TestE2E_FlowPipeline_CarriesAPlanFromSubmitToTheEnd(t *testing.T) {
 	out, err = gate(t, sb, worktree, "start", pipelinePlan)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "started the run of docs/plan.md")
-	assert.Contains(t, []string{"running", "ended"}, stateOf(pipelinesIn(t, sb, worktree), pipelineID), "the record's first look after start")
+	// The reply precedes the daemon's background look, so the record may still read drafted.
+	assert.Contains(t, []string{"drafted", "running", "ended"}, stateOf(pipelinesIn(t, sb, worktree), pipelineID), "the record's first look after start")
 	require.Eventually(t, func() bool { return pipelineIs(sb, worktree, "ended") }, flowTimeout, 500*time.Millisecond,
 		"the run never ended:\n%s", sb.TailLogs(40))
 	require.Eventually(t, func() bool { return cardIs(web, pipelineTitle, "pipeline-ended", "ended") }, uiTimeout, 200*time.Millisecond,
