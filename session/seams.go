@@ -1,8 +1,10 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 
+	"github.com/aidan-bailey/loom/session/claudetmp"
 	"github.com/aidan-bailey/loom/session/tmux"
 )
 
@@ -82,3 +84,12 @@ func (i *Instance) SetFlowEnvForTest(env []string) {
 	defer i.mu.Unlock()
 	i.flowEnvVars = env
 }
+
+// RecordArchiveFailureForTest records an archive-side failure to write into
+// base, as a failed archive would, for another package's tests.
+func RecordArchiveFailureForTest(base, err string) {
+	recordArchive(base, claudetmp.DestinationError(errors.New(err)))
+}
+
+// ResetArchiveHealthForTest forgets every archive failure.
+func ResetArchiveHealthForTest() { clearArchiveHealth() }

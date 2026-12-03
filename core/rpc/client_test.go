@@ -181,6 +181,10 @@ func TestReplica_AnswersAsTheModel(t *testing.T) {
 	model.InitWebForTest()
 	t.Setenv(config.EnvHome, webDir)
 	require.NoError(t, model.ConfigureBuildSweep(12))
+	session.ResetArchiveHealthForTest()
+	t.Cleanup(session.ResetArchiveHealthForTest)
+	session.RecordArchiveFailureForTest("/run/media/u/Loom", "the archive dir /run/media/u/Loom does not exist (is its drive mounted?)")
+	model.Tick()
 	loop := core.StartForTest(model)
 	// A repository reached through a symlink and from a subdirectory: the
 	// replica finds its snapshot by any spelling, as the model does.
@@ -226,6 +230,8 @@ func TestReplica_AnswersAsTheModel(t *testing.T) {
 	same("Web", func(k core.Core) []any { return []any{k.Web()} })
 	require.Equal(t, 12, loop.BuildSweep().AfterHours, "fixture: the threshold is in the view")
 	same("BuildSweep", func(k core.Core) []any { return []any{k.BuildSweep()} })
+	require.Equal(t, 1, loop.ArchiveHealth().Failing, "fixture: the archive's failure is in the view")
+	same("ArchiveHealth", func(k core.Core) []any { return []any{k.ArchiveHealth()} })
 	same("AccountNames", func(k core.Core) []any { return []any{k.AccountNames()} })
 	same("AccountsLoaded", func(k core.Core) []any { return []any{k.AccountsLoaded()} })
 	same("HasExtraAccounts", func(k core.Core) []any { return []any{k.HasExtraAccounts()} })

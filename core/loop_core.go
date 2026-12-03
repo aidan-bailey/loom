@@ -221,6 +221,9 @@ func (l *Loop) Web() WebView { return get(l, (*Model).Web) }
 // BuildSweep runs Model.BuildSweep on the loop.
 func (l *Loop) BuildSweep() BuildSweepView { return get(l, (*Model).BuildSweep) }
 
+// ArchiveHealth runs Model.ArchiveHealth on the loop.
+func (l *Loop) ArchiveHealth() ArchiveView { return get(l, (*Model).ArchiveHealth) }
+
 // ConfigureBuildSweep runs Model.ConfigureBuildSweep on the loop.
 func (l *Loop) ConfigureBuildSweep(afterHours int) error {
 	return get(l, func(m *Model) error { return m.ConfigureBuildSweep(afterHours) })

@@ -272,6 +272,7 @@ func TestStateViews_AnswerAsTheModel(t *testing.T) {
 			assert.Equal(t, m.CredentialOverride(), av.CredentialOverride)
 			assert.Equal(t, m.RunningAsAccount(), av.RunningAsAccount)
 			assert.Equal(t, m.Web(), m.modelView().Clone().Web, "Web, which a replica answers from the published model view")
+			assert.Equal(t, m.ArchiveHealth(), m.modelView().Clone().Archive, "ArchiveHealth, likewise")
 			for _, repo := range []string{"/r", "/r/sub", "/r/", "/s", "/s/sub", "/nowhere"} {
 				s, ok := m.GitHubSnapshot(repo)
 				vs, vok := gv.GitHubSnapshot(repo)
@@ -317,6 +318,7 @@ func TestModelView_CloneKeepsEveryField(t *testing.T) {
 	m.web.quickReplies = []string{"yes", "/compact"}
 	m.web.integration.tokens = []*integrationToken{{name: "weaver", hash: [32]byte{1}, created: webT0}}
 	m.buildSweepHours = 12
+	m.archive = ArchiveView{Failing: 2, Dir: "/run/media/u/Loom", Err: "gone", Since: time.Unix(20, 0)}
 	v := m.modelView()
 	require.Equal(t, "b", v.Registry.LastUsed, "fixture: the view holds every field")
 	require.Len(t, v.Registry.Open, 2)
@@ -325,12 +327,14 @@ func TestModelView_CloneKeepsEveryField(t *testing.T) {
 	require.Equal(t, []string{"yes", "/compact"}, v.Web.QuickReplies, "fixture: and the quick replies")
 	require.Len(t, v.Web.Integration.Tokens, 1, "fixture: and the integration tokens")
 	require.Equal(t, 12, v.BuildSweep.AfterHours, "fixture: and the build sweep")
+	require.Equal(t, 2, v.Archive.Failing, "fixture: and the archive's health")
 
 	c := v.Clone()
 	assert.Equal(t, v, c)
 	assert.Equal(t, m.Registry(), c.Registry, "as the model answers")
 	assert.Equal(t, m.Web(), c.Web, "and the web view")
 	assert.Equal(t, m.BuildSweep(), c.BuildSweep, "and the build sweep")
+	assert.Equal(t, m.ArchiveHealth(), c.Archive, "and the archive's health")
 	assert.EqualValues(t, 3, c.Web.Rev, "the revision survives the copy")
 	c.Registry.Workspaces[0].Name = "changed"
 	assert.Equal(t, "a", v.Registry.Workspaces[0].Name, "a deep copy")

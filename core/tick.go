@@ -124,6 +124,12 @@ func (m *Model) tickInst(selected []*session.Instance) {
 	// requestClaudeTmpSweep). Nothing when none is queued or one runs.
 	m.maybeClaudeTmpSweep()
 
+	// The archives' health, read from session's tracker for clients, and a
+	// probe of each failing archive base on its own 10-minute cadence (see
+	// maybeArchiveProbe). Nothing to probe while every base is healthy.
+	m.refreshArchiveHealth()
+	m.maybeArchiveProbe()
+
 	// The build sweep, on its own 30-minute cadence (see
 	// maybeBuildSweep). Nothing when no session is idle or paused, or one
 	// runs.

@@ -114,6 +114,10 @@ type Model struct {
 	buildSweepHours int
 	buildSweepGen   uint64
 
+	// archive is the archives' health as the tick last read it
+	// (refreshArchiveHealth), published in ModelView. Loop-goroutine only.
+	archive ArchiveView
+
 	// queue is the work queue (core/queue.go): the jobs sessions submitted
 	// with `loom job`, their admission against the host's caps and their
 	// persistence under the global config dir. Built by newModel, loaded by
@@ -553,6 +557,8 @@ func (m *Model) Deliver(msg any) {
 		m.deliverLaunchWatched(msg)
 	case ghResult:
 		m.deliverGH(msg)
+	case archiveProbeResult:
+		m.deliverArchiveProbe(msg)
 	case watchResult:
 		m.deliverWatch(msg)
 	case pushResult:

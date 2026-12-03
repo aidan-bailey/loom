@@ -492,6 +492,15 @@ type BuildSweepResult struct {
 	Value core.BuildSweepView `json:"value"`
 }
 
+// ArchiveHealthParams are ArchiveHealth's parameters on the wire.
+type ArchiveHealthParams struct {
+}
+
+// ArchiveHealthResult is ArchiveHealth's result on the wire; an error travels in the reply.
+type ArchiveHealthResult struct {
+	Value core.ArchiveView `json:"value"`
+}
+
 // ConfigureBuildSweepParams are ConfigureBuildSweep's parameters on the wire.
 type ConfigureBuildSweepParams struct {
 	AfterHours int `json:"afterHours"`
@@ -1154,6 +1163,7 @@ var methods = []methodInfo{
 	{Name: "DiscussFlow", Kind: kindRequest, Params: DiscussFlowParams{}, Result: DiscussFlowResult{}},
 	{Name: "SweepBuilds", Kind: kindRequest, Params: SweepBuildsParams{}, Result: SweepBuildsResult{}},
 	{Name: "BuildSweep", Kind: kindLocal, Params: BuildSweepParams{}, Result: BuildSweepResult{}},
+	{Name: "ArchiveHealth", Kind: kindLocal, Params: ArchiveHealthParams{}, Result: ArchiveHealthResult{}},
 	{Name: "ConfigureBuildSweep", Kind: kindRequest, Params: ConfigureBuildSweepParams{}, Result: ConfigureBuildSweepResult{}},
 	{Name: "SetSelected", Kind: kindCast, Params: SetSelectedParams{}, Result: SetSelectedResult{}},
 	{Name: "MarkOutput", Kind: kindCast, Params: MarkOutputParams{}, Result: MarkOutputResult{}},
@@ -1626,6 +1636,12 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 			return nil, err, true
 		}
 		return BuildSweepResult{Value: b.BuildSweep()}, nil, true
+	case "ArchiveHealth":
+		var p ArchiveHealthParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		return ArchiveHealthResult{Value: b.ArchiveHealth()}, nil, true
 	case "ConfigureBuildSweep":
 		var p ConfigureBuildSweepParams
 		if err := decodeParams(params, &p); err != nil {
@@ -2403,6 +2419,13 @@ func (c *Client) SweepBuilds(opts buildsweep.Options, req core.ReqID) {
 func (c *Client) BuildSweep() core.BuildSweepView {
 	var v0 core.BuildSweepView
 	c.local(func(r *replica) { v0 = r.BuildSweep() })
+	return v0
+}
+
+// ArchiveHealth is core.Core's ArchiveHealth (local).
+func (c *Client) ArchiveHealth() core.ArchiveView {
+	var v0 core.ArchiveView
+	c.local(func(r *replica) { v0 = r.ArchiveHealth() })
 	return v0
 }
 

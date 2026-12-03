@@ -39,6 +39,9 @@ const (
 	// gateFeedbackIssues throttles the poll of published feedback threads'
 	// issues (maybeCheckFeedbackIssues).
 	gateFeedbackIssues
+	// gateArchiveProbe throttles the probe of failing archive bases
+	// (maybeArchiveProbe).
+	gateArchiveProbe
 
 	numGateKinds
 )
@@ -68,6 +71,8 @@ func (k gateKind) String() string {
 		return "watch"
 	case gateFeedbackIssues:
 		return "feedback_issues"
+	case gateArchiveProbe:
+		return "archive_probe"
 	}
 	return "unknown"
 }
@@ -86,6 +91,8 @@ var gateIntervals = [numGateKinds]time.Duration{
 
 	// gateFeedbackIssues asks about published threads' issues every five minutes.
 	gateFeedbackIssues: feedbackIssuesInterval,
+	// gateArchiveProbe probes a failing archive base every ten minutes.
+	gateArchiveProbe: archiveProbeInterval,
 	// gateAccountsRefresh stays 0: refreshes run on events (an account
 	// appeared, a login, a probe losing access), never on a cadence.
 	// gateClaudeTmp stays 0 too: sweeps run when a workspace loads.

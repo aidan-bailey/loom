@@ -126,6 +126,9 @@ func (r *replica) Web() core.WebView { return r.model.Clone().Web }
 // BuildSweep is the build sweep's setting, from the published model view.
 func (r *replica) BuildSweep() core.BuildSweepView { return r.model.BuildSweep }
 
+// ArchiveHealth is the archives' health, from the published model view.
+func (r *replica) ArchiveHealth() core.ArchiveView { return r.model.Archive }
+
 // Views is the served workspace id's instance views; nil for one not
 // served, as the model answers.
 func (r *replica) Views(id core.WorkspaceID) []core.InstanceView {

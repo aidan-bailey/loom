@@ -146,7 +146,7 @@ func TestDispatchGatedSkipsBuildWhenNotDue(t *testing.T) {
 
 func TestGatedDeliveryDisarmsFirst(t *testing.T) {
 	m := NewForTest(Options{})
-	for _, kind := range []gateKind{gateRoster, gateHookScan, gateGH, gateUsage, gateAccountsRefresh, gateBuildSweep, gateQueue, gateFeedback, gateFeedbackIssues} {
+	for _, kind := range []gateKind{gateRoster, gateHookScan, gateGH, gateUsage, gateAccountsRefresh, gateBuildSweep, gateQueue, gateFeedback, gateFeedbackIssues, gateArchiveProbe} {
 		m.gate(kind).inFlight = true
 		// A result no case handles, and a nil one, disarm all the
 		// same: disarming belongs to the wrapper, not the handler.
@@ -222,6 +222,15 @@ func TestProductionGatedJobsYieldOneResult(t *testing.T) {
 		require.NoError(t, err)
 		result := inner(t, m, m.maybeRosterQuery([]*session.Instance{inst}), gateRoster)
 		assert.IsType(t, rosterResult{}, result)
+	})
+
+	t.Run("archive_probe", func(t *testing.T) {
+		session.ResetArchiveHealthForTest()
+		t.Cleanup(session.ResetArchiveHealthForTest)
+		m := NewForTest(Options{})
+		session.RecordArchiveFailureForTest("/proc/loom-no-such-dir/base", "gone")
+		result := inner(t, m, m.maybeArchiveProbe(), gateArchiveProbe)
+		assert.IsType(t, archiveProbeResult{}, result)
 	})
 
 	t.Run("subagent", func(t *testing.T) {

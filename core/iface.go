@@ -138,6 +138,9 @@ type Core interface {
 	// The build sweep's setting, the global config's threshold (0 for
 	// off), and the request that sets it whichever workspace asks.
 	BuildSweep() BuildSweepView // rpc:local
+	// The archives' health: how many archive bases fail to be written, and
+	// the one failing longest (zero while every base is healthy).
+	ArchiveHealth() ArchiveView // rpc:local
 	ConfigureBuildSweep(afterHours int) error
 
 	// Claude status and the tick: what the TUI's pane events tell the
