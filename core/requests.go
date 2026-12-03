@@ -147,6 +147,8 @@ func outcome(result any) (err, notice error) {
 		return r.err, nil
 	case flowSubmitResult:
 		return r.err, nil
+	case *gateResult:
+		return r.err, nil
 	case buildSweepResult:
 		return r.err, nil
 	case terminalResult:

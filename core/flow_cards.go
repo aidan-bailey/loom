@@ -465,7 +465,17 @@ const flowAnswerMax = 48 << 10
 // sender saw. The Reply comes when the command ends: Err is nil, or the
 // command's first stderr line; a session that cannot act for the run is
 // refused (ErrRefused) before any command.
+//
+// A key that flowpipe.ParseKey reads (gate: or ended:) is a pipeline's gate
+// instead: run is the pipeline's id, answer a gate word or the first gate's
+// note, and answerGate takes it (flow_gates.go). Any other key, a pipeline:
+// card's included (it is a card's, never a word's), takes this path and is
+// refused here as no run of the session's.
 func (m *Model) AnswerFlow(id InstanceID, run string, key string, answer string, req ReqID) {
+	if _, _, _, ok := flowpipe.ParseKey(key); ok {
+		m.answerGate(id, run, key, answer, req)
+		return
+	}
 	c, ok := m.flowCommand(opAnswerFlow, id, run, false, req)
 	if !ok {
 		return

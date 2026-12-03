@@ -597,6 +597,8 @@ func (m *Model) Deliver(msg any) {
 		m.deliverFlowSubmit(msg)
 	case pipelineSaveResult:
 		m.deliverPipelineSave(msg)
+	case *gateResult:
+		m.deliverGate(msg)
 	case copyRemoveResult:
 		m.deliverCopyRemove(msg)
 	case issueResult, turnsResult, diffResult, jobLogResult, flowsResult, flowDocResult, terminalResult:
