@@ -336,7 +336,7 @@ Use the workspace terminal for work that needs unrestricted access to the root c
 | `W` | Open workspace picker |
 | `w` | Open the work view: the host's job queue (see [The Work Queue](#the-work-queue)) |
 | `F` | Open the feedback view: the notes sessions filed about loom (see [Feedback from Sessions](#feedback-from-sessions)) |
-| `A` | Answer the selected session's open flow question: a card shows the question, the manager's reading and recommendation, and any paths; a number key sends a listed answer, `Tab` switches to typing one where the question takes text (`Enter` sends it), `Esc` closes. Not available in overview mode |
+| `A` | Answer the selected session's open flow question: a card shows the question, the manager's reading and recommendation, and any paths; a number key sends a listed answer, `Tab` switches to typing one where the question takes text (`Enter` sends it), `Esc` closes. A pipeline's gate card (the skeleton to approve, the draft to start the run from) shows its longer body and, on the skeleton, takes a typed note to send it back; the ended and unreadable cards say so. Not available in overview mode |
 | `S` | Open settings (edit the workspace's config.json: Default Program, Branch Prefix, Base Branch, Profiles, Claude Preferences, Theme; Build Sweep, Job Borrowing and Web Terminal, which apply to all workspaces; Accounts) |
 | `{` / `l` | Previous workspace tab |
 | `}` / `;` | Next workspace tab |
@@ -743,11 +743,16 @@ and answers only phones you have paired.
   opens every session's flows and the host's past runs. A session with a
   flow card is listed under needs-you as `Flow asks`, and the phone is
   pushed once for it and once when a run or a draft ends (`<plan title>:
-  drafted` when a draft ends done, `<plan title>: <status>` otherwise). The
-  board's card is the one
+  drafted` when a draft ends done, `<plan title>: <status>` otherwise). A
+  pipeline's cards push in the same way (`<plan title>: approve the
+  skeleton`, `drafted, start the run?`, the outcome, `the pipeline needs
+  fixing by hand`), and the ends of its own draft and run push nothing
+  beyond them. The board's card is the one
   flow screen that answers: a button sends a word, the text field sends a
-  typed answer, and an engine-lost card has a resume button; the other
-  flow screens only show. A strip under the tabs shows the session's state
+  typed answer (on a pipeline's skeleton, a note to send it back), and an
+  engine-lost card has a resume button; the other
+  flow screens only show. A live pipeline's state leads the board's phase
+  line. A strip under the tabs shows the session's state
   and age, its line counts, its pull request and its account's usage; tap
   it for the info tab. The
   conversation is its recent turns: each prompt (yours, a background
