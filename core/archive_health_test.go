@@ -1,6 +1,7 @@
 package core
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -70,46 +71,78 @@ func TestArchiveProbe_AFailingProbeRequestsNoSweep(t *testing.T) {
 	assert.Equal(t, 1, m.ArchiveHealth().Failing, "still failing")
 }
 
-func TestArchiveProbe_APassingProbeClearsAndSweepsEveryWorkspace(t *testing.T) {
+// TestArchiveProbe_APassingProbeSweepsEveryWorkspaceAndTheSweepClearsIt:
+// the probe proves the dir takes a write; the sweep it requests proves the
+// archive does, so only that sweep, finishing with no failure, clears it.
+func TestArchiveProbe_APassingProbeSweepsEveryWorkspaceAndTheSweepClearsIt(t *testing.T) {
 	resetArchiveHealth(t)
+	t.Setenv(config.EnvGlobalDir, t.TempDir())
 	m := NewForTest(Options{})
 	cfgA, cfgB := t.TempDir(), t.TempDir()
 	m.SetWorkspacesForTest(
 		NewWorkspace(WorkspaceParts{Ctx: &config.WorkspaceContext{Name: "a", ConfigDir: cfgA}}),
 		NewWorkspace(WorkspaceParts{Ctx: &config.WorkspaceContext{Name: "b", ConfigDir: cfgB}}),
 	)
-	session.RecordArchiveFailureForTest("/gone", "gone")
-	m.Tick()
+	session.RecordArchiveFailureForTest(filepath.Join(cfgA, "archive"), "gone")
+	m.refreshArchiveHealth() // the tick's read, without its dispatches
 	require.Equal(t, 1, m.ArchiveHealth().Failing)
-	session.ResetArchiveHealthForTest() // what a passing ProbeArchive does
 
-	m.Deliver(gatedResult{kind: gateArchiveProbe, result: archiveProbeResult{passed: []string{"/gone"}}})
+	require.True(t, m.maybeArchiveProbe())
+	probe := m.Drain().Jobs
+	require.Len(t, probe, 1)
+	m.Deliver(probe[0]())
 
-	assert.Equal(t, 0, m.ArchiveHealth().Failing)
 	assert.Contains(t, m.claudeTmpPending, cfgA)
 	assert.Contains(t, m.claudeTmpPending, cfgB)
-}
+	assert.Equal(t, 1, m.ArchiveHealth().Failing, "the warning stays until the sweep has run")
 
-func TestArchiveHealth_AFailureAfterAPassingProbeRaisesItAgain(t *testing.T) {
-	resetArchiveHealth(t)
-	m := NewForTest(Options{})
-	m.Deliver(gatedResult{kind: gateArchiveProbe, result: archiveProbeResult{passed: []string{"/gone"}}})
-	require.Equal(t, 0, m.ArchiveHealth().Failing)
-
-	session.RecordArchiveFailureForTest("/gone", "disk full")
+	require.True(t, m.maybeClaudeTmpSweep())
+	sweep := m.Drain().Jobs
+	require.Len(t, sweep, 1)
+	m.Deliver(sweep[0]())
 	m.Tick()
 
-	assert.Equal(t, 1, m.ArchiveHealth().Failing)
-	assert.Equal(t, "disk full", m.ArchiveHealth().Err)
+	assert.Equal(t, 0, m.ArchiveHealth().Failing)
 }
 
-func TestArchiveProbeJob_ProbesEachBase(t *testing.T) {
+// TestArchiveHealth_ASweepFailingAfterAPassingProbeKeepsTheWarning: a dir
+// that takes the probe's write while the archive's fail (a subfolder it
+// can't write, a full disk with nothing left to retry being the other way
+// round) stays warned of, with the stretch's start kept.
+func TestArchiveHealth_ASweepFailingAfterAPassingProbeKeepsTheWarning(t *testing.T) {
+	resetArchiveHealth(t)
+	t.Setenv(config.EnvGlobalDir, t.TempDir())
+	m := NewForTest(Options{})
+	cfg := t.TempDir()
+	m.SetWorkspacesForTest(NewWorkspace(WorkspaceParts{Ctx: &config.WorkspaceContext{Name: "a", ConfigDir: cfg}}))
+	base := filepath.Join(cfg, "archive")
+	session.RecordArchiveFailureForTest(base, "gone")
+	m.refreshArchiveHealth()
+	since := m.ArchiveHealth().Since
+	require.True(t, m.maybeArchiveProbe())
+	m.Deliver(m.Drain().Jobs[0]())
+	require.True(t, m.maybeClaudeTmpSweep())
+	sweep := m.Drain().Jobs[0]
+
+	session.RecordArchiveFailureForTest(base, "write x.zip.partial: permission denied") // the sweep's own write
+	m.Deliver(sweep())
+	m.Tick()
+
+	got := m.ArchiveHealth()
+	assert.Equal(t, 1, got.Failing)
+	assert.Equal(t, "write x.zip.partial: permission denied", got.Err)
+	assert.Equal(t, since, got.Since, "the same stretch")
+}
+
+func TestArchiveProbeJob_ProbesEachServedBase(t *testing.T) {
 	resetArchiveHealth(t)
 	t.Setenv(config.EnvGlobalDir, t.TempDir())
 	ok := t.TempDir()
-	session.RecordArchiveFailureForTest(ok, "was gone")
+	bad := "/proc/loom-no-such-dir"
+	session.RecordArchiveFailureForTest(filepath.Join(ok, "archive"), "was gone")
+	session.RecordArchiveFailureForTest(filepath.Join(bad, "archive"), "gone")
 
-	r := archiveProbeJob([]string{ok, "/proc/loom-no-such-dir/base"})()
+	r := archiveProbeJob([]string{ok, bad})()
 
-	assert.Equal(t, archiveProbeResult{passed: []string{ok}}, r)
+	assert.Equal(t, archiveProbeResult{passed: []string{filepath.Join(ok, "archive")}}, r)
 }

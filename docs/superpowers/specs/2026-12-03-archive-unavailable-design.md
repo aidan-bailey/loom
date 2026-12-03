@@ -194,6 +194,14 @@ the model clears that base's entry and requests the Claude temp and chat sweep (
 every served workspace. The sweep then archives what Pause, Kill and earlier sweeps missed, and its successful
 snapshots run the fallback cleanup (section 1).
 
+*Amended in the final review:* a pass no longer clears the entry by itself, since a dir can take a small write
+while the archive's own writes fail (a full disk, a subfolder loom can't write, a damaged previous zip), which
+cleared the warning every 10 minutes and restarted its "since". The probe writes and syncs 64 KiB, a pass marks
+the entry, and the sweep it requests clears it when it finishes with no failure (`SettleArchiveProbes`). A base
+no served workspace archives under any more (a root changed or unset, a workspace gone) is forgotten rather
+than probed, so a stale warning can't stick and a probe never creates an old root. An unchanged chat snapshot,
+which writes nothing, no longer counts as a success.
+
 For that catch-up to reach scratchpads, `SweepClaudeTemp` stops recording destination-side failures in
 `sweepFailedDirs` (`session/claude_tmp.go`). It still records source-side failures, so a dir that can never be
 read still costs one warning per loom run. A dir that failed only because the drive was down is tried again by
@@ -252,7 +260,8 @@ the dir, the error and the time since, in the same words as the TUI. Adding the 
   - `ModelView.Archive` follows the tracker on the tick.
   - The probe runs at most once per interval while failing, and never while healthy.
   - A failing probe requests no sweep.
-  - A passing probe clears the entry and requests a sweep for every served workspace.
+  - A passing probe requests a sweep for every served workspace, and that sweep, finishing with no failure,
+    clears the entry (amended in the final review).
   - The Clone case is added.
 - **The sweep.**
   - A scratchpad whose archive failed on the destination side is tried again by the next sweep.

@@ -102,7 +102,12 @@ func archiveClaudeChat(configDir, src, worktreePath, reason string) (bool, error
 	if err == nil {
 		res, wrote, err = claudetmp.Snapshot(src, zipPath, claudetmp.Manifest{Worktree: worktreePath, Reason: reason})
 	}
-	starts := recordArchive(archiveBase(configDir), err)
+	// An unchanged chat writes nothing, which says nothing of whether the
+	// archive dir takes writes (it may be readable and read-only).
+	var starts bool
+	if err != nil || wrote {
+		starts = recordArchive(archiveBase(configDir), err)
+	}
 	if err != nil {
 		logArchiveFailure(lg, "claudechat.archive_failed", starts, err, "source", src, "zip", zipPath, "reason", reason)
 		return false, err

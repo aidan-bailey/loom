@@ -43,38 +43,37 @@ func (m *Model) refreshArchiveHealth() {
 // Reports whether it dispatched.
 func (m *Model) maybeArchiveProbe() bool {
 	return m.dispatchGated(gateArchiveProbe, time.Now(), func() Job {
-		failures := session.ArchiveFailures()
-		if len(failures) == 0 {
+		if len(session.ArchiveFailures()) == 0 {
 			return nil
 		}
-		bases := make([]string, len(failures))
-		for i, f := range failures {
-			bases[i] = f.Base
+		var dirs []string
+		for _, ws := range m.workspaces {
+			if cfg := ws.configDir(); cfg != "" {
+				dirs = append(dirs, cfg)
+			}
 		}
-		return archiveProbeJob(bases)
+		return archiveProbeJob(dirs)
 	})
 }
 
 // archiveProbeResult names the bases a probe found writable again.
 type archiveProbeResult struct{ passed []string }
 
-// archiveProbeJob runs session.ProbeArchive over bases, which clears each
-// one that passes.
-func archiveProbeJob(bases []string) Job {
+// archiveProbeJob runs session.ProbeArchives for the served workspaces'
+// config dirs, which forgets a failing base none of them archives under
+// any more and probes the rest; a pass clears nothing until the sweep it
+// requests settles it (deliverArchiveProbe, claudeTmpSweepJob).
+func archiveProbeJob(configDirs []string) Job {
 	return func() any {
-		var r archiveProbeResult
-		for _, b := range bases {
-			if session.ProbeArchive(b) == nil {
-				r.passed = append(r.passed, b)
-			}
-		}
-		return r
+		return archiveProbeResult{passed: session.ProbeArchives(configDirs)}
 	}
 }
 
-// deliverArchiveProbe catches up once a base is writable again: the health
+// deliverArchiveProbe catches up once a base takes writes again: the health
 // is reread, and every served workspace's Claude temp and chat sweep is
-// requested, which archives what Pause, Kill and earlier sweeps missed.
+// requested, which archives what Pause, Kill and earlier sweeps missed and,
+// finishing with no failure, clears the warning
+// (session.SettleArchiveProbes).
 func (m *Model) deliverArchiveProbe(r archiveProbeResult) {
 	if len(r.passed) == 0 {
 		return

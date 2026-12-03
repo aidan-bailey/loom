@@ -101,15 +101,19 @@ func (m *Model) maybeClaudeTmpSweep() bool {
 }
 
 // claudeTmpSweepJob runs the sweeps off the model's goroutine: each
-// workspace's temp dirs, then its chats. Each logs what it archived and
-// nothing comes back to apply, so the result is nil (deliverGated still
-// disarms the gate).
+// workspace's temp dirs, then its chats, then settles the archive bases a
+// probe passed before it began (session.SettleArchiveProbes): those its
+// writes ran on without failing. Each logs what it archived and nothing
+// comes back to apply, so the result is nil (deliverGated still disarms the
+// gate); the next tick reads the health.
 func claudeTmpSweepJob(jobs []claudeTmpJob) Job {
 	return func() any {
+		started := time.Now()
 		for _, j := range jobs {
 			session.SweepClaudeTemp(j.cfgDir, j.claimed, j.others)
 			session.SweepClaudeChats(j.cfgDir, session.ClaudeProjectsRoots(j.mainDir, j.accountDirs), j.running, j.others)
 		}
+		session.SettleArchiveProbes(started)
 		return nil
 	}
 }

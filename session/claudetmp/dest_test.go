@@ -1,6 +1,7 @@
 package claudetmp
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
@@ -23,6 +24,17 @@ func TestDestinationError_KeepsTextAndMatchesBoth(t *testing.T) {
 	assert.True(t, IsDestination(d))
 	assert.False(t, IsDestination(e))
 	assert.NoError(t, DestinationError(nil))
+}
+
+// incompressible is n random bytes, which deflate can't shrink below the
+// zip writer's 4 KiB buffer, so a write fails while the walk still runs
+// rather than at the final flush.
+func incompressible(t *testing.T, n int) string {
+	t.Helper()
+	b := make([]byte, n)
+	_, err := rand.Read(b)
+	require.NoError(t, err)
+	return string(b)
 }
 
 // blockedDir is a path under a regular file, so creating it fails.
@@ -49,7 +61,7 @@ func TestSnapshot_ArchiveSideFailuresAreDestination(t *testing.T) {
 
 func TestSnapshot_AWriteThatFailsPartWayIsDestinationSide(t *testing.T) {
 	src := chatTree(t)
-	writeTree(t, src, map[string]string{"big.jsonl": strings.Repeat("y", 1<<20)})
+	writeTree(t, src, map[string]string{"big.jsonl": incompressible(t, 256<<10)})
 	orig := openArchiveFile
 	openArchiveFile = func(dir, pattern string) (archiveFile, string, error) {
 		f, name, err := orig(dir, pattern)
@@ -63,6 +75,7 @@ func TestSnapshot_AWriteThatFailsPartWayIsDestinationSide(t *testing.T) {
 	_, _, err := Snapshot(src, filepath.Join(t.TempDir(), "u.zip"), Manifest{})
 
 	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "archive "+src+":"), "it fails inside the walk, not at the flush: %v", err)
 	assert.True(t, IsDestination(err), "a write that fails inside the walk: %v", err)
 }
 
@@ -93,7 +106,7 @@ func TestArchiveAs_ArchiveSideFailuresAreDestination(t *testing.T) {
 
 func TestArchive_AWriteThatFailsPartWayIsDestinationSide(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "proj")
-	writeTree(t, src, map[string]string{"s1/scratchpad/big": strings.Repeat("y", 1<<20)})
+	writeTree(t, src, map[string]string{"s1/scratchpad/big": incompressible(t, 256<<10)})
 	orig := openArchiveFile
 	openArchiveFile = func(dir, pattern string) (archiveFile, string, error) {
 		f, name, err := orig(dir, pattern)
@@ -107,6 +120,7 @@ func TestArchive_AWriteThatFailsPartWayIsDestinationSide(t *testing.T) {
 	_, err := Archive(src, filepath.Join(t.TempDir(), "proj.zip"), Manifest{})
 
 	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "archive "+src+":"), "it fails inside the walk, not at the flush: %v", err)
 	assert.True(t, IsDestination(err), "a write that fails inside the walk: %v", err)
 }
 

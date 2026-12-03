@@ -25,6 +25,11 @@ type ArchiveFailure struct {
 	Err      string
 	Since    time.Time
 	Failures int
+
+	// probed is when a probe last passed (ProbeArchives), zero since a
+	// failure. A pass clears nothing on its own: SettleArchiveProbes clears
+	// the entry once a sweep begun after it has finished with no failure.
+	probed time.Time
 }
 
 // archiveHealth is the process-wide record of failing archive bases, which
@@ -35,8 +40,8 @@ var archiveHealth = struct {
 	failing map[string]*ArchiveFailure
 }{failing: map[string]*ArchiveFailure{}}
 
-// recordArchive records one attempt to write into base: nil clears base's
-// entry, an archive-side error (claudetmp.IsDestination) raises or bumps
+// recordArchive records one attempt to write into base: nil (a write that
+// succeeded) clears base's entry, an archive-side error (claudetmp.IsDestination) raises or bumps
 // it, and any other error is the source's and changes nothing. It reports
 // whether err starts a failing stretch, the one failure worth a warning.
 func recordArchive(base string, err error) (startsStretch bool) {
@@ -59,6 +64,7 @@ func recordArchive(base string, err error) (startsStretch bool) {
 	case failing:
 		f.Err = err.Error()
 		f.Failures++
+		f.probed = time.Time{}
 		return false
 	}
 	archiveHealth.failing[base] = &ArchiveFailure{Base: base, Err: err.Error(), Since: time.Now(), Failures: 1}
@@ -135,11 +141,66 @@ func checkArchiveRoot() error {
 	return nil
 }
 
-// ProbeArchive checks that base can be written again: the configured root
-// must exist (it is never created), a workspace's own base is created, and
-// a temp file must go in and come out. A pass clears base's failure.
-func ProbeArchive(base string) error {
-	if base == configuredArchiveRoot() {
+// probeSize is how much a probe writes and syncs: enough that a full disk
+// refuses it, where an empty file needs only an inode.
+const probeSize = 64 << 10
+
+// archiveBases is every base the workspaces of configDirs archive under:
+// claude_tmp_archive_dir alone when it is set, else each one's own
+// <configDir>/archive (archiveBase).
+func archiveBases(configDirs []string) map[string]bool {
+	if root := configuredArchiveRoot(); root != "" {
+		return map[string]bool{root: true}
+	}
+	bases := make(map[string]bool, len(configDirs))
+	for _, cfg := range configDirs {
+		if cfg != "" {
+			bases[filepath.Join(cfg, "archive")] = true
+		}
+	}
+	return bases
+}
+
+// ProbeArchives probes every failing base the served workspaces (their
+// config dirs, configDirs) still archive under, and returns those that
+// passed. A failing base none of them archives under any more (a root the
+// user changed or unset, a workspace gone) is forgotten first, never
+// probed, since nothing would clear it and a probe would create it. A pass
+// clears nothing: it marks the entry, which SettleArchiveProbes clears once
+// a sweep begun after it finishes with no failure, since a dir can take
+// the probe's write while the archive's still fail.
+func ProbeArchives(configDirs []string) []string {
+	current := archiveBases(configDirs)
+	forgetArchiveBasesExcept(current)
+	root := configuredArchiveRoot()
+	var passed []string
+	for _, f := range ArchiveFailures() {
+		if probeArchive(f.Base, f.Base == root) == nil {
+			markProbed(f.Base)
+			passed = append(passed, f.Base)
+		}
+	}
+	return passed
+}
+
+// forgetArchiveBasesExcept drops every tracked base not in keep.
+func forgetArchiveBasesExcept(keep map[string]bool) {
+	archiveHealth.mu.Lock()
+	defer archiveHealth.mu.Unlock()
+	for base, f := range archiveHealth.failing {
+		if !keep[base] {
+			delete(archiveHealth.failing, base)
+			log.For("archive").Info("archive.forgotten", "base", base, "failures", f.Failures, "since", f.Since)
+		}
+	}
+}
+
+// probeArchive checks that base takes a write: a configured root (isRoot)
+// must exist, since it is never created, and a workspace's own base is
+// created; then probeSize bytes go into a temp file, are synced, and the
+// file is removed.
+func probeArchive(base string, isRoot bool) error {
+	if isRoot {
 		if err := checkArchiveRoot(); err != nil {
 			return err
 		}
@@ -151,11 +212,37 @@ func ProbeArchive(base string) error {
 		return claudetmp.DestinationError(fmt.Errorf("write in %s: %w", base, err))
 	}
 	name := f.Name()
+	_, werr := f.Write(make([]byte, probeSize))
+	serr := f.Sync()
 	cerr := f.Close()
 	rerr := os.Remove(name)
-	if err := errors.Join(cerr, rerr); err != nil {
+	if err := errors.Join(werr, serr, cerr, rerr); err != nil {
 		return claudetmp.DestinationError(fmt.Errorf("write in %s: %w", base, err))
 	}
-	recordArchive(base, nil)
 	return nil
+}
+
+// markProbed records that a probe of base passed just now.
+func markProbed(base string) {
+	archiveHealth.mu.Lock()
+	defer archiveHealth.mu.Unlock()
+	if f, ok := archiveHealth.failing[base]; ok {
+		f.probed = time.Now()
+	}
+}
+
+// SettleArchiveProbes clears every base whose probe passed no later than
+// started, the start of a sweep that has now finished, and that has failed
+// no write since: the archive's own writes have run on it and none failed.
+// A base that failed since the probe stays, its stretch's start kept.
+func SettleArchiveProbes(started time.Time) {
+	archiveHealth.mu.Lock()
+	defer archiveHealth.mu.Unlock()
+	for base, f := range archiveHealth.failing {
+		if f.probed.IsZero() || f.probed.After(started) {
+			continue
+		}
+		delete(archiveHealth.failing, base)
+		log.For("archive").Info("archive.recovered", "base", base, "failures", f.Failures, "since", f.Since)
+	}
 }
