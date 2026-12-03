@@ -21,6 +21,29 @@ func ChatArchiveDir(configDir string) string {
 	return filepath.Join(configDir, "archive", "chats")
 }
 
+// ChatExportDir is where configDir's chat exports go when the archive dir
+// can't be written: a session's fallback zip, kept until the archive holds
+// everything in it.
+func ChatExportDir(configDir string) string {
+	return filepath.Join(configDir, "archive", "exports")
+}
+
+// ZipEntryNames is the set of zipPath's entry names, its manifest left out.
+func ZipEntryNames(zipPath string) (map[string]bool, error) {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return nil, err
+	}
+	defer zr.Close()
+	names := make(map[string]bool, len(zr.File))
+	for _, f := range zr.File {
+		if f.Name != ManifestName {
+			names[f.Name] = true
+		}
+	}
+	return names, nil
+}
+
 // snapshotSlack is how long before its walk began a snapshot's zip is
 // stamped. File times come from a coarse clock (a kernel tick, or whole
 // seconds on some filesystems), so a write during the walk can carry a time

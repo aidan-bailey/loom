@@ -112,7 +112,48 @@ func archiveClaudeChat(configDir, src, worktreePath, reason string) (bool, error
 			"bytes_in", res.BytesIn, "bytes_out", res.BytesOut, "carried_forward", res.Carried,
 			"archive_dir_bytes", claudetmp.DirSize(dir))
 	}
+	dropChatExport(configDir, src, zipPath)
 	return wrote, nil
+}
+
+// dropChatExport deletes src's fallback export (chatExportPath), if one is
+// left from a time the archive dir was unavailable, once the archive at
+// zipPath holds every entry it does. One holding an entry the archive
+// lacks (a transcript Claude deleted while the drive was down) is kept.
+func dropChatExport(configDir, src, zipPath string) {
+	export := chatExportPath(configDir, src)
+	if _, err := os.Lstat(export); err != nil {
+		return
+	}
+	lg := log.For("claudechat")
+	fallback, err := claudetmp.ZipEntryNames(export)
+	if err != nil {
+		lg.Warn("claudechat.export_kept", "export", export, "err", err.Error())
+		return
+	}
+	archived, err := claudetmp.ZipEntryNames(zipPath)
+	if err != nil {
+		lg.Warn("claudechat.export_kept", "export", export, "err", err.Error())
+		return
+	}
+	for name := range fallback {
+		if !archived[name] {
+			lg.Info("claudechat.export_kept", "export", export, "zip", zipPath, "missing", name)
+			return
+		}
+	}
+	if err := os.Remove(export); err != nil {
+		lg.Warn("claudechat.export_kept", "export", export, "err", err.Error())
+		return
+	}
+	lg.Info("claudechat.export_dropped", "export", export, "zip", zipPath)
+}
+
+// chatExportPath is where src's chats are exported when the archive dir
+// can't be written: <chat export dir>/<name>.zip, named as chatArchivePath
+// names its archive, in the workspace's own config folder.
+func chatExportPath(configDir, src string) string {
+	return filepath.Join(claudetmp.ChatExportDir(configDir), filepath.Base(chatArchivePath(configDir, src)))
 }
 
 // chatArchivePath is where src, a session's Claude project dir, is
@@ -124,11 +165,14 @@ func chatArchivePath(configDir, src string) string {
 }
 
 // ChatArchive is a session's chat archive as ExportChat left it: the zip's
-// path on the daemon's host, its file name and its size.
+// path on the daemon's host, its file name and its size. ArchiveErr is set
+// when the zip is the fallback export because the archive dir could not be
+// written, to that failure's text; it is empty for the archive itself.
 type ChatArchive struct {
-	Path  string
-	Name  string
-	Bytes int64
+	Path       string
+	Name       string
+	Bytes      int64
+	ArchiveErr string
 }
 
 // ChatDir is the Claude project dir holding this session's chats: the dir
@@ -179,7 +223,10 @@ func (i *Instance) ChatDir() (string, error) {
 // ExportChat refreshes this session's chat archive (claudetmp.Snapshot of
 // ChatDir, reason "export", which writes nothing when nothing changed since
 // the last snapshot) and returns where it is. A session with no chats, or
-// whose chats cannot be found, is an error.
+// whose chats cannot be found, is an error. When the archive dir can't be
+// written (claudetmp.IsDestination), it snapshots the same dir into the
+// fallback export (chatExportPath, reason "export-fallback") and returns
+// that, with ArchiveErr set; a failure to read the chats is refused.
 func (i *Instance) ExportChat() (ChatArchive, error) {
 	src, err := i.ChatDir()
 	if err != nil {
@@ -188,10 +235,21 @@ func (i *Instance) ExportChat() (ChatArchive, error) {
 	if src == "" {
 		return ChatArchive{}, fmt.Errorf("%s has no chats to export", i.Title)
 	}
+	zipPath, archiveErr := chatArchivePath(i.ConfigDir, src), ""
 	if _, err := archiveClaudeChatFn(i.ConfigDir, src, i.GetWorktreePath(), "export"); err != nil {
-		return ChatArchive{}, fmt.Errorf("could not export the chats of %s: %w", i.Title, err)
+		if !claudetmp.IsDestination(err) {
+			return ChatArchive{}, fmt.Errorf("could not export the chats of %s: %w", i.Title, err)
+		}
+		// The archive dir can't be written (an unmounted drive): the caller
+		// still gets the chats, from a zip on the workspace's own disk that
+		// the archive's health never counts.
+		zipPath, archiveErr = chatExportPath(i.ConfigDir, src), err.Error()
+		m := claudetmp.Manifest{Worktree: i.GetWorktreePath(), Reason: "export-fallback", ArchiveError: archiveErr}
+		if _, _, fbErr := claudetmp.Snapshot(src, zipPath, m); fbErr != nil {
+			return ChatArchive{}, fmt.Errorf("could not export the chats of %s: %v; the fallback failed too: %w", i.Title, err, fbErr)
+		}
+		log.For("claudechat").Info("claudechat.exported_fallback", "source", src, "zip", zipPath, "archive_err", archiveErr)
 	}
-	zipPath := chatArchivePath(i.ConfigDir, src)
 	fi, err := os.Lstat(zipPath)
 	if err != nil {
 		return ChatArchive{}, fmt.Errorf("could not export the chats of %s: %w", i.Title, err)
@@ -199,7 +257,7 @@ func (i *Instance) ExportChat() (ChatArchive, error) {
 	if !fi.Mode().IsRegular() {
 		return ChatArchive{}, fmt.Errorf("could not export the chats of %s: %s is not a regular file", i.Title, zipPath)
 	}
-	return ChatArchive{Path: zipPath, Name: filepath.Base(zipPath), Bytes: fi.Size()}, nil
+	return ChatArchive{Path: zipPath, Name: filepath.Base(zipPath), Bytes: fi.Size(), ArchiveErr: archiveErr}, nil
 }
 
 // archiveChat snapshots the chats of this session, whose worktree was
@@ -294,9 +352,10 @@ func SweepClaudeChats(configDir string, roots []string, running map[string]bool,
 		return 0
 	}
 	lg := log.For("claudechat")
-	adir := ClaudeChatArchiveDir(configDir)
-	if n := claudetmp.PurgePartials(adir, sweepPartialAge); n > 0 {
-		lg.Info("claudechat.partials_purged", "dir", adir, "removed", n)
+	for _, adir := range []string{ClaudeChatArchiveDir(configDir), claudetmp.ChatExportDir(configDir)} {
+		if n := claudetmp.PurgePartials(adir, sweepPartialAge); n > 0 {
+			lg.Info("claudechat.partials_purged", "dir", adir, "removed", n)
+		}
 	}
 	own := claudetmp.WorktreePrefixes(configDir)
 	foreign := foreignWorktreePrefixes(configDir, otherConfigDirs)
