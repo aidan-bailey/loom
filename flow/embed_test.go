@@ -19,7 +19,7 @@ func TestWrite_WritesThePluginAndToolsButNoTests(t *testing.T) {
 	assert.True(t, IsRoot(dir))
 	assert.FileExists(t, filepath.Join(dir, "plugin", ".claude-plugin", "plugin.json"), "all: keeps the dot-directory")
 	assert.FileExists(t, filepath.Join(dir, "plugin", "agents", "verifier.md"))
-	assert.FileExists(t, filepath.Join(dir, "plugin", "skills", "run", "SKILL.md"))
+	assert.FileExists(t, filepath.Join(dir, "plugin", "skills", "init", "SKILL.md"))
 	assert.FileExists(t, filepath.Join(dir, "lib", "flowconf.py"))
 	assert.FileExists(t, filepath.Join(dir, "lib", "guarded-agents.txt"))
 	assert.NoFileExists(t, filepath.Join(dir, "lib", "flowconf_test.py"))
@@ -27,6 +27,23 @@ func TestWrite_WritesThePluginAndToolsButNoTests(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, RosterID()+"\n", string(roster))
 	assert.NoDirExists(t, dir+".partial")
+}
+
+func TestWrite_TheSkillsAreInitRetroAndHabitsAndTheManifestNamesOnlyThose(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "flow")
+	require.NoError(t, Write(dir))
+
+	for _, s := range []string{"init", "retro", "habits"} {
+		assert.FileExists(t, filepath.Join(dir, "plugin", "skills", s, "SKILL.md"))
+	}
+	assert.NoDirExists(t, filepath.Join(dir, "plugin", "skills", "draft"))
+	assert.NoDirExists(t, filepath.Join(dir, "plugin", "skills", "run"))
+	manifest, err := os.ReadFile(filepath.Join(dir, "plugin", ".claude-plugin", "plugin.json"))
+	require.NoError(t, err)
+	assert.Contains(t, string(manifest), "/flow:init")
+	assert.Contains(t, string(manifest), "/flow:retro")
+	assert.NotContains(t, string(manifest), "/flow:draft")
+	assert.NotContains(t, string(manifest), "/flow:run")
 }
 
 func TestWrite_RefusesADirThatExistsAndLeavesIt(t *testing.T) {
