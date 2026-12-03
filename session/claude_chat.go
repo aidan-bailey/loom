@@ -129,8 +129,10 @@ type ChatArchive struct {
 // of the transcript its launch named when that dir exists, else the one
 // dir under its account's projects/ that its worktree path encodes to
 // (claudetmp.Find). It is "" with no error when there is none (the session
-// never wrote a chat), and an error when several dirs match or projects/
-// cannot be read, since then loom cannot say whether the chats are there.
+// never wrote a chat), and an error when several dirs match, projects/
+// cannot be read or the session's account cannot be resolved (accountDir:
+// never the default account's dir in its place), since then loom cannot say
+// whether the chats are there.
 // Unlike the best-effort lookup Pause and Kill archive from (chatDir), it
 // never reads a doubt as none.
 func (i *Instance) ChatDir() (string, error) {
@@ -141,11 +143,23 @@ func (i *Instance) ChatDir() (string, error) {
 			return d, nil
 		}
 	}
-	projects := claudeProjectsDir(i.Account())
 	wt := i.GetWorktreePath()
-	if projects == "" || wt == "" {
+	if wt == "" {
 		return "", nil
 	}
+	// Strictly the session's own account: claudeProjectsDir's fallback to
+	// the default account would look in the wrong dir and answer none.
+	cfg, err := accountDir(i.Account())
+	if err != nil {
+		return "", fmt.Errorf("cannot find the chats of %s: %w", i.Title, err)
+	}
+	if cfg == "" {
+		cfg = account.MainDir(account.Identity{})
+	}
+	if cfg == "" {
+		return "", fmt.Errorf("cannot find the chats of %s: no Claude config dir", i.Title)
+	}
+	projects := filepath.Join(cfg, "projects")
 	dir, n, err := claudetmp.Find(projects, wt)
 	switch {
 	case err != nil:

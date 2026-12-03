@@ -2,6 +2,7 @@ package session
 
 import (
 	"archive/zip"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -408,6 +409,45 @@ func TestChatDir_AnUnreadableProjectsDirIsAnError(t *testing.T) {
 	require.Error(t, err)
 	assert.Empty(t, dir)
 	assert.Contains(t, err.Error(), inst.Title)
+}
+
+// TestChatDir_AnAccountThatCannotBeResolvedIsAnError: a session on an
+// account loom cannot resolve has its chats under a dir loom cannot name,
+// so looking in the default account's and answering none would let Weaver
+// kill a session whose chats it never copied.
+func TestChatDir_AnAccountThatCannotBeResolvedIsAnError(t *testing.T) {
+	projects := chatProjects(t)
+	inst := newTestPausableInstance(t)
+	withChat(t, inst, projects)
+	inst.claude = claudeState{}
+
+	t.Run("unregistered", func(t *testing.T) {
+		SetAccountDirs(map[string]string{}, nil)
+		t.Cleanup(func() { SetAccountDirs(nil, nil) })
+		inst.SetAccount("summa")
+		t.Cleanup(func() { inst.SetAccount("") })
+
+		dir, err := inst.ChatDir()
+		var missing *MissingAccountError
+		require.ErrorAs(t, err, &missing)
+		assert.Empty(t, dir)
+		assert.Contains(t, err.Error(), inst.Title)
+	})
+	t.Run("registry unreadable", func(t *testing.T) {
+		SetAccountDirs(nil, errors.New("accounts.json: corrupt"))
+		t.Cleanup(func() { SetAccountDirs(nil, nil) })
+		inst.SetAccount("summa")
+		t.Cleanup(func() { inst.SetAccount("") })
+
+		_, err := inst.ChatDir()
+		var loadErr *RegistryLoadError
+		require.ErrorAs(t, err, &loadErr)
+	})
+	t.Run("the default account still finds its dir", func(t *testing.T) {
+		dir, err := inst.ChatDir()
+		require.NoError(t, err)
+		assert.NotEmpty(t, dir)
+	})
 }
 
 func TestExportChat_SnapshotsAndNamesTheZip(t *testing.T) {
