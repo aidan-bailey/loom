@@ -321,7 +321,7 @@ func (l *Layer) routes() []route {
 		}, l.readChats),
 		page(l, spec{
 			method: http.MethodGet, path: "/api/v1/sessions/{id}/chats/archive", integration: true, log: "chats_archive", client: "chatsArchive", ok: http.StatusOK,
-			doc: "A download, not a page: the session's chat archive, every file of its Claude project dir as loom's chat archive snapshots it (entries Claude's cleanup deleted kept), refreshed first, as `application/zip` with a `Content-Disposition` file name; a `Range` request resumes it (206). Refused as JSON: 404 no such session, 409 with the model's words for a session with no chats or a snapshot that failed, 504 when the snapshot is still being written after " + strconv.Itoa(int(replyWait/time.Second)) + " s (it finishes on its own: retry).",
+			doc: "A download, not a page: the session's chat archive, every file of its Claude project dir as loom's chat archive snapshots it (entries Claude's cleanup deleted kept), refreshed first, as `application/zip` with a `Content-Disposition` file name; every request may snapshot a new zip, so the answer carries the zip's `ETag`, and a `Range` request resumes it (206) only with `If-Range` set to that `ETag`: a replaced zip is sent whole (200). Refused as JSON: 404 no such session, 409 with the model's words for a session with no chats or a snapshot that failed, 504 when the snapshot is still being written after " + strconv.Itoa(int(replyWait/time.Second)) + " s (it finishes on its own: retry).",
 		}, l.readChatsArchive),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/sessions/{id}/diff", log: "diff", client: "diff", ok: http.StatusOK,

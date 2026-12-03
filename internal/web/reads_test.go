@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -773,6 +774,49 @@ func TestAPI_ChatsArchiveStreamsTheZip(t *testing.T) {
 	part := env.archiveAnswer(id, http.Header{"Range": {"bytes=0-9"}})
 	require.Equal(t, http.StatusPartialContent, part.status)
 	assert.Equal(t, want[:10], part.body, "a range resumes a download")
+}
+
+// TestAPI_ChatsArchiveResumesOnlyTheSameZip: every request snapshots
+// afresh, so a resumed download names the zip it began with (If-Range with
+// the ETag) and gets the whole new zip when that one was replaced, never
+// the new zip's bytes spliced onto the old one's.
+func TestAPI_ChatsArchiveResumesOnlyTheSameZip(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	inst := apiWithTranscript(t, "talk", talkLines...)
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst}})
+	id := env.ids["talk"]
+	// A paused session's chats are older than a snapshot's slack (2 s),
+	// which reads anything newer as changed and writes the zip again.
+	_, transcript := inst.ClaudeSession()
+	old := time.Now().Add(-time.Hour)
+	require.NoError(t, filepath.WalkDir(filepath.Dir(transcript), func(path string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Chtimes(path, old, old)
+	}))
+
+	first := env.archiveAnswer(id, nil)
+	require.Equal(t, http.StatusOK, first.status, "body: %s", first.body)
+	etag := first.header.Get("ETag")
+	require.NotEmpty(t, etag, "the archive names its version")
+
+	same := env.archiveAnswer(id, http.Header{"Range": {"bytes=0-9"}, "If-Range": {etag}})
+	require.Equal(t, http.StatusPartialContent, same.status, "an unchanged zip resumes")
+	assert.Equal(t, first.body[:10], same.body)
+	assert.Equal(t, etag, same.header.Get("ETag"))
+
+	withOtherConversation(t, inst)
+	changed := env.archiveAnswer(id, http.Header{"Range": {"bytes=0-9"}, "If-Range": {etag}})
+	require.Equal(t, http.StatusOK, changed.status, "a replaced zip is sent whole")
+	assert.NotEqual(t, etag, changed.header.Get("ETag"))
+	assert.NotEqual(t, first.body, changed.body)
+	zips, err := filepath.Glob(filepath.Join(session.ClaudeChatArchiveDir(inst.ConfigDir), "*.zip"))
+	require.NoError(t, err)
+	require.Len(t, zips, 1)
+	want, err := os.ReadFile(zips[0])
+	require.NoError(t, err)
+	assert.Equal(t, want, changed.body)
 }
 
 func TestAPI_ChatsArchiveOfASessionWithNoChatsIs409(t *testing.T) {

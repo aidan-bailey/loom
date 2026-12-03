@@ -2,6 +2,7 @@ package web
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -92,7 +93,10 @@ func (l *Layer) readChats(c *call, _ struct{}) (chatsJSON, error) {
 // model refreshes the session's chat archive zip and names it, and the
 // layer, which runs in the daemon beside it, streams the file it opened, so
 // a later snapshot renaming a new zip into place does not disturb the
-// download. Refusals are JSON. The zip's content is never logged.
+// download. Each request may snapshot a new zip, so the answer carries the
+// opened zip's ETag (archiveETag): a resume that sends it as If-Range gets
+// the rest of the same zip, or the whole new one once it was replaced, never
+// the two spliced. Refusals are JSON. The zip's content is never logged.
 func (l *Layer) readChatsArchive(w http.ResponseWriter, r *http.Request, device string) {
 	a := actionLog{device: device, name: "chats_archive"}
 	id, ok := l.readSession(w, r, &a)
@@ -112,6 +116,20 @@ func (l *Layer) readChatsArchive(w http.ResponseWriter, r *http.Request, device 
 		return
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		log.For("web").Error("web.chats_archive_failed", "session", id, "err", err)
+		l.refuse(w, a, http.StatusConflict, "the chat archive could not be read")
+		return
+	}
 	w.Header().Set("Content-Disposition", "attachment; filename="+strconv.Quote(reply.ChatArchive.Name))
+	w.Header().Set("ETag", archiveETag(fi))
 	l.serveFile(w, r, a, reply.ChatArchive.Name, "application/zip", f)
+}
+
+// archiveETag is a strong validator for the zip fi describes: its size and
+// its mtime, which claudetmp.Snapshot stamps from the start of each walk,
+// so two snapshots that differ never share one.
+func archiveETag(fi os.FileInfo) string {
+	return fmt.Sprintf(`"%x-%x"`, fi.Size(), fi.ModTime().UnixNano())
 }
