@@ -427,6 +427,10 @@ func TestRequests_RefuseWhatTheTUIRefuses(t *testing.T) {
 		// The reads have no key in the TUI; their gates are the model's own.
 		{"read the conversation of a terminal", func(f fixture) { f.m.ReadTurns(f.id["term"], transcript.Query{}, 1) }, "read the conversation of term: not allowed on a workspace terminal"},
 		{"read the conversation of another agent", func(f fixture) { f.m.ReadTurns(f.id["aider"], transcript.Query{}, 1) }, "read the conversation of aider: the session does not run Claude"},
+		{"read the chats of a terminal", func(f fixture) { f.m.ReadChats(f.id["term"], 1) }, "read the chats of term: not allowed on a workspace terminal"},
+		{"read the chats of another agent", func(f fixture) { f.m.ReadChats(f.id["aider"], 1) }, "read the chats of aider: the session does not run Claude"},
+		{"export the chats of a terminal", func(f fixture) { f.m.ExportChats(f.id["term"], 1) }, "export the chats of term: not allowed on a workspace terminal"},
+		{"export the chats of another agent", func(f fixture) { f.m.ExportChats(f.id["aider"], 1) }, "export the chats of aider: the session does not run Claude"},
 		{"read the diff of a terminal", func(f fixture) { f.m.ReadDiff(f.id["term"], 1) }, "read the diff of term: not allowed on a workspace terminal"},
 		{"read the mockup of a terminal", func(f fixture) { f.m.ReadMockup(f.id["term"], 1) }, "read the mockup of term: not allowed on a workspace terminal"},
 		{"read a job log of a terminal", func(f fixture) { f.m.ReadJobLog(f.id["term"], 1, -1, 1) }, "read a job log of term: not allowed on a workspace terminal"},

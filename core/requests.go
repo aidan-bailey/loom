@@ -86,6 +86,10 @@ func (m *Model) deliverTracked(t tracked) {
 		r.Issue = res.issue
 	case turnsResult:
 		r.Turns = res.page
+	case chatsResult:
+		r.Chats = res.index
+	case chatArchiveResult:
+		r.ChatArchive = res.archive
 	case diffResult:
 		r.Diff = res.patch
 	case mockupResult:
@@ -128,6 +132,10 @@ func outcome(result any) (err, notice error) {
 	case issueResult:
 		return r.err, nil
 	case turnsResult:
+		return r.err, nil
+	case chatsResult:
+		return r.err, nil
+	case chatArchiveResult:
 		return r.err, nil
 	case diffResult:
 		return r.err, nil
@@ -184,6 +192,8 @@ const (
 	opMergeFrom   requestOp = "merge from"
 	opSend        requestOp = "send a prompt to"
 	opReadTurns   requestOp = "read the conversation of"
+	opReadChats   requestOp = "read the chats of"
+	opExportChats requestOp = "export the chats of"
 	opReadDiff    requestOp = "read the diff of"
 	opReadMockup  requestOp = "read the mockup of"
 	opReadJobLog  requestOp = "read a job log of"
@@ -270,7 +280,7 @@ func precondition(op requestOp, inst *session.Instance) error {
 		case st == session.Paused:
 			why = "the session is paused"
 		}
-	case opReadTurns:
+	case opReadTurns, opReadChats, opExportChats:
 		switch {
 		case inst.IsWorkspaceTerminal:
 			why = "not allowed on a workspace terminal"

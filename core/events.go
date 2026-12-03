@@ -6,6 +6,7 @@ import (
 	"github.com/aidan-bailey/loom/feedback"
 	"github.com/aidan-bailey/loom/remote/wire"
 	"github.com/aidan-bailey/loom/sched"
+	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/buildsweep"
 	"github.com/aidan-bailey/loom/session/git"
 	"github.com/aidan-bailey/loom/session/github"
@@ -265,6 +266,13 @@ type Reply struct {
 	// the web layer sends the worker after the request, in order; empty on
 	// every other reply and on a refusal.
 	WorkerFrames []wire.Frame
+	// Chats is ReadChats' answer: every conversation and subagent transcript
+	// of the session's Claude project dir; zero on every other reply and on a
+	// refusal.
+	Chats transcript.Index
+	// ChatArchive is ExportChats' answer: the session's chat archive zip as
+	// the export left it; zero on every other reply and on a refusal.
+	ChatArchive session.ChatArchive
 }
 
 // FlowDocView is one of a flow's documents (flowview.ReadDoc): its path,

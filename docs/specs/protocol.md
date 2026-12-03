@@ -272,7 +272,19 @@ Result: `{}`
 
 ### ReadTurns (request)
 
-Params: `{"id":0,"query":{"Conversation":"","Before":0,"After":0,"Agent":""},"req":0}`
+Params: `{"id":0,"query":{"Conversation":"","Before":0,"After":0,"Agent":"","Of":""},"req":0}`
+
+Result: `{}`
+
+### ReadChats (request)
+
+Params: `{"id":0,"req":0}`
+
+Result: `{}`
+
+### ExportChats (request)
+
+Params: `{"id":0,"req":0}`
 
 Result: `{}`
 

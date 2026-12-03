@@ -332,6 +332,26 @@ type ReadTurnsParams struct {
 type ReadTurnsResult struct {
 }
 
+// ReadChatsParams are ReadChats's parameters on the wire.
+type ReadChatsParams struct {
+	ID  core.InstanceID `json:"id"`
+	Req core.ReqID      `json:"req"`
+}
+
+// ReadChatsResult is ReadChats's result on the wire; an error travels in the reply.
+type ReadChatsResult struct {
+}
+
+// ExportChatsParams are ExportChats's parameters on the wire.
+type ExportChatsParams struct {
+	ID  core.InstanceID `json:"id"`
+	Req core.ReqID      `json:"req"`
+}
+
+// ExportChatsResult is ExportChats's result on the wire; an error travels in the reply.
+type ExportChatsResult struct {
+}
+
 // ReadDiffParams are ReadDiff's parameters on the wire.
 type ReadDiffParams struct {
 	ID  core.InstanceID `json:"id"`
@@ -1109,6 +1129,8 @@ var methods = []methodInfo{
 	{Name: "Answer", Kind: kindRequest, Params: AnswerParams{}, Result: AnswerResult{}},
 	{Name: "FetchIssue", Kind: kindRequest, Params: FetchIssueParams{}, Result: FetchIssueResult{}},
 	{Name: "ReadTurns", Kind: kindRequest, Params: ReadTurnsParams{}, Result: ReadTurnsResult{}},
+	{Name: "ReadChats", Kind: kindRequest, Params: ReadChatsParams{}, Result: ReadChatsResult{}},
+	{Name: "ExportChats", Kind: kindRequest, Params: ExportChatsParams{}, Result: ExportChatsResult{}},
 	{Name: "ReadDiff", Kind: kindRequest, Params: ReadDiffParams{}, Result: ReadDiffResult{}},
 	{Name: "ReadMockup", Kind: kindRequest, Params: ReadMockupParams{}, Result: ReadMockupResult{}},
 	{Name: "ReadJobLog", Kind: kindRequest, Params: ReadJobLogParams{}, Result: ReadJobLogResult{}},
@@ -1447,6 +1469,26 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		}
 		b.ReadTurns(p.ID, p.Query, p.Req)
 		return ReadTurnsResult{}, nil, true
+	case "ReadChats":
+		var p ReadChatsParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.ReadChats(p.ID, p.Req)
+		return ReadChatsResult{}, nil, true
+	case "ExportChats":
+		var p ExportChatsParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.ExportChats(p.ID, p.Req)
+		return ExportChatsResult{}, nil, true
 	case "ReadDiff":
 		var p ReadDiffParams
 		if err := decodeParams(params, &p); err != nil {
@@ -2250,6 +2292,18 @@ func (c *Client) FetchIssue(repo string, number int, req core.ReqID) {
 func (c *Client) ReadTurns(id core.InstanceID, query transcript.Query, req core.ReqID) {
 	var r ReadTurnsResult
 	c.noteRefused(c.requestNoErr("ReadTurns", ReadTurnsParams{ID: id, Query: query, Req: req}, &r), req)
+}
+
+// ReadChats is core.Core's ReadChats (request).
+func (c *Client) ReadChats(id core.InstanceID, req core.ReqID) {
+	var r ReadChatsResult
+	c.noteRefused(c.requestNoErr("ReadChats", ReadChatsParams{ID: id, Req: req}, &r), req)
+}
+
+// ExportChats is core.Core's ExportChats (request).
+func (c *Client) ExportChats(id core.InstanceID, req core.ReqID) {
+	var r ExportChatsResult
+	c.noteRefused(c.requestNoErr("ExportChats", ExportChatsParams{ID: id, Req: req}, &r), req)
 }
 
 // ReadDiff is core.Core's ReadDiff (request).

@@ -104,6 +104,10 @@ func (l *Loop) FetchIssue(repo string, n int, req ReqID) {
 func (l *Loop) ReadTurns(id InstanceID, query transcript.Query, req ReqID) {
 	l.do(func(m *Model) { m.ReadTurns(id, query, req) })
 }
+func (l *Loop) ReadChats(id InstanceID, req ReqID) { l.do(func(m *Model) { m.ReadChats(id, req) }) }
+func (l *Loop) ExportChats(id InstanceID, req ReqID) {
+	l.do(func(m *Model) { m.ExportChats(id, req) })
+}
 func (l *Loop) ReadDiff(id InstanceID, req ReqID) { l.do(func(m *Model) { m.ReadDiff(id, req) }) }
 func (l *Loop) ReadMockup(id InstanceID, req ReqID) {
 	l.do(func(m *Model) { m.ReadMockup(id, req) })

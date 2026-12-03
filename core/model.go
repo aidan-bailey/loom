@@ -592,7 +592,7 @@ func (m *Model) Deliver(msg any) {
 		m.deliverFlowAct(msg)
 	case flowAutoResult:
 		m.deliverFlowAuto(msg)
-	case issueResult, turnsResult, diffResult, jobLogResult, flowsResult, flowDocResult, terminalResult:
+	case issueResult, turnsResult, chatsResult, chatArchiveResult, diffResult, jobLogResult, flowsResult, flowDocResult, terminalResult:
 		// Only its Reply carries it (deliverTracked).
 	default:
 		log.For("core").Error("deliver.unknown_result", "type", fmt.Sprintf("%T", msg))

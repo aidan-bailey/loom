@@ -92,6 +92,13 @@ type Core interface {
 	// (transcript.Read), Diff (Instance.ReadPatch) and Mockup
 	// (mockup.Fetch).
 	ReadTurns(id InstanceID, query transcript.Query, req ReqID)
+	// A session's chats for a caller that copies them before the session
+	// goes: the Reply's Chats lists every conversation and subagent
+	// transcript in its Claude project dir (transcript.List), and
+	// ExportChats refreshes its chat archive zip and answers where it is,
+	// the Reply's ChatArchive (Instance.ExportChat).
+	ReadChats(id InstanceID, req ReqID)
+	ExportChats(id InstanceID, req ReqID)
 	ReadDiff(id InstanceID, req ReqID)
 	ReadMockup(id InstanceID, req ReqID)
 	// A job of session id's output.log, the Reply's JobLog (sched.ReadLog):

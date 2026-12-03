@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/aidan-bailey/loom/session"
+	"github.com/aidan-bailey/loom/session/claudetmp"
 	"github.com/aidan-bailey/loom/session/subagent"
 	"github.com/aidan-bailey/loom/session/transcript"
 	"github.com/stretchr/testify/assert"
@@ -162,4 +163,149 @@ func TestReadDiff_RepliesWithTheWorktreesPatch(t *testing.T) {
 	assert.Equal(t, 2, f.Added)
 	assert.Equal(t, 1, f.Removed)
 	assert.Nil(t, inst.GetDiffStats(), "the read caches nothing the views publish")
+}
+
+const readsOther = "0b6c2f3a-4d5e-4c55-9d1e-6f1e0c2a2a4b"
+
+// readOne makes one request through send and returns its only Reply, the
+// jobs it spawned having run.
+func readOne(t *testing.T, m *Model, send func()) Reply {
+	t.Helper()
+	send()
+	rs := replies(run(m, m.Drain()))
+	require.Len(t, rs, 1)
+	return rs[0]
+}
+
+// chatsDir writes the current conversation and one other into a project
+// dir, and returns the current one's path.
+func chatsDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, readsConv+".jsonl")
+	require.NoError(t, os.WriteFile(path, []byte(
+		`{"type":"user","timestamp":"2026-12-03T08:00:00.000Z","entrypoint":"cli","promptSource":"typed","message":{"role":"user","content":"run it"}}`+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, readsOther+".jsonl"), []byte(
+		`{"type":"user","timestamp":"2026-12-03T07:00:00.000Z","entrypoint":"sdk-cli","promptSource":"typed","message":{"role":"user","content":"judge it"}}`+"\n"+
+			`{"type":"assistant","timestamp":"2026-12-03T07:00:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Judged."}]}}`+"\n"), 0o600))
+	sub := subagent.SubagentsDir(filepath.Join(dir, readsOther+".jsonl"))
+	require.NoError(t, os.MkdirAll(sub, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(sub, "agent-b2.jsonl"), []byte(
+		`{"type":"user","isSidechain":true,"timestamp":"2026-12-03T07:00:02.000Z","message":{"role":"user","content":"Check the spec."}}`+"\n"), 0o600))
+	return path
+}
+
+func servedInst(t *testing.T, inst *session.Instance) (*Model, InstanceID) {
+	t.Helper()
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	ws.add(inst)
+	m.SetWorkspacesForTest(ws)
+	return m, m.idOf(inst)
+}
+
+func TestReadChats_RepliesWithTheIndex(t *testing.T) {
+	m, id := servedInst(t, transcriptInst(t, "paused", chatsDir(t)))
+
+	r := readOne(t, m, func() { m.ReadChats(id, 4) })
+	require.NoError(t, r.Err)
+	assert.Equal(t, ReqID(4), r.Req)
+	require.Len(t, r.Chats.Conversations, 2)
+	assert.Equal(t, readsOther, r.Chats.Conversations[0].ID)
+	assert.Equal(t, "sdk-cli", r.Chats.Conversations[0].Entrypoint)
+	assert.False(t, r.Chats.Conversations[0].Current)
+	assert.Equal(t, readsConv, r.Chats.Conversations[1].ID)
+	assert.True(t, r.Chats.Conversations[1].Current, "the launch's conversation")
+	require.Len(t, r.Chats.Agents, 1)
+	assert.Equal(t, "b2", r.Chats.Agents[0].ID)
+	assert.Equal(t, readsOther, r.Chats.Agents[0].Conversation)
+}
+
+func TestReadChats_NoChatDirIsAnEmptyIndex(t *testing.T) {
+	m, id := servedInst(t, statusInst(t, "fresh", session.Paused))
+
+	r := readOne(t, m, func() { m.ReadChats(id, 5) })
+	require.NoError(t, r.Err)
+	assert.Empty(t, r.Chats.Conversations)
+	assert.Empty(t, r.Chats.Agents)
+	assert.NotNil(t, r.Chats.Conversations, "an empty list crosses as one")
+}
+
+func TestReadChats_AnUnreadableChatDirIsRefused(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	require.NoError(t, os.WriteFile(filepath.Join(cfg, "projects"), nil, 0o600))
+	inst, _ := worktreeInst(t, "tree")
+	m, id := servedInst(t, inst)
+
+	r := readOne(t, m, func() { m.ReadChats(id, 6) })
+	require.Error(t, r.Err)
+	assert.ErrorContains(t, r.Err, "cannot find the chats of tree")
+	assert.Empty(t, r.Chats.Conversations)
+}
+
+func TestReadTurns_OfReadsAnotherConversation(t *testing.T) {
+	m, id := servedInst(t, transcriptInst(t, "paused", chatsDir(t)))
+
+	r := readOne(t, m, func() { m.ReadTurns(id, transcript.Query{Of: readsOther}, 7) })
+	require.NoError(t, r.Err)
+	assert.Equal(t, readsOther, r.Turns.Conversation)
+	require.Len(t, r.Turns.Turns, 1)
+	assert.Equal(t, "judge it", r.Turns.Turns[0].Text)
+
+	sub := readOne(t, m, func() { m.ReadTurns(id, transcript.Query{Of: readsOther, Agent: "b2"}, 8) })
+	require.NoError(t, sub.Err)
+	require.NotNil(t, sub.Turns.Agent)
+	assert.Equal(t, "b2", sub.Turns.Agent.ID)
+	require.Len(t, sub.Turns.Turns, 1)
+	assert.Equal(t, "Check the spec.", sub.Turns.Turns[0].Text)
+
+	gone := readOne(t, m, func() { m.ReadTurns(id, transcript.Query{Of: "11111111-2222-4333-8444-555555555555"}, 9) })
+	assert.Error(t, gone.Err, "a conversation the dir does not hold")
+}
+
+func TestReadTurns_OfThatIsNoConversationIDIsRefused(t *testing.T) {
+	m, id := servedInst(t, transcriptInst(t, "paused", chatsDir(t)))
+
+	m.ReadTurns(id, transcript.Query{Of: "../x"}, 3)
+	out := m.Drain()
+	assert.Empty(t, out.Jobs, "refused on the loop, nothing read")
+	rs := replies(out)
+	require.Len(t, rs, 1)
+	assert.ErrorContains(t, rs[0].Err, "not a conversation id")
+	assert.ErrorIs(t, rs[0].Err, ErrRefused)
+}
+
+func TestReadTurns_OfWorksWithoutARecordedTranscript(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	inst, _ := worktreeInst(t, "tree")
+	dir := filepath.Join(cfg, "projects", claudetmp.Names(inst.GetWorktreePath())[0].Value)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, readsOther+".jsonl"), []byte(
+		`{"type":"user","timestamp":"2026-12-03T07:00:00.000Z","promptSource":"typed","message":{"role":"user","content":"found by the worktree"}}`+"\n"), 0o600))
+	m, id := servedInst(t, inst)
+
+	r := readOne(t, m, func() { m.ReadTurns(id, transcript.Query{Of: readsOther}, 4) })
+	require.NoError(t, r.Err)
+	require.Len(t, r.Turns.Turns, 1)
+	assert.Equal(t, "found by the worktree", r.Turns.Turns[0].Text)
+}
+
+func TestExportChats_RepliesWithTheArchive(t *testing.T) {
+	m, id := servedInst(t, transcriptInst(t, "paused", chatsDir(t)))
+
+	r := readOne(t, m, func() { m.ExportChats(id, 5) })
+	require.NoError(t, r.Err)
+	assert.FileExists(t, r.ChatArchive.Path)
+	assert.Equal(t, filepath.Base(r.ChatArchive.Path), r.ChatArchive.Name)
+	assert.Positive(t, r.ChatArchive.Bytes)
+}
+
+func TestExportChats_NoChatsIsRefused(t *testing.T) {
+	m, id := servedInst(t, statusInst(t, "fresh", session.Paused))
+
+	r := readOne(t, m, func() { m.ExportChats(id, 6) })
+	assert.ErrorContains(t, r.Err, "fresh has no chats to export")
+	assert.Empty(t, r.ChatArchive.Path)
 }
