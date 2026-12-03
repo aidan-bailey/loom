@@ -418,6 +418,27 @@ func TestView_DrawsTheFlowCard(t *testing.T) {
 	assert.Len(t, strings.Split(screen, "\n"), 40, "drawn over the screen, not below it")
 }
 
+// The overlay names a pipeline's cards by literal kinds (ui/overlay imports no
+// core): a kind core renames falls back to "Flow question" and fails here.
+func TestView_DrawsEachPipelineCardUnderItsOwnTitle(t *testing.T) {
+	for kind, title := range map[string]string{
+		core.FlowCardGateDraft:          "Pipeline gate · the skeleton",
+		core.FlowCardGateRun:            "Pipeline gate · the draft",
+		core.FlowCardPipelineEnded:      "Pipeline ended",
+		core.FlowCardPipelineUnreadable: "Pipeline record unreadable",
+	} {
+		c := gateCard()
+		c.Kind = kind
+		m, _, _ := flowHome(t, c)
+		runAnswerFlowCard(m)
+		require.Equal(t, stateFlowCard, m.state, kind)
+
+		screen := ansi.Strip(m.View().Content)
+		assert.Contains(t, screen, title, kind)
+		assert.NotContains(t, screen, "Flow question", kind)
+	}
+}
+
 func TestAnswerFlowCardIntent_OpensTheOverlayOnTheSelectedSessionsCard(t *testing.T) {
 	m, _, _ := flowHome(t, wordsCard())
 
