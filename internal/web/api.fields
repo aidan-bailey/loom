@@ -544,3 +544,23 @@ CreateBody.mcp_servers?: Record<string, McpServer>
 McpServer.args?: string[]
 McpServer.command?: string
 McpServer.env?: Record<string, string>
+ChatAgent.bytes: number
+ChatAgent.conversation: string
+ChatAgent.description: string
+ChatAgent.id: string
+ChatAgent.missing: boolean
+ChatAgent.started: string
+ChatAgent.state: AgentPageState
+ChatAgent.teammate: boolean
+ChatAgent.type: string
+ChatConversation.bytes: number
+ChatConversation.current: boolean
+ChatConversation.entrypoint: string
+ChatConversation.id: string
+ChatConversation.started: string
+ChatConversation.updated: string
+Chats.agents: ChatAgent[] | null
+Chats.conversations: ChatConversation[] | null
+GET /api/v1/sessions/{id}/chats resp=Chats ok=200
+GET /api/v1/sessions/{id}/chats/archive ok=200 page
+TurnsParams.of: string

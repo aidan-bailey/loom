@@ -963,6 +963,8 @@ func TestRoutes_TheTableHoldsExactlyTheRoutesOfTheAPI(t *testing.T) {
 		"POST /api/v1/sessions create",
 		"GET /api/v1/workspaces workspaces",
 		"GET /api/v1/sessions/{id} session",
+		"GET /api/v1/sessions/{id}/chats chats",
+		"GET /api/v1/sessions/{id}/chats/archive chatsArchive",
 		"GET /api/v1/launch-defaults launchDefaults",
 		"POST /api/v1/sessions/{id}/send send",
 		"POST /api/v1/sessions/{id}/asks/{ask}/answer answer",
@@ -1173,7 +1175,7 @@ func TestRoutes_TheWorkerConnectIsAWorkerPageEntryForAWebSocket(t *testing.T) {
 	assert.Nil(t, rt.body)
 }
 
-func TestRoutes_TheIntegrationFlagIsOnTheSevenAndNothingMutatingElse(t *testing.T) {
+func TestRoutes_TheIntegrationFlagIsOnWeaversRoutesAndNothingMutatingElse(t *testing.T) {
 	want := map[string]bool{
 		"POST /api/v1/sessions":                        true,
 		"GET /api/v1/sessions/{id}/turns":              true,
@@ -1183,7 +1185,14 @@ func TestRoutes_TheIntegrationFlagIsOnTheSevenAndNothingMutatingElse(t *testing.
 		"POST /api/v1/sessions/{id}/resume":            true,
 		"POST /api/v1/sessions/{id}/kill":              true,
 	}
-	readOnly := map[string]bool{"GET /api/v1/workspaces": true, "GET /api/v1/sessions/{id}": true}
+	readOnly := map[string]bool{
+		"GET /api/v1/workspaces":                  true,
+		"GET /api/v1/sessions/{id}":               true,
+		"GET /api/v1/sessions/{id}/chats":         true,
+		"GET /api/v1/sessions/{id}/chats/archive": true,
+	}
+	// A download, not an HTML page: the one page entry a server may fetch.
+	download := "GET /api/v1/sessions/{id}/chats/archive"
 	seen := map[string]bool{}
 	for _, rt := range (&Layer{}).routes() {
 		if !rt.spec.integration {
@@ -1191,10 +1200,14 @@ func TestRoutes_TheIntegrationFlagIsOnTheSevenAndNothingMutatingElse(t *testing.
 		}
 		key := rt.spec.method + " " + rt.spec.path
 		seen[key] = true
-		assert.False(t, rt.spec.open || rt.spec.worker || rt.page, "%s is a browser's JSON route", key)
+		assert.False(t, rt.spec.open || rt.spec.worker, "%s is a browser's route", key)
+		assert.Equal(t, key == download, rt.page, "%s: only the chats archive is a page entry", key)
 		assert.True(t, want[key] || readOnly[key], "%s must not be flagged for the integration listener", key)
 	}
 	for key := range want {
+		assert.True(t, seen[key], "%s is flagged", key)
+	}
+	for key := range readOnly {
 		assert.True(t, seen[key], "%s is flagged", key)
 	}
 }

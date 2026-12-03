@@ -189,11 +189,12 @@ func (s *statusCapture) Write(b []byte) (int, error) {
 	return s.ResponseWriter.Write(b)
 }
 
-// serveFile streams f as a download named name with http.ServeContent, which
+// serveFile streams f as a download named name, of contentType, with
+// http.ServeContent, which
 // sets the length and answers ranges, and then records the action with the
 // status ServeContent wrote: a Range it cannot satisfy is a 416, not a 200.
-func (l *Layer) serveFile(w http.ResponseWriter, r *http.Request, a actionLog, name string, f *os.File) {
-	w.Header().Set("Content-Type", "application/octet-stream")
+func (l *Layer) serveFile(w http.ResponseWriter, r *http.Request, a actionLog, name, contentType string, f *os.File) {
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "no-store")
 	sc := &statusCapture{ResponseWriter: w}
 	http.ServeContent(sc, r, name, time.Time{}, f)
@@ -243,7 +244,7 @@ func (l *Layer) workerBinary(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	defer f.Close()
-	l.serveFile(w, r, a, "loom", f)
+	l.serveFile(w, r, a, "loom", "application/octet-stream", f)
 }
 
 // workerSource answers GET /api/v1/worker/jobs/{job}/source?attempt=<n>&part=
@@ -298,5 +299,5 @@ func (l *Layer) workerSource(w http.ResponseWriter, r *http.Request, worker stri
 		return
 	}
 	defer f.Close()
-	l.serveFile(w, r, a, part, f)
+	l.serveFile(w, r, a, part, "application/octet-stream", f)
 }

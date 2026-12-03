@@ -808,3 +808,50 @@ func TestIntegrationListener_ThePhoneListenerStillRefusesABearer(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, status)
 	assert.Equal(t, "an integration route takes no cookie", apiErrorOf(t, body))
 }
+
+// TestIntegration_TheChatsRoutesReachOnlyTheCreatorsSession: Weaver copies
+// a session's chats through its own token, and another token's session or a
+// phone's is the one 404, before the model is asked anything.
+func TestIntegration_TheChatsRoutesReachOnlyTheCreatorsSession(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	owned := func(title, by string) *session.Instance {
+		inst := apiInstance(t, title, session.Paused)
+		inst.SetCreatedBy(by)
+		return inst
+	}
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{
+		owned("mine", "weaver"), owned("theirs", "other"), owned("phones", ""),
+	}})
+	token, err := env.connect(t).AddIntegrationToken("weaver")
+	require.NoError(t, err)
+	mux := env.layer.integrationMux()
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, bearerRequest(path, token))
+		return w
+	}
+
+	for _, route := range []string{"chats", "chats/archive"} {
+		for _, title := range []string{"theirs", "phones"} {
+			w := get(fmt.Sprintf("/api/v1/sessions/%d/%s", env.ids[title], route))
+			assert.Equal(t, http.StatusNotFound, w.Code, "%s of %s", route, title)
+			assert.Equal(t, "no such session", apiErrorOf(t, w.Body.Bytes()), "%s of %s", route, title)
+		}
+	}
+	assert.Empty(t, env.loop.JobsForTest(), "the model's loop was given no job")
+
+	for _, route := range []string{"chats", "chats/archive"} {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- get(fmt.Sprintf("/api/v1/sessions/%d/%s", env.ids["mine"], route)) }()
+		job := env.heldJob()
+		env.finish(job())
+		w := <-done
+		switch route {
+		case "chats":
+			assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body)
+			assert.JSONEq(t, `{"conversations":[],"agents":[]}`, w.Body.String())
+		default:
+			assert.Equal(t, http.StatusConflict, w.Code, "the creator's session is reached: it has no chats")
+		}
+	}
+}

@@ -71,13 +71,29 @@ The session's last message as a tree of plain nodes (`markdown.go`) with the tex
 
 ### `GET /api/v1/sessions/{id}/turns`
 
-A page of the session's conversation: `{conversation, turns, earlier, reset, skipped}` and, on a subagent's page, `agent`. `before` (the page before, from a page's `earlier`) and `after` (the turns from a turn's `id` on) are byte offsets, at most one set, else 400; `agent` reads that subagent's own transcript in place of the conversation, and an id Claude could not have written is 400. A text item crosses as its tree, never as its text; a page holds at most 10 turns and, past its newest, 256 KiB of text.
+A page of the session's conversation: `{conversation, turns, earlier, reset, skipped}` and, on a subagent's page, `agent`. `before` (the page before, from a page's `earlier`) and `after` (the turns from a turn's `id` on) are byte offsets, at most one set, else 400; `agent` reads that subagent's own transcript in place of the conversation, and an id Claude could not have written is 400. `of` reads another conversation of the session, an `id` from its chats index (a lowercase UUID, else 400), with `agent` reading that conversation's subagent. A text item crosses as its tree, never as its text; a page holds at most 10 turns and, past its newest, 256 KiB of text.
 
 - Auth: the device cookie
 - Success: 200
 - Client: `turns`
 - Query: `TurnsParams`
 - Response: `Turns`
+
+### `GET /api/v1/sessions/{id}/chats`
+
+The index of the session's chats, for a caller that copies them before the session goes: `{conversations, agents}`, every conversation transcript in the session's Claude project dir (`{id, entrypoint, current, started, updated, bytes}`; `entrypoint` is Claude's own, `cli` interactive, `sdk-cli` headless) and every subagent's (`{id, conversation, type, description, teammate, state, started, missing, bytes}`), each ordered by `started`; read each with the turns route's `of` (and `agent`). A session that never wrote a chat answers both lists empty; one whose chats loom cannot find for sure (several project dirs match, or Claude's projects dir cannot be read) is 409 with the model's words.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `chats`
+- Response: `Chats`
+
+### `GET /api/v1/sessions/{id}/chats/archive`
+
+A download, not a page: the session's chat archive, every file of its Claude project dir as loom's chat archive snapshots it (entries Claude's cleanup deleted kept), refreshed first, as `application/zip` with a `Content-Disposition` file name; a `Range` request resumes it (206). Refused as JSON: 404 no such session, 409 with the model's words for a session with no chats or a snapshot that failed, 504 when the snapshot is still being written after 30 s (it finishes on its own: retry).
+
+- Auth: the device cookie
+- Page: HTML for the app's iframe; the generated client builds its URL as `chatsArchiveURL`.
 
 ### `GET /api/v1/sessions/{id}/diff`
 
@@ -399,6 +415,32 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `text`: `string`
 - `mono?`: `boolean`
 - `cut?`: `boolean`
+
+### `ChatAgent`
+
+- `id`: `string`
+- `conversation`: `string`
+- `type`: `string`
+- `description`: `string`
+- `teammate`: `boolean`
+- `state`: `AgentPageState`
+- `started`: `string`
+- `missing`: `boolean`
+- `bytes`: `number`
+
+### `ChatConversation`
+
+- `id`: `string`
+- `entrypoint`: `string`
+- `current`: `boolean`
+- `started`: `string`
+- `updated`: `string`
+- `bytes`: `number`
+
+### `Chats`
+
+- `conversations`: `ChatConversation[] | null`
+- `agents`: `ChatAgent[] | null`
 
 ### `CreateBody`
 
@@ -920,6 +962,7 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `before`: `string`
 - `after`: `string`
 - `agent`: `string`
+- `of`: `string`
 
 ### `Usage`
 

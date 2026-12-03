@@ -245,6 +245,7 @@ type turnsParams struct {
 	Before       string `query:"before"`
 	After        string `query:"after"`
 	Agent        string `query:"agent"`
+	Of           string `query:"of"`
 }
 
 // readTurns answers GET /api/v1/sessions/{id}/turns: a page of the
@@ -269,11 +270,16 @@ func (l *Layer) readTurns(c *call, p turnsParams) (turnsJSON, error) {
 // turnsQuery reads the turns route's query: before and after are byte
 // offsets, and at most one of them is set; agent, when not empty, is a
 // subagent's id (subagent.ValidAgentID), whose own turns are read in
-// place of the conversation's.
+// place of the conversation's; of, when not empty, is a conversation id
+// (transcript.ValidConversationID) from the chats index, read in place of
+// the one the session's launch named.
 func turnsQuery(p turnsParams) (transcript.Query, error) {
-	q := transcript.Query{Conversation: p.Conversation, Agent: p.Agent}
+	q := transcript.Query{Conversation: p.Conversation, Agent: p.Agent, Of: p.Of}
 	if q.Agent != "" && !subagent.ValidAgentID(q.Agent) {
 		return transcript.Query{}, fmt.Errorf("agent %q: not an agent id", q.Agent)
+	}
+	if q.Of != "" && !transcript.ValidConversationID(q.Of) {
+		return transcript.Query{}, fmt.Errorf("of %q: not a conversation id", q.Of)
 	}
 	for _, c := range []struct {
 		name  string

@@ -1,0 +1,117 @@
+package web
+
+import (
+	"errors"
+	"io/fs"
+	"net/http"
+	"os"
+	"strconv"
+
+	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/log"
+	"github.com/aidan-bailey/loom/session/transcript"
+)
+
+// The chats routes let a caller copy a session's chats before the session
+// goes (Weaver, before it kills a session it created): the index of every
+// conversation and subagent transcript, which the turns route then pages
+// through with ?of=, and the raw chat archive zip.
+
+// chatsJSON is GET /api/v1/sessions/{id}/chats: every transcript of the
+// session's Claude project dir, each list ordered by started, then id, and
+// never null.
+type chatsJSON struct {
+	Conversations []chatConversationJSON `json:"conversations"`
+	Agents        []chatAgentJSON        `json:"agents"`
+}
+
+// chatConversationJSON is one conversation: its id, which the turns route's
+// of names; Claude's own entrypoint ("cli" interactive, "sdk-cli" claude -p,
+// "" unknown); whether it is the one the session's launch named; its first
+// timestamp ("" when it has none), its file's mtime and size.
+type chatConversationJSON struct {
+	ID         string `json:"id"`
+	Entrypoint string `json:"entrypoint"`
+	Current    bool   `json:"current"`
+	Started    string `json:"started"`
+	Updated    string `json:"updated"`
+	Bytes      int64  `json:"bytes"`
+}
+
+// chatAgentJSON is one subagent's transcript, which the turns route reads
+// with of set to its conversation and agent to its id, described as the
+// turns route's agent page describes it.
+type chatAgentJSON struct {
+	ID           string         `json:"id"`
+	Conversation string         `json:"conversation"`
+	Type         string         `json:"type"`
+	Description  string         `json:"description"`
+	Teammate     bool           `json:"teammate"`
+	State        agentPageState `json:"state"`
+	Started      string         `json:"started"`
+	Missing      bool           `json:"missing"`
+	Bytes        int64          `json:"bytes"`
+}
+
+// chatsOf is the index's JSON.
+func chatsOf(idx transcript.Index) chatsJSON {
+	out := chatsJSON{
+		Conversations: make([]chatConversationJSON, 0, len(idx.Conversations)),
+		Agents:        make([]chatAgentJSON, 0, len(idx.Agents)),
+	}
+	for _, c := range idx.Conversations {
+		out.Conversations = append(out.Conversations, chatConversationJSON{
+			ID: c.ID, Entrypoint: c.Entrypoint, Current: c.Current,
+			Started: stamp(c.Started), Updated: stamp(c.Updated), Bytes: c.Bytes,
+		})
+	}
+	for _, a := range idx.Agents {
+		out.Agents = append(out.Agents, chatAgentJSON{
+			ID: a.ID, Conversation: a.Conversation, Type: a.Type, Description: a.Description,
+			Teammate: a.Teammate, State: agentPageState(a.State), Started: stamp(a.Started),
+			Missing: a.Missing, Bytes: a.Bytes,
+		})
+	}
+	return out
+}
+
+// readChats answers GET /api/v1/sessions/{id}/chats.
+func (l *Layer) readChats(c *call, _ struct{}) (chatsJSON, error) {
+	id, err := c.readSession()
+	if err != nil {
+		return chatsJSON{}, err
+	}
+	reply, err := c.read(func(req core.ReqID) { l.client.ReadChats(id, req) })
+	if err != nil {
+		return chatsJSON{}, err
+	}
+	return chatsOf(reply.Chats), nil
+}
+
+// readChatsArchive answers GET /api/v1/sessions/{id}/chats/archive: the
+// model refreshes the session's chat archive zip and names it, and the
+// layer, which runs in the daemon beside it, streams the file it opened, so
+// a later snapshot renaming a new zip into place does not disturb the
+// download. Refusals are JSON. The zip's content is never logged.
+func (l *Layer) readChatsArchive(w http.ResponseWriter, r *http.Request, device string) {
+	a := actionLog{device: device, name: "chats_archive"}
+	id, ok := l.readSession(w, r, &a)
+	if !ok {
+		return
+	}
+	reply, ok := l.readAnswering(w, r, a, func(req core.ReqID) { l.client.ExportChats(id, req) }, l.refuse)
+	if !ok {
+		return
+	}
+	f, err := os.Open(reply.ChatArchive.Path)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			log.For("web").Error("web.chats_archive_failed", "session", id, "err", err)
+		}
+		l.refuse(w, a, http.StatusConflict, "the chat archive could not be read")
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Disposition", "attachment; filename="+strconv.Quote(reply.ChatArchive.Name))
+	l.serveFile(w, r, a, reply.ChatArchive.Name, "application/zip", f)
+}

@@ -1,8 +1,11 @@
 package web
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -617,4 +620,175 @@ func TestAPI_SessionNeedsADevice(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, status)
 	assert.NotEmpty(t, apiErrorOf(t, out))
 	assert.Empty(t, env.logged(), "the model saw nothing")
+}
+
+const webOther = "1d2e3f40-5a6b-4c7d-8e9f-a0b1c2d3e4f5"
+
+// withOtherConversation writes a second conversation, headless and older,
+// beside inst's transcript, with one subagent, and returns the project dir.
+func withOtherConversation(t *testing.T, inst *session.Instance) string {
+	t.Helper()
+	_, path := inst.ClaudeSession()
+	dir := filepath.Dir(path)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, webOther+".jsonl"), []byte(
+		`{"type":"user","timestamp":"2026-10-23T11:00:00.000Z","entrypoint":"sdk-cli","promptSource":"typed","message":{"role":"user","content":"judge the plan"}}`+"\n"+
+			`{"type":"assistant","timestamp":"2026-10-23T11:00:04.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Approved."}]}}`+"\n"), 0o600))
+	sub := filepath.Join(dir, webOther, "subagents")
+	require.NoError(t, os.MkdirAll(sub, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(sub, "agent-c3.jsonl"), []byte(
+		`{"type":"user","isSidechain":true,"timestamp":"2026-10-23T11:00:01.000Z","message":{"role":"user","content":"Read the spec."}}`+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(sub, "agent-c3.meta.json"), []byte(`{"agentType":"Explore","description":"read the spec","finished":true}`), 0o600))
+	return dir
+}
+
+func TestAPI_ChatsListsTheSessionsConversations(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	inst := apiWithTranscript(t, "talk", talkLines...)
+	dir := withOtherConversation(t, inst)
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst}})
+
+	got := env.readAnswer(fmt.Sprintf("/api/v1/sessions/%d/chats", env.ids["talk"]))
+	require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
+	var out chatsJSON
+	require.NoError(t, json.Unmarshal(got.body, &out))
+	require.Len(t, out.Conversations, 2)
+	other, current := out.Conversations[0], out.Conversations[1]
+	assert.Equal(t, chatConversationJSON{
+		ID: webOther, Entrypoint: "sdk-cli", Current: false, Started: "2026-10-23T11:00:00Z",
+		Updated: other.Updated, Bytes: fileSize(t, filepath.Join(dir, webOther+".jsonl")),
+	}, other)
+	assert.Equal(t, webConv, current.ID)
+	assert.True(t, current.Current)
+	assert.NotEmpty(t, current.Updated)
+	require.Len(t, out.Agents, 1)
+	assert.Equal(t, chatAgentJSON{
+		ID: "c3", Conversation: webOther, Type: "Explore", Description: "read the spec",
+		State: "finished", Started: "2026-10-23T11:00:01Z",
+		Bytes: fileSize(t, filepath.Join(dir, webOther, "subagents", "agent-c3.jsonl")),
+	}, out.Agents[0])
+	assert.Contains(t, env.logged(), loggedAction{device: "phone", name: "chats", session: env.ids["talk"], result: "200 ok"})
+	assert.False(t, env.tracked(env.lastReq()), "an answered read holds no Reply")
+}
+
+func TestAPI_ChatsOfASessionWithNoChatsIsEmptyLists(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "fresh", session.Paused)}})
+
+	got := env.readAnswer(fmt.Sprintf("/api/v1/sessions/%d/chats", env.ids["fresh"]))
+	require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
+	assert.JSONEq(t, `{"conversations":[],"agents":[]}`, string(got.body))
+}
+
+func TestAPI_TurnsOfReadsAnotherConversation(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	inst := apiWithTranscript(t, "talk", talkLines...)
+	withOtherConversation(t, inst)
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst}})
+	base := fmt.Sprintf("/api/v1/sessions/%d/turns?of=%s", env.ids["talk"], webOther)
+
+	got := env.readAnswer(base)
+	require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
+	var page turnsJSON
+	require.NoError(t, json.Unmarshal(got.body, &page))
+	assert.Equal(t, webOther, page.Conversation)
+	require.Len(t, page.Turns, 1)
+	assert.Equal(t, "judge the plan", page.Turns[0].Text)
+	assert.Nil(t, page.Earlier, "the whole conversation: no earlier page")
+
+	sub := env.readAnswer(base + "&agent=c3")
+	require.Equal(t, http.StatusOK, sub.status, "body: %s", sub.body)
+	require.NoError(t, json.Unmarshal(sub.body, &page))
+	require.NotNil(t, page.Agent)
+	assert.Equal(t, "c3", page.Agent.ID)
+	require.Len(t, page.Turns, 1)
+	assert.Equal(t, "Read the spec.", page.Turns[0].Text)
+}
+
+func TestAPI_TurnsOfThatIsNoConversationIDIs400(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiWithTranscript(t, "talk", talkLines...)}})
+	base := fmt.Sprintf("/api/v1/sessions/%d/turns", env.ids["talk"])
+
+	for _, of := range []string{"..%2Fx", "a%2Fb", strings.ToUpper(webOther), webOther + ".jsonl", "%2Fetc%2Fpasswd"} {
+		status, out := env.do(http.MethodGet, base+"?of="+of, nil)
+		assert.Equal(t, http.StatusBadRequest, status, of)
+		assert.Contains(t, apiErrorOf(t, out), "not a conversation id", of)
+	}
+	assert.Empty(t, env.loop.JobsForTest(), "a refused query reaches no model")
+}
+
+// archiveAnswer requests the session's chat archive with header set, plays
+// the loop's part for the export job, and returns the answer.
+func (e *apiEnv) archiveAnswer(id core.InstanceID, header http.Header) apiAnswer {
+	e.t.Helper()
+	ch := make(chan apiAnswer, 1)
+	go func() {
+		req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s/api/v1/sessions/%d/chats/archive", e.addr, id), nil)
+		if err != nil {
+			ch <- apiAnswer{err: err}
+			return
+		}
+		for k, vs := range header {
+			req.Header[k] = vs
+		}
+		req.AddCookie(e.cookie)
+		resp, err := httpClient().Do(req)
+		if err != nil {
+			ch <- apiAnswer{err: err}
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		data, err := io.ReadAll(resp.Body)
+		ch <- apiAnswer{status: resp.StatusCode, header: resp.Header, body: data, err: err}
+	}()
+	job := e.heldJob()
+	e.finish(job())
+	return e.answer(ch)
+}
+
+func TestAPI_ChatsArchiveStreamsTheZip(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	inst := apiWithTranscript(t, "talk", talkLines...)
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst}})
+	id := env.ids["talk"]
+
+	got := env.archiveAnswer(id, nil)
+	require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
+	assert.Equal(t, "application/zip", got.header.Get("Content-Type"))
+	zips, err := filepath.Glob(filepath.Join(session.ClaudeChatArchiveDir(inst.ConfigDir), "*.zip"))
+	require.NoError(t, err)
+	require.Len(t, zips, 1)
+	assert.Equal(t, `attachment; filename="`+filepath.Base(zips[0])+`"`, got.header.Get("Content-Disposition"))
+	want, err := os.ReadFile(zips[0])
+	require.NoError(t, err)
+	assert.Equal(t, want, got.body, "the archive's bytes")
+	zr, err := zip.NewReader(bytes.NewReader(got.body), int64(len(got.body)))
+	require.NoError(t, err)
+	var names []string
+	for _, f := range zr.File {
+		names = append(names, f.Name)
+	}
+	assert.Contains(t, names, webConv+".jsonl")
+	assert.Contains(t, env.logged(), loggedAction{device: "phone", name: "chats_archive", session: id, result: "200 ok"})
+
+	part := env.archiveAnswer(id, http.Header{"Range": {"bytes=0-9"}})
+	require.Equal(t, http.StatusPartialContent, part.status)
+	assert.Equal(t, want[:10], part.body, "a range resumes a download")
+}
+
+func TestAPI_ChatsArchiveOfASessionWithNoChatsIs409(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "fresh", session.Paused)}})
+
+	got := env.archiveAnswer(env.ids["fresh"], nil)
+	assert.Equal(t, http.StatusConflict, got.status)
+	assert.Equal(t, "application/json", got.header.Get("Content-Type"))
+	assert.Contains(t, apiErrorOf(t, got.body), "fresh has no chats to export")
+}
+
+// fileSize is the size of the file at path.
+func fileSize(t *testing.T, path string) int64 {
+	t.Helper()
+	fi, err := os.Stat(path)
+	require.NoError(t, err)
+	return fi.Size()
 }

@@ -313,8 +313,16 @@ func (l *Layer) routes() []route {
 		}, l.message),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/sessions/{id}/turns", integration: true, log: "turns", client: "turns", ok: http.StatusOK,
-			doc: "A page of the session's conversation: `{conversation, turns, earlier, reset, skipped}` and, on a subagent's page, `agent`. `before` (the page before, from a page's `earlier`) and `after` (the turns from a turn's `id` on) are byte offsets, at most one set, else 400; `agent` reads that subagent's own transcript in place of the conversation, and an id Claude could not have written is 400. A text item crosses as its tree, never as its text; a page holds at most 10 turns and, past its newest, 256 KiB of text.",
+			doc: "A page of the session's conversation: `{conversation, turns, earlier, reset, skipped}` and, on a subagent's page, `agent`. `before` (the page before, from a page's `earlier`) and `after` (the turns from a turn's `id` on) are byte offsets, at most one set, else 400; `agent` reads that subagent's own transcript in place of the conversation, and an id Claude could not have written is 400. `of` reads another conversation of the session, an `id` from its chats index (a lowercase UUID, else 400), with `agent` reading that conversation's subagent. A text item crosses as its tree, never as its text; a page holds at most 10 turns and, past its newest, 256 KiB of text.",
 		}, l.readTurns),
+		typed(l, spec{
+			method: http.MethodGet, path: "/api/v1/sessions/{id}/chats", integration: true, log: "chats", client: "chats", ok: http.StatusOK,
+			doc: "The index of the session's chats, for a caller that copies them before the session goes: `{conversations, agents}`, every conversation transcript in the session's Claude project dir (`{id, entrypoint, current, started, updated, bytes}`; `entrypoint` is Claude's own, `cli` interactive, `sdk-cli` headless) and every subagent's (`{id, conversation, type, description, teammate, state, started, missing, bytes}`), each ordered by `started`; read each with the turns route's `of` (and `agent`). A session that never wrote a chat answers both lists empty; one whose chats loom cannot find for sure (several project dirs match, or Claude's projects dir cannot be read) is 409 with the model's words.",
+		}, l.readChats),
+		page(l, spec{
+			method: http.MethodGet, path: "/api/v1/sessions/{id}/chats/archive", integration: true, log: "chats_archive", client: "chatsArchive", ok: http.StatusOK,
+			doc: "A download, not a page: the session's chat archive, every file of its Claude project dir as loom's chat archive snapshots it (entries Claude's cleanup deleted kept), refreshed first, as `application/zip` with a `Content-Disposition` file name; a `Range` request resumes it (206). Refused as JSON: 404 no such session, 409 with the model's words for a session with no chats or a snapshot that failed, 504 when the snapshot is still being written after " + strconv.Itoa(int(replyWait/time.Second)) + " s (it finishes on its own: retry).",
+		}, l.readChatsArchive),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/sessions/{id}/diff", log: "diff", client: "diff", ok: http.StatusOK,
 			doc: "The session's worktree diff against its base commit: `{base, files}`, a file `{path, old_path, status, binary, added, removed, hunks, omitted}`. A diff keeps at most 1 MiB of lines, 5,000 lines a file and 2,000 bytes a line; `omitted` is `lines` or `budget` when a file's hunks were dropped.",

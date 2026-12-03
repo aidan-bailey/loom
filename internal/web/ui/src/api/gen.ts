@@ -102,6 +102,32 @@ export interface Block {
   cut?: boolean;
 }
 
+export interface ChatAgent {
+  id: string;
+  conversation: string;
+  type: string;
+  description: string;
+  teammate: boolean;
+  state: AgentPageState;
+  started: string;
+  missing: boolean;
+  bytes: number;
+}
+
+export interface ChatConversation {
+  id: string;
+  entrypoint: string;
+  current: boolean;
+  started: string;
+  updated: string;
+  bytes: number;
+}
+
+export interface Chats {
+  conversations: ChatConversation[] | null;
+  agents: ChatAgent[] | null;
+}
+
 export interface CreateBody {
   workspace?: unknown;
   title?: string;
@@ -621,6 +647,7 @@ export interface TurnsParams {
   before: string;
   after: string;
   agent: string;
+  of: string;
 }
 
 export interface Usage {
@@ -704,6 +731,8 @@ export interface Client {
   push(id: number): Promise<Outcome<Notices>>;
   message(id: number): Promise<Outcome<Message>>;
   turns(id: number, query?: Partial<TurnsParams>): Promise<Outcome<Turns>>;
+  chats(id: number): Promise<Outcome<Chats>>;
+  chatsArchiveURL(id: number): string;
   diff(id: number): Promise<Outcome<Patch>>;
   jobLog(id: number, job: number, query?: Partial<JobLogParams>): Promise<Outcome<JobLog>>;
   flow(id: number, query?: Partial<FlowParams>): Promise<Outcome<Flow>>;
@@ -756,6 +785,8 @@ export function createClient(t: Transport): Client {
     push: (id) => t.send<Notices>("POST", `/api/v1/sessions/${id}/push`, undefined, undefined),
     message: (id) => t.send<Message>("GET", `/api/v1/sessions/${id}/message`, undefined, undefined),
     turns: (id, query) => t.send<Turns>("GET", `/api/v1/sessions/${id}/turns`, queryOf(query), undefined),
+    chats: (id) => t.send<Chats>("GET", `/api/v1/sessions/${id}/chats`, undefined, undefined),
+    chatsArchiveURL: (id) => `/api/v1/sessions/${id}/chats/archive`,
     diff: (id) => t.send<Patch>("GET", `/api/v1/sessions/${id}/diff`, undefined, undefined),
     jobLog: (id, job, query) => t.send<JobLog>("GET", `/api/v1/sessions/${id}/jobs/${job}/log`, queryOf(query), undefined),
     flow: (id, query) => t.send<Flow>("GET", `/api/v1/sessions/${id}/flow`, queryOf(query), undefined),
