@@ -93,9 +93,8 @@ var archiveClaudeChatFn = archiveClaudeChat
 // scratchpad zip's for the same dir, and logs the outcome. It reports
 // whether it wrote a zip: an unchanged chat writes none.
 func archiveClaudeChat(configDir, src, worktreePath, reason string) (bool, error) {
-	dir := ClaudeChatArchiveDir(configDir)
-	name := claudetmp.ArchiveName(filepath.Base(src), claudetmp.WorktreePrefixes(configDir))
-	zipPath := filepath.Join(dir, name+".zip")
+	zipPath := chatArchivePath(configDir, src)
+	dir := filepath.Dir(zipPath)
 	res, wrote, err := claudetmp.Snapshot(src, zipPath, claudetmp.Manifest{Worktree: worktreePath, Reason: reason})
 	lg := log.For("claudechat")
 	if err != nil {
@@ -108,6 +107,79 @@ func archiveClaudeChat(configDir, src, worktreePath, reason string) (bool, error
 			"archive_dir_bytes", claudetmp.DirSize(dir))
 	}
 	return wrote, nil
+}
+
+// chatArchivePath is where src, a session's Claude project dir, is
+// snapshotted: <chat archive dir>/<name>.zip, where name is the scratchpad
+// zip's for the same dir.
+func chatArchivePath(configDir, src string) string {
+	name := claudetmp.ArchiveName(filepath.Base(src), claudetmp.WorktreePrefixes(configDir))
+	return filepath.Join(ClaudeChatArchiveDir(configDir), name+".zip")
+}
+
+// ChatArchive is a session's chat archive as ExportChat left it: the zip's
+// path on the daemon's host, its file name and its size.
+type ChatArchive struct {
+	Path  string
+	Name  string
+	Bytes int64
+}
+
+// ChatDir is the Claude project dir holding this session's chats: the dir
+// of the transcript its launch named when that dir exists, else the one
+// dir under its account's projects/ that its worktree path encodes to
+// (claudetmp.Find). It is "" with no error when there is none (the session
+// never wrote a chat), and an error when several dirs match or projects/
+// cannot be read, since then loom cannot say whether the chats are there.
+// Unlike the best-effort lookup Pause and Kill archive from (chatDir), it
+// never reads a doubt as none.
+func (i *Instance) ChatDir() (string, error) {
+	_, transcript := i.ClaudeSession()
+	if transcript != "" {
+		d := filepath.Dir(transcript)
+		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
+			return d, nil
+		}
+	}
+	projects := claudeProjectsDir(i.Account())
+	wt := i.GetWorktreePath()
+	if projects == "" || wt == "" {
+		return "", nil
+	}
+	dir, n, err := claudetmp.Find(projects, wt)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("cannot find the chats of %s: %w", i.Title, err)
+	case n > 1:
+		return "", fmt.Errorf("cannot find the chats of %s: %d of Claude's project dirs under %s match its worktree", i.Title, n, projects)
+	}
+	return dir, nil
+}
+
+// ExportChat refreshes this session's chat archive (claudetmp.Snapshot of
+// ChatDir, reason "export", which writes nothing when nothing changed since
+// the last snapshot) and returns where it is. A session with no chats, or
+// whose chats cannot be found, is an error.
+func (i *Instance) ExportChat() (ChatArchive, error) {
+	src, err := i.ChatDir()
+	if err != nil {
+		return ChatArchive{}, err
+	}
+	if src == "" {
+		return ChatArchive{}, fmt.Errorf("%s has no chats to export", i.Title)
+	}
+	if _, err := archiveClaudeChatFn(i.ConfigDir, src, i.GetWorktreePath(), "export"); err != nil {
+		return ChatArchive{}, fmt.Errorf("could not export the chats of %s: %w", i.Title, err)
+	}
+	zipPath := chatArchivePath(i.ConfigDir, src)
+	fi, err := os.Lstat(zipPath)
+	if err != nil {
+		return ChatArchive{}, fmt.Errorf("could not export the chats of %s: %w", i.Title, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return ChatArchive{}, fmt.Errorf("could not export the chats of %s: %s is not a regular file", i.Title, zipPath)
+	}
+	return ChatArchive{Path: zipPath, Name: filepath.Base(zipPath), Bytes: fi.Size()}, nil
 }
 
 // archiveChat snapshots the chats of this session, whose worktree was

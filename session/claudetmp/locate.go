@@ -17,7 +17,9 @@
 package claudetmp
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -151,9 +153,22 @@ func physical(path string) string {
 // encoding is truncated (see Name.Matches) is never found, so its dir is
 // left alone. Symlinks never match.
 func Locate(root, worktreePath string) (string, bool) {
+	dir, n, err := Find(root, worktreePath)
+	return dir, err == nil && n == 1
+}
+
+// Find is Locate that tells why nothing was found: matches is how many
+// directories under root one of Names(worktreePath) names, and dir is set
+// only when exactly one does. A root that does not exist holds none (0,
+// nil); any other failure to read it is an error, since then loom cannot
+// say whether the session's dir is there.
+func Find(root, worktreePath string) (dir string, matches int, err error) {
 	entries, err := os.ReadDir(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", 0, nil
+	}
 	if err != nil {
-		return "", false
+		return "", 0, fmt.Errorf("read %s: %w", root, err)
 	}
 	names := Names(worktreePath)
 	var found []string
@@ -169,9 +184,9 @@ func Locate(root, worktreePath string) (string, bool) {
 		}
 	}
 	if len(found) != 1 {
-		return "", false
+		return "", len(found), nil
 	}
-	return filepath.Join(root, found[0]), true
+	return filepath.Join(root, found[0]), 1, nil
 }
 
 // WorktreePrefixes returns the prefix every temp dir name of configDir's

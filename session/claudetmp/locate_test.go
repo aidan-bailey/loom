@@ -171,3 +171,47 @@ func TestWorktreePrefixesAndArchiveName(t *testing.T) {
 	assert.Equal(t, "aidanb-67-18daaecd490cb896", ArchiveName(phys+"aidanb-67-18daaecd490cb896", prefixes))
 	assert.Equal(t, "x", ArchiveName("--x", nil), "a leading - never survives: unzip reads it as a flag")
 }
+
+// TestFind_TellsNoneFromSeveralFromAFailedRead: a missing root is none, one
+// match is the dir, two spellings of one worktree are several, and a root
+// that cannot be read is an error.
+func TestFind_TellsNoneFromSeveralFromAFailedRead(t *testing.T) {
+	real := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(real, "wt"), 0o755))
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink(real, link))
+	stored := filepath.Join(link, "wt", "feat_18be000000000001")
+	phys, _ := DirName(filepath.Join(evalSymlinks(t, real), "wt", "feat_18be000000000001"))
+	plain, _ := DirName(stored)
+	require.NotEqual(t, phys, plain)
+
+	dir, n, err := Find(filepath.Join(t.TempDir(), "gone"), stored)
+	require.NoError(t, err, "a root that does not exist holds no chats")
+	assert.Equal(t, 0, n)
+	assert.Empty(t, dir)
+
+	root := t.TempDir()
+	dir, n, err = Find(root, stored)
+	require.NoError(t, err)
+	assert.Equal(t, 0, n)
+	assert.Empty(t, dir)
+
+	require.NoError(t, os.Mkdir(filepath.Join(root, phys), 0o700))
+	dir, n, err = Find(root, stored)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, filepath.Join(root, phys), dir)
+
+	require.NoError(t, os.Mkdir(filepath.Join(root, plain), 0o700))
+	dir, n, err = Find(root, stored)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	assert.Empty(t, dir, "several matches name no dir")
+	_, ok := Locate(root, stored)
+	assert.False(t, ok)
+
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	_, _, err = Find(file, stored)
+	assert.Error(t, err, "a root that is not a dir cannot be read")
+}

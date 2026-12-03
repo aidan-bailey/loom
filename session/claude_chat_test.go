@@ -371,3 +371,88 @@ func TestSweepClaudeChats_NeverTakesATruncatedName(t *testing.T) {
 
 	assert.Zero(t, SweepClaudeChats(cfg, []string{projects}, nil, nil))
 }
+
+func TestChatDir_FromTheTranscriptOrTheWorktree(t *testing.T) {
+	projects := chatProjects(t)
+	inst := newTestPausableInstance(t)
+
+	dir, err := inst.ChatDir()
+	require.NoError(t, err)
+	assert.Empty(t, dir, "a session that never wrote a chat has none")
+
+	transcript := withChat(t, inst, projects)
+	dir, err = inst.ChatDir()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Dir(transcript), dir, "the recorded transcript's dir")
+
+	inst.claude = claudeState{}
+	dir, err = inst.ChatDir()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Dir(transcript), dir, "without a recorded transcript, the worktree's encoding")
+
+	inst.claude = claudeState{sessionID: chatID, transcriptPath: filepath.Join(t.TempDir(), "moved", chatID+".jsonl")}
+	dir, err = inst.ChatDir()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Dir(transcript), dir, "a recorded dir that is gone falls back to the worktree's encoding")
+}
+
+// TestChatDir_AnUnreadableProjectsDirIsAnError: loom cannot say whether the
+// session has chats, so it says so rather than answer none.
+func TestChatDir_AnUnreadableProjectsDirIsAnError(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	require.NoError(t, os.WriteFile(filepath.Join(cfg, "projects"), nil, 0o600))
+	inst := newTestPausableInstance(t)
+
+	dir, err := inst.ChatDir()
+	require.Error(t, err)
+	assert.Empty(t, dir)
+	assert.Contains(t, err.Error(), inst.Title)
+}
+
+func TestExportChat_SnapshotsAndNamesTheZip(t *testing.T) {
+	projects := chatProjects(t)
+	inst := newTestPausableInstance(t)
+	withChat(t, inst, projects)
+
+	got, err := inst.ExportChat()
+	require.NoError(t, err)
+	zips := chatZips(t, inst)
+	require.Len(t, zips, 1)
+	assert.Equal(t, zips[0], got.Path)
+	assert.Equal(t, filepath.Base(zips[0]), got.Name)
+	fi, err := os.Stat(got.Path)
+	require.NoError(t, err)
+	assert.Equal(t, fi.Size(), got.Bytes)
+	assert.Equal(t, "export", manifestOf(t, got.Path).Reason)
+
+	again, err := inst.ExportChat()
+	require.NoError(t, err)
+	assert.Equal(t, got, again, "nothing changed: the same zip")
+	fi2, err := os.Stat(got.Path)
+	require.NoError(t, err)
+	assert.Equal(t, fi.ModTime(), fi2.ModTime(), "and no new snapshot written")
+}
+
+func TestExportChat_NoChatsIsAnError(t *testing.T) {
+	chatProjects(t)
+	inst := newTestPausableInstance(t)
+	withConfigDir(inst)
+
+	_, err := inst.ExportChat()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "has no chats to export")
+	assert.Empty(t, chatZips(t, inst))
+}
+
+func TestExportChat_IntoTheConfiguredDir(t *testing.T) {
+	setGlobalArchiveDir(t, t.TempDir())
+	projects := chatProjects(t)
+	inst := newTestPausableInstance(t)
+	withChat(t, inst, projects)
+
+	got, err := inst.ExportChat()
+	require.NoError(t, err)
+	assert.Equal(t, ClaudeChatArchiveDir(inst.ConfigDir), filepath.Dir(got.Path))
+	assert.Empty(t, chatZips(t, inst), "not in the workspace's own folder")
+}
