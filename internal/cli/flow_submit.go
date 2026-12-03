@@ -217,7 +217,7 @@ func newFlowPipelinesCmd() *cobra.Command {
 		Short: "List this worktree's pipeline records and their states",
 		Long: "Reads the worktree's pipeline records from the files and calls no daemon. Prints a line a record, by file " +
 			"name: `<id>  <state>  <plan>`, or `<file>  unreadable: <why>` for a file that does not load. Prints nothing " +
-			"when there is none, and makes no directory.",
+			"when there is none, and makes no pipelines directory (resolving the state dir may make the flow tools' own).",
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			loomErrors(c)
