@@ -763,6 +763,7 @@ func TestSendBack_APausedSessionOrOneWithNoModIsRefusedAndKeepsTheRecord(t *test
 		saved := f.file(t)
 		err := replyErr(t, f.sendBack(t, 5, "Redo it."), 5)
 		require.ErrorIs(t, err, ErrRefused)
+		assert.Contains(t, err.Error(), "the session has no worktree to read its flows from")
 		assert.Equal(t, saved, f.file(t))
 		assert.Empty(t, f.outbox())
 		assert.True(t, f.m.markPipeline(f.id, "p"))

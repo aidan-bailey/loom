@@ -500,15 +500,12 @@ func waitLaunchSaved(path, launch string, within time.Duration) error {
 func (m *Model) gateSendBack(a *gateAction, req ReqID) {
 	inst := a.inst
 	refuse := func(err error) { m.gateRefuse(req, a.id, inst, a.rec.ID, err) }
-	switch st := inst.GetStatus(); {
-	case st == session.Paused:
+	// opSend's precondition (not started, paused) and a Loading session are
+	// refused before this point: flowLookable, which admission passed, refuses
+	// a session not started or Loading, so only Paused and the mod remain.
+	switch {
+	case inst.GetStatus() == session.Paused:
 		refuse(errors.New("the session is paused: resume it before sending the skeleton back"))
-		return
-	case precondition(opSend, inst) != nil:
-		refuse(precondition(opSend, inst))
-		return
-	case st == session.Loading:
-		refuse(errors.New("the session is busy (starting, resuming or pausing): send again once it runs"))
 		return
 	case m.linkFor(inst).live == modAbsent:
 		refuse(fmt.Errorf("send to %s: %s", inst.Title, noModReason(inst)))
