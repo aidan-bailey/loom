@@ -176,7 +176,8 @@ type noticeJSON struct {
 // number of sessions in needs_you across the workspaces. Usage is each
 // account's plan usage, UsageStaleAfterS the age in seconds past which the
 // app dims a sample (core.UsageStaleAfter), and QuickReplies the list the app
-// offers above its reply box, and Terminal whether the web terminal is on.
+// offers above its reply box, Terminal whether the web terminal is on, and
+// Archive the failing archives, null while loom's archives are healthy.
 type snapshotJSON struct {
 	Build            string                             `json:"build"`
 	Host             string                             `json:"host"`
@@ -189,6 +190,7 @@ type snapshotJSON struct {
 	UsageStaleAfterS int                                `json:"usage_stale_after_s"`
 	QuickReplies     []string                           `json:"quick_replies"`
 	Terminal         bool                               `json:"terminal"`
+	Archive          *archiveJSON                       `json:"archive"`
 }
 
 // workspacesJSON is the `workspaces` event. Badge is the snapshot's count
@@ -218,6 +220,30 @@ type usageEventJSON struct {
 // PUT /api/v1/quick-replies: the list the app offers.
 type quickRepliesJSON struct {
 	QuickReplies []string `json:"quick_replies"`
+}
+
+// archiveJSON is loom's archives failing (core.ArchiveView): how many
+// archive bases fail, the oldest one's dir and latest error, and since when.
+type archiveJSON struct {
+	Failing int       `json:"failing"`
+	Dir     string    `json:"dir"`
+	Error   string    `json:"error"`
+	Since   time.Time `json:"since"`
+}
+
+// archiveOf is v as the app reads it: nil while every archive base is
+// healthy.
+func archiveOf(v core.ArchiveView) *archiveJSON {
+	if v.Failing == 0 {
+		return nil
+	}
+	return &archiveJSON{Failing: v.Failing, Dir: v.Dir, Error: v.Err, Since: v.Since.Round(0)}
+}
+
+// archiveEventJSON is the `archive` event: the snapshot's `archive` as it
+// now stands, null once the archives are healthy again.
+type archiveEventJSON struct {
+	Archive *archiveJSON `json:"archive"`
 }
 
 // terminalStateJSON is the `terminal` event's payload: whether the web
@@ -461,6 +487,8 @@ type projection struct {
 	usage        []usageJSON
 	quickReplies []string
 	terminal     bool
+	// archive is the failing archives, nil while healthy (setArchive).
+	archive *archiveJSON
 	// jobs is each owning session's jobs, from the last QueueChanged
 	// (setQueue); every session in sessions carries its entry (withJobs).
 	jobs map[core.InstanceID]sessionJobs
@@ -556,6 +584,17 @@ func (p *projection) setTerminal(on bool) bool {
 		return false
 	}
 	p.terminal = on
+	return true
+}
+
+// setArchive takes the model's archive health and reports whether what the
+// app reads changed.
+func (p *projection) setArchive(v core.ArchiveView) bool {
+	a := archiveOf(v)
+	if reflect.DeepEqual(a, p.archive) {
+		return false
+	}
+	p.archive = a
 	return true
 }
 

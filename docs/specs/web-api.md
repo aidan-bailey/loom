@@ -90,7 +90,7 @@ The index of the session's chats, for a caller that copies them before the sessi
 
 ### `GET /api/v1/sessions/{id}/chats/archive`
 
-A download, not a page: the session's chat archive, every file of its Claude project dir as loom's chat archive snapshots it (entries Claude's cleanup deleted kept), refreshed first, as `application/zip` with a `Content-Disposition` file name; every request may snapshot a new zip, so the answer carries the zip's `ETag`, and a `Range` request resumes it (206) only with `If-Range` set to that `ETag`: a replaced zip is sent whole (200). Refused as JSON: 404 no such session, 409 with the model's words for a session with no chats or a snapshot that failed, 504 when the snapshot is still being written after 30 s (it finishes on its own: retry).
+A download, not a page: the session's chat archive, every file of its Claude project dir as loom snapshots it (entries Claude's cleanup deleted kept), refreshed first, as `application/zip` with a `Content-Disposition` file name and the zip's `ETag`; a `Range` request resumes it (206) only with `If-Range` set to that `ETag`, and a replaced zip is sent whole (200). `Loom-Chat-Archive: fallback` marks a fallback export, written beside the workspace while loom's archive dir is unwritable. Refused as JSON: 404 no such session, 409 with the model's words for a session with no chats or a snapshot that failed, 504 when the snapshot is still being written after 30 s (it finishes on its own: retry).
 
 - Auth: the device cookie
 - Page: HTML for the app's iframe; the generated client builds its URL as `chatsArchiveURL`.
@@ -350,6 +350,7 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `usage`: `UsageEvent`
 - `quick_replies`: `QuickReplies`
 - `terminal`: `TerminalState`
+- `archive`: `ArchiveEvent`
 - `device`: `Device`
 - `notice`: `Notice`
 - `ping`: `Record<string, never>`
@@ -382,6 +383,17 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `allow?`: `boolean`
 - `suggestion?`: `number`
 - `message?`: `string`
+
+### `Archive`
+
+- `failing`: `number`
+- `dir`: `string`
+- `error`: `string`
+- `since`: `string`
+
+### `ArchiveEvent`
+
+- `archive`: `Archive | null`
 
 ### `Ask`
 
@@ -911,6 +923,7 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `usage_stale_after_s`: `number`
 - `quick_replies`: `string[] | null`
 - `terminal`: `boolean`
+- `archive`: `Archive | null`
 
 ### `Step`
 

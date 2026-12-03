@@ -380,6 +380,16 @@ func (l *Loop) TickForTest() {
 	l.do(func(m *Model) { m.Tick() })
 }
 
+// TimerTickForTest posts the health tick through the loop's inbox, the
+// timer's own path, so the loop wakes its clients after it as a real tick
+// does (TickForTest's call wakes nobody), and returns once it is applied:
+// the inbox is unbuffered, and the loop takes the next call only after it
+// has handled the tick.
+func (l *Loop) TimerTickForTest() {
+	l.post(tickDue{})
+	l.do(func(*Model) {})
+}
+
 // HookTickForTest runs the model's hook timer tick on the loop, as its
 // timer would (a StartForTest loop never fires it on its own).
 func (l *Loop) HookTickForTest() {

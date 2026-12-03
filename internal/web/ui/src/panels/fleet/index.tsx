@@ -13,6 +13,7 @@ import { hasNewTurn, pruneSeen, useSeen } from "@/fleet/seen";
 import { WorkspaceFilter } from "@/fleet/WorkspaceFilter";
 import { useFleet } from "@/store/fleet";
 
+import { ArchiveBanner } from "./ArchiveBanner";
 import { FleetHead } from "./FleetHead";
 import { SessionRow } from "./SessionRow";
 
@@ -124,6 +125,7 @@ function Fleet(): ReactElement {
 
   return (
     <div className="flex flex-col gap-4 p-4">
+      <ArchiveBanner />
       {layout === "phone" ? <WorkspaceFilter /> : null}
       {total === 0 ? (
         <p className="text-sm text-muted-foreground">

@@ -288,6 +288,31 @@ describe("the fleet panel", () => {
     [...document.querySelectorAll('a [data-slot="badge"]')].map((b) => b.textContent ?? "");
   const choose = (name: string) => userEvent.click(screen.getByRole("button", { name }));
 
+  it("warns, undismissably, while the archives fail, and not while they are healthy", () => {
+    const since = new Date(NOW - 60_000);
+    withSnapshot((s) => {
+      s.archive = {
+        failing: 2,
+        dir: "/run/media/u/Expansion/Loom",
+        error: "the archive dir /run/media/u/Expansion/Loom does not exist (is its drive mounted?)",
+        since: since.toISOString(),
+      };
+    });
+    const { unmount } = render(<Body />);
+    const banner = screen.getByRole("alert");
+    expect(banner.textContent).toContain("archives failing since");
+    expect(banner.textContent).toContain(
+      "the archive dir /run/media/u/Expansion/Loom does not exist (is its drive mounted?)",
+    );
+    expect(banner.textContent).toContain("(+1 more)");
+    expect(within(banner).queryByRole("button")).toBeNull();
+    unmount();
+
+    withSnapshot();
+    render(<Body />);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("lists Needs you, Your turn and Working with their counts, each in its group's order", () => {
     withSnapshot();
     render(<Body />);

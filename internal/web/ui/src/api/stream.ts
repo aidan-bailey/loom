@@ -29,6 +29,7 @@ const KNOWN: Record<keyof StreamEvents, true> = {
   usage: true,
   quick_replies: true,
   terminal: true,
+  archive: true,
   device: true,
   notice: true,
   ping: true,

@@ -1194,13 +1194,14 @@ func TestStreamEvents_NameThePayloadOfEveryEventTheStreamSends(t *testing.T) {
 		types[e.name] = e.data
 	}
 
-	assert.Equal(t, []string{"snapshot", "sessions", "workspaces", "usage", "quick_replies", "terminal", "device", "notice", "ping", "bye"}, names)
+	assert.Equal(t, []string{"snapshot", "sessions", "workspaces", "usage", "quick_replies", "terminal", "archive", "device", "notice", "ping", "bye"}, names)
 	assert.Equal(t, reflect.TypeFor[snapshotJSON](), types["snapshot"])
 	assert.Equal(t, reflect.TypeFor[sessionsJSON](), types["sessions"])
 	assert.Equal(t, reflect.TypeFor[workspacesJSON](), types["workspaces"])
 	assert.Equal(t, reflect.TypeFor[usageEventJSON](), types["usage"])
 	assert.Equal(t, reflect.TypeFor[quickRepliesJSON](), types["quick_replies"])
 	assert.Equal(t, reflect.TypeFor[terminalStateJSON](), types["terminal"])
+	assert.Equal(t, reflect.TypeFor[archiveEventJSON](), types["archive"])
 	assert.Equal(t, reflect.TypeFor[deviceJSON](), types["device"])
 	assert.Equal(t, reflect.TypeFor[noticeJSON](), types["notice"])
 	assert.Equal(t, reflect.TypeFor[struct{}](), types["ping"], "a ping carries {}")
@@ -1244,6 +1245,9 @@ func TestStreamEvents_EveryFrameTheHubSendsIsInTheTableWithItsPayloadType(t *tes
 	_, err = e.loop.SetNotify("iPhone", core.NotifyChange{Finished: &off})
 	require.NoError(t, err)
 	e.loop.WebServing("", errors.New("push failed"))
+	session.RecordArchiveFailureForTest("/gone", "the archive dir /gone does not exist (is its drive mounted?)")
+	t.Cleanup(session.ResetArchiveHealthForTest)
+	e.loop.TimerTickForTest()
 	for _, ev := range streamEvents() {
 		for ev.name != "bye" && !seen[ev.name] {
 			check(s.next())

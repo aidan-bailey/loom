@@ -94,6 +94,10 @@ function applied(state: FleetState, event: AnyEvent, now: number): Partial<Fleet
       const { enabled } = event.data;
       return change((s) => ({ ...s, terminal: enabled }));
     }
+    case "archive": {
+      const { archive } = event.data;
+      return change((s) => ({ ...s, archive }));
+    }
     case "device": {
       const device = event.data;
       return change((s) => ({ ...s, device }));
@@ -212,6 +216,7 @@ function afterEvent(event: AnyEvent): void {
     case "usage":
     case "quick_replies":
     case "terminal":
+    case "archive":
     case "device":
       scheduleSave();
       break;

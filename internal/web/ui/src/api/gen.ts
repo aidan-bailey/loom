@@ -71,6 +71,17 @@ export interface AnswerBody {
   message?: string;
 }
 
+export interface Archive {
+  failing: number;
+  dir: string;
+  error: string;
+  since: string;
+}
+
+export interface ArchiveEvent {
+  archive: Archive | null;
+}
+
 export interface Ask {
   id: string;
   kind: AskKind;
@@ -598,6 +609,7 @@ export interface Snapshot {
   usage_stale_after_s: number;
   quick_replies: string[] | null;
   terminal: boolean;
+  archive: Archive | null;
 }
 
 export interface Step {
@@ -724,6 +736,7 @@ export interface StreamEvents {
   usage: UsageEvent;
   quick_replies: QuickReplies;
   terminal: TerminalState;
+  archive: ArchiveEvent;
   device: Device;
   notice: Notice;
   ping: Record<string, never>;

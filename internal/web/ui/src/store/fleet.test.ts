@@ -90,6 +90,23 @@ describe("the store", () => {
     expect(store().snapshot?.usage).toEqual(fixture.usage);
   });
 
+  it("sets and clears the snapshot's archive health from the archive event", () => {
+    const fixture = fixtureSnapshot(NOW);
+    store().apply("snapshot", fixture);
+    expect(store().snapshot?.archive).toBeNull();
+    const failing = {
+      failing: 1,
+      dir: "/run/media/u/Expansion/Loom",
+      error: "the archive dir /run/media/u/Expansion/Loom does not exist (is its drive mounted?)",
+      since: new Date(NOW).toISOString(),
+    };
+    store().apply("archive", { archive: failing });
+    expect(store().snapshot?.archive).toEqual(failing);
+    store().apply("archive", { archive: null });
+    expect(store().snapshot?.archive).toBeNull();
+    expect(store().snapshot?.usage).toEqual(fixture.usage);
+  });
+
   it("ignores a terminal event before the first snapshot", () => {
     store().apply("terminal", { enabled: true });
     expect(store().snapshot).toBeNull();

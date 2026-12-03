@@ -578,3 +578,10 @@ Chats.conversations: ChatConversation[] | null
 GET /api/v1/sessions/{id}/chats resp=Chats ok=200
 GET /api/v1/sessions/{id}/chats/archive ok=200 page
 TurnsParams.of: string
+Archive.dir: string
+Archive.error: string
+Archive.failing: number
+Archive.since: string
+ArchiveEvent.archive: Archive | null
+Snapshot.archive: Archive | null
+event archive data=ArchiveEvent

@@ -96,7 +96,9 @@ func (l *Layer) readChats(c *call, _ struct{}) (chatsJSON, error) {
 // download. Each request may snapshot a new zip, so the answer carries the
 // opened zip's ETag (archiveETag): a resume that sends it as If-Range gets
 // the rest of the same zip, or the whole new one once it was replaced, never
-// the two spliced. Refusals are JSON. The zip's content is never logged.
+// the two spliced. While loom's archive dir can't be written, the zip is the
+// fallback export, marked by a Loom-Chat-Archive: fallback header
+// (chatArchiveHeader). Refusals are JSON. The zip's content is never logged.
 func (l *Layer) readChatsArchive(w http.ResponseWriter, r *http.Request, device string) {
 	a := actionLog{device: device, name: "chats_archive"}
 	id, ok := l.readSession(w, r, &a)
@@ -124,8 +126,18 @@ func (l *Layer) readChatsArchive(w http.ResponseWriter, r *http.Request, device 
 	}
 	w.Header().Set("Content-Disposition", "attachment; filename="+strconv.Quote(reply.ChatArchive.Name))
 	w.Header().Set("ETag", archiveETag(fi))
+	if reply.ChatArchive.ArchiveErr != "" {
+		// loom's archive dir was unavailable: this is the fallback export,
+		// beside the workspace, not the archive itself.
+		w.Header().Set(chatArchiveHeader, "fallback")
+	}
 	l.serveFile(w, r, a, reply.ChatArchive.Name, "application/zip", f)
 }
+
+// chatArchiveHeader marks a chat archive download that is the fallback
+// export (session.ChatArchive.ArchiveErr), written beside the workspace
+// because loom's archive dir could not be written.
+const chatArchiveHeader = "Loom-Chat-Archive"
 
 // archiveETag is a strong validator for the zip fi describes: its size and
 // its mtime, which claudetmp.Snapshot stamps from the start of each walk,

@@ -554,5 +554,6 @@
     "/compact",
     "/clear"
   ],
-  "terminal": true
+  "terminal": true,
+  "archive": null
 }

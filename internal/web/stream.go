@@ -125,12 +125,13 @@ type hub struct {
 	// a flush sends only a list that differs from it.
 	pubWorkspaces []workspaceJSON
 	pubSessions   map[core.WorkspaceID][]sessionJSON
-	// pubUsage, pubQuickReplies and pubTerminal are the usage, the quick
-	// replies and the web terminal's switch the streams were last told,
-	// likewise.
+	// pubUsage, pubQuickReplies, pubTerminal and pubArchive are the usage,
+	// the quick replies, the web terminal's switch and the archive health
+	// the streams were last told, likewise.
 	pubUsage        []usageJSON
 	pubQuickReplies []string
 	pubTerminal     bool
+	pubArchive      *archiveJSON
 	// ping, every and flushFn are the knobs the tests turn, read under mu.
 	ping    time.Duration
 	every   time.Duration
@@ -167,9 +168,8 @@ func newHub(l *Layer) *hub {
 }
 
 // apply takes the events one Sync returned. A workspace, its sessions, their
-// jobs, the open tabs, the usage or the quick replies changing wakes the
-// flusher, which
-// publishes at most every publishEvery; a notice not tied to a request, and a
+// jobs, the open tabs, the usage, the quick replies, the terminal switch or
+// the archive health changing wakes the flusher, which publishes at most every publishEvery; a notice not tied to a request, and a
 // device record changing, go out at once.
 func (h *hub) apply(evs []core.Event) {
 	h.mu.Lock()
@@ -196,6 +196,9 @@ func (h *hub) apply(evs []core.Event) {
 				moved = true
 			}
 			if h.fleet.setTerminal(ev.View.Web.Terminal) {
+				moved = true
+			}
+			if h.fleet.setArchive(ev.View.Archive) {
 				moved = true
 			}
 		case core.AccountsChanged:
@@ -357,8 +360,8 @@ func (h *hub) dropLocked(sub *streamSub) {
 }
 
 // flush publishes the workspace list, each workspace's session list, the
-// usage and the quick replies that differ from what the streams were last
-// told, the lists with the fleet's badge count as it stands now.
+// usage, the quick replies, the terminal switch and the archive health that
+// differ from what the streams were last told, the lists with the fleet's badge count as it stands now.
 func (h *hub) flush() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -394,6 +397,10 @@ func (h *hub) flush() {
 	if h.fleet.terminal != h.pubTerminal {
 		h.pubTerminal = h.fleet.terminal
 		h.broadcastLocked("terminal", terminalStateJSON{Enabled: h.fleet.terminal})
+	}
+	if !reflect.DeepEqual(h.fleet.archive, h.pubArchive) {
+		h.pubArchive = h.fleet.archive
+		h.broadcastLocked("archive", archiveEventJSON{Archive: h.fleet.archive})
 	}
 }
 
@@ -544,6 +551,7 @@ func (h *hub) snapshotLocked(dev hubDevice) snapshotJSON {
 		UsageStaleAfterS: int(core.UsageStaleAfter / time.Second),
 		QuickReplies:     h.fleet.quickReplies,
 		Terminal:         h.fleet.terminal,
+		Archive:          h.fleet.archive,
 	}
 }
 
@@ -571,6 +579,7 @@ func streamEvents() []streamEvent {
 		{"usage", reflect.TypeFor[usageEventJSON]()},
 		{"quick_replies", reflect.TypeFor[quickRepliesJSON]()},
 		{"terminal", reflect.TypeFor[terminalStateJSON]()},
+		{"archive", reflect.TypeFor[archiveEventJSON]()},
 		{"device", reflect.TypeFor[deviceJSON]()},
 		{"notice", reflect.TypeFor[noticeJSON]()},
 		{"ping", reflect.TypeFor[struct{}]()},

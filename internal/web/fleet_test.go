@@ -352,7 +352,7 @@ func TestSnapshotJSON_HasTheContractsKeys(t *testing.T) {
 	for k := range keys {
 		got = append(got, k)
 	}
-	assert.ElementsMatch(t, []string{"build", "host", "workspaces", "sessions", "device", "badge", "notices", "usage", "usage_stale_after_s", "quick_replies", "terminal"}, got)
+	assert.ElementsMatch(t, []string{"build", "host", "workspaces", "sessions", "device", "badge", "notices", "usage", "usage_stale_after_s", "quick_replies", "terminal", "archive"}, got)
 }
 
 func TestTerminalStateJSON_NamesTheFlagEvenWhenOff(t *testing.T) {
