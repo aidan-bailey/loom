@@ -95,8 +95,12 @@ func gateFixture(t *testing.T, state string) *gateFix {
 	swap(t, &findFlows, func(string, string, string) ([]flowview.Summary, error) {
 		f.looks++
 		if !f.frozen {
-			if rec, err := flowpipe.Load(f.path()); err == nil {
+			rec, err := flowpipe.Load(f.path())
+			switch {
+			case err == nil:
 				f.sums = []flowview.Summary{f.pipeSummary(rec, f.draft, f.run)}
+			case errors.Is(err, os.ErrNotExist):
+				f.sums = []flowview.Summary{{Plan: "docs/p.md"}} // the record is gone: no pipeline
 			}
 		}
 		return f.sums, nil
@@ -655,4 +659,191 @@ func TestWaitLaunchSaved(t *testing.T) {
 	require.EqualError(t, err, "the launch was not saved")
 	assert.GreaterOrEqual(t, time.Since(start), 100*time.Millisecond)
 	assert.Less(t, time.Since(start), 2*time.Second, "bounded")
+}
+
+// outbox is the messages queued for the session's mod; it makes no link for a
+// session that has none.
+func (f *gateFix) outbox() []*modMessage {
+	if l := f.m.mods[f.inst]; l != nil {
+		return l.outbox
+	}
+	return nil
+}
+
+// sendBack sends a note at the first gate and pumps.
+func (f *gateFix) sendBack(t *testing.T, req ReqID, note string) []Event {
+	t.Helper()
+	f.m.AnswerFlow(f.id, "p", "gate:p:submitted", note, req)
+	return f.pump(t)
+}
+
+// copyOf writes a file into the pipeline's flow copy, as a failed approve
+// leaves it.
+func (f *gateFix) copyOf(t *testing.T, name string) string {
+	t.Helper()
+	dir := flowpipe.CopyDir(f.gitDir, "p")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	file := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(file, []byte("x"), 0o600))
+	return file
+}
+
+func TestSendBack_RemovesTheRecordAndDeliversTheNote(t *testing.T) {
+	withMod(t)
+	f := gateFixture(t, flowpipe.StateSubmitted)
+
+	events := f.sendBack(t, 5, "Drop story 3 and split story 4.")
+
+	require.NoError(t, replyErr(t, events, 5))
+	assert.NoFileExists(t, f.path())
+	files, err := flowpipe.List(f.state)
+	require.NoError(t, err)
+	assert.Empty(t, files)
+	box := f.outbox()
+	require.Len(t, box, 1)
+	assert.Equal(t, "From the owner, sending the skeleton back at the pipeline's first gate:\nDrop story 3 and split story 4.", box[0].text)
+	require.NotEmpty(t, f.m.flows[f.id].sums)
+	assert.Nil(t, f.m.flows[f.id].sums[0].Pipeline, "a look shows no pipeline")
+}
+
+func TestSendBack_RemovesTheCopyAnApproveLeft(t *testing.T) {
+	withMod(t)
+	f := gateFixture(t, flowpipe.StateSubmitted)
+	file := f.copyOf(t, "marker")
+
+	require.NoError(t, replyErr(t, f.sendBack(t, 5, "Redo it."), 5))
+	assert.NoFileExists(t, file)
+	assert.NoDirExists(t, flowpipe.CopyDir(f.gitDir, "p"))
+	assert.DirExists(t, filepath.Join(f.gitDir, "loom-flow"), "loom-flow itself stays")
+
+	g := gateFixture(t, flowpipe.StateSubmitted)
+	require.NoDirExists(t, flowpipe.CopyDir(g.gitDir, "p"))
+	require.NoError(t, replyErr(t, g.sendBack(t, 6, "Redo it."), 6), "no copy is no failure")
+	assert.Len(t, g.outbox(), 1)
+}
+
+func TestSendBack_APausedSessionOrOneWithNoModIsRefusedAndKeepsTheRecord(t *testing.T) {
+	t.Run("paused", func(t *testing.T) {
+		withMod(t)
+		f := gateFixture(t, flowpipe.StateSubmitted)
+		f.m.Pause(f.id, 3)
+		require.NoError(t, replyErr(t, f.pump(t), 3))
+		saved := f.file(t)
+		err := replyErr(t, f.sendBack(t, 5, "Redo it."), 5)
+		require.ErrorIs(t, err, ErrRefused)
+		assert.Contains(t, err.Error(), "the session is paused: resume it before sending the skeleton back")
+		assert.Equal(t, saved, f.file(t))
+		assert.Empty(t, f.outbox())
+		assert.True(t, f.m.markPipeline(f.id, "p"))
+	})
+	t.Run("no mod", func(t *testing.T) { // withMod not called: the daemon serves no mod
+		f := gateFixture(t, flowpipe.StateSubmitted)
+		saved := f.file(t)
+		err := replyErr(t, f.sendBack(t, 5, "Redo it."), 5)
+		require.ErrorIs(t, err, ErrRefused)
+		assert.Contains(t, err.Error(), "send to owner: "+noModReason(f.inst))
+		assert.Equal(t, saved, f.file(t))
+		assert.Empty(t, f.outbox())
+		assert.True(t, f.m.markPipeline(f.id, "p"))
+	})
+	t.Run("busy", func(t *testing.T) {
+		withMod(t)
+		f := gateFixture(t, flowpipe.StateSubmitted)
+		require.NoError(t, f.inst.TransitionTo(session.Loading))
+		saved := f.file(t)
+		err := replyErr(t, f.sendBack(t, 5, "Redo it."), 5)
+		require.ErrorIs(t, err, ErrRefused)
+		assert.Equal(t, saved, f.file(t))
+		assert.Empty(t, f.outbox())
+		assert.True(t, f.m.markPipeline(f.id, "p"))
+	})
+}
+
+func TestSendBack_AFailedRemovalSendsNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes a file from a read-only directory")
+	}
+	withMod(t)
+	f := gateFixture(t, flowpipe.StateSubmitted)
+	file := f.copyOf(t, "marker")
+	saved := f.file(t)
+	dir := flowpipe.Dir(f.state)
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	looks := f.looks
+
+	err := replyErr(t, f.sendBack(t, 5, "Redo it."), 5)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrRefused, "a failure, not a refusal")
+	assert.Empty(t, f.outbox(), "nothing is queued")
+	assert.FileExists(t, file, "the copy stays while the record does")
+	assert.Equal(t, saved, f.file(t), "no Failure written")
+	assert.True(t, f.m.markPipeline(f.id, "p"), "the mark is dropped at once")
+	assert.Equal(t, looks, f.looks, "before any look")
+	f.m.releaseGateMark(f.id, "p")
+
+	require.NoError(t, os.Chmod(dir, 0o700))
+	require.NoError(t, replyErr(t, f.sendBack(t, 6, "Redo it."), 6))
+	assert.NoFileExists(t, f.path())
+	assert.NoFileExists(t, file)
+	assert.Len(t, f.outbox(), 1, "exactly one message, from the retry")
+}
+
+func TestSendBack_RemovesInTheOrderOfEarlierWrites(t *testing.T) {
+	withMod(t)
+	f := gateFixture(t, flowpipe.StateSubmitted)
+	f.m.savePipeline(f.inst, f.path(), func(rec *flowpipe.Record) bool {
+		rec.Failure = "an earlier write"
+		return true
+	})
+
+	events := f.sendBack(t, 5, "Redo it.")
+
+	require.NoError(t, replyErr(t, events, 5))
+	assert.NoFileExists(t, f.path(), "the earlier write did not put the record back")
+	assert.Len(t, f.outbox(), 1)
+}
+
+func TestSendBack_AStaleGateKeyRemovesNothing(t *testing.T) {
+	withMod(t)
+	f := gateFixture(t, flowpipe.StateSubmitted)
+	f.m.AnswerFlow(f.id, "p", "gate:p:submitted", "Redo it.", 5)
+	rec := f.load(t)
+	rec.State, rec.Outcome, rec.EndedAt = flowpipe.StateCancelled, "cancelled", "2026-11-25T12:00:00Z"
+	f.save(t, rec)
+	saved := f.file(t)
+
+	err := replyErr(t, f.pump(t), 5)
+	require.ErrorIs(t, err, ErrRefused)
+	assert.Contains(t, err.Error(), "p's gate is gate:p:cancelled, not gate:p:submitted; nothing was done")
+	assert.Equal(t, saved, f.file(t))
+	assert.Empty(t, f.outbox())
+	assert.True(t, f.m.markPipeline(f.id, "p"), "the mark is dropped")
+}
+
+func TestSendBack_ASessionKilledAfterTheRemovalGetsTheRefusal(t *testing.T) {
+	withMod(t)
+	f := gateFixture(t, flowpipe.StateSubmitted)
+	f.m.AnswerFlow(f.id, "p", "gate:p:submitted", "Redo it.", 5)
+	out := f.m.Drain()
+	require.Len(t, out.Jobs, 1, "the removal")
+	f.m.Deliver(out.Jobs[0]())
+	out = f.m.Drain()
+	require.Len(t, out.Jobs, 2, "the copy's removal with the note, and the look the removal asked for")
+	var results []any
+	for _, j := range out.Jobs {
+		results = append(results, j())
+	}
+	require.NoFileExists(t, f.path())
+
+	f.m.removeEverywhere(f.inst)
+	f.m.Sync()
+	for _, r := range results {
+		f.m.Deliver(r)
+	}
+
+	err := replyErr(t, f.m.Drain().Events, 5)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "the skeleton was sent back but the session can't take the note now: ")
+	assert.Empty(t, f.outbox())
 }

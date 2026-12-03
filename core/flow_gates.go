@@ -52,6 +52,10 @@ var writeFlowCopy = flow.Write
 // session. A test swaps it.
 var gatePause = func(m *Model, ws *Workspace, inst *session.Instance) Job { return m.pauseInst(ws, inst) }
 
+// sendBackHeader is the line a send-back's message starts with; the note, as
+// typed, follows on the next line.
+const sendBackHeader = "From the owner, sending the skeleton back at the pipeline's first gate:"
+
 // gateNoteCut is how many characters of an answer a refusal quotes.
 const gateNoteCut = 40
 
@@ -275,7 +279,13 @@ func (m *Model) answerGate(id InstanceID, pipe, key, answer string, req ReqID) {
 		draft: seenCopy(s.PipelineDraft), run: seenCopy(s.PipelineRun),
 		key: key, word: word, note: note, now: flowNow(),
 	}
-	if word == flowpipe.WordApprove && !m.gateApprove(a, ws, req) {
+	switch word {
+	case flowpipe.WordApprove:
+		if !m.gateApprove(a, ws, req) {
+			return
+		}
+	case wordSendBack:
+		m.gateSendBack(a, req)
 		return
 	}
 	m.spawn(m.track(req, id, func() any { return gateJob(a) }))
@@ -298,6 +308,9 @@ func gateJob(a *gateAction) *gateResult {
 // pause never ran, delivers the pause's result, and saves a failure or asks
 // for a look.
 func (m *Model) deliverGate(r *gateResult) {
+	if r.note != "" {
+		m.deliverSendBack(r)
+	}
 	if m.flows[r.id] != nil {
 		m.unmarkPipeline(r.id, r.pipe)
 	}
@@ -440,4 +453,80 @@ func waitLaunchSaved(path, launch string, within time.Duration) error {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+// gateSendBack is a note's part of admission, after the mark: the live-session
+// checks, each refused through gateRefuse (the mark dropped at once), then the
+// one effect, the record's removal, in savePipeline's order for the path. What
+// follows starts from the removal's done: an error means the file is as it
+// was; success means the record is gone, and one job removes the copy an
+// approve left and carries the note to deliverGate.
+func (m *Model) gateSendBack(a *gateAction, req ReqID) {
+	inst := a.inst
+	refuse := func(err error) { m.gateRefuse(req, a.id, inst, a.rec.ID, err) }
+	switch st := inst.GetStatus(); {
+	case st == session.Paused:
+		refuse(errors.New("the session is paused: resume it before sending the skeleton back"))
+		return
+	case precondition(opSend, inst) != nil:
+		refuse(precondition(opSend, inst))
+		return
+	case st == session.Loading:
+		refuse(errors.New("the session is busy (starting, resuming or pausing): send again once it runs"))
+		return
+	case m.linkFor(inst).live == modAbsent:
+		refuse(fmt.Errorf("send to %s: %s", inst.Title, noModReason(inst)))
+		return
+	}
+	gitDir, ok := m.flowGitDirOf(inst)
+	if !ok {
+		refuse(errors.New("the worktree's git directory is not known yet"))
+		return
+	}
+	a.gitDir = gitDir
+	m.removePipeline(inst, a.path, func(rec *flowpipe.Record) error { return gateCheck(a, rec) }, func(err error) {
+		if err != nil {
+			m.releaseGateMark(a.id, a.rec.ID)
+			err = fmt.Errorf("%s %s: %w", opAnswerFlow, a.title, err)
+			if errors.Is(err, ErrRefused) {
+				m.refuse(req, a.id, err)
+			} else {
+				m.reply(req, Reply{ID: a.id, Err: err})
+			}
+			return
+		}
+		m.spawn(m.track(req, a.id, func() any {
+			r := a.result()
+			r.note = a.note
+			if err := flowpipe.RemoveCopy(a.gitDir, a.rec.ID); err != nil {
+				r.err = fmt.Errorf("%s %s: the skeleton was sent back and its record is gone, but its copy stays: %w", opAnswerFlow, a.title, err)
+			}
+			return r
+		}))
+	})
+}
+
+// deliverSendBack queues a send-back's note for the session's mod, after
+// checking, on the loop, that the session is still served, not paused and
+// holds a live link: the record is gone by now, so a session that can't take
+// the note says so in the Reply, and the note is not queued. It runs first in
+// deliverGate, before the return for a session no longer held.
+func (m *Model) deliverSendBack(r *gateResult) {
+	inst := r.inst
+	why := ""
+	switch {
+	case m.holding(inst) == nil:
+		why = "the session is no longer served"
+	case inst.GetStatus() == session.Paused:
+		why = "the session is paused"
+	case inst.GetStatus() == session.Loading:
+		why = "the session is busy"
+	case m.linkFor(inst).live == modAbsent:
+		why = noModReason(inst)
+	}
+	if why != "" {
+		r.err = fmt.Errorf("%s %s: the skeleton was sent back but the session can't take the note now: %s", opAnswerFlow, inst.Title, why)
+		return
+	}
+	m.enqueue(inst, &modMessage{text: sendBackHeader + "\n" + r.note, origin: OriginCLI})
 }
