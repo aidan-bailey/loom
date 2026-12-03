@@ -196,8 +196,9 @@ func cloneViews(views []InstanceView) []InstanceView {
 }
 
 // cloneFlows deep-copies flows: the slice, each flow's open question with
-// its Paths and Options, its discussion thread, and its card with its slices
-// and map, which a clone's holder must not share with the model's summaries.
+// its Paths and Options, its discussion thread, its card with its slices and
+// map, and its pipeline record (with its Stories) and the two engines' Seen,
+// which a clone's holder must not share with the model's summaries.
 func cloneFlows(flows []FlowSummary) []FlowSummary {
 	out := slices.Clone(flows)
 	for i := range out {
@@ -222,6 +223,19 @@ func cloneFlows(flows []FlowSummary) []FlowSummary {
 				}
 			}
 			out[i].Card = &d
+		}
+		if r := out[i].Pipeline; r != nil {
+			c := *r
+			c.Stories = slices.Clone(r.Stories)
+			out[i].Pipeline = &c
+		}
+		if s := out[i].PipelineDraft; s != nil {
+			c := *s
+			out[i].PipelineDraft = &c
+		}
+		if s := out[i].PipelineRun; s != nil {
+			c := *s
+			out[i].PipelineRun = &c
 		}
 	}
 	return out

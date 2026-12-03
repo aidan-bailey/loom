@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,8 +13,10 @@ import (
 	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowdraft"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/sched"
+	"github.com/aidan-bailey/loom/session/claudemod"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -316,6 +319,10 @@ func TestFlowDraft_StartRefusesADraftsDirectoryNoEndedDraftOfThePlanNames(t *tes
 			_, _, err := runDraft(t, "", "start", "docs/plan.md")
 			assert.Equal(t, exitUsage, exitCode(t, err))
 			assert.ErrorContains(t, err, c.want)
+			if c.want == "holds files that no ended draft of this plan put there" {
+				assert.ErrorContains(t, err, "an older draft's")
+				assert.NotContains(t, err.Error(), "/flow:draft")
+			}
 			assert.FileExists(t, filepath.Join(dir, "profile.md"), "the files stay")
 			assert.Len(t, env.d.jobs(), jobs, "nothing queued")
 			assert.Equal(t, before, states(), "no state written")
@@ -1139,4 +1146,141 @@ func TestFlowDraft_ShowOffersTheDraftsWords(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "answer with: a decision, continue or stop")
 	assert.NotContains(t, out, "accept")
+}
+
+// pipelineLaunch is the launch the pipeline tests' records carry and their
+// environment holds.
+const pipelineLaunch = "pipeline:7:plan"
+
+// savePipelineRecord saves a record `plan` of docs/plan.md in state, with the
+// launch every pipeline test approves under; mutate adjusts it first.
+func savePipelineRecord(t *testing.T, state, st string, mutate func(*flowpipe.Record)) {
+	t.Helper()
+	rec := &flowpipe.Record{Schema: flowpipe.Schema, ID: "plan", State: st, Plan: "docs/plan.md", Launch: pipelineLaunch, Submitted: "2026-11-30T10:00:00Z"}
+	if mutate != nil {
+		mutate(rec)
+	}
+	require.NoError(t, flowpipe.Save(flowpipe.Path(state, "plan"), rec))
+}
+
+// dirFiles is the sorted names under dir, "" for a dir that is not there.
+func dirFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	require.NoError(t, err)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestFlowDraft_StartPipelineStoresTheIdAndShowPrintsIt(t *testing.T) {
+	env := draftStartFixture(t)
+	// The daemon holds the launch, as approve's would have: a job under a
+	// pipeline launch it does not hold is refused.
+	launch := env.d.loop.PipelineLaunchForTest("design", t.TempDir(), "plan")
+	t.Setenv(claudemod.EnvLaunch, launch)
+	savePipelineRecord(t, env.state, flowpipe.StateSubmitted, func(r *flowpipe.Record) { r.Launch = launch })
+
+	out, _, err := runDraft(t, "", "start", "docs/plan.md", "--pipeline", "plan")
+	require.NoError(t, err, out)
+	assert.Equal(t, "started plan-draft, job 1\n", out)
+	raw, err := os.ReadFile(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	var flat map[string]any
+	require.NoError(t, json.Unmarshal(raw, &flat))
+	assert.Equal(t, "plan", flat["pipeline"])
+	st, err := flowdraft.Load(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	assert.Equal(t, "plan", st.Pipeline)
+	shown, _, err := runDraft(t, "", "show", "plan-draft")
+	require.NoError(t, err, shown)
+	assert.Contains(t, shown, "plan: docs/plan.md\npipeline: plan\n")
+
+	// No flag: no key, no line.
+	require.NoError(t, os.Remove(env.draftState("plan-draft")))
+	out, _, err = runDraft(t, "", "start", "docs/plan.md")
+	require.NoError(t, err, out)
+	raw, err = os.ReadFile(env.draftState("plan-draft"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), `"pipeline"`)
+	shown, _, err = runDraft(t, "", "show", "plan-draft")
+	require.NoError(t, err, shown)
+	assert.NotContains(t, shown, "pipeline:")
+}
+
+func TestFlowDraft_StartPipelineRefusesARecordNotAtItsGate(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		id    string
+		setup func(t *testing.T, env *draftEnv)
+		want  string
+	}{
+		{"no record", "plan", nil, "pipeline plan has no record"},
+		{"a torn file", "plan", func(t *testing.T, env *draftEnv) {
+			require.NoError(t, os.MkdirAll(flowpipe.Dir(env.state), 0o700))
+			require.NoError(t, os.WriteFile(flowpipe.Path(env.state, "plan"), []byte("{"), 0o600))
+		}, "pipeline plan: "},
+		{"a newer record", "plan", func(t *testing.T, env *draftEnv) {
+			require.NoError(t, os.MkdirAll(flowpipe.Dir(env.state), 0o700))
+			require.NoError(t, os.WriteFile(flowpipe.Path(env.state, "plan"),
+				[]byte(`{"schema":2,"id":"plan","state":"submitted","plan":"docs/plan.md","launch":"`+pipelineLaunch+`"}`), 0o600))
+		}, "pipeline plan is from a newer loom"},
+		{"another plan's record", "plan", func(t *testing.T, env *draftEnv) {
+			savePipelineRecord(t, env.state, flowpipe.StateSubmitted, func(r *flowpipe.Record) { r.Plan = "docs/other.md" })
+		}, "pipeline plan is for docs/other.md, not docs/plan.md"},
+		{"drafting", "plan", func(t *testing.T, env *draftEnv) { savePipelineRecord(t, env.state, flowpipe.StateDrafting, nil) },
+			"pipeline plan is drafting, not submitted; nothing was started"},
+		{"drafted", "plan", func(t *testing.T, env *draftEnv) { savePipelineRecord(t, env.state, flowpipe.StateDrafted, nil) },
+			"pipeline plan is drafted, not submitted; nothing was started"},
+		{"ended", "plan", func(t *testing.T, env *draftEnv) { savePipelineRecord(t, env.state, flowpipe.StateEnded, nil) },
+			"pipeline plan is ended, not submitted; nothing was started"},
+		{"cancelled", "plan", func(t *testing.T, env *draftEnv) { savePipelineRecord(t, env.state, flowpipe.StateCancelled, nil) },
+			"pipeline plan is cancelled, not submitted; nothing was started"},
+		{"a bad id", "../x", nil, "bad pipeline id"},
+		{"no launch", "plan", func(t *testing.T, env *draftEnv) {
+			savePipelineRecord(t, env.state, flowpipe.StateSubmitted, func(r *flowpipe.Record) { r.Launch = "" })
+		}, "pipeline plan was not approved"},
+		{"no launch on either side", "plan", func(t *testing.T, env *draftEnv) {
+			t.Setenv(claudemod.EnvLaunch, "")
+			savePipelineRecord(t, env.state, flowpipe.StateSubmitted, func(r *flowpipe.Record) { r.Launch = "" })
+		}, "pipeline plan was not approved"},
+		{"another launch", "plan", func(t *testing.T, env *draftEnv) {
+			savePipelineRecord(t, env.state, flowpipe.StateSubmitted, func(r *flowpipe.Record) { r.Launch = "pipeline:8:plan" })
+		}, "pipeline plan was not approved"},
+		{"an ended draft's directory in the way", "plan", func(t *testing.T, env *draftEnv) {
+			dir := filepath.Join(env.tools.root, "plan")
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "S1.md"), []byte("## Story 1\n"), 0o600))
+			endedDraft(t, env.state, "plan-draft", "docs/plan.md", dir, "2026-11-01T00:00:00Z")
+			savePipelineRecord(t, env.state, flowpipe.StateDrafted, nil)
+		}, "pipeline plan is drafted, not submitted"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			env := draftStartFixture(t)
+			t.Setenv(claudemod.EnvLaunch, pipelineLaunch)
+			if c.setup != nil {
+				c.setup(t, env)
+			}
+			jobs := len(env.d.jobs())
+			drafts, tools := dirFiles(t, filepath.Join(env.state, "drafts")), dirFiles(t, env.tools.root)
+
+			_, _, err := runDraft(t, "", "start", "docs/plan.md", "--pipeline", c.id)
+			assert.Equal(t, exitUsage, exitCode(t, err))
+			assert.ErrorContains(t, err, "loom flow draft start: "+c.want)
+			if c.name == "a torn file" {
+				assert.ErrorContains(t, err, "bad JSON")
+			}
+			assert.Equal(t, drafts, dirFiles(t, filepath.Join(env.state, "drafts")), "no state written")
+			assert.Equal(t, tools, dirFiles(t, env.tools.root), "the drafts directory as it was")
+			assert.Len(t, env.d.jobs(), jobs, "nothing queued")
+			if c.name == "an ended draft's directory in the way" {
+				assert.FileExists(t, filepath.Join(env.tools.root, "plan", "S1.md"))
+			}
+		})
+	}
 }

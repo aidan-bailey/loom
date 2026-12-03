@@ -7,6 +7,8 @@ import type {
   Flow,
   FlowCosts,
   FlowOption,
+  FlowPipelineState,
+  FlowQuestionKind,
   FlowStage,
   FlowStory,
   FlowTurn,
@@ -162,6 +164,7 @@ function Reply({
   free,
   discuss,
   replying,
+  note = false,
 }: {
   session: number;
   run: string;
@@ -169,12 +172,20 @@ function Reply({
   free: boolean;
   discuss: boolean;
   replying: boolean;
+  // note makes the field the first gate's send-back note rather than an answer.
+  note?: boolean;
 }) {
   const [text, setText] = useState("");
   const id = useId();
   const typed = text.trim();
   const bytes = utf8Length(typed);
-  const label = discuss ? (free ? "Ask the manager, or answer" : "Ask the manager") : "Your answer";
+  const label = note
+    ? "Your note for the session"
+    : discuss
+      ? free
+        ? "Ask the manager, or answer"
+        : "Ask the manager"
+      : "Your answer";
   return (
     <div className="mt-3 flex flex-col gap-2">
       <label htmlFor={id} className={LEGEND}>
@@ -196,7 +207,7 @@ function Reply({
           <CommandButton
             id="flow.answer"
             args={{ session, run, key: qkey, answer: typed } satisfies FlowAnswerArgs}
-            label="Answer with this"
+            label={note ? "Send back" : "Answer with this"}
             variant="secondary"
             disabled={typed === "" || bytes > FLOW_ANSWER_BYTES}
             onRan={() => setText("")}
@@ -214,6 +225,16 @@ const FLOW_ANSWER_BYTES = 48 * 1024;
 // FLOW_DISCUSS_BYTES is the longest message to the manager the daemon takes (4 KiB, what `loom
 // flow run discuss` reads).
 const FLOW_DISCUSS_BYTES = 4 * 1024;
+
+// The pipeline's cards: the legend of each kind. Their body is the gate's own lines, with no
+// manager's ask, so it is drawn preformatted; the first gate's field takes the send-back note.
+const PIPELINE_LEGEND: Partial<Record<FlowQuestionKind, string>> = {
+  "gate-draft": "gate · the skeleton",
+  "gate-run": "gate · the draft",
+  "pipeline-ended": "pipeline · ended",
+  "pipeline-unreadable": "pipeline · record unreadable",
+};
+const GATE_DRAFT = "gate-draft";
 
 // Options draws options as answer buttons, each with its note under it and the recommended one
 // marked; label names the group.
@@ -310,19 +331,32 @@ function Question({ flow, id }: { flow: Flow; id: string }): ReactElement | null
   const options = lost ? [] : (question.options ?? []);
   // An option the manager picked carries its own mark, so the recommendation is not said twice.
   const picked = options.some((option) => option.recommended);
+  const pipelineLegend = PIPELINE_LEGEND[question.kind];
   const legend = lost
     ? "parked · engine lost"
-    : `parked · ${question.kind}${question.story !== "" ? ` · story ${question.story}` : ""}`;
+    : (pipelineLegend ??
+      `parked · ${question.kind}${question.story !== "" ? ` · story ${question.story}` : ""}`);
   return (
     <div className={`${BOX} border-attention/40`}>
       <p className={LEGEND}>{legend}</p>
-      <Labelled label="what happened" text={question.context} />
-      <p className="mt-1 break-words whitespace-pre-wrap">
-        {question.ask !== "" ? question.ask : question.text}
-      </p>
-      {question.ask !== "" ? <Labelled label="question" text={question.text} /> : null}
-      <Labelled label="the spec says" text={question.reading} />
-      {picked ? null : <Labelled label="recommended" text={question.recommend} />}
+      {pipelineLegend !== undefined ? (
+        <pre
+          aria-label="card body"
+          className="mt-1 font-mono text-xs break-words whitespace-pre-wrap"
+        >
+          {question.text}
+        </pre>
+      ) : (
+        <>
+          <Labelled label="what happened" text={question.context} />
+          <p className="mt-1 break-words whitespace-pre-wrap">
+            {question.ask !== "" ? question.ask : question.text}
+          </p>
+          {question.ask !== "" ? <Labelled label="question" text={question.text} /> : null}
+          <Labelled label="the spec says" text={question.reading} />
+          {picked ? null : <Labelled label="recommended" text={question.recommend} />}
+        </>
+      )}
       {paths.length > 0 ? (
         <ul aria-label="paths" className="mt-2 text-muted-foreground">
           {paths.map((path) => (
@@ -377,6 +411,7 @@ function Question({ flow, id }: { flow: Flow; id: string }): ReactElement | null
           free={question.free}
           discuss={question.discuss}
           replying={question.replying}
+          note={question.kind === GATE_DRAFT}
         />
       ) : null}
     </div>
@@ -524,6 +559,9 @@ function Header({ flow, error }: { flow: Flow; error: string }): ReactElement {
   );
 }
 
+// LIVE_PIPELINE is the states of a pipeline that has not ended: the phase line names them.
+const LIVE_PIPELINE = new Set<FlowPipelineState>(["submitted", "drafting", "drafted", "running"]);
+
 // Lines are the lost and phase lines, which sit below the stage strip.
 function Lines({ flow, now }: { flow: Flow; now: number }): ReactElement {
   const { summary } = flow;
@@ -532,6 +570,14 @@ function Lines({ flow, now }: { flow: Flow; now: number }): ReactElement {
   const draft = summary.kind === "draft";
   const phase =
     draft && summary.status === "running" ? summary.phase : `${summary.status} · ${summary.phase}`;
+  const live = summary.pipeline !== null && LIVE_PIPELINE.has(summary.pipeline.state);
+  const line = [
+    live ? `pipeline ${summary.pipeline?.state}` : "",
+    summary.phase !== "" ? phase : "",
+    since,
+  ]
+    .filter((part) => part !== "")
+    .join(" · ");
   return (
     <>
       {summary.status === "lost" && (
@@ -541,10 +587,8 @@ function Lines({ flow, now }: { flow: Flow; now: number }): ReactElement {
             : `The run's engine has ended without it: loom flow run resume ${summary.run}`}
         </p>
       )}
-      {summary.phase !== "" && flow.question === null && (
-        <p className="text-xs text-muted-foreground">
-          {`${phase}${since !== "" ? ` · ${since}` : ""}`}
-        </p>
+      {(live || summary.phase !== "") && flow.question === null && (
+        <p className="text-xs text-muted-foreground">{line}</p>
       )}
     </>
   );

@@ -172,6 +172,19 @@ class EstimateTest(unittest.TestCase):
         r.records(r.key, *(engine_record({"full": (3, 30.0)}, risk=3.0, skeleton=3.0) for _ in range(3)))
         self.assertIn("| 1 | full | $10.00 | $5.00 |", r.run().stdout)
 
+    def test_a_draft_run_with_no_forms_segment_carries_the_overhead(self):
+        r = self.repo(skeleton(None))
+        segment = "; forms: full 3 stories $30.00"
+        texts = []
+        for _ in range(3):
+            text = engine_record({"full": (3, 30.0)}, manager=3.0, recon=1.5, premise=1.5, risk=3.0, skeleton=3.0)
+            bare = text.replace(segment, "")
+            self.assertNotEqual(text, bare, "the fixture really lacks the forms segment")
+            texts.append(bare)
+        r.records(r.key, *texts)
+        self.assertIn("| 1 | full | $12.00 | $5.00 |", r.run().stdout,
+                      "drafters $30 plus overhead $6 over 3 stories, as with the forms segment")
+
     def test_a_form_uses_its_prior_until_three_stories_ran(self):
         r = self.repo(skeleton("mechanical"))
         two = record(30.0, 30.0, ["full", "mechanical", "mechanical"],

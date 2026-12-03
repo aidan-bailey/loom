@@ -14,7 +14,9 @@ import (
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/sched"
+	"github.com/aidan-bailey/loom/session/claudemod"
 	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 )
@@ -47,6 +49,120 @@ func openRunDirs() (*runDirs, error) {
 		}
 	}
 	return d, nil
+}
+
+// checkPipeline refuses (exit 2, `loom flow <cmd> start: <line>`) a start
+// whose --pipeline id names a record that is not the one this start belongs
+// to: a bad id, no record, an unreadable or newer one, another plan's, one not
+// in the state wanted, and, last, one whose Launch is empty or is not
+// $LOOM_LAUNCH. It reads the record and writes nothing, makes no directory and
+// moves nothing, so a refusal leaves the engine's dirs as they were. An empty
+// id is no flag. The launch term guards against mistakes by the design session
+// and by shells (the daemon's start after an approve runs under the record's
+// launch); it is no secret: Launch is readable in the record, and a process
+// that copies it into $LOOM_LAUNCH passes.
+func checkPipeline(dirs *runDirs, cmd, id, plan, wanted string) error {
+	if id == "" {
+		return nil
+	}
+	refuse := func(format string, args ...any) error {
+		return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow %s start: ", cmd) + fmt.Sprintf(format, args...)}
+	}
+	if !flowpipe.PlainID(id) {
+		return refuse("bad pipeline id %q", id)
+	}
+	state, err := dirs.conf.State()
+	if err != nil {
+		return &ExitError{Code: exitNotRun, Msg: err.Error()}
+	}
+	rec, err := flowpipe.Load(flowpipe.Path(state, id))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return refuse("pipeline %s has no record", id)
+	case err != nil:
+		return refuse("pipeline %s: %v", id, err)
+	case rec.Newer():
+		return refuse("pipeline %s is from a newer loom", id)
+	case rec.Plan != plan:
+		return refuse("pipeline %s is for %s, not %s", id, rec.Plan, plan)
+	case rec.State != wanted:
+		return refuse("pipeline %s is %s, not %s; nothing was started", id, rec.State, wanted)
+	case rec.Launch == "" || rec.Launch != os.Getenv(claudemod.EnvLaunch):
+		return refuse("pipeline %s was not approved: --pipeline is the daemon's, run under the pipeline's launch", id)
+	}
+	return nil
+}
+
+// pipelineHandOff reports whether a shell's answer or resume of the engine
+// state st must go to the daemon instead of queueing the engine from the
+// shell: st names a pipeline (Pipeline is set) and this process is neither a
+// command the daemon runs (config.EnvDaemonChild: it carries the record's
+// environment already, and a hand-off from it would ask the daemon to run
+// itself again) nor under the record's launch. A queued engine takes its
+// shell's $LOOM_LAUNCH and flow root, so one queued from another launch would
+// run the pipeline's agents under the wrong one. A record that can't be read
+// proves no launch, so it hands off too.
+func pipelineHandOff(dirs *runDirs, st *flowcore.Common) bool {
+	if st.Pipeline == "" || os.Getenv(config.EnvDaemonChild) != "" {
+		return false
+	}
+	state, err := dirs.conf.State()
+	if err != nil {
+		return true
+	}
+	rec, err := flowpipe.Load(flowpipe.Path(state, st.Pipeline))
+	return err != nil || rec.Launch == "" || rec.Launch != os.Getenv(claudemod.EnvLaunch)
+}
+
+// handAnswer asks the daemon to answer question key of run, an engine of the
+// session id's worktree, with answer, as the board does (Core.AnswerFlow), and
+// waits for the Reply; tests replace it.
+var handAnswer = func(d *client, id core.InstanceID, run, key, answer string) error {
+	return d.request(func(req core.ReqID) { d.AnswerFlow(id, run, key, answer, req) })
+}
+
+// handResume asks the daemon to queue the lost engine of run, as the board
+// does (Core.ResumeFlow), and waits for the Reply; tests replace it.
+var handResume = func(d *client, id core.InstanceID, run string) error {
+	return d.request(func(req core.ReqID) { d.ResumeFlow(id, run, req) })
+}
+
+// handOff finds the session whose worktree is top and sends it through send:
+// the daemon then runs the command under the record's environment (launch, flow
+// copy and account). The caller has released the engine dir's lock, which the
+// daemon's command takes. A failure is exit 125 saying nothing was queued.
+func handOff(c *cobra.Command, cmd, plan, top string, send func(d *client, id core.InstanceID) error) error {
+	err := flowDaemon(c, func(d *client) error {
+		t, err := findGateTarget(d, top, plan)
+		if err != nil {
+			return err
+		}
+		return send(d, t.ID)
+	})
+	var exit *ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow %s: the daemon was asked to act under the pipeline's launch and did not: %v", cmd, err)}
+	}
+	return err
+}
+
+// handOffResume is `resume` for the pipeline engine id (cmd is engineRun or
+// engineDraft) whose shell is not under the pipeline's launch: the daemon
+// queues the lost engine again under it (handResume). --auto is the daemon's
+// own resume and runs under the record's launch, so a shell's is refused. It
+// releases the engine dir's lock (unlock) first.
+func handOffResume(c *cobra.Command, cmd, id, pipeline, plan, top string, auto bool, unlock func()) error {
+	if auto {
+		return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow %s resume: --auto is the daemon's, run under the launch of pipeline %s; resume without it", cmd, pipeline)}
+	}
+	unlock() // the daemon's command takes the lock
+	if err := handOff(c, cmd, plan, top, func(d *client, sess core.InstanceID) error {
+		return handResume(d, sess, id)
+	}); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.OutOrStdout(), "resumed %s: the daemon queues the engine under pipeline %s's launch\n", id, pipeline)
+	return nil
 }
 
 // latestState is id checked, or dir's latest run or draft (cmd is engineRun

@@ -89,7 +89,9 @@ Each change loom made to upstream, with the spec section that asks for it.
     writing-plans opens with "In a Repo with a Flow Profile": where `loom flow conf status` names a profile and the
     repo's CLAUDE.md has no supervised option, and no method was chosen yet, it asks for the approach before writing,
     offering **Supervised** beside Subagent-driven and Native, and on Supervised follows flow's
-    `docs/design-session.md` instead of writing a plan. Brainstorming's "Do recon" sends lookups to `flow:glance` and
+    `docs/design-session.md` instead of writing a plan; Supervised's description ends at `loom flow submit <plan>`,
+    the flow pipeline's handover to the owner's gates (`docs/superpowers/specs/2026-11-25-flow-pipeline-design.md`).
+    Brainstorming's "Do recon" sends lookups to `flow:glance` and
     premises to `flow:recon`, never Explore or a developer, and its spike stays in the scratchpad. `builder-check`
     carries `experimental.cacheTtl: 5m`, the owner's pin from flow's retired builder check. This steering lived in loom's
     context fragment (`session/loom_context_flow.md`) before.

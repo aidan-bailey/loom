@@ -13,6 +13,7 @@ import (
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/sched"
@@ -205,6 +206,38 @@ func TestFlowQuestionKind_HoldsTheKindsTheCardsCarry(t *testing.T) {
 	for _, want := range []string{"commit-failed", "settle", "triage", "plan-check", "form", "open-finding", "engine-lost", "lane", ""} {
 		assert.Contains(t, values, want)
 	}
+}
+
+func TestFlowQuestionKind_HoldsThePipelineKinds(t *testing.T) {
+	values := unions()[reflect.TypeFor[flowQuestionKind]()].values
+	for _, want := range []string{"gate-draft", "gate-run", "pipeline-ended", "pipeline-unreadable"} {
+		assert.Contains(t, values, want)
+	}
+}
+
+func TestFlowSummaryOf_CarriesThePipeline(t *testing.T) {
+	of := func(rec *flowpipe.Record) flowSummaryJSON {
+		return flowSummaryOf(core.FlowSummary{Summary: flowview.Summary{Pipeline: rec}})
+	}
+	got := of(&flowpipe.Record{ID: "p", State: flowpipe.StateDrafting})
+	assert.Equal(t, &flowPipelineJSON{ID: "p", State: "drafting"}, got.Pipeline)
+	for _, state := range []string{"submitted", "drafting", "drafted", "running", "ended", "cancelled"} {
+		got := of(&flowpipe.Record{ID: "p", State: state})
+		require.NotNil(t, got.Pipeline, state)
+		assert.Equal(t, flowPipelineState(state), got.Pipeline.State, state)
+	}
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"pipeline":{"id":"p","state":"drafting"}`)
+
+	raw, err = json.Marshal(of(nil))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"pipeline":null`)
+
+	got = of(&flowpipe.Record{ID: "p", State: "someday", Schema: flowpipe.Schema + 1})
+	require.NotNil(t, got.Pipeline)
+	assert.Equal(t, flowPipelineState(""), got.Pipeline.State)
+	assert.Equal(t, "p", got.Pipeline.ID)
 }
 
 func TestFlowSummaryOf_CarriesTheKind(t *testing.T) {

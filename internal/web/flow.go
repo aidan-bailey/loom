@@ -47,6 +47,15 @@ type flowSummaryJSON struct {
 	// Replying says the manager is replying on the flow's card: its change
 	// is what reads a board again when a reply lands (flowKey).
 	Replying bool `json:"replying"`
+	// Pipeline is the plan's pipeline record, null when it has none.
+	Pipeline *flowPipelineJSON `json:"pipeline"`
+}
+
+// flowPipelineJSON is a summary's pipeline (flowpipe.Record): its id and
+// state, "" for a state this build does not know.
+type flowPipelineJSON struct {
+	ID    string            `json:"id"`
+	State flowPipelineState `json:"state"`
 }
 
 func flowSummaryOf(f core.FlowSummary) flowSummaryJSON {
@@ -63,6 +72,12 @@ func flowSummaryOf(f core.FlowSummary) flowSummaryJSON {
 	}
 	if f.Lost {
 		s.Status = flowLost
+	}
+	if p := f.Pipeline; p != nil {
+		s.Pipeline = &flowPipelineJSON{ID: p.ID}
+		if slices.Contains(flowPipelineStates, p.State) {
+			s.Pipeline.State = flowPipelineState(p.State)
+		}
 	}
 	if f.Priced {
 		v := f.Spent

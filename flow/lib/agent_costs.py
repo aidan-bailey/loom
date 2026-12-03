@@ -47,7 +47,7 @@ names the session of an agent run whose record has none yet. `design` prices the
 transcripts in the worktree's project dir that wrote SPEC with a request in the window, up to the commit that
 added PLAN; for a later part of an epic (PLAN's `**Part:** N of M`, N above 1) the window opens at the previous
 part's last commit to its plan, and the sessions earlier parts' Design stage lines and run records name are left
-out; its `builder_check` prices those sessions' builder check subagents apart from the total. `epic` prints a row per part of SPEC's epic (design, /flow:draft and run cost, plan lines, $ per 1,000
+out; its `builder_check` prices those sessions' builder check subagents apart from the total. `epic` prints a row per part of SPEC's epic (design, draft and run cost, plan lines, $ per 1,000
 lines) and the total, from the plans' Part and Design stage lines and the run records' Part lines.
 
 Prices are Anthropic API list prices, read from prices.toml beside this script;
@@ -704,7 +704,7 @@ def design_json(spec: str, plan: str | None) -> dict:
 
 
 def epic_report(spec: str) -> tuple[str, int]:
-    """One row per part of the epic: design, /flow:draft and run cost, plan lines and $ per 1,000 lines; then the total."""
+    """One row per part of the epic: design, draft and run cost, plan lines and $ per 1,000 lines; then the total."""
     top = toplevel()
     spec_text = read_text(top / spec)
     delivery = spec_text.split("\n## Delivery\n", 1)[1] if "\n## Delivery\n" in spec_text else ""
@@ -1125,7 +1125,7 @@ def main(argv: list[str]) -> int:
     session.add_argument("session", nargs="?", help="session id, transcript (.jsonl) or its directory")
     session.add_argument("--since", help="ISO time: skip requests before it")
     session.add_argument("--until", help="ISO time: skip requests after it")
-    session.add_argument("--plan", type=Path, help="a plan /flow:draft drafted: add its cost by form, for the Design stage line")
+    session.add_argument("--plan", type=Path, help="a plan the draft engine drafted: add its cost by form, for the Design stage line")
     records = sub.add_parser("records", help="total run records' costs (default: every record in the home store)")
     records.add_argument("files", nargs="*")
     run = sub.add_parser("run", help="price a loom flow run's manager sessions and agent runs")
@@ -1140,7 +1140,7 @@ def main(argv: list[str]) -> int:
     design.add_argument("spec", help="the spec's path from the top level")
     design.add_argument("--plan", help="the plan, whose adding commit ends the design")
     design.add_argument("--json", action="store_true", help="one JSON object")
-    epic = sub.add_parser("epic", help="price an epic part by part: design, /flow:draft and run")
+    epic = sub.add_parser("epic", help="price an epic part by part: design, draft and run")
     epic.add_argument("spec", help="the epic's spec, from the top level")
     reprice = sub.add_parser("reprice", help="price run records' starting sessions that ran on a model priced later "
                                              "(default: every record in the home store; a dry run without --write)")

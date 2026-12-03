@@ -1,6 +1,6 @@
 # internal/flowrun
 
-The run engine of flow in loom part 3b (spec `docs/superpowers/specs/2026-11-06-flow-in-loom-run-engine-design.md`). It runs every plan `/flow:run` is given, its mechanical work in Go, and asks the headless manager each judgement first, parking the run for the owner's card only when the manager can't answer. Its generic half (the memo, the lock, parking, agent dispatch, the retries) is `internal/flowcore`'s `Engine` and `Track`; this package plugs the run's own parts into it through `Hooks` (`newEngine`).
+The run engine of flow in loom part 3b (spec `docs/superpowers/specs/2026-11-06-flow-in-loom-run-engine-design.md`). It runs every plan `loom flow run start` is given, its mechanical work in Go, and asks the headless manager each judgement first, parking the run for the owner's card only when the manager can't answer. Its generic half (the memo, the lock, parking, agent dispatch, the retries) is `internal/flowcore`'s `Engine` and `Track`; this package plugs the run's own parts into it through `Hooks` (`newEngine`).
 
 ## The model
 

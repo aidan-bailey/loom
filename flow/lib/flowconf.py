@@ -14,7 +14,7 @@ refused by name, so a typo can't silently drop a landmine.
                                    (the run's own block, named for the controller
                                    that first read it; loom flow run reads it)
                                    prints its own and every other role's block
-                                   but the drafter's, which is /flow:draft's
+                                   but the drafter's, which is the draft engine's
     flowconf.py services           the profile's services, one per line, as written
     flowconf.py state              the state directory, made if missing, with
                                    its agent-reports/ subdirectory
@@ -74,7 +74,7 @@ SCHEMA = 1
 # The doc pass's agent (the doc pass's spec, 2026-11-10): the run engine pastes its block into its briefs.
 DOC_WRITER = "doc-writer"
 ROLES = ("supervisor", "developer", "verifier", "reviewer", DOC_WRITER)
-# /flow:draft's role, not the run's: `show --for supervisor` prints every role in ROLES and leaves it out.
+# The draft engine's role, not the run's: `show --for supervisor` prints every role in ROLES and leaves it out.
 DRAFTER = "drafter"
 # Every key a schema-1 profile may hold, by table ("" is the top level), with its type.
 # A list holds strings only. TEXT is a string, or a list of strings read as one line each. GATES is a list
@@ -96,7 +96,7 @@ KEYS: dict[str, dict[str, object]] = {
     "docs": {"paths": list},
     "size": {"plan": POSITIVE},
 }
-# Where /flow:draft keeps each plan's drafts when paths.drafts says nothing, under the worktree's top level
+# Where the draft engine keeps each plan's drafts when paths.drafts says nothing, under the worktree's top level
 # (part 2 spec §6.1): inside the worktree, where a drafter's Write and Edit need no permission prompt.
 DEFAULT_DRAFTS = ".flow/drafts"
 # A lock's name, as loom's work queue takes it (sched.ValidLockName), and how many one job may name.
@@ -316,7 +316,7 @@ def state_dir(top: Path, profile: Profile | None) -> Path:
 
 
 def drafts_dir(top: Path, profile: Profile | None) -> Path:
-    """Where /flow:draft keeps every plan's drafts: the profile's paths.drafts, else DEFAULT_DRAFTS, under `top`."""
+    """Where the draft engine keeps every plan's drafts: the profile's paths.drafts, else DEFAULT_DRAFTS, under `top`."""
     return top / (profile.drafts if profile is not None and profile.drafts else DEFAULT_DRAFTS)
 
 
@@ -413,7 +413,7 @@ def _indented(text: str) -> list[str]:
 
 
 def role_block(profile: Profile, role: str, top: Path) -> list[str]:
-    """One role's lines: what the run engine, or /flow:draft for the drafter, pastes into that role's briefs."""
+    """One role's lines: what the run engine, or the draft engine for the drafter, pastes into that role's briefs."""
     prefix = f"`{profile.prefix}`" if profile.prefix else "none"
     if role == DRAFTER:
         packages = [

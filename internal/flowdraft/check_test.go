@@ -356,6 +356,37 @@ func TestJoinCheck_ADesignPremiseRowIsTheManagersAndItsAnswerGoesToTheFixer(t *t
 	assert.Equal(t, FindingFixed, h.st.findingByID("P1").State)
 }
 
+func TestJoinCheck_AnOwnersContinueOnADesignPremiseIsAnInstructionToGoOn(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	h.f.tools.flags = func(f *fakeFX, jm JoinMap) string {
+		if f.fixed("1") {
+			return ""
+		}
+		return "Story 1 (plan:10): 3 premises, 1 flagged\n  plan:20 a.go:5 the story defines Item\n"
+	}
+	h.f.reports["p-draft-premise1"] = say("plan:20 | CLASH | DESIGN | a.go:7 | the story defines Item, which a.go already has", "1 flags: 0 hold, 0 cosmetic, 1 design, 0 unsure")
+	h.f.mgr[mgrName("premise:1:20:1", 1)] = ownerReport("Which Item should the story use?")
+	join := func(e *engine, tr *flowcore.Track) error { return e.joinCheck(tr, true) }
+	_, err := h.on(t, join)
+	require.ErrorIs(t, err, flowcore.ErrParked)
+	require.NoError(t, h.st.Answer(flowcore.WordContinue, "", flowcore.FromOwner, ""))
+	_, err = h.on(t, join)
+	require.NoError(t, err)
+	assert.Contains(t, h.f.briefs["p-draft-s1-fix1"], "Decision: "+continueDecision)
+	assert.NotContains(t, h.f.briefs["p-draft-s1-fix1"], "Decision: continue\n")
+}
+
+func TestDecisionText(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"continue", continueDecision},
+		{"reuse Item", "reuse Item"},
+		{"continue with Item", "continue with Item"},
+		{"", ""},
+	} {
+		assert.Equal(t, c.want, decisionText(c.in), c.in)
+	}
+}
+
 func TestJoinCheck_ADesignPremiseRowParksForTheOwnerWhenTheManagerHandsItOver(t *testing.T) {
 	h := newHarness(t, baseSkeleton())
 	h.f.tools.flags = func(f *fakeFX, jm JoinMap) string {

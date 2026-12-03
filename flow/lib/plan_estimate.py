@@ -98,15 +98,16 @@ DATED_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 def pooled_form(runs: list[plan_measures.RunMeasures], form: str, stage: str, since: str = "") -> tuple[int, float]:
     """A form's stories and USD at a stage ("draft" or "run") over the runs, only those whose record is dated on or
     after `since` (YYYY-MM-DD) when it is given. A draft run's forms hold their stories' drafters and fixers alone, so
-    each story also carries an even share of the run's manager, recon and premise figures (plan_measures.overhead):
-    one overhead term a story."""
+    each story also carries an even share of the run's manager, recon and premise figures (plan_measures.overhead),
+    added for every run with stories, whether or not its Design stage line has a forms segment: one overhead term a
+    story."""
     stories, usd = 0, 0.0
     for run in runs:
         if since and DATED_RE.match(run.name) and run.name[:10] < since:
             continue
         by_form = plan_measures.draft_by_form(run) if stage == "draft" else run.forms_run
         n, amount = by_form.get(form, (0, 0.0))
-        if stage == "draft" and run.forms_draft and run.stories:
+        if stage == "draft" and run.stories:
             amount += plan_measures.overhead(run) * n / run.stories
         stories, usd = stories + n, usd + amount
     return stories, usd

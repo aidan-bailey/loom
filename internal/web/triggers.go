@@ -307,7 +307,8 @@ func (w *pushWatch) observe(ws core.WorkspaceID, views []core.InstanceView) []pu
 //   - flow_ended: a flow whose run (or draft) the previous projection showed
 //     running or parked and whose status is now ended (flowrun.Ended) pushes
 //     once. A run or draft first seen ended, or whose engine is only lost,
-//     pushes nothing.
+//     pushes nothing, nor does an engine that is its pipeline's own (ownEngine):
+//     its gate-run and pipeline-ended cards say it.
 //
 // What it remembers is rebuilt from the projection, so it never outgrows the
 // views, and workspace terminals are skipped.
@@ -326,14 +327,14 @@ func (w *pushWatch) observeFlows(ws core.WorkspaceID, views []core.InstanceView)
 				key := flowKey{run: f.Card.Run, key: f.Card.Key}
 				seen.cards[key] = true
 				if baselined && !before.cards[key] {
-					jobs = append(jobs, pushJob{Kind: pushAsks, Session: v.ID, Title: pushTitle(v), Body: flowAsksBody(f.Card), Plan: f.Plan})
+					jobs = append(jobs, cardPush(v, f))
 				}
 			}
 			switch {
 			case f.Run == "":
 			case f.Status == flowrun.Running || f.Status == flowrun.Parked:
 				seen.live[f.Run] = true
-			case baselined && flowrun.Ended(f.Status) && before.live[f.Run]:
+			case baselined && flowrun.Ended(f.Status) && before.live[f.Run] && !ownEngine(f):
 				jobs = append(jobs, pushJob{Kind: pushFlowEnded, Session: v.ID, Title: pushTitle(v), Body: flowEndedBody(f), Plan: f.Plan})
 			}
 		}
@@ -345,6 +346,43 @@ func (w *pushWatch) observeFlows(ws core.WorkspaceID, views []core.InstanceView)
 		jobs[i].Badge = badge
 	}
 	return jobs
+}
+
+// cardPush is the push of a flow card new since the last projection: a
+// pipeline card says its gate or its end, every other card its ask. A gate
+// card and an unreadable one are asks (the Waiting toggle, high urgency); a
+// pipeline's end is a flow end (the Finished toggle).
+func cardPush(v core.InstanceView, f core.FlowSummary) pushJob {
+	job := pushJob{Kind: pushAsks, Session: v.ID, Title: pushTitle(v), Plan: f.Plan}
+	title := pushPlain(f.Title, 80)
+	switch f.Card.Kind {
+	case core.FlowCardGateDraft:
+		job.Body = title + ": approve the skeleton"
+	case core.FlowCardGateRun:
+		job.Body = title + ": drafted, start the run?"
+	case core.FlowCardPipelineUnreadable:
+		job.Body = title + ": the pipeline needs fixing by hand"
+	case core.FlowCardPipelineEnded:
+		outcome := ""
+		if f.Pipeline != nil {
+			outcome = pushPlain(f.Pipeline.Outcome, attention.MaxGist)
+		}
+		if outcome == "" {
+			outcome = "ended"
+		}
+		job.Kind, job.Body = pushFlowEnded, title+": "+outcome
+	default:
+		job.Body = flowAsksBody(f.Card)
+	}
+	return job
+}
+
+// ownEngine reports whether f's engine is its pipeline's own: a record this
+// build reads and an engine that names it. Such an engine's end is said by
+// the pipeline's cards, so it pushes none of its own; a record of a newer
+// loom, which this build never moves, announces nothing else.
+func ownEngine(f core.FlowSummary) bool {
+	return f.Pipeline != nil && !f.Pipeline.Newer() && f.EnginePipeline == f.Pipeline.ID
 }
 
 // flowEndedBody is a flow end's push body: the plan's title and how the

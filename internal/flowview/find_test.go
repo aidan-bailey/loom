@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -189,7 +190,7 @@ func TestFind_TheStages(t *testing.T) {
 		assert.Equal(t, StateDone, st[StageDesign].State)
 		assert.Equal(t, Stage{Name: StageDraft, State: StateNow, Detail: "1 of 2 drafted · drafting batch 2", Doc: DocDraftsState}, st[StageDraft])
 	})
-	t.Run("drafted by /flow:draft", func(t *testing.T) {
+	t.Run("drafted by the draft engine", func(t *testing.T) {
 		repo, base, records := branchRepo(t)
 		commitFile(t, repo, specP, "# P design\n")
 		commitFile(t, repo, planP, joined(specP, "/flow:draft session s1, … : $12.05 logged, $12.16 with estimated thinking; 500 plan lines.", "1"))
@@ -198,7 +199,7 @@ func TestFind_TheStages(t *testing.T) {
 		require.Len(t, got, 1)
 		assert.Equal(t, StatusDrafted, got[0].Status)
 		st := stageStates(t, repo, base, records, planP)
-		assert.Equal(t, Stage{Name: StageDraft, State: StateDone, Detail: "by /flow:draft", Doc: DocPlan}, st[StageDraft])
+		assert.Equal(t, Stage{Name: StageDraft, State: StateDone, Detail: "by the draft engine", Doc: DocPlan}, st[StageDraft])
 	})
 	t.Run("written by hand", func(t *testing.T) {
 		repo, base, records := branchRepo(t)
@@ -306,6 +307,8 @@ func TestFind_LeavesTheWorktreeAsItWas(t *testing.T) {
 	stem := strings.TrimSuffix(filepath.Base(planP), ".md")
 	writeFile(t, repo, ".flow/drafts/"+stem+"/STATE.md", "**Phase:** x\n")
 	writeRun(t, flowStateDir(t, repo), runState("r", flowrun.Running, flowrun.Story{ID: "1"}))
+	saveRec(t, flowStateDir(t, repo), "p", flowpipe.StateDrafting, nil)
+	require.NoError(t, os.WriteFile(filepath.Join(flowpipe.Dir(flowStateDir(t, repo)), "bad.json"), []byte("{"), 0o600))
 	snapshot := func() (string, map[string]time.Time) {
 		files := map[string]time.Time{}
 		require.NoError(t, filepath.WalkDir(repo, func(p string, d fs.DirEntry, err error) error {
@@ -536,7 +539,8 @@ func TestFind_AnUnreadableDraftStateSaysWhy(t *testing.T) {
 }
 
 // The draft stage of a draft engine counts the rows and names the phase, opens
-// the draft's state, and says how an ended draft ended unless it ended done.
+// the draft's state, and is done with its status once the draft ended other
+// than done; a running draft stays now.
 func TestFind_TheDraftStageOfADraftEngine(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -548,7 +552,9 @@ func TestFind_TheDraftStageOfADraftEngine(t *testing.T) {
 		{"drafting", flowrun.Running, "drafting 2 of 2", []bool{true, false},
 			Stage{Name: StageDraft, State: StateNow, Detail: "1 of 2 drafted · drafting 2 of 2", Doc: DocDraftsState}},
 		{"stopped", flowrun.Stopped, "checking", []bool{true, true},
-			Stage{Name: StageDraft, State: StateNow, Detail: "2 of 2 drafted · checking · stopped", Doc: DocDraftsState}},
+			Stage{Name: StageDraft, State: StateDone, Detail: "2 of 2 drafted · checking · stopped", Doc: DocDraftsState}},
+		{"cancelled", flowrun.Cancelled, "checking", []bool{true, true},
+			Stage{Name: StageDraft, State: StateDone, Detail: "2 of 2 drafted · checking · cancelled", Doc: DocDraftsState}},
 		{"done", flowrun.Done, "committed", []bool{true, true},
 			Stage{Name: StageDraft, State: StateDone, Detail: "2 of 2 drafted · committed", Doc: DocDraftsState}},
 	} {
@@ -569,10 +575,10 @@ func TestFind_TheDraftStageOfADraftEngine(t *testing.T) {
 // A Design stage line the commit stamped does not make the draft stage done
 // while the shown draft engine runs or is parked (a refused commit parks it
 // after the stamp), and does once the engine ended done; a draft that ended
-// otherwise is not done either.
+// otherwise shows its status, not `by the draft engine`.
 func TestFind_AStampedDesignLineIsDoneOnlyForADraftThatFinished(t *testing.T) {
 	const stage = "draft run p-draft, a to b UTC: $12.05 logged, $12.16 with estimated thinking; 500 plan lines."
-	done := Stage{Name: StageDraft, State: StateDone, Detail: "by /flow:draft", Doc: DocPlan}
+	done := Stage{Name: StageDraft, State: StateDone, Detail: "by the draft engine", Doc: DocPlan}
 	for _, tc := range []struct {
 		name   string
 		status string
@@ -580,7 +586,9 @@ func TestFind_AStampedDesignLineIsDoneOnlyForADraftThatFinished(t *testing.T) {
 	}{
 		{"running", flowrun.Running, Stage{Name: StageDraft, State: StateNow, Detail: "1 of 1 drafted · committed", Doc: DocDraftsState}},
 		{"parked", flowrun.Parked, Stage{Name: StageDraft, State: StateNow, Detail: "1 of 1 drafted · committed", Doc: DocDraftsState}},
-		{"stopped", flowrun.Stopped, Stage{Name: StageDraft, State: StateNow, Detail: "1 of 1 drafted · committed · stopped", Doc: DocDraftsState}},
+		{"an unknown status", "", Stage{Name: StageDraft, State: StateNow, Detail: "1 of 1 drafted · committed", Doc: DocDraftsState}},
+		{"stopped", flowrun.Stopped, Stage{Name: StageDraft, State: StateDone, Detail: "1 of 1 drafted · committed · stopped", Doc: DocDraftsState}},
+		{"cancelled", flowrun.Cancelled, Stage{Name: StageDraft, State: StateDone, Detail: "1 of 1 drafted · committed · cancelled", Doc: DocDraftsState}},
 		{"done", flowrun.Done, done},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

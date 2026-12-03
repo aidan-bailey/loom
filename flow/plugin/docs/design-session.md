@@ -4,9 +4,9 @@ The design session's side of the supervised option: offering it, the plan
 skeleton it writes and its story forms, the design of a later part of an epic,
 the agents a brainstorm may reach for, and the builder check. Loom's copy of
 `superpowers:writing-plans` sends a design session here when the owner picks
-Supervised in a repo with a flow profile; `flow:skeleton-reviewer`,
-`/flow:draft` and `loom flow check-plan --skeleton` check skeletons in the
-formats it fixes. The drafting, the run and the roster
+Supervised in a repo with a flow profile; `flow:skeleton-reviewer`, the draft
+engine and `loom flow check-plan --skeleton` check skeletons in the formats it
+fixes. The drafting, the run and the roster
 are in [the dispatch guide](dispatch.md).
 
 ## Offering the execution choice
@@ -25,12 +25,13 @@ the full design, with its builder check ([the builder
 check](#the-builder-check)): `flow:manager` answers a run's questions from the
 spec alone, so a short design doc turns most of them into owner cards.
 
-**Supervised.** A skeleton now; `/clear`, then `/flow:draft <plan>`;
-`/clear`, then `/flow:run <plan>`. `flow:drafter`s write the stories from the
-skeleton ([the skeleton](#the-skeleton)), then loom's run engine runs the plan
-story by story ([the run engine](dispatch.md#the-run-engine-flowrun)). It dispatches a
-developer per story, reviews each story and the whole, and asks you what the
-spec doesn't settle.
+**Supervised.** A skeleton now; then `loom flow submit <plan>`, and the
+owner approves the skeleton at the first gate and starts the run at the second.
+`flow:drafter`s write the stories from the skeleton ([the skeleton](#the-skeleton)),
+then loom's run engine runs the plan story by story
+([the run engine](dispatch.md#the-run-engine)). It dispatches a developer per
+story, reviews each story and the whole, and asks you what the spec doesn't
+settle.
 
 **The design stage and the run each start from a fresh session.** Every
 manager turn re-reads the whole conversation. The drafting manager's turns are
@@ -39,11 +40,12 @@ the run, so a design conversation carried into either is paid for again on
 each of them. A quiet spell longer than the cache lifetime (one hour on a
 subscription, five minutes on usage credits) makes the next turn write that
 whole context again. The design session therefore ends at a committed spec and
-skeleton, and the owner clears twice: once before `/flow:draft`, once before
-`/flow:run`. When the option is chosen, the design session:
+skeleton, and ends its turn at `loom flow submit`; the daemon pauses it when
+the owner approves, so neither engine pays for the design conversation again.
+When the option is chosen, the design session:
 
 1. Moves every decision the conversation made into the spec, since after the
-   clear the spec is the only record of the design. That includes the limits
+   handover the spec is the only record of the design. That includes the limits
    a run would otherwise stop to ask about: for every outside service the
    feature calls, a rate budget, a timeout and what happens when it fails;
    and for every number an agent or a user supplies, a bound. A limit the
@@ -67,24 +69,27 @@ skeleton, and the owner clears twice: once before `/flow:draft`, once before
    line, and runs the skeleton check again. A plan that moved code between
    crates once cost $171 before anything ran, a figure no one saw coming (the
    owner, 2026-11-16).
-4. Commits the spec and the skeleton by pathspec and hands over: the owner
-   types `/clear`, then `/flow:draft <plan>`. The design session doesn't
-   draft, check or review.
+4. Commits the spec and the skeleton by pathspec, runs `loom flow submit <plan>`
+   and ends its turn. It doesn't draft, check or review, and asks the owner to
+   type nothing: the owner approves on the board, or sends the skeleton back
+   with a note, which arrives as a message in this session. It never runs
+   `loom flow approve`, `send-back`, `start` or `cancel`: those are the
+   owner's gates, and they refuse inside a session.
 
 ## The skeleton
 
 The design session writes the skeleton beside the spec: what takes judgment,
-and none of the stories' code. `/flow:draft`'s question round reviews its
+and none of the stories' code. The draft engine's question round reviews its
 design before anything is drafted ([drafting the stories](dispatch.md#drafting-the-stories)).
 It holds, in order:
 
 - the header: writing-plans' title, Goal, Architecture and Tech Stack, the
-  `**Spec:**` line, and, when stories may overlap under `/flow:run`, a
+  `**Spec:**` line, and, when stories may overlap under the run engine, a
   `**Parallel:**` line ([parallel pairs](dispatch.md#parallel-pairs)); for a part of an
   epic, a `**Part:** N of M` line ([epics](#epics)); for a plan over the
   story budget, a `**Size:**` line with its reason; and the owner's
   approved `**Budget:** draft $<X>; run $<Y> (estimate YYYY-MM-DD)` line,
-  which `/flow:draft`'s Design stage line and the run's record measure each
+  which the draft engine's Design stage line and the run's record measure each
   stage against;
 - the file structure;
 - `## Global Constraints`: the spec's project-wide rules (version floors,
@@ -103,7 +108,7 @@ It holds, in order:
 - the names contract: every name, type and signature one story defines for
   another, such as functions and their signatures, types and their fields,
   file paths, CLI flags, configuration keys and the messages tests match.
-  The design session writes it, and after that only `/flow:draft`'s manager
+  The design session writes it, and after that only the draft engine's manager
   edits it. It sits under the exact heading `## Names contract`, above
   `## Stories`;
 - the story list, under the exact heading `## Stories`;
@@ -143,7 +148,7 @@ Each list entry gives the story's id, a paragraph and its six opening lines
 (**Developer**, **Files**, **Interfaces**, **Verify**, **Review**, **Form**), which the
 join writes into the story (a draft holds none of them), then a **Reading**
 line, which only the drafter reads: the spec sections the story needs, by § number or heading,
-never by line number (the spec's lines move while `/flow:draft` writes answers
+never by line number (the spec's lines move while the draft engine writes answers
 into it), and the file and recon line ranges it needs. The drafter reads the
 skeleton above `## Stories`, its entry and what that line names, and reads
 further only for what those lack. Each opening line, in the story list and in

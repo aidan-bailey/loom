@@ -34,6 +34,9 @@ var cancelReasons = map[CancelFrom]string{
 // and its Notice the operation's warning, if any: the submitter's launch is
 // one no served session holds, so the job has no owner.
 func (m *Model) SubmitJob(spec sched.Submit, req ReqID) {
+	if m.holdSubmit(spec, req) {
+		return
+	}
 	id, warning, err := m.submitJob(spec)
 	if err != nil {
 		m.refuse(req, 0, err)

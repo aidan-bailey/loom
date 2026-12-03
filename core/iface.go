@@ -124,6 +124,10 @@ type Core interface {
 	// the command ends, its Err the command's first stderr line.
 	AnswerFlow(id InstanceID, run string, key string, answer string, req ReqID)
 	ResumeFlow(id InstanceID, run string, req ReqID)
+	// SubmitFlow writes the pipeline record for the design session
+	// submit.Launch resolves to (spec 2026-11-25-flow-pipeline T2); its
+	// Reply's ID is that session's, and every refusal matches ErrRefused.
+	SubmitFlow(submit FlowSubmit, req ReqID)
 	// A message about a parked question to the manager: `loom flow run
 	// discuss`, whose Reply comes once the turn is queued; the reply shows
 	// on the card (FlowCard.Thread).

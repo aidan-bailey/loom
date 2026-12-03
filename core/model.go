@@ -286,6 +286,21 @@ type Model struct {
 	// pricings (flows.go); made on first use.
 	flows map[InstanceID]*flowState
 
+	// flowSubmitting says a SubmitFlow job is in flight: one at a time for the
+	// whole daemon, never the session's flowState, because two worktrees may
+	// share one state dir (a profile's absolute paths.state) and their jobs
+	// would interleave.
+	flowSubmitting bool
+
+	// pipeWrites is the write queue of each pipeline record, by path
+	// (flow_pipeline.go): in the model, not the session's flowState, which
+	// publishViews forgets once no workspace holds the session.
+	pipeWrites map[string]*pipeWrite
+
+	// heldSubmits is the job submissions waiting for their session's first
+	// flow look (holdSubmit), by session: in the model for the same reason.
+	heldSubmits map[InstanceID][]heldSubmit
+
 	// out holds the events and the jobs queued since the last take; bgJobs
 	// the background jobs (spawnBackground), kept apart so a loop stopping
 	// can wait for the others alone (takeJobsSplit).
@@ -592,6 +607,14 @@ func (m *Model) Deliver(msg any) {
 		m.deliverFlowAct(msg)
 	case flowAutoResult:
 		m.deliverFlowAuto(msg)
+	case flowSubmitResult:
+		m.deliverFlowSubmit(msg)
+	case pipelineSaveResult:
+		m.deliverPipelineSave(msg)
+	case *gateResult:
+		m.deliverGate(msg)
+	case copyRemoveResult:
+		m.deliverCopyRemove(msg)
 	case issueResult, turnsResult, chatsResult, chatArchiveResult, diffResult, jobLogResult, flowsResult, flowDocResult, terminalResult:
 		// Only its Reply carries it (deliverTracked).
 	default:

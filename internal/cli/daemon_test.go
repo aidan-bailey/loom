@@ -89,6 +89,9 @@ func serveDaemonOn(t *testing.T, program string, ex cmd.Executor) *testDaemon {
 	t.Setenv(tmux.EnvTmuxSocket, fmt.Sprintf("loomclitest-%d", time.Now().UnixNano()))
 	reg, err := config.LoadWorkspaceRegistry()
 	require.NoError(t, err)
+	globalDir, err := config.GetGlobalConfigDir()
+	require.NoError(t, err)
+	jobsDir := filepath.Join(globalDir, "jobs")
 	model := core.New(core.Options{Registry: reg, Program: program, CmdExec: ex})
 	// A job here is a real process group: its runner is this test binary
 	// (sched.TestRunner), installed before Boot, which adopts and starts jobs.
@@ -115,8 +118,38 @@ func serveDaemonOn(t *testing.T, program string, ex cmd.Executor) *testDaemon {
 		c.Close()
 		srv.Close()
 		loop.Stop()
+		awaitJobShims(jobsDir)
 	})
 	return &testDaemon{loop: loop, client: c, srv: srv}
+}
+
+// awaitJobShims waits, up to 3 s, until every job under jobsDir has ended:
+// its exit.json is written and its shim has let go of run.lock. A job is a
+// real process that keeps writing into its directory until it ends, and a
+// stopped loop does not wait for it: a shim started just before the stop has
+// not even taken run.lock yet (Probe reads that as free), so the test's
+// TempDir cleanup would race it and fail with "directory not empty".
+func awaitJobShims(jobsDir string) {
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		dirs, _ := os.ReadDir(jobsDir)
+		pending := false
+		for _, d := range dirs {
+			dir := filepath.Join(jobsDir, d.Name())
+			if !d.IsDir() {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(dir, sched.ExitFile)); err != nil {
+				pending = true
+			} else if up, _ := sched.Probe(dir); up {
+				pending = true
+			}
+		}
+		if !pending {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // workspaces are the names of the workspaces the daemon serves, "" the

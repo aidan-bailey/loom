@@ -117,6 +117,22 @@ func TestReviewStep_ASpecFindingIsADesignFindingQuestionAndItsAnswerTheFindingsD
 	assert.Equal(t, "findings", h.st.Stories[2].Row.Review)
 }
 
+func TestReviewStep_AnOwnersContinueOnASpecFindingIsAnInstructionToGoOn(t *testing.T) {
+	h := newHarness(t, baseSkeleton())
+	reviewStory3(h.f)
+	h.f.reports["p-draft-s3-risk1"] = say("SPEC plan:105: the entry mandates one lock for both stores, which deadlocks two callers; split the lock", "COVERAGE Tasks 3.2 read")
+	_, err := h.reviewing(t)
+	require.ErrorIs(t, err, flowcore.ErrParked, "the manager hands it over: the manager is not scripted")
+	require.NoError(t, h.st.Answer(flowcore.WordContinue, "", flowcore.FromOwner, ""))
+	_, err = h.reviewing(t)
+	require.NoError(t, err)
+	f := h.st.findingByID("R3.1")
+	require.NotNil(t, f)
+	assert.Contains(t, f.Text, "Decision: "+continueDecision)
+	assert.NotRegexp(t, "Decision: continue$", f.Text)
+	assert.Contains(t, h.f.files["findings/review-S3.md"], "decision: "+continueDecision)
+}
+
 func TestReviewStep_AReportWithNoCoverageGoesToAFreshReviewer(t *testing.T) {
 	h := newHarness(t, baseSkeleton())
 	reviewStory3(h.f)

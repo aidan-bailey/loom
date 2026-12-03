@@ -544,6 +544,20 @@ CreateBody.mcp_servers?: Record<string, McpServer>
 McpServer.args?: string[]
 McpServer.command?: string
 McpServer.env?: Record<string, string>
+FlowPipeline.id: string
+FlowPipeline.state: FlowPipelineState
+FlowSummary.pipeline: FlowPipeline | null
+union FlowPipelineState ""
+union FlowPipelineState "cancelled"
+union FlowPipelineState "drafted"
+union FlowPipelineState "drafting"
+union FlowPipelineState "ended"
+union FlowPipelineState "running"
+union FlowPipelineState "submitted"
+union FlowQuestionKind "gate-draft"
+union FlowQuestionKind "gate-run"
+union FlowQuestionKind "pipeline-ended"
+union FlowQuestionKind "pipeline-unreadable"
 ChatAgent.bytes: number
 ChatAgent.conversation: string
 ChatAgent.description: string

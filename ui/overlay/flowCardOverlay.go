@@ -20,6 +20,9 @@ const (
 	// flowCardNoteLines is the same for the reading and the recommendation,
 	// which the manager writes as one line each.
 	flowCardNoteLines = 4
+	// flowCardGateLines is the same for a pipeline card, whose text is the
+	// gate's own lines (the skeleton's stories, the draft's summary).
+	flowCardGateLines = 20
 	// flowCardPathLines is how many paths the card lists before "+N more".
 	flowCardPathLines = 6
 	// flowCardThreadLines is the discussion's window when the overlay has no
@@ -27,6 +30,19 @@ const (
 	flowCardThreadLines = 12
 	flowCardThreadMin   = 4
 )
+
+// pipelineTitles names the cards of a pipeline by kind. They are literals
+// because ui/overlay imports no core; a kind not here is an engine's question.
+var pipelineTitles = map[string]string{
+	"gate-draft":          "Pipeline gate · the skeleton",
+	"gate-run":            "Pipeline gate · the draft",
+	"pipeline-ended":      "Pipeline ended",
+	"pipeline-unreadable": "Pipeline record unreadable",
+}
+
+// skeletonGate is the kind whose typed text is a note sent back to the
+// design session.
+const skeletonGate = "gate-draft"
 
 // FlowCardOption is one fix the manager offers (core.FlowOption): an answer
 // in the question's form, what it does with its pro and con, whether it is
@@ -354,9 +370,22 @@ func (o *FlowCardOverlay) Render() string {
 	text := func(s string, lines int) string {
 		return flowCardNormalStyle.Render(clipLines(para.Render(ui.CleanText(s)), lines)) + "\n"
 	}
+	// lines keeps s's own line breaks (CleanText would turn them into
+	// spaces), cleaning and wrapping each line, and cuts to n rows.
+	lines := func(s string, n int) string {
+		var rows []string
+		for _, line := range strings.Split(s, "\n") {
+			rows = append(rows, para.Render(ui.CleanText(line)))
+		}
+		return flowCardNormalStyle.Render(clipLines(strings.Join(rows, "\n"), n)) + "\n"
+	}
 
 	var b strings.Builder
-	b.WriteString(flowCardTitleStyle.Render("Flow question · "+ui.CleanText(o.card.Kind)) + "\n")
+	title, pipeline := pipelineTitles[o.card.Kind]
+	if !pipeline {
+		title = "Flow question · " + o.card.Kind
+	}
+	b.WriteString(flowCardTitleStyle.Render(ui.CleanText(title)) + "\n")
 	var where []string
 	for _, p := range []string{o.card.Session, o.card.Run, o.card.Story} {
 		if p != "" {
@@ -376,7 +405,11 @@ func (o *FlowCardOverlay) Render() string {
 	if main == "" {
 		main = o.card.Text
 	}
-	b.WriteString(text(main, flowCardTextLines))
+	mainLines := flowCardTextLines
+	if pipeline {
+		mainLines = flowCardGateLines
+	}
+	b.WriteString(lines(main, mainLines))
 	notes := []struct{ label, text string }{{"The spec says", o.card.Reading}}
 	if !slices.ContainsFunc(o.card.Options, func(opt FlowCardOption) bool { return opt.Recommended }) {
 		// An option the manager picked carries its own mark.
@@ -427,6 +460,9 @@ func (o *FlowCardOverlay) Render() string {
 			line, style = line+"_", flowCardNormalStyle
 		}
 		field = style.Render(para.Render(line)) + "\n"
+		if o.card.Kind == skeletonGate {
+			field = flowCardHintStyle.Render(para.Render("Or send the skeleton back with a note:")) + "\n" + field
+		}
 	}
 
 	var foot strings.Builder
@@ -564,6 +600,8 @@ func (o *FlowCardOverlay) hints() string {
 			h = append(h, "tab pick an answer")
 		case o.card.Discuss:
 			h = append(h, "tab write to the manager")
+		case o.card.Kind == skeletonGate:
+			h = append(h, "tab type a note")
 		default:
 			h = append(h, "tab type an answer")
 		}

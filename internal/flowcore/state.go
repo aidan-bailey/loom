@@ -49,6 +49,9 @@ type Common struct {
 	Threads     map[string][]Turn          `json:"threads,omitempty"` // each parked question's discussion, by key (Turn)
 	Why         string                     `json:"why,omitempty"`
 	AutoResumed bool                       `json:"auto_resumed,omitempty"`
+	// Pipeline is the id of the pipeline record that started this engine, ""
+	// for an engine started by hand; set once by start --pipeline, never changed.
+	Pipeline string `json:"pipeline,omitempty"`
 	// Rebuilt on every pass (planning amendment 2).
 	Phase string   `json:"phase,omitempty"`
 	Notes []string `json:"notes,omitempty"`

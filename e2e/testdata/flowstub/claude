@@ -1,0 +1,130 @@
+#!/bin/sh
+# The flow stub: a stand-in for Claude in the pipeline e2e tests (flow_pipeline_test.go).
+# With no -p it is the design session: it submits a committed skeleton once $FLOWSTUB_GO exists, then becomes the
+# fake Claude persona. With -p it is a headless flow agent: it logs its call, then prints the stream-json an agent
+# job reads. Settings come from FLOWSTUB_* variables the test sets.
+
+need() {
+	for name in "$@"; do
+		eval "value=\${$name-}"
+		if [ -z "$value" ]; then
+			echo "flowstub: $name is not set" >&2
+			exit 1
+		fi
+	done
+}
+
+prompt=""
+role=""
+resume=""
+headless=no
+prev=""
+for arg in "$@"; do
+	case "$prev" in
+	-p) prompt=$arg; headless=yes ;;
+	--agent) role=${arg#flow:} ;;
+	--resume) resume=$arg ;;
+	esac
+	prev=$arg
+done
+
+git_id() {
+	git -c user.name=flowstub -c user.email=flowstub@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"
+}
+
+if [ "$headless" = no ]; then
+	need FLOWSTUB_DIR FLOWSTUB_LOOM FLOWSTUB_PERSONA
+	(
+		out=${FLOWSTUB_OUT:-/dev/null}
+		step() {
+			name=$1
+			shift
+			result=$("$@" 2>&1)
+			code=$?
+			{
+				echo "== $name exit $code"
+				[ -n "$result" ] && echo "$result"
+			} >>"$out"
+			return $code
+		}
+		while [ ! -e "${FLOWSTUB_GO:-/nonexistent}" ]; do sleep 0.2; done
+		step "mkdir docs .claude" mkdir -p docs .claude &&
+			step "cp plan.md" cp "$FLOWSTUB_DIR/plan.md" docs/plan.md &&
+			step "cp spec.md" cp "$FLOWSTUB_DIR/spec.md" docs/spec.md &&
+			step "cp flow.toml" cp "$FLOWSTUB_DIR/flow.toml" .claude/flow.toml &&
+			step "git add" git add -f docs/plan.md docs/spec.md .claude/flow.toml &&
+			step commit git_id commit --no-verify -q -m "docs: the flow stub's plan and spec" -- docs/plan.md docs/spec.md .claude/flow.toml &&
+			step "flow submit docs/plan.md" "$FLOWSTUB_LOOM" flow submit docs/plan.md &&
+			step "flow approve docs/plan.md" "$FLOWSTUB_LOOM" flow approve docs/plan.md
+	) >/dev/null 2>&1 &
+	exec "$FLOWSTUB_PERSONA" "$@"
+fi
+
+need FLOWSTUB_DIR FLOWSTUB_LOG
+
+resumed=no
+[ -n "$resume" ] && resumed=yes
+# A drafter's paths come out of its prompt.
+qpath=$(printf '%s\n' "$prompt" | sed -n 's/.*Question round: write only \(.*\), then report\..*/\1/p' | head -n 1)
+dpath=$(printf '%s\n' "$prompt" | sed -n 's/.*If \(.*\) already holds a draft.*/\1/p' | head -n 1)
+target=""
+if [ "$role" = drafter ]; then
+	if [ -n "$qpath" ]; then target=$qpath; elif [ -n "$dpath" ]; then target=$dpath; fi
+fi
+
+echo "role=$role phase=start resume=$resumed flow_root=${LOOM_FLOW_ROOT-} launch=${LOOM_LAUNCH-} cwd=$(pwd) target=$target" >>"$FLOWSTUB_LOG"
+
+sid=$resume
+[ -z "$sid" ] && sid="flowstub-$$-$(date +%s)"
+printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+
+report='STATUS: DONE'
+case "$role" in
+drafter)
+	if [ -n "$qpath" ]; then
+		n=0
+		while [ -n "${FLOWSTUB_HOLD-}" ] && [ -e "$FLOWSTUB_HOLD" ] && [ "$n" -lt 480 ]; do
+			sleep 0.5
+			n=$((n + 1))
+		done
+		mkdir -p "$(dirname "$qpath")"
+		printf '## Names used\nnone\n\n## Names defined\nnone\n\n## Proposed\nnone\n\n## Entry lines\nnone\n\n## Size\n- Story 1: 1 subtask\n' >"$qpath.tmp" && mv "$qpath.tmp" "$qpath"
+		report='Wrote the questions file.\nSTATUS: DONE'
+	elif [ -n "$dpath" ] && [ "$resumed" = yes ]; then
+		case "$prompt" in
+		*"This is a fix job"*) ;;
+		*)
+			mkdir -p "$(dirname "$dpath")/risk"
+			cp "$FLOWSTUB_DIR/S1.md" "$dpath"
+			echo none >"$(dirname "$dpath")/risk/S1.md"
+			report='Drafted Story 1.\nSTATUS: DONE'
+			;;
+		esac
+	fi
+	;;
+skeleton-reviewer)
+	report='FINDING none\nCOVERAGE spec read; contract lines 1; files: flowstub/hello.txt\nSTATUS: DONE'
+	;;
+manager)
+	report='ANSWER: nothing to change; the skeleton stands\nSTATUS: DONE'
+	;;
+risk-reviewer)
+	report='FINDING none\nCOVERAGE Tasks 1.1 read\nSTATUS: DONE'
+	;;
+premise-check)
+	report='0 flags: 0 hold, 0 cosmetic, 0 design, 0 unsure\nSTATUS: DONE'
+	;;
+junior-dev | intermediate-dev)
+	mkdir -p flowstub
+	echo 'hello from the flow stub' >flowstub/hello.txt
+	git add flowstub/hello.txt
+	git_id commit --no-verify -q -m "feat: write the greeting" -- flowstub/hello.txt >/dev/null 2>&1
+	report='Built Story 1.\nSTATUS: DONE'
+	;;
+code-quality-reviewer | story-reviewer)
+	report='VERDICT: APPROVED\nSTATUS: DONE'
+	;;
+esac
+
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","total_cost_usd":0.01,"num_turns":1,"result":"%s"}\n' "$sid" "$report"
+exit 0

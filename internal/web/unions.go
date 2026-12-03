@@ -2,8 +2,11 @@ package web
 
 import (
 	"reflect"
+	"slices"
 
+	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowview"
 )
 
@@ -81,6 +84,17 @@ type flowCell string
 // flowStepKind types flowStepJSON.Kind.
 type flowStepKind string
 
+// flowPipelineState types flowPipelineJSON.State.
+type flowPipelineState string
+
+// flowPipelineStates is the states of a pipeline record this build knows: the
+// union lists them (and "", a state it doesn't), and flowSummary sends only
+// these, so one list serves both and a dropped state fails the union's test.
+var flowPipelineStates = []string{
+	flowpipe.StateSubmitted, flowpipe.StateDrafting, flowpipe.StateDrafted, flowpipe.StateRunning,
+	flowpipe.StateEnded, flowpipe.StateCancelled,
+}
+
 // flowQuestionKind types flowQuestionJSON.Kind and flowSummaryJSON.Asks.
 type flowQuestionKind string
 
@@ -129,6 +143,8 @@ func unions() map[reflect.Type]union {
 			"needs-context", "blocked-decision", "design-finding", "premise-design", "unresolved-findings",
 			"gate-failure", "agent-failed", "tree-moved", "docs-strayed", "usage-limit", "lane", "commit-failed",
 			flowcore.KindSettle, flowcore.KindTriage, flowcore.KindPlanCheck, flowcore.KindForm, flowcore.KindOpenFinding,
+			core.FlowCardGateDraft, core.FlowCardGateRun, core.FlowCardPipelineEnded, core.FlowCardPipelineUnreadable,
 			"engine-lost", ""}},
+		reflect.TypeFor[flowPipelineState](): {"FlowPipelineState", append(slices.Clone(flowPipelineStates), "")},
 	}
 }

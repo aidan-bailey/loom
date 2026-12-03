@@ -1,6 +1,6 @@
 # flow
 
-The agent flow loom ships: the `flow` Claude plugin (`plugin/`: 15 pinned agents, the owner-started skills `/flow:init`, `/flow:draft`, `/flow:run` and `/flow:retro`, the preloaded `flow:habits`, and the dispatch and design-session guides), the tools behind `loom flow` (`lib/`, Python and bash), and loom's copy of superpowers specialised for Claude Code (`superpowers/`, a squashed subtree of obra/superpowers), embedded in the binary. `session` writes a copy into each Claude launch's hooks folder (`Write`). Full reference in [`README.md`](README.md).
+The agent flow loom ships: the `flow` Claude plugin (`plugin/`: 15 pinned agents, the owner-started skills `/flow:init` and `/flow:retro`, the preloaded `flow:habits`, and the dispatch and design-session guides), the tools behind `loom flow` (`lib/`, Python and bash), and loom's copy of superpowers specialised for Claude Code (`superpowers/`, a squashed subtree of obra/superpowers), embedded in the binary. `session` writes a copy into each Claude launch's hooks folder (`Write`). Full reference in [`README.md`](README.md).
 
 ## Rules when modifying this package
 

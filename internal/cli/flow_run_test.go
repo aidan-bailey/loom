@@ -15,8 +15,10 @@ import (
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowdraft"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/sched"
+	"github.com/aidan-bailey/loom/session/claudemod"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1005,6 +1007,90 @@ func TestLiveEngine_AJobThatHasNotEnded(t *testing.T) {
 	assert.False(t, live(1), "a job that has ended")
 	assert.True(t, live(2), "a job that runs")
 	assert.False(t, live(99), "a job the queue does not know")
+}
+
+func TestFlowRun_StartPipelineStoresTheIdAndShowPrintsIt(t *testing.T) {
+	d, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	// The daemon holds the launch, as approve's would have: a job under a
+	// pipeline launch it does not hold is refused.
+	launch := d.loop.PipelineLaunchForTest("design", t.TempDir(), "plan")
+	t.Setenv(claudemod.EnvLaunch, launch)
+	savePipelineRecord(t, state, flowpipe.StateDrafted, func(r *flowpipe.Record) { r.Launch = launch })
+
+	out, _, err := runRun(t, "", "start", "docs/plan.md", "--pipeline", "plan")
+	require.NoError(t, err, out)
+	assert.Equal(t, "started plan, job 1\n", out)
+	raw, err := os.ReadFile(filepath.Join(state, "runs", "plan.json"))
+	require.NoError(t, err)
+	var flat map[string]any
+	require.NoError(t, json.Unmarshal(raw, &flat))
+	assert.Equal(t, "plan", flat["pipeline"])
+	shown, _, err := runRun(t, "", "show", "plan")
+	require.NoError(t, err, shown)
+	assert.Contains(t, shown, "plan: docs/plan.md\npipeline: plan\n")
+
+	// No flag: no key, no line.
+	require.NoError(t, os.Remove(filepath.Join(state, "runs", "plan.json")))
+	out, _, err = runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err, out)
+	raw, err = os.ReadFile(filepath.Join(state, "runs", "plan.json"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), `"pipeline"`)
+	shown, _, err = runRun(t, "", "show", "plan")
+	require.NoError(t, err, shown)
+	assert.NotContains(t, shown, "pipeline:")
+}
+
+func TestFlowRun_StartPipelineRefusesARecordNotAtItsGate(t *testing.T) {
+	record := func(st string, mutate func(*flowpipe.Record)) func(*testing.T, string) {
+		return func(t *testing.T, state string) { savePipelineRecord(t, state, st, mutate) }
+	}
+	raw := func(body string) func(*testing.T, string) {
+		return func(t *testing.T, state string) {
+			require.NoError(t, os.MkdirAll(flowpipe.Dir(state), 0o700))
+			require.NoError(t, os.WriteFile(flowpipe.Path(state, "plan"), []byte(body), 0o600))
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		id    string
+		setup func(t *testing.T, state string)
+		want  string
+	}{
+		{"no record", "plan", func(*testing.T, string) {}, "pipeline plan has no record"},
+		{"a torn file", "plan", raw("{"), "pipeline plan: "},
+		{"a newer record", "plan", raw(`{"schema":2,"id":"plan","state":"drafted","plan":"docs/plan.md","launch":"` + pipelineLaunch + `"}`),
+			"pipeline plan is from a newer loom"},
+		{"another plan's record", "plan", record(flowpipe.StateDrafted, func(r *flowpipe.Record) { r.Plan = "docs/other.md" }),
+			"pipeline plan is for docs/other.md, not docs/plan.md"},
+		{"submitted", "plan", record(flowpipe.StateSubmitted, nil), "loom flow run start: pipeline plan is submitted, not drafted; nothing was started"},
+		{"running", "plan", record(flowpipe.StateRunning, nil), "pipeline plan is running, not drafted; nothing was started"},
+		{"ended", "plan", record(flowpipe.StateEnded, nil), "pipeline plan is ended, not drafted; nothing was started"},
+		{"a bad id", "../x", func(*testing.T, string) {}, "bad pipeline id"},
+		{"no launch", "plan", record(flowpipe.StateDrafted, func(r *flowpipe.Record) { r.Launch = "" }), "pipeline plan was not approved"},
+		{"no launch on either side", "plan", func(t *testing.T, state string) {
+			t.Setenv(claudemod.EnvLaunch, "")
+			savePipelineRecord(t, state, flowpipe.StateDrafted, func(r *flowpipe.Record) { r.Launch = "" })
+		}, "pipeline plan was not approved"},
+		{"another launch", "plan", record(flowpipe.StateDrafted, func(r *flowpipe.Record) { r.Launch = "pipeline:8:plan" }), "pipeline plan was not approved"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+			t.Setenv(claudemod.EnvLaunch, pipelineLaunch)
+			c.setup(t, state)
+			jobs := len(d.jobs())
+			runs := dirFiles(t, filepath.Join(state, "runs"))
+
+			_, _, err := runRun(t, "", "start", "docs/plan.md", "--pipeline", c.id)
+			assert.Equal(t, exitUsage, exitCode(t, err))
+			assert.ErrorContains(t, err, "loom flow run start: "+strings.TrimPrefix(c.want, "loom flow run start: "))
+			if c.name == "a torn file" {
+				assert.ErrorContains(t, err, "bad JSON")
+			}
+			assert.Equal(t, runs, dirFiles(t, filepath.Join(state, "runs")), "no state written")
+			assert.Len(t, d.jobs(), jobs, "nothing queued")
+		})
+	}
 }
 
 // Cancel cancels every agent run in flight, not only the last one named: a

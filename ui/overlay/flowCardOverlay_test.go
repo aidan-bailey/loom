@@ -32,6 +32,68 @@ func typeFlowCard(o *FlowCardOverlay, s string) {
 
 func renderFlowCard(o *FlowCardOverlay) string { return ansi.Strip(o.Render()) }
 
+func TestFlowCardOverlay_APipelineKindHasItsOwnTitle(t *testing.T) {
+	for kind, title := range map[string]string{
+		"gate-draft":          "Pipeline gate · the skeleton",
+		"gate-run":            "Pipeline gate · the draft",
+		"pipeline-ended":      "Pipeline ended",
+		"pipeline-unreadable": "Pipeline record unreadable",
+	} {
+		out := renderFlowCard(NewFlowCardOverlay(FlowCardView{Kind: kind, Text: "lines"}))
+		assert.Contains(t, out, title, kind)
+		assert.NotContains(t, out, "Flow question", kind)
+	}
+	out := renderFlowCard(NewFlowCardOverlay(FlowCardView{Kind: "commit-failed", Text: "x"}))
+	assert.Contains(t, out, "Flow question · commit-failed")
+}
+
+func TestFlowCardOverlay_AGateBodyIsClippedLaterThanAQuestion(t *testing.T) {
+	lines := func(n int) string {
+		var s []string
+		for i := 1; i <= n; i++ {
+			s = append(s, fmt.Sprintf("line %d", i))
+		}
+		return strings.Join(s, "\n")
+	}
+	long := renderFlowCard(NewFlowCardOverlay(FlowCardView{Kind: "gate-draft", Text: lines(25)}))
+	assert.Contains(t, long, "line 19")
+	assert.Contains(t, long, "…")
+	assert.NotContains(t, long, "line 20")
+
+	short := renderFlowCard(NewFlowCardOverlay(FlowCardView{Kind: "gate-draft", Text: lines(15)}))
+	assert.Contains(t, short, "line 15")
+	assert.NotContains(t, short, "…")
+
+	question := renderFlowCard(NewFlowCardOverlay(FlowCardView{Kind: "needs-context", Text: lines(25)}))
+	assert.Contains(t, question, "line 9")
+	assert.NotContains(t, question, "line 10")
+}
+
+func TestFlowCardOverlay_ASkeletonGateAsksForANote(t *testing.T) {
+	gate := func() *FlowCardOverlay {
+		return NewFlowCardOverlay(FlowCardView{Kind: "gate-draft", Text: "Budget", Words: []string{"approve", "cancel"}, FreeText: true})
+	}
+	out := renderFlowCard(gate())
+	assert.Contains(t, out, "Or send the skeleton back with a note:")
+	assert.Contains(t, out, "tab type a note")
+	assert.NotContains(t, out, "tab type an answer")
+
+	_, answer, act := gate().HandleKeyPress(capsKey("1"))
+	assert.Equal(t, FlowCardAnswer, act)
+	assert.Equal(t, "approve", answer)
+
+	typed := gate()
+	typed.HandleKeyPress(capsKey("tab"))
+	typeFlowCard(typed, "tighten story 3")
+	_, answer, act = typed.HandleKeyPress(capsKey("enter"))
+	assert.Equal(t, FlowCardAnswer, act, "a card with no discussion answers on enter")
+	assert.Equal(t, "tighten story 3", answer)
+
+	other := renderFlowCard(NewFlowCardOverlay(FlowCardView{Kind: "agent-failed", Text: "it failed", Words: []string{"retry", "stop"}, FreeText: true}))
+	assert.Contains(t, other, "tab type an answer")
+	assert.NotContains(t, other, "Or send the skeleton back")
+}
+
 func TestFlowCardOverlay_ANumberKeyAnswersWithItsWord(t *testing.T) {
 	o := flowCardWords("retry", "stop")
 

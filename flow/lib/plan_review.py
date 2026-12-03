@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Which stories of a plan /flow:draft drafted its plan review (flow:risk-reviewer) reads.
+"""Which stories of a plan the draft engine drafted its plan review (flow:risk-reviewer) reads.
 
 usage: plan_review.py --select PLAN
 
@@ -147,7 +147,7 @@ def selection_lines(chosen: list[tuple[str, list[str], str]]) -> list[str]:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="plan_review.py", usage="%(prog)s --select PLAN",
-                                     description="Print which stories /flow:draft's plan review reads, before it starts.")
+                                     description="Print which stories the draft engine's plan review reads, before it starts.")
     parser.add_argument("--select", action="store_true", help="print which stories the plan review reads (required)")
     parser.add_argument("plan", type=Path, help="the joined plan")
     args = parser.parse_args(argv)

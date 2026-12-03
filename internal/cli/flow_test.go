@@ -144,6 +144,13 @@ func TestFlowTool_EveryToolStartsUnderIsolatedPython(t *testing.T) {
 	}
 }
 
+func TestFlowTools_ShortsNameNoRemovedSkill(t *testing.T) {
+	for _, tool := range flowTools {
+		assert.NotContains(t, tool.short, "/flow:draft", tool.name)
+		assert.NotContains(t, tool.short, "/flow:run", tool.name)
+	}
+}
+
 func TestFlowPath_PrintsAPluginFileOnlyInsideASession(t *testing.T) {
 	root := fakeFlowRoot(t, nil)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "plugin", "docs", "dispatch.md"), []byte("d"), 0o600))

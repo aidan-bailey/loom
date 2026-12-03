@@ -10,12 +10,15 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowdraft"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/spf13/cobra"
@@ -93,11 +96,14 @@ func (d *client) queueEngine(st *flowrun.State, cwd string) error {
 var leadingDate = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}-`)
 
 func newFlowRunStartCmd() *cobra.Command {
-	return &cobra.Command{
+	var pipeline string
+	cmd := &cobra.Command{
 		Use:   "start PLAN",
 		Short: "Check the repo and the plan, write the run's state, and queue its engine",
 		Long: "Refuses (exit 2) on a dirty tree, a doctor or check-plan FAIL, and while another run or a draft here hasn't " +
-			"ended; exit 125 outside a session or when nothing was queued. Prints `started <run>, job <N>`.",
+			"ended; exit 125 outside a session or when nothing was queued. --pipeline ID stores the pipeline record's id in the " +
+			"state, and refuses (exit 2) a record that is missing, unreadable, newer, another plan's, not drafted, or not " +
+			"approved under this launch. Prints `started <run>, job <N>`.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
@@ -136,6 +142,9 @@ func newFlowRunStartCmd() *cobra.Command {
 			plan, err := repoRelative(cwd, here, args[0])
 			if err != nil {
 				return &ExitError{Code: exitUsage, Msg: "loom flow run: the plan " + err.Error()}
+			}
+			if err := checkPipeline(dirs, engineRun, pipeline, plan, flowpipe.StateDrafted); err != nil {
+				return err
 			}
 			raw, fails, err := tools.CheckPlan(plan)
 			switch {
@@ -188,6 +197,7 @@ func newFlowRunStartCmd() *cobra.Command {
 					Start:   time.Now().UTC().Format(time.RFC3339),
 					Roster:  strings.TrimSpace(string(roster)), // the file holds the whole line (flow.RosterID)
 					Profile: blockLine(blocks["supervisor"], "Profile: "), Memo: map[string]json.RawMessage{},
+					Pipeline: pipeline,
 				},
 				DesignStage: designStage(string(text)),
 				Part:        partLine(string(text)),
@@ -237,6 +247,8 @@ func newFlowRunStartCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&pipeline, "pipeline", "", "the id of the pipeline record this run belongs to")
+	return cmd
 }
 
 // splitBlocks is `conf show --for supervisor`'s output by its [role]
@@ -706,10 +718,11 @@ func newFlowRunAnswerCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			unlock, err := lockRunState(dirs.runs)
+			lock, err := lockRunState(dirs.runs)
 			if err != nil {
 				return err
 			}
+			unlock := sync.OnceFunc(lock)
 			defer unlock()
 			st, err := loadRun(dirs.runs, id)
 			if err != nil {
@@ -720,6 +733,21 @@ func newFlowRunAnswerCmd() *cobra.Command {
 			}
 			if key != "" && st.Question.Key != key {
 				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run answer: %s's open question is %s, not %s; nothing was answered", id, st.Question.Key, key)}
+			}
+			if pipelineHandOff(dirs, &st.Common) {
+				if from != flowcore.FromOwner {
+					return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run answer: %s belongs to pipeline %s, whose answers go to the daemon as the owner's; "+
+						"use --from owner, or answer on the board or in the TUI", id, st.Pipeline)}
+				}
+				question := st.Question.Key
+				unlock() // the daemon's command takes the lock
+				if err := handOff(c, engineRun, st.Plan, cwd, func(d *client, sess core.InstanceID) error {
+					return handAnswer(d, sess, id, question, string(text))
+				}); err != nil {
+					return err
+				}
+				fmt.Fprintf(c.OutOrStdout(), "answered %s: the daemon runs the answer under pipeline %s's launch\n", id, st.Pipeline)
+				return nil
 			}
 			word, err := flowrun.CheckAnswer(st.Question.Kind, string(text))
 			if err != nil {
@@ -870,14 +898,18 @@ func newFlowRunResumeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			unlock, err := lockRunState(dirs.runs)
+			lock, err := lockRunState(dirs.runs)
 			if err != nil {
 				return err
 			}
+			unlock := sync.OnceFunc(lock)
 			defer unlock()
 			st, err := loadRun(dirs.runs, id)
 			if err != nil {
 				return err
+			}
+			if pipelineHandOff(dirs, &st.Common) {
+				return handOffResume(c, engineRun, id, st.Pipeline, st.Plan, cwd, auto, unlock)
 			}
 			return resumeEngine(c, engineRun, id, &st.Common, auto,
 				func(d *client) error { return d.queueEngine(st, cwd) },
@@ -1013,6 +1045,9 @@ func newFlowRunShowCmd() *cobra.Command {
 			}
 			w := c.OutOrStdout()
 			fmt.Fprintf(w, "%s: %s, %s\nplan: %s\n", st.ID, status, st.Phase, st.Plan)
+			if st.Pipeline != "" {
+				fmt.Fprintf(w, "pipeline: %s\n", st.Pipeline)
+			}
 			for _, s := range st.Stories {
 				r := s.Row
 				status := r.Status

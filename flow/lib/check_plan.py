@@ -36,7 +36,7 @@ gave the stories it listed a narrower first review in the run. The owner removed
 the check reads nothing from the line and prints a `WARN [lint]` line saying it is ignored, never a FAIL.
 
 Two lints read the stories' text and print a `WARN [lint]` line each, never a FAIL (loom flow run
-re-checks a parked run's plan, and a heuristic must not park it for good; /flow:draft sends each to its
+re-checks a parked run's plan, and a heuristic must not park it for good; the draft engine sends each to its
 story's fix job; --json prints none). A `Fails without: <test>: <code>` line names its tests
 (backticked, several joined by commas and `and`, or one name as written): an identifier that neither
 the plan's code blocks nor the repo's tracked files hold is warned of, as a test renamed or never
@@ -49,7 +49,7 @@ a lane beside the first under loom flow run: `**Parallel:** 3+4, 7+8`. Each pair
 right after it, with disjoint Files and at most one exclusive build; a pair that isn't fails the check,
 as does a second Parallel line. --json marks each pair's second story `"lane": true`.
 
-check_plan.py --skeleton PLAN.md checks a skeleton before /flow:draft drafts it instead: its head, its
+check_plan.py --skeleton PLAN.md checks a skeleton before the draft engine drafts it instead: its head, its
 names contract's rules and its story list (plan_skeleton.py says which). It needs no profile, prints
 one FAIL line a problem, and on a pass `OK: <plan>: skeleton; <n> stories; contract <m> lines`. With --json
 a pass prints one JSON line instead, the story list the draft engine reads: `spec`, `part`, `budget_draft`,
@@ -597,7 +597,7 @@ def check(text: str, plan: Path, markers: Sequence[str]) -> tuple[list[Story], l
 
 def lint_warnings(stories: list[Story], plan: Path) -> list[str]:
     """The lints over the stories' text: a WARN each, never a FAIL, since `loom flow run` re-checks a parked run's plan
-    and a heuristic must not park it for good; /flow:draft sends each to its story's fix job."""
+    and a heuristic must not park it for good; the draft engine sends each to its story's fix job."""
     root = repo_root(plan)
     return (fails_without_problems(stories, root) + private_link_problems(stories, root) + cap_warnings(stories)
             + brief_warnings(stories) + sketch_warnings(stories, plan))

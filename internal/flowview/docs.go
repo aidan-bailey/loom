@@ -62,6 +62,8 @@ func (f *flow) docPath(doc string) (string, error) {
 		return "", fmt.Errorf("the flow %s has no %s: %s", f.plan, doc, why)
 	}
 	switch {
+	case f.badPipe != nil:
+		return refuse("its pipeline record is unreadable")
 	case doc == DocSpec:
 		if !f.specExists {
 			return refuse("no spec file")

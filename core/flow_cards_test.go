@@ -11,6 +11,7 @@ import (
 
 	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/sched"
@@ -837,6 +838,380 @@ func TestFlowAuto_TheCardGoesWhenTheRunEnds(t *testing.T) {
 	assert.Nil(t, f.m.viewOf(f.inst).Flows[0].Card)
 	assert.Empty(t, f.m.flows[f.id].lost)
 	assert.Empty(t, f.m.flows[f.id].resumed)
+}
+
+// pipeQuestion is the summary of draft p-draft parked on a question, shown for
+// the pipeline rec whose own engine it is.
+func (f *pipeFix) pipeQuestion(rec *flowpipe.Record) flowview.Summary {
+	s := f.pipeSummary(rec, seen("p-draft", flowrun.Parked), nil)
+	s.Status = flowrun.Parked
+	s.OpenQuestion = &flowrun.Question{Key: "needs-context:p-draft-s1", Kind: flowrun.KindNeedsContext, Story: "1", Text: "NEEDS_CONTEXT"}
+	return s
+}
+
+// lastCall is the command run last.
+func (f *pipeFix) lastCall(t *testing.T) actCall {
+	t.Helper()
+	require.NotEmpty(t, f.calls)
+	return f.calls[len(f.calls)-1]
+}
+
+func TestAnswerFlow_APipelinesEngineRunsUnderTheRecordsEnvironment(t *testing.T) {
+	f := pipeFixture(t)
+	withAccounts(t, f.m, "sess", "rec")
+	f.inst.SetAccount("sess")
+	sessEnv, err := f.m.accountEnv("sess")
+	require.NoError(t, err)
+	recEnv, err := f.m.accountEnv("rec")
+	require.NoError(t, err)
+	rec := f.load(t)
+	rec.Account = "rec"
+	f.save(t, rec)
+	root := writeCopy(t, f.gitDir, "p")
+	f.sums = []flowview.Summary{f.pipeQuestion(rec)}
+	f.look(t)
+
+	f.m.AnswerFlow(f.id, "p-draft", "needs-context:p-draft-s1", "Port 4300.", 5)
+	f.pump(t)
+	c := f.lastCall(t)
+	assert.Equal(t, []string{"draft", "answer", "p-draft", "--from", "owner", "--key=needs-context:p-draft-s1"}, c.args)
+	assert.Contains(t, c.env, "LOOM_LAUNCH="+flowpipe.LaunchOf(uint64(f.id), "p"))
+	assert.Contains(t, c.env, "LOOM_FLOW_ROOT="+root)
+	for _, e := range recEnv {
+		assert.Contains(t, c.env, e, "the record's account bills the engine")
+	}
+	assert.NotContains(t, c.env, "LOOM_LAUNCH=L1")
+	assert.NotContains(t, c.env, "LOOM_FLOW_ROOT="+f.root, "not the session's own flow root")
+	for _, e := range sessEnv {
+		assert.NotContains(t, c.env, e, "not the session's account")
+	}
+}
+
+func TestAnswerFlow_ASessionNeverAdoptedStillAnswersItsPipeline(t *testing.T) {
+	f := pipeFixtureOf(t, false, false)
+	root := writeCopy(t, f.gitDir, "p")
+	f.sums = []flowview.Summary{f.pipeQuestion(f.load(t))}
+	f.look(t)
+	f.m.AnswerFlow(f.id, "p-draft", "needs-context:p-draft-s1", "x", 5)
+	f.pump(t)
+	c := f.lastCall(t)
+	assert.Contains(t, c.env, "LOOM_FLOW_ROOT="+root)
+
+	// A summary with no pipeline over that fixture is refused, as today.
+	calls := len(f.calls)
+	q := &flowrun.Question{Key: "needs-context:r-s1-dev1", Kind: flowrun.KindNeedsContext, Story: "1", Text: "NEEDS_CONTEXT"}
+	f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindRun, Status: flowrun.Parked, Run: "r", OpenQuestion: q}}
+	f.look(t)
+	f.m.AnswerFlow(f.id, "r", q.Key, "x", 6)
+	r := requestReply(t, f.m, 6)
+	assert.ErrorIs(t, r.Err, ErrRefused)
+	assert.Contains(t, r.Err.Error(), errLaunchNotAdopted.Error())
+	assert.Len(t, f.calls, calls)
+}
+
+func TestAnswerFlow_APipelinesGoneCopyIsRefused(t *testing.T) {
+	f := pipeFixture(t)
+	f.sums = []flowview.Summary{f.pipeQuestion(f.load(t))}
+	f.look(t)
+	require.NoDirExists(t, flowpipe.CopyDir(f.gitDir, "p"))
+	calls := len(f.calls)
+	f.m.AnswerFlow(f.id, "p-draft", "needs-context:p-draft-s1", "x", 5)
+	r := requestReply(t, f.m, 5)
+	assert.ErrorIs(t, r.Err, ErrRefused)
+	assert.Contains(t, r.Err.Error(), "the pipeline's flow files are gone")
+	assert.Len(t, f.calls, calls, "no command ran")
+}
+
+func TestAnswerFlow_AnotherEnginesSummaryKeepsTheSessionsEnvironment(t *testing.T) {
+	rows := []struct {
+		name   string
+		state  string
+		engine string
+	}{
+		{"a run started by hand after the pipeline was cancelled", flowpipe.StateCancelled, ""},
+		{"an ended record whose own engine it is", flowpipe.StateEnded, "p"},
+		{"another plan's engine, under a live record", flowpipe.StateDrafting, ""},
+	}
+	for _, row := range rows {
+		f := pipeFixture(t)
+		writeCopy(t, f.gitDir, "p")
+		rec := f.load(t)
+		rec.State = row.state
+		s := f.pipeQuestion(rec)
+		s.EnginePipeline = row.engine
+		f.sums = []flowview.Summary{s}
+		f.look(t)
+		f.m.AnswerFlow(f.id, "p-draft", "needs-context:p-draft-s1", "x", 5)
+		f.pump(t)
+		c := f.lastCall(t)
+		assert.Contains(t, c.env, "LOOM_LAUNCH=L1", row.name)
+		assert.Contains(t, c.env, "LOOM_FLOW_ROOT="+f.root, row.name)
+	}
+}
+
+// lostPipelineRun is the summary of a running run r, on engine job 7 the queue
+// does not hold, written an hour ago, which belongs to the pipeline rec.
+func (f *pipeFix) lostPipelineRun(rec *flowpipe.Record) flowview.Summary {
+	s := f.pipeSummary(rec, seen("p-draft", flowcore.Done), seen("r", flowcore.Running))
+	s.Stage, s.Status, s.Engine, s.Total = flowview.StageRun, flowrun.Running, 7, 2
+	s.RunWritten = f.now.Add(-time.Hour)
+	return s
+}
+
+func TestFlowAuto_APipelinesLostEngineIsResumedUnderTheRecordsEnvironment(t *testing.T) {
+	for _, hooked := range []bool{true, false} {
+		f := pipeFixtureOf(t, hooked, hooked)
+		rec := f.load(t)
+		rec.State = flowpipe.StateRunning
+		f.save(t, rec)
+		root := writeCopy(t, f.gitDir, "p")
+		f.sums = []flowview.Summary{f.lostPipelineRun(rec)}
+		before := len(f.calls)
+		f.look(t)
+		require.Len(t, f.calls, before+1, "hooked %v", hooked)
+		c := f.lastCall(t)
+		assert.Equal(t, []string{"run", "resume", "r", "--auto"}, c.args)
+		assert.Contains(t, c.env, "LOOM_LAUNCH="+flowpipe.LaunchOf(uint64(f.id), "p"))
+		assert.Contains(t, c.env, "LOOM_FLOW_ROOT="+root)
+		assert.NotContains(t, c.env, "LOOM_LAUNCH=L1")
+		f.look(t)
+		assert.Len(t, f.calls, before+1, "a second look runs nothing")
+	}
+}
+
+func TestFlowAuto_AnUnknownGitDirLeavesThePipelinesResumeForTheNextLook(t *testing.T) {
+	f := pipeFixture(t)
+	rec := f.load(t)
+	rec.State = flowpipe.StateRunning
+	f.save(t, rec)
+	root := writeCopy(t, f.gitDir, "p")
+	f.sums = []flowview.Summary{f.lostPipelineRun(rec)}
+	f.gitErr = errors.New("git timed out")
+	before := len(f.calls)
+	f.look(t)
+	assert.Len(t, f.calls, before, "no command runs")
+	assert.Nil(t, f.m.viewOf(f.inst).Flows[0].Card, "no engine-lost card yet")
+	assert.Empty(t, f.m.flows[f.id].resumed, "job 7 is not marked tried")
+
+	f.gitErr = nil
+	f.look(t)
+	require.Len(t, f.calls, before+1)
+	assert.Contains(t, f.lastCall(t).env, "LOOM_FLOW_ROOT="+root)
+	f.look(t)
+	assert.Len(t, f.calls, before+1, "a third look runs nothing")
+
+	// An account the registry lacks is final: tried at once, the card says why.
+	g := pipeFixture(t)
+	grec := g.load(t)
+	grec.State, grec.Account = flowpipe.StateRunning, "ghost"
+	g.save(t, grec)
+	writeCopy(t, g.gitDir, "p")
+	g.sums = []flowview.Summary{g.lostPipelineRun(grec)}
+	gbefore := len(g.calls)
+	g.look(t)
+	assert.True(t, g.m.flows[g.id].resumed[7], "the loss is marked tried")
+	card := g.m.viewOf(g.inst).Flows[0].Card
+	require.NotNil(t, card)
+	assert.Contains(t, card.Text, "the pipeline's account: account \"ghost\" isn't registered")
+	g.look(t)
+	assert.Len(t, g.calls, gbefore, "nothing runs, then or later")
+}
+
+func TestReadFlow_PricingTakesTheAccountsEnvironmentAlone(t *testing.T) {
+	f := pipeFixture(t)
+	boardFixture(t, f.flowFixture)
+	withAccounts(t, f.m, "sess")
+	f.inst.SetAccount("sess")
+	acct, err := f.m.accountEnv("sess")
+	require.NoError(t, err)
+	var envs [][]string
+	swap(t, &runFlowCosts, func(dir string, env []string, args ...string) ([]byte, error) {
+		envs = append(envs, env)
+		if args[0] == "design" {
+			return []byte(`{"sessions": [{"session": "x"}], "total": {"usd": 3.14}}`), nil
+		}
+		return []byte(`{"run": "r", "agents": [], "managers": [], "total": {"usd": 1.75}}`), nil
+	})
+	rec := f.load(t)
+	rec.State = flowpipe.StateRunning
+	f.sums = []flowview.Summary{f.lostPipelineRun(rec)}
+	f.look(t)
+	f.m.ReadFlow(f.id, "docs/p.md", 1)
+	r := replyFor(t, f.pump(t), 1)
+	require.NoError(t, r.Err)
+	require.NotEmpty(t, envs)
+	for _, env := range envs {
+		assert.Equal(t, acct, env, "the account's entries alone")
+		assert.NotContains(t, strings.Join(env, "\n"), "LOOM_FLOW_ROOT")
+		assert.NotContains(t, strings.Join(env, "\n"), "LOOM_LAUNCH")
+	}
+}
+
+// cardAfter looks at f's summaries and returns the first summary's card and
+// the session view's NeedsYou.
+func (f *pipeFix) cardAfter(t *testing.T) (*FlowCard, bool) {
+	t.Helper()
+	f.look(t)
+	v := f.m.viewOf(f.inst)
+	require.NotEmpty(t, v.Flows)
+	return v.Flows[0].Card, v.NeedsYou()
+}
+
+func TestFlowCards_TheFirstGateIsTheSkeletonsCard(t *testing.T) {
+	f := pipeFixture(t)
+	rec := f.load(t)
+	rec.State = flowpipe.StateSubmitted
+	s := f.pipeSummary(rec, nil, nil)
+	s.GateText = "Budget: draft $15\n1 One deep brief"
+	f.sums = []flowview.Summary{s}
+	card, needs := f.cardAfter(t)
+	require.NotNil(t, card)
+	assert.Equal(t, FlowCardGateDraft, card.Kind)
+	assert.Equal(t, "p", card.Run)
+	assert.Equal(t, "gate:p:submitted", card.Key)
+	assert.Equal(t, []string{"approve", "cancel"}, card.Words)
+	assert.True(t, card.FreeText)
+	assert.Equal(t, s.GateText, card.Text)
+	assert.True(t, needs, "a pipeline card counts as NeedsYou")
+
+	rec.Failure = "the pause failed"
+	f.sums = []flowview.Summary{f.pipeSummary(rec, nil, nil)}
+	f.sums[0].GateText = s.GateText
+	card, _ = f.cardAfter(t)
+	require.NotNil(t, card)
+	assert.Equal(t, s.GateText+"\nthe last action failed: the pause failed", card.Text)
+}
+
+func TestFlowCards_TheSecondGateIsTheRunsCard(t *testing.T) {
+	f := pipeFixture(t)
+	rec := f.load(t)
+	rec.State = flowpipe.StateDrafted
+	s := f.pipeSummary(rec, seen("p-draft", flowcore.Done), nil)
+	s.GateText = "the draft's summary"
+	f.sums = []flowview.Summary{s}
+	card, _ := f.cardAfter(t)
+	require.NotNil(t, card)
+	assert.Equal(t, FlowCardGateRun, card.Kind)
+	assert.Equal(t, "gate:p:drafted", card.Key)
+	assert.Equal(t, []string{"start", "cancel"}, card.Words)
+	assert.False(t, card.FreeText)
+
+	// An open draft question does not cover it.
+	q := f.pipeQuestion(rec)
+	q.GateText = s.GateText
+	f.sums = []flowview.Summary{q}
+	card, _ = f.cardAfter(t)
+	require.NotNil(t, card)
+	assert.Equal(t, FlowCardGateRun, card.Kind, "the gate shows, not the question's card")
+}
+
+func TestFlowCards_AnUnreadableOrEngineGoneRecordIsReported(t *testing.T) {
+	f := pipeFixture(t)
+	bad := filepath.Join(f.state, "pipelines", "bad.json")
+	f.sums = []flowview.Summary{{Plan: "pipelines/bad.json", Title: "pipeline bad", PipelinePath: bad, PipelineErr: "bad JSON: unexpected end"}}
+	card, needs := f.cardAfter(t)
+	require.NotNil(t, card)
+	assert.Equal(t, FlowCardPipelineUnreadable, card.Kind)
+	assert.Equal(t, "bad", card.Run)
+	assert.Equal(t, "pipeline:"+bad, card.Key)
+	assert.Empty(t, card.Words)
+	assert.Equal(t, []string{bad}, card.Paths)
+	assert.Contains(t, card.Text, "bad JSON: unexpected end")
+	assert.Equal(t, "The pipeline record "+bad+" can't be used: bad JSON: unexpected end. Nothing moves until it is fixed by hand.", card.Text)
+	assert.True(t, needs)
+
+	rec := f.load(t)
+	q := f.pipeQuestion(rec)
+	q.PipelineErr = "pipeline p: the pipeline's engine state is gone"
+	f.sums = []flowview.Summary{q}
+	card, _ = f.cardAfter(t)
+	require.NotNil(t, card)
+	assert.Equal(t, FlowCardPipelineUnreadable, card.Kind, "ahead of the engine's question")
+	assert.Equal(t, "p", card.Run)
+}
+
+func TestFlowCards_TheEndedCardNamesTheOutcomeTheCostAndTheNextPart(t *testing.T) {
+	build := func(t *testing.T, edit func(*flowpipe.Record), price bool) (*pipeFix, *FlowCard) {
+		f := pipeFixture(t)
+		rec := f.load(t)
+		rec.State, rec.Outcome, rec.Part = flowpipe.StateEnded, "run done", "2 of 3"
+		rec.Budget = "draft $15; run $43 (estimate 2026-11-30)"
+		edit(rec)
+		f.sums = []flowview.Summary{f.pipeSummary(rec, seen("p-draft", flowcore.Done), seen("r", flowcore.Done))}
+		f.look(t)
+		if price {
+			p := &flowview.Priced{}
+			p.Total.USD = 38.2
+			f.m.flows[f.id].priced["r"] = pricedRun{p: p}
+		}
+		card := f.m.viewOf(f.inst).Flows[0].Card
+		return f, card
+	}
+	f, card := build(t, func(*flowpipe.Record) {}, true)
+	require.NotNil(t, card)
+	assert.Equal(t, FlowCardPipelineEnded, card.Kind)
+	assert.Equal(t, "p", card.Run)
+	assert.Equal(t, "ended:p", card.Key)
+	assert.Equal(t, []string{"done"}, card.Words)
+	assert.Equal(t, []string{"docs/p.md", f.path()}, card.Paths)
+	assert.Equal(t, strings.Join([]string{
+		"Outcome: run done", "Plan: docs/p.md", "Record: " + f.path(),
+		"Cost: $38.20 against a budget of $43",
+		"Next: merge this part, then start a design session for part 3 of 3.",
+	}, "\n"), card.Text)
+
+	for _, part := range []string{"3 of 3", ""} {
+		_, c := build(t, func(r *flowpipe.Record) { r.Part = part }, true)
+		require.NotNil(t, c)
+		assert.NotContains(t, c.Text, "Next:", "part %q", part)
+	}
+	_, c := build(t, func(*flowpipe.Record) {}, false)
+	require.NotNil(t, c)
+	assert.Contains(t, c.Text, "\nCost: not priced yet\n")
+	failed, _ := build(t, func(*flowpipe.Record) {}, false)
+	failed.m.flows[failed.id].priced["r"] = pricedRun{err: "the pricer failed"}
+	c = failed.m.viewOf(failed.inst).Flows[0].Card
+	require.NotNil(t, c)
+	assert.Contains(t, c.Text, "\nCost: not priced yet\n", "a failed pricing is none")
+	_, c = build(t, func(r *flowpipe.Record) { r.Outcome = "draft stopped" }, true)
+	require.NotNil(t, c)
+	assert.NotContains(t, c.Text, "Cost:")
+	_, c = build(t, func(r *flowpipe.Record) { r.Budget = "draft $15" }, true)
+	require.NotNil(t, c)
+	assert.Contains(t, c.Text, "\nCost: $38.20\n", "no run figure: the spend alone")
+}
+
+func TestFlowCards_ThePipelineShowsNoCardWhereItsEnginesOrNoneAreTheOwners(t *testing.T) {
+	rows := []struct {
+		name  string
+		edit  func(*flowpipe.Record)
+		owner string // the summary's EnginePipeline; "p" when empty
+	}{
+		{"cancelled", func(r *flowpipe.Record) { r.State = flowpipe.StateCancelled }, ""},
+		{"dismissed", func(r *flowpipe.Record) { r.State, r.Dismissed = flowpipe.StateEnded, true }, ""},
+		{"a run started by hand since", func(r *flowpipe.Record) { r.State = flowpipe.StateEnded }, "-"},
+		{"drafting", func(r *flowpipe.Record) { r.State = flowpipe.StateDrafting }, ""},
+		{"running", func(r *flowpipe.Record) { r.State = flowpipe.StateRunning }, ""},
+		{"newer", func(r *flowpipe.Record) { r.State, r.Schema = flowpipe.StateSubmitted, 2 }, ""},
+	}
+	for _, row := range rows {
+		f := pipeFixture(t)
+		rec := f.load(t)
+		row.edit(rec)
+		s := f.pipeSummary(rec, seen("p-draft", flowcore.Running), seen("r", flowcore.Running))
+		if row.owner == "-" {
+			s.EnginePipeline = ""
+		}
+		f.sums = []flowview.Summary{s}
+		card, _ := f.cardAfter(t)
+		assert.Nil(t, card, row.name)
+	}
+	f := pipeFixture(t)
+	rec := f.load(t)
+	f.sums = []flowview.Summary{f.pipeQuestion(rec)}
+	card, _ := f.cardAfter(t)
+	require.NotNil(t, card)
+	assert.Equal(t, flowrun.KindNeedsContext, card.Kind, "a drafting record shows its engine's question")
 }
 
 // A card carries what the manager made of its question for the owner: the

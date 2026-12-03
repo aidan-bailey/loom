@@ -13,7 +13,9 @@ export type FlowCell = "todo" | "running" | "passed" | "failed" | "asks" | "skip
 
 export type FlowKind = "run" | "draft" | "";
 
-export type FlowQuestionKind = "needs-context" | "blocked-decision" | "design-finding" | "premise-design" | "unresolved-findings" | "gate-failure" | "agent-failed" | "tree-moved" | "docs-strayed" | "usage-limit" | "lane" | "commit-failed" | "settle" | "triage" | "plan-check" | "form" | "open-finding" | "engine-lost" | "";
+export type FlowPipelineState = "submitted" | "drafting" | "drafted" | "running" | "ended" | "cancelled" | "";
+
+export type FlowQuestionKind = "needs-context" | "blocked-decision" | "design-finding" | "premise-design" | "unresolved-findings" | "gate-failure" | "agent-failed" | "tree-moved" | "docs-strayed" | "usage-limit" | "lane" | "commit-failed" | "settle" | "triage" | "plan-check" | "form" | "open-finding" | "gate-draft" | "gate-run" | "pipeline-ended" | "pipeline-unreadable" | "engine-lost" | "";
 
 export type FlowStageName = "design" | "spec" | "draft" | "run" | "record";
 
@@ -257,6 +259,11 @@ export interface FlowParams {
   plan: string;
 }
 
+export interface FlowPipeline {
+  id: string;
+  state: FlowPipelineState;
+}
+
 export interface FlowQuestion {
   run: string;
   key: string;
@@ -338,6 +345,7 @@ export interface FlowSummary {
   unreadable: string;
   spent: number | null;
   replying: boolean;
+  pipeline: FlowPipeline | null;
 }
 
 export interface FlowTurn {

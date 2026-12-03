@@ -20,6 +20,7 @@
         "unreadable": "",
         "spent": 4.71,
         "replying": false,
+        "pipeline": null,
         "part": ""
       }
     },
@@ -43,6 +44,7 @@
         "unreadable": "",
         "spent": null,
         "replying": false,
+        "pipeline": null,
         "part": ""
       }
     }

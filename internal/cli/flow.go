@@ -36,7 +36,7 @@ var flowTools = []flowTool{
 	{name: "join", script: "plan_join.py", short: "Rebuild a plan's stories from their drafts"},
 	{name: "premises", script: "plan_premises.py", short: "List a plan's premises the tree doesn't bear out"},
 	{name: "estimate", script: "plan_estimate.py", short: "Price a plan skeleton's stories by form, stage by stage, for its Budget line"},
-	{name: "plan-review", script: "plan_review.py", short: "Print which stories /flow:draft's plan review reads (--select)"},
+	{name: "plan-review", script: "plan_review.py", short: "Print which stories the draft engine's plan review reads (--select)"},
 	{name: "conformance", script: "plan_conformance.py", short: "Show which of a story's plan code landed as written"},
 	{name: "costs", script: "agent_costs.py", short: "Token usage and API-price cost of a session's agents, a run's or a draft's, or of run records"},
 	{name: "doctor", script: "flowconf.py", args: []string{"doctor"}, short: "Check that a supervised run can start here"},
@@ -73,7 +73,7 @@ func newFlowCmd() *cobra.Command {
 			},
 		})
 	}
-	cmd.AddCommand(newFlowGuardCmd(), newFlowPathCmd(), newFlowImportCmd(), newFlowWaitCmd(), newFlowGatesCmd(), newFlowAgentCmd(), newFlowRunCmd(), newFlowDraftCmd())
+	cmd.AddCommand(newFlowGuardCmd(), newFlowPathCmd(), newFlowImportCmd(), newFlowWaitCmd(), newFlowGatesCmd(), newFlowAgentCmd(), newFlowRunCmd(), newFlowDraftCmd(), newFlowSubmitCmd(), newFlowPipelinesCmd(), newFlowApproveCmd(), newFlowSendBackCmd(), newFlowStartCmd(), newFlowCancelCmd())
 	return cmd
 }
 

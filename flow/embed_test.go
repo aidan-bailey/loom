@@ -19,7 +19,7 @@ func TestWrite_WritesThePluginAndToolsButNoTests(t *testing.T) {
 	assert.True(t, IsRoot(dir))
 	assert.FileExists(t, filepath.Join(dir, "plugin", ".claude-plugin", "plugin.json"), "all: keeps the dot-directory")
 	assert.FileExists(t, filepath.Join(dir, "plugin", "agents", "verifier.md"))
-	assert.FileExists(t, filepath.Join(dir, "plugin", "skills", "run", "SKILL.md"))
+	assert.FileExists(t, filepath.Join(dir, "plugin", "skills", "init", "SKILL.md"))
 	assert.FileExists(t, filepath.Join(dir, "plugin", "docs", "design-session.md"), "writing-plans sends a design session to it")
 	assert.FileExists(t, filepath.Join(dir, "lib", "flowconf.py"))
 	assert.FileExists(t, filepath.Join(dir, "lib", "guarded-agents.txt"))
@@ -36,6 +36,64 @@ func TestWrite_WritesThePluginAndToolsButNoTests(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, RosterID()+"\n", string(roster))
 	assert.NoDirExists(t, dir+".partial")
+}
+
+func TestWrite_TheSkillsAreInitRetroAndHabitsAndTheManifestNamesOnlyThose(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "flow")
+	require.NoError(t, Write(dir))
+
+	for _, s := range []string{"init", "retro", "habits"} {
+		assert.FileExists(t, filepath.Join(dir, "plugin", "skills", s, "SKILL.md"))
+	}
+	assert.NoDirExists(t, filepath.Join(dir, "plugin", "skills", "draft"))
+	assert.NoDirExists(t, filepath.Join(dir, "plugin", "skills", "run"))
+	manifest, err := os.ReadFile(filepath.Join(dir, "plugin", ".claude-plugin", "plugin.json"))
+	require.NoError(t, err)
+	assert.Contains(t, string(manifest), "/flow:init")
+	assert.Contains(t, string(manifest), "/flow:retro")
+	assert.NotContains(t, string(manifest), "/flow:draft")
+	assert.NotContains(t, string(manifest), "/flow:run")
+}
+
+func TestDispatchGuide_TeachesSubmitAndNamesNoRemovedSkill(t *testing.T) {
+	b, err := fs.ReadFile(files, "plugin/docs/dispatch.md")
+	require.NoError(t, err)
+	text := string(b)
+	for _, want := range []string{"loom flow submit", "loom flow run start", "## The run engine", "## The draft engine"} {
+		assert.Contains(t, text, want)
+	}
+	gones := []string{"(/flow:run)", "(/flow:draft)", "the-run-engine-flowrun", "the-draft-engine-flowdraft", "/flow:draft", "/flow:run", "/clear", "clear twice"}
+	for _, gone := range gones {
+		assert.NotContains(t, text, gone)
+	}
+	// The design session's side of the option moved to its own guide, which
+	// writing-plans sends a Supervised session to: it ends at submit too.
+	b, err = fs.ReadFile(files, "plugin/docs/design-session.md")
+	require.NoError(t, err)
+	design := string(b)
+	for _, want := range []string{"loom flow submit <plan>", "ends its turn", "refuse inside a session"} {
+		assert.Contains(t, design, want)
+	}
+	for _, gone := range gones {
+		assert.NotContains(t, design, gone, "design-session.md")
+	}
+}
+
+func TestPlugin_NoTextNamesARemovedSkillAsACommand(t *testing.T) {
+	read := func(p string) string {
+		b, err := fs.ReadFile(files, p)
+		require.NoError(t, err)
+		return string(b)
+	}
+	for _, p := range []string{"plugin/skills/init/SKILL.md", "plugin/agents/risk-reviewer.md", "plugin/agents/skeleton-reviewer.md"} {
+		text := read(p)
+		assert.NotContains(t, text, "/flow:draft", p)
+		assert.NotContains(t, text, "/flow:run", p)
+	}
+	records := read("plugin/docs/records.md")
+	assert.NotContains(t, records, "/flow:run")
+	assert.Equal(t, strings.Count(records, "/flow:draft session"), strings.Count(records, "/flow:draft"),
+		"the older shape's reader is the only /flow:draft left")
 }
 
 // A script superpowers runs directly (its hook, its skills' helpers) keeps

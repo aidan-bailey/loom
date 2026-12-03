@@ -205,6 +205,28 @@ func TestFlowCard_TypedTextIsTheAnswer(t *testing.T) {
 	assert.Equal(t, []flowAnswerCall{{id: idOf(m, inst), run: "r-1", key: "q1", answer: "use the 2nd store"}}, w.answers)
 }
 
+func gateCard() core.FlowCard {
+	return core.FlowCard{Run: "p", Key: "gate:p:submitted", Kind: core.FlowCardGateDraft, Text: "Budget: draft $15",
+		Words: []string{"approve", "cancel"}, FreeText: true}
+}
+
+func TestFlowCard_APipelineGateAnswersWithItsRunAndKey(t *testing.T) {
+	m, w, inst := flowHome(t, gateCard())
+	runAnswerFlowCard(m)
+	pressFlowCard(t, m, "1")
+	assert.Equal(t, []flowAnswerCall{{id: idOf(m, inst), run: "p", key: "gate:p:submitted", answer: "approve"}}, w.answers)
+	assert.Empty(t, w.resumes)
+	require.Len(t, w.reqs, 1)
+	assert.NotZero(t, w.reqs[0])
+
+	m2, w2, inst2 := flowHome(t, gateCard())
+	runAnswerFlowCard(m2)
+	pressFlowCard(t, m2, "tab")
+	typeFlowCard(m2, "tighten story 3")
+	pressFlowCard(t, m2, "enter")
+	assert.Equal(t, []flowAnswerCall{{id: idOf(m2, inst2), run: "p", key: "gate:p:submitted", answer: "tighten story 3"}}, w2.answers)
+}
+
 func TestFlowCard_AnEngineLostCardResumesTheRun(t *testing.T) {
 	m, w, inst := flowHome(t, lostCard())
 	runAnswerFlowCard(m)
@@ -312,6 +334,23 @@ func TestFlowCardReply_SuccessClosesTheOverlay(t *testing.T) {
 	assert.Contains(t, m2.errBox.String(), "resumed r-1")
 }
 
+func TestFlowCardReply_APipelineGateSuccessSaysWhichGate(t *testing.T) {
+	m, w, _ := flowHome(t, gateCard())
+	runAnswerFlowCard(m)
+	pressFlowCard(t, m, "1")
+	m.handleReply(core.Reply{Req: w.reqs[0]})
+	assert.Equal(t, stateDefault, m.state)
+	assert.Nil(t, m.activeOverlay)
+	assert.Contains(t, m.errBox.String(), "answered the gate of pipeline p")
+
+	m2, w2, _ := flowHome(t, wordsCard())
+	runAnswerFlowCard(m2)
+	pressFlowCard(t, m2, "1")
+	m2.handleReply(core.Reply{Req: w2.reqs[0]})
+	assert.Contains(t, m2.errBox.String(), "answered r-1")
+	assert.NotContains(t, m2.errBox.String(), "the gate")
+}
+
 func TestFlowCardReply_ALateReplyLeavesAnotherOverlayAlone(t *testing.T) {
 	m, w, _ := flowHome(t, wordsCard())
 	runAnswerFlowCard(m)
@@ -379,6 +418,27 @@ func TestView_DrawsTheFlowCard(t *testing.T) {
 	assert.Contains(t, screen, "Flow question")
 	assert.Contains(t, screen, "the hook refused the spec commit")
 	assert.Len(t, strings.Split(screen, "\n"), 40, "drawn over the screen, not below it")
+}
+
+// The overlay names a pipeline's cards by literal kinds (ui/overlay imports no
+// core): a kind core renames falls back to "Flow question" and fails here.
+func TestView_DrawsEachPipelineCardUnderItsOwnTitle(t *testing.T) {
+	for kind, title := range map[string]string{
+		core.FlowCardGateDraft:          "Pipeline gate · the skeleton",
+		core.FlowCardGateRun:            "Pipeline gate · the draft",
+		core.FlowCardPipelineEnded:      "Pipeline ended",
+		core.FlowCardPipelineUnreadable: "Pipeline record unreadable",
+	} {
+		c := gateCard()
+		c.Kind = kind
+		m, _, _ := flowHome(t, c)
+		runAnswerFlowCard(m)
+		require.Equal(t, stateFlowCard, m.state, kind)
+
+		screen := ansi.Strip(m.View().Content)
+		assert.Contains(t, screen, title, kind)
+		assert.NotContains(t, screen, "Flow question", kind)
+	}
 }
 
 func TestAnswerFlowCardIntent_OpensTheOverlayOnTheSelectedSessionsCard(t *testing.T) {

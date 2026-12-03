@@ -145,6 +145,16 @@ func TestSubagentBrief_FollowsTheParentsContext(t *testing.T) {
 	assert.Empty(t, subagentBrief("claude", dir, false))
 }
 
+func TestLoomContextFlow_TeachesSubmitAndNamesNoRemovedSkill(t *testing.T) {
+	text := string(loomContextFlow)
+	for _, want := range []string{"loom flow submit", "loom flow run start", "/flow:init", "/flow:retro"} {
+		assert.Contains(t, text, want)
+	}
+	for _, gone := range []string{"/flow:draft", "/flow:run", "/clear"} {
+		assert.NotContains(t, text, gone)
+	}
+}
+
 func TestLoomContext_TheFlowFragmentFollowsTheSetting(t *testing.T) {
 	on, off := t.TempDir(), t.TempDir()
 	require.NoError(t, WriteLoomContextFiles(on, true))
@@ -171,7 +181,7 @@ func TestLoomContext_TheFlowFragmentFollowsTheSetting(t *testing.T) {
 // procedure, both loaded only when used (the flow injections design).
 func TestLoomContext_TheFlowFragmentKeepsOnlyWhatIsGeneralToFlow(t *testing.T) {
 	flow := string(loomContextFlow)
-	for _, want := range []string{"/flow:draft", "/flow:run", "the owner's to type", "loom flow check-plan", "loom flow path docs/dispatch.md"} {
+	for _, want := range []string{"the owner's to type", "loom flow check-plan", "loom flow path docs/dispatch.md"} {
 		assert.Contains(t, flow, want)
 	}
 	for _, gone := range []string{"**Supervised**", "Subagent-driven", "builder-check", "skeleton", "spike", "loom flow estimate", "## Delivery"} {

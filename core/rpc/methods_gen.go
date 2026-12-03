@@ -450,6 +450,16 @@ type ResumeFlowParams struct {
 type ResumeFlowResult struct {
 }
 
+// SubmitFlowParams are SubmitFlow's parameters on the wire.
+type SubmitFlowParams struct {
+	Submit core.FlowSubmit `json:"submit"`
+	Req    core.ReqID      `json:"req"`
+}
+
+// SubmitFlowResult is SubmitFlow's result on the wire; an error travels in the reply.
+type SubmitFlowResult struct {
+}
+
 // DiscussFlowParams are DiscussFlow's parameters on the wire.
 type DiscussFlowParams struct {
 	ID   core.InstanceID `json:"id"`
@@ -1140,6 +1150,7 @@ var methods = []methodInfo{
 	{Name: "ReadFlowDoc", Kind: kindRequest, Params: ReadFlowDocParams{}, Result: ReadFlowDocResult{}},
 	{Name: "AnswerFlow", Kind: kindRequest, Params: AnswerFlowParams{}, Result: AnswerFlowResult{}},
 	{Name: "ResumeFlow", Kind: kindRequest, Params: ResumeFlowParams{}, Result: ResumeFlowResult{}},
+	{Name: "SubmitFlow", Kind: kindRequest, Params: SubmitFlowParams{}, Result: SubmitFlowResult{}},
 	{Name: "DiscussFlow", Kind: kindRequest, Params: DiscussFlowParams{}, Result: DiscussFlowResult{}},
 	{Name: "SweepBuilds", Kind: kindRequest, Params: SweepBuildsParams{}, Result: SweepBuildsResult{}},
 	{Name: "BuildSweep", Kind: kindLocal, Params: BuildSweepParams{}, Result: BuildSweepResult{}},
@@ -1579,6 +1590,16 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		}
 		b.ResumeFlow(p.ID, p.Run, p.Req)
 		return ResumeFlowResult{}, nil, true
+	case "SubmitFlow":
+		var p SubmitFlowParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.SubmitFlow(p.Submit, p.Req)
+		return SubmitFlowResult{}, nil, true
 	case "DiscussFlow":
 		var p DiscussFlowParams
 		if err := decodeParams(params, &p); err != nil {
@@ -2358,6 +2379,12 @@ func (c *Client) AnswerFlow(id core.InstanceID, run string, key string, answer s
 func (c *Client) ResumeFlow(id core.InstanceID, run string, req core.ReqID) {
 	var r ResumeFlowResult
 	c.noteRefused(c.requestNoErr("ResumeFlow", ResumeFlowParams{ID: id, Run: run, Req: req}, &r), req)
+}
+
+// SubmitFlow is core.Core's SubmitFlow (request).
+func (c *Client) SubmitFlow(submit core.FlowSubmit, req core.ReqID) {
+	var r SubmitFlowResult
+	c.noteRefused(c.requestNoErr("SubmitFlow", SubmitFlowParams{Submit: submit, Req: req}, &r), req)
 }
 
 // DiscussFlow is core.Core's DiscussFlow (request).

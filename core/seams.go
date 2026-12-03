@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/account"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/github"
@@ -314,6 +315,36 @@ func (l *Loop) SpawnForTest(job Job, background bool) {
 			m.spawn(job)
 		}
 	})
+}
+
+// PipelineLaunchForTest serves a Recoverable stand-in session titled title,
+// whose path, repository and worktree are dir, in the first served
+// workspace, holds a launch of its pipeline pipe in its table of pipeline
+// launches, as approve does, and returns that launch. A Recoverable session
+// has no look, so a job submitted under the launch is queued at once, owned
+// by the session. It runs on the loop.
+func (l *Loop) PipelineLaunchForTest(title, dir, pipe string) string {
+	var launch string
+	l.do(func(m *Model) {
+		inst, err := session.FromInstanceData(session.InstanceData{
+			SchemaVersion: session.CurrentSchemaVersion,
+			Title:         title,
+			Path:          dir,
+			Branch:        "u/" + title,
+			Status:        session.Recoverable,
+			Worktree: session.GitWorktreeData{
+				RepoPath: dir, WorktreePath: dir, BranchName: "u/" + title, IsExistingBranch: true,
+			},
+		}, dir)
+		if err != nil {
+			panic(err)
+		}
+		m.workspaces[0].add(inst)
+		id := m.idOf(inst)
+		launch = flowpipe.LaunchOf(uint64(id), pipe)
+		m.holdLaunch(launch, id)
+	})
+	return launch
 }
 
 // SelectedForTest is the model's selection (Model.SelectedForTest), read

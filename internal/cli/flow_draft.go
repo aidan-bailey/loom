@@ -9,12 +9,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowdraft"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/spf13/cobra"
 )
@@ -124,7 +127,7 @@ func endedDraftOf(drafts, plan, dir string) (string, error) {
 
 // takeDraftsDir is the drafts directory of the plan with the file stem stem,
 // made by the tools (flowconf.py drafts), and empty. A directory that holds
-// files is the drafts of an earlier draft or of an older /flow:draft:
+// files is the drafts of an earlier draft or of an older draft session:
 // when an ended draft of the plan names it, it is moved aside to
 // <dir>.<that draft's id>, kept, and said on out; any other is refused (exit
 // 2), and nothing is adopted or deleted.
@@ -146,7 +149,7 @@ func takeDraftsDir(tools draftTools, dirs *runDirs, plan, stem string, out io.Wr
 	}
 	if owner == "" {
 		return "", &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow draft: the drafts directory %s holds files that no ended draft of this plan put there "+
-			"(an older /flow:draft's, or a draft that hasn't ended); finish them by hand or move the directory away, and nothing was started", dir)}
+			"(an older draft's, or a draft that hasn't ended); finish them by hand or move the directory away, and nothing was started", dir)}
 	}
 	aside := dir + "." + owner
 	if _, err := os.Lstat(aside); err == nil {
@@ -165,13 +168,15 @@ func takeDraftsDir(tools draftTools, dirs *runDirs, plan, stem string, out io.Wr
 }
 
 func newFlowDraftStartCmd() *cobra.Command {
-	return &cobra.Command{
+	var pipeline string
+	cmd := &cobra.Command{
 		Use:   "start PLAN",
 		Short: "Check the repo and the plan's skeleton, write the draft's state, and queue its engine",
 		Long: "Refuses (exit 2) on a dirty tree, a doctor or skeleton-check FAIL, a plan that names no spec, a drafts " +
 			"directory holding files that no ended draft of this plan put there (one an ended draft names is moved aside " +
 			"to <dir>.<draft>), and while any run or draft here hasn't ended; exit 125 outside a session or when nothing " +
-			"was queued. Prints `started <draft>, job <N>`.",
+			"was queued. --pipeline ID stores the pipeline record's id in the state, and refuses (exit 2) a record that is " +
+			"missing, unreadable, newer, another plan's, not submitted, or not approved under this launch. Prints `started <draft>, job <N>`.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
@@ -211,6 +216,9 @@ func newFlowDraftStartCmd() *cobra.Command {
 			if err != nil {
 				return &ExitError{Code: exitUsage, Msg: "loom flow draft: the plan " + err.Error()}
 			}
+			if err := checkPipeline(dirs, engineDraft, pipeline, plan, flowpipe.StateSubmitted); err != nil {
+				return err
+			}
 			// The skeleton as the engine reads it: through its own effect, over a
 			// state that holds only the plan.
 			probe := newDraftFX(&runFX{cwd: cwd}, tools, &flowdraft.State{Common: flowcore.Common{Plan: plan}})
@@ -246,10 +254,11 @@ func newFlowDraftStartCmd() *cobra.Command {
 			st := &flowdraft.State{
 				Common: flowcore.Common{
 					Schema: flowdraft.Schema, Status: flowcore.Running, Plan: plan, Spec: spec, Base: base,
-					Start:   time.Now().UTC().Format(time.RFC3339),
-					Roster:  strings.TrimSpace(string(roster)), // the file holds the whole line (flow.RosterID)
-					Profile: blockLine(blocks["supervisor"], "Profile: "),
-					Memo:    map[string]json.RawMessage{},
+					Start:    time.Now().UTC().Format(time.RFC3339),
+					Roster:   strings.TrimSpace(string(roster)), // the file holds the whole line (flow.RosterID)
+					Profile:  blockLine(blocks["supervisor"], "Profile: "),
+					Memo:     map[string]json.RawMessage{},
+					Pipeline: pipeline,
 				},
 				Part: sk.Part, Budget: sk.BudgetDraft,
 			}
@@ -302,6 +311,8 @@ func newFlowDraftStartCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&pipeline, "pipeline", "", "the id of the pipeline record this draft belongs to")
+	return cmd
 }
 
 func newFlowDraftEngineCmd() *cobra.Command {
@@ -405,10 +416,11 @@ func newFlowDraftAnswerCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			unlock, err := lockDraftState(dirs.drafts)
+			lock, err := lockDraftState(dirs.drafts)
 			if err != nil {
 				return err
 			}
+			unlock := sync.OnceFunc(lock)
 			defer unlock()
 			st, err := loadDraft(dirs.drafts, id)
 			if err != nil {
@@ -420,6 +432,21 @@ func newFlowDraftAnswerCmd() *cobra.Command {
 			q := st.Question
 			if key != "" && q.Key != key {
 				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow draft answer: %s's open question is %s, not %s; nothing was answered", id, q.Key, key)}
+			}
+			if pipelineHandOff(dirs, &st.Common) {
+				if from != flowcore.FromOwner {
+					return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow draft answer: %s belongs to pipeline %s, whose answers go to the daemon as the owner's; "+
+						"use --from owner, or answer on the board or in the TUI", id, st.Pipeline)}
+				}
+				question := q.Key
+				unlock() // the daemon's command takes the lock
+				if err := handOff(c, engineDraft, st.Plan, cwd, func(d *client, sess core.InstanceID) error {
+					return handAnswer(d, sess, id, question, text)
+				}); err != nil {
+					return err
+				}
+				fmt.Fprintf(c.OutOrStdout(), "answered %s: the daemon runs the answer under pipeline %s's launch\n", id, st.Pipeline)
+				return nil
 			}
 			// The last round of a question the engine asked in rounds (the flag
 			// decide sets) takes exactly stop or continue, whatever its kind
@@ -505,14 +532,18 @@ func newFlowDraftResumeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			unlock, err := lockDraftState(dirs.drafts)
+			lock, err := lockDraftState(dirs.drafts)
 			if err != nil {
 				return err
 			}
+			unlock := sync.OnceFunc(lock)
 			defer unlock()
 			st, err := loadDraft(dirs.drafts, id)
 			if err != nil {
 				return err
+			}
+			if pipelineHandOff(dirs, &st.Common) {
+				return handOffResume(c, engineDraft, id, st.Pipeline, st.Plan, cwd, auto, unlock)
 			}
 			return resumeEngine(c, engineDraft, id, &st.Common, auto,
 				func(d *client) error { return d.queueDraftEngine(st, cwd) },
@@ -756,6 +787,9 @@ func newFlowDraftShowCmd() *cobra.Command {
 			}
 			w := c.OutOrStdout()
 			fmt.Fprintf(w, "%s: %s, %s\nplan: %s\n", st.ID, status, st.Phase, st.Plan)
+			if st.Pipeline != "" {
+				fmt.Fprintf(w, "pipeline: %s\n", st.Pipeline)
+			}
 			for _, s := range st.Stories {
 				printDraftRow(w, s)
 			}

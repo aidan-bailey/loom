@@ -24,10 +24,11 @@ below), run `loom flow conf status`. When it names a profile and the repo's CLAU
 defines no supervised option of its own, ask for the approach now, before
 you write anything (Supervised writes a skeleton, not a plan), as an
 AskUserQuestion: Subagent-driven and Native as Execution Handoff words them,
-and **Supervised** - a skeleton now; `/clear`, then `/flow:draft <plan>`;
-`/clear`, then `/flow:run <plan>`: drafters write the stories, then loom's
-run engine runs them story by story with the pinned roster, and asks the
-manager what the spec doesn't settle. Recommend Native for work
+and **Supervised** - a skeleton now; then `loom flow submit <plan>` and
+end the turn: the owner approves the skeleton on the board, drafters write
+the stories, then the owner starts the run, and loom's run engine runs them
+story by story with the pinned roster and asks the manager what the spec
+doesn't settle. Recommend Native for work
 brainstorming sized as a small change and Supervised for a project, with
 the reason in one sentence.
 

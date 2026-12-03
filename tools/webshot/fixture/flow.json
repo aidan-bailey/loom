@@ -16,6 +16,7 @@
     "unreadable": "",
     "spent": 4.71,
     "replying": false,
+    "pipeline": null,
     "part": ""
   },
   "stages": [

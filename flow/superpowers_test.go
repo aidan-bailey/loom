@@ -204,8 +204,11 @@ func TestSuperpowers_NamesLoomReliesOn(t *testing.T) {
 // only when no method was chosen, it asks first and offers Supervised.
 func TestSuperpowers_WritingPlansCarriesTheFlowBranch(t *testing.T) {
 	plans := read(t, "superpowers/skills/writing-plans/SKILL.md")
-	for _, want := range []string{"loom flow conf status", "CLAUDE.md", "already chose", "**Supervised**", "/flow:draft <plan>", "/flow:run <plan>", "small change", "loom flow path docs/design-session.md", "an earlier choice of Supervised"} {
+	for _, want := range []string{"loom flow conf status", "CLAUDE.md", "already chose", "**Supervised**", "loom flow submit <plan>", "small change", "loom flow path docs/design-session.md", "an earlier choice of Supervised"} {
 		assert.Contains(t, plans, want, "writing-plans")
+	}
+	for _, gone := range []string{"/flow:draft", "/flow:run", "/clear"} {
+		assert.NotContains(t, plans, gone, "writing-plans names a removed skill")
 	}
 	// It asks before the plan is written, so it runs ahead of the plan's
 	// steps and the handoff; an upstream pull that moves it below them

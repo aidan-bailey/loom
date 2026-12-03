@@ -4,7 +4,7 @@ The flow visualisation's reader (spec `docs/superpowers/specs/2026-11-09-flow-vi
 
 ## What a flow is
 
-A plan file, or a spec on its way to one. In a worktree the flows are the plans in the branch's own files (`branchFiles`: `git log --first-parent --no-merges --name-only <base>..HEAD` and `git status`) that hold the `plan_join` marker or a `**Spec:**` line, the plans the state dir's run states name, and each `specs/*-design.md` in the branch's files that no plan names or mentions (a flow in design).
+A plan file, or a spec on its way to one. In a worktree the flows are the plans in the branch's own files (`branchFiles`: `git log --first-parent --no-merges --name-only <base>..HEAD` and `git status`) that hold the `plan_join` marker or a `**Spec:**` line, the plans the state dir's run states name, and each `specs/*-design.md` in the branch's files that no plan names or mentions (a flow in design). A flow's pipeline records are `<state>/pipelines/*.json`, read with `flowpipe.List`: each plan's summary carries the chosen record and the engine states that name it, and a record that fails to load is a summary of its own, which `Detail` returns with no stages and `ReadDoc` refuses.
 
 Each stage (design, spec, draft, run, record) is read from what it leaves behind (`stagesOf`): the committed spec and plan, the drafts dir (`<paths.drafts, else .flow/drafts>/<stem>/`, its story drafts and its STATE.md), the plan's `**Design stage:**` line, the run states (`<paths.state, else <git-dir>/flow>/runs/*.json`), the draft states (`…/drafts/*.json`, which also say which engine a flow shows: the run state or the draft state that started later, `Summary.Kind`), the supervisor's state file (`agent-reports/supervisor-<stem>.md`), and the record (`<records>/<key>/<YYYY-MM-DD>-<stem without its date>.md`, `<key>` as `RepoKey` gives it).
 
@@ -12,7 +12,8 @@ Each stage (design, spec, draft, run, record) is read from what it leaves behind
 
 | File | Holds |
 |---|---|
-| `find.go` | `Summary` (a parked run's question rides it as `OpenQuestion`, its state file's mtime as `RunWritten`, `Kind` saying whether those are a run's or a draft's), `Find`, `gather` (one look at a worktree), the run and draft states (`readRuns`, `readDraftStates`), the spec, supervisor, drafts and record lookups |
+| `find.go` | `Summary` (a parked run's question rides it as `OpenQuestion`, its state file's mtime as `RunWritten`, `Kind` saying whether those are a run's or a draft's; the pipeline fields `Pipeline`, `PipelinePath`, `PipelineDraft`, `PipelineRun`, `EnginePipeline`, `PipelineErr` and `GateText`), `Find`, `gather` (one look at a worktree), the run and draft states (`readRuns`, `readDraftStates`), the spec, supervisor, drafts and record lookups |
+| `pipeline.go` | `StateDir`, `gateText`, `unreadablePipeline`, `pickRecord`: the worktree's pipeline records |
 | `thread.go` | `ThreadEntry` and the discussion of a parked question on its `Summary` (`Thread`, and `Discuss`: a spec and turns left): each turn's owner message, then its reply read from the turn's agent record (`Replying` while its record runs, with its agent `Job` for core to judge, the report's prose and options once it ended, the options kept only when the question's answer takes them, a long reply cut at `replyMax` with its report's path, `Failed` with the record's reason otherwise); the turns' files' newest mtime (`threadMod`) moves the summary's `Updated`, since a reply lands in them alone |
 | `stages.go` | the stage, state, status and document names; `Stage`, `stagesOf`, `furthest`, `statusOf` |
 | `detail.go` | `FlowDetail`, `StoryView`, `StepView`, `GateLine`, `OtherRun`, the cells (`CellTodo` … `CellSkipped`), `Detail` and the board (`board`, `agentStep`, `gateStep`, `cells`) |

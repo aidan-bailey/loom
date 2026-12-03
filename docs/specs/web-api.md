@@ -571,6 +571,11 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 
 - `plan`: `string`
 
+### `FlowPipeline`
+
+- `id`: `string`
+- `state`: `FlowPipelineState`
+
 ### `FlowQuestion`
 
 - `run`: `string`
@@ -653,6 +658,7 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `unreadable`: `string`
 - `spent`: `number | null`
 - `replying`: `boolean`
+- `pipeline`: `FlowPipeline | null`
 
 ### `FlowTurn`
 
@@ -1029,9 +1035,13 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 
 `"run"`, `"draft"`, `""`
 
+### `FlowPipelineState`
+
+`"submitted"`, `"drafting"`, `"drafted"`, `"running"`, `"ended"`, `"cancelled"`, `""`
+
 ### `FlowQuestionKind`
 
-`"needs-context"`, `"blocked-decision"`, `"design-finding"`, `"premise-design"`, `"unresolved-findings"`, `"gate-failure"`, `"agent-failed"`, `"tree-moved"`, `"docs-strayed"`, `"usage-limit"`, `"lane"`, `"commit-failed"`, `"settle"`, `"triage"`, `"plan-check"`, `"form"`, `"open-finding"`, `"engine-lost"`, `""`
+`"needs-context"`, `"blocked-decision"`, `"design-finding"`, `"premise-design"`, `"unresolved-findings"`, `"gate-failure"`, `"agent-failed"`, `"tree-moved"`, `"docs-strayed"`, `"usage-limit"`, `"lane"`, `"commit-failed"`, `"settle"`, `"triage"`, `"plan-check"`, `"form"`, `"open-finding"`, `"gate-draft"`, `"gate-run"`, `"pipeline-ended"`, `"pipeline-unreadable"`, `"engine-lost"`, `""`
 
 ### `FlowStageName`
 
