@@ -46,7 +46,7 @@ MARKER = "<!-- plan_join: the stories below are generated from the drafts; edit 
 STORIES_HEADING = "## Stories"
 ENTRY_RE = re.compile(r"^-\s+\*\*Story\s+([^\s*:.]+)\*\*(?:\s|$)")
 DRAFT_RE = re.compile(r"^S([^.]+)\.md$")
-# /flow:draft keeps its state file in the drafts directory (part 2 spec §4.4); it is not a story draft.
+# The draft engine keeps its state file in the drafts directory (part 2 spec §4.4); it is not a story draft.
 RESERVED = frozenset({"STATE.md"})
 READING_RE = re.compile(r"^\s*[-*]\s+\*\*Reading:\*\*")
 # A story drafted in a later wave names the stories whose drafts it reads: `- **Drafts after:** Story 3, Story 6`.

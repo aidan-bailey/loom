@@ -269,5 +269,13 @@ class PlanReviewTest(unittest.TestCase):
         self.assertEqual(result.stdout, "Story 1: skip (mechanical)\nStory 2: skip (mechanical)\n0 of 2 stories to review: none\n")
 
 
+class PlanReviewHelpTest(unittest.TestCase):
+    def test_help_names_no_removed_skill(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], env=CLEAN_ENV, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("plan review", r.stdout)
+        self.assertNotIn("/flow:", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

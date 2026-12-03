@@ -218,7 +218,7 @@ def state_problem(top: Path, profile: Profile | None) -> str | None:
 
 
 def drafts_problem(top: Path, profile: Profile) -> str | None:
-    """None when /flow:draft can keep the drafts directory out of git, else why it can't. Doctor makes nothing.
+    """None when the draft engine can keep the drafts directory out of git, else why it can't. Doctor makes nothing.
 
     It probes what make_drafts probes, a plan's directory below the drafts root (a rule such as `docs/drafts/*/`
     covers that and not the root), under a stem no plan has."""

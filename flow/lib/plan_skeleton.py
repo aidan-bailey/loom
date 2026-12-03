@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a plan skeleton before /flow:draft drafts it: its head, its names contract and its story list.
+"""Check a plan skeleton before the draft engine drafts it: its head, its names contract and its story list.
 
 `check_plan.py --skeleton --json PLAN` runs the same `lint` and, when it finds no problem, prints `skeleton_object`
 as one line of JSON: `spec`, `part` ("N of M", "" without a Part line), `budget_draft` (0 without a Budget line),
