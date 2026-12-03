@@ -319,6 +319,10 @@ func TestFlowDraft_StartRefusesADraftsDirectoryNoEndedDraftOfThePlanNames(t *tes
 			_, _, err := runDraft(t, "", "start", "docs/plan.md")
 			assert.Equal(t, exitUsage, exitCode(t, err))
 			assert.ErrorContains(t, err, c.want)
+			if c.want == "holds files that no ended draft of this plan put there" {
+				assert.ErrorContains(t, err, "an older draft's")
+				assert.NotContains(t, err.Error(), "/flow:draft")
+			}
 			assert.FileExists(t, filepath.Join(dir, "profile.md"), "the files stay")
 			assert.Len(t, env.d.jobs(), jobs, "nothing queued")
 			assert.Equal(t, before, states(), "no state written")

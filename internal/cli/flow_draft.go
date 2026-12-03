@@ -124,7 +124,7 @@ func endedDraftOf(drafts, plan, dir string) (string, error) {
 
 // takeDraftsDir is the drafts directory of the plan with the file stem stem,
 // made by the tools (flowconf.py drafts), and empty. A directory that holds
-// files is the drafts of an earlier draft or of an older /flow:draft:
+// files is the drafts of an earlier draft or of an older draft session:
 // when an ended draft of the plan names it, it is moved aside to
 // <dir>.<that draft's id>, kept, and said on out; any other is refused (exit
 // 2), and nothing is adopted or deleted.
@@ -146,7 +146,7 @@ func takeDraftsDir(tools draftTools, dirs *runDirs, plan, stem string, out io.Wr
 	}
 	if owner == "" {
 		return "", &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow draft: the drafts directory %s holds files that no ended draft of this plan put there "+
-			"(an older /flow:draft's, or a draft that hasn't ended); finish them by hand or move the directory away, and nothing was started", dir)}
+			"(an older draft's, or a draft that hasn't ended); finish them by hand or move the directory away, and nothing was started", dir)}
 	}
 	aside := dir + "." + owner
 	if _, err := os.Lstat(aside); err == nil {
