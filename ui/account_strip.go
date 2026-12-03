@@ -50,15 +50,16 @@ func (s *AccountStrip) SetWidth(w int) { s.width = w }
 // SetAccounts replaces the accounts shown, default first.
 func (s *AccountStrip) SetAccounts(a []AccountStatus) { s.accounts = a }
 
-// SetWarning sets a condition that makes the usage misleading, such as a
-// credential in loom's environment that every account runs as; "" clears
-// it. It leads the row, marked "⚠", and at narrow widths the usage is cut
-// before it is. It never shows the strip on its own.
+// SetWarning sets a condition the user should see above the panes, such as
+// a credential in loom's environment that every account runs as, or
+// archives that are failing; "" clears it. It leads the row, marked "⚠",
+// and at narrow widths the usage is cut before it is. A warning shows the
+// strip on its own, with one account.
 func (s *AccountStrip) SetWarning(w string) { s.warning = w }
 
-// Height is 1 while the strip shows, else 0.
+// Height is 1 while the strip shows (an extra account, or a warning), else 0.
 func (s *AccountStrip) Height() int {
-	if len(s.accounts) < 2 {
+	if len(s.accounts) < 2 && s.warning == "" {
 		return 0
 	}
 	return 1

@@ -53,6 +53,54 @@ func (m *home) accountsScreenNotice() string {
 	return m.credentialOverrideWarning()
 }
 
+// archiveWarning is what the strip says while the model's archives are
+// failing (core.Core.ArchiveHealth): since when, the oldest failing base's
+// error, naming its dir unless the error already does, and how many other
+// bases fail too. "" while archives are healthy.
+func (m *home) archiveWarning() string {
+	a := m.core.ArchiveHealth()
+	if a.Failing == 0 {
+		return ""
+	}
+	w := "archives failing since " + a.Since.Local().Format("15:04") + ": "
+	if !strings.Contains(a.Err, a.Dir) {
+		w += a.Dir + ": "
+	}
+	w += a.Err
+	if a.Failing > 1 {
+		w += fmt.Sprintf(" (+%d more)", a.Failing-1)
+	}
+	return w
+}
+
+// stripWarning is the account strip's warning: the credential override's
+// while an extra account exists (accountsScreenNotice) and the failing
+// archives', joined. The archives' shows the strip with one account too.
+func (m *home) stripWarning() string {
+	var parts []string
+	for _, w := range []string{m.accountsScreenNotice(), m.archiveWarning()} {
+		if w != "" {
+			parts = append(parts, w)
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+// syncStripWarning sets the strip's warning afresh (stripWarning), on a
+// ModelChanged as well as on an accounts change. Returns
+// tea.RequestWindowSize when that showed or hid the strip.
+func (m *home) syncStripWarning() tea.Cmd {
+	if m.accountStrip == nil {
+		return nil
+	}
+	before := m.accountStrip.Height()
+	m.accountStrip.SetWarning(m.stripWarning())
+	if m.accountStrip.Height() != before {
+		return tea.RequestWindowSize
+	}
+	return nil
+}
+
 // accountStatuses builds the view of every account, default first, for the
 // strip, the Launch Options row and the Accounts screen.
 func (m *home) accountStatuses() []ui.AccountStatus {
@@ -76,8 +124,8 @@ func (m *home) accountStatuses() []ui.AccountStatus {
 }
 
 // refreshAccountViews pushes the current account state into every view
-// that shows it, with the credential override warning read afresh
-// (credentialOverrideWarning). Returns tea.RequestWindowSize when the
+// that shows it, with the strip's warning read afresh (stripWarning).
+// Returns tea.RequestWindowSize when the
 // strip appeared or disappeared, since that changes the content height.
 //
 // An open Settings overlay's Accounts rows always follow. An open Launch
@@ -105,7 +153,7 @@ func (m *home) refreshAccountViews() tea.Cmd {
 		return nil
 	}
 	before := m.accountStrip.Height()
-	m.accountStrip.SetWarning(m.credentialOverrideWarning())
+	m.accountStrip.SetWarning(m.stripWarning())
 	m.accountStrip.SetAccounts(statuses)
 	if m.accountStrip.Height() != before {
 		return tea.RequestWindowSize

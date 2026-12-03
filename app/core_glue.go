@@ -171,6 +171,8 @@ func (m *home) applyCoreEvent(ev core.Event) tea.Cmd {
 			so.SetBuildSweep(m.core.BuildSweep().AfterHours)
 			so.SetWebTerminal(m.core.Web().Terminal)
 		}
+		// So is archive health, which the strip warns of.
+		return m.syncStripWarning()
 	case core.AccountsChanged:
 		ui.SetShowAccounts(m.core.HasExtraAccounts())
 		return tea.Batch(m.refreshAccountViews(), m.showRunningAsAccount())

@@ -150,13 +150,26 @@ func TestAccountStrip_NarrowCutsUsageBeforeTheWarning(t *testing.T) {
 	assert.False(t, strings.Contains(out, "\n"))
 }
 
-func TestAccountStrip_AWarningNeverShowsTheStripAlone(t *testing.T) {
+// TestAccountStrip_AWarningShowsTheStripWithOneAccount: a warning such as
+// failing archives matters with one account too, so it shows the strip on
+// its own, and its row still leads with it when space runs out.
+func TestAccountStrip_AWarningShowsTheStripWithOneAccount(t *testing.T) {
 	s := NewAccountStrip()
 	s.SetWidth(120)
 	s.SetAccounts([]AccountStatus{{Name: account.DefaultName, IsDefault: true}})
-	s.SetWarning("$ANTHROPIC_API_KEY set: all accounts use it")
+	s.SetWarning("x")
+	assert.Equal(t, 1, s.Height())
+	assert.True(t, strings.HasPrefix(ansi.Strip(s.render(stripNow)), " ⚠ x"))
+
+	s.SetWarning("")
 	assert.Equal(t, 0, s.Height())
 	assert.Equal(t, "", s.render(stripNow))
+
+	s.SetWidth(30)
+	s.SetWarning("archives failing since 17:51: " + strings.Repeat("/run/media/u/Expansion/Loom ", 6))
+	out := s.render(stripNow)
+	assert.LessOrEqual(t, lipgloss.Width(out), 30)
+	assert.True(t, strings.HasPrefix(ansi.Strip(out), " ⚠ archives failing"), "the warning leads: %q", ansi.Strip(out))
 }
 
 func TestAccountStripStyles_TheWarningIsAnErrorNotAttention(t *testing.T) {
