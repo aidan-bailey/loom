@@ -57,3 +57,19 @@ Traps:
 - **A session's `flowState` is forgotten once no workspace holds the session** (`publishViews`), so a pipeline's write queue (`pipeWrites`) and held submissions (`heldSubmits`) live in the `Model`; kept in the `flowState`, a removal's `done` and a held request's reply are lost with it (`TestSavePipeline_AQueuedWriteOutlivesItsSessionsFlowState`, `TestSubmitJob_AHeldSubmissionOfASessionThatWentIsRefused`).
 - **A gate mark clears only when a look started after its release is delivered without an error**: the action's own start or cancel changed the engine states, and an older look's would judge a record whose engine it cannot see (`TestPipelineMark_ClearsOnlyOnALookStartedAfterTheRelease`).
 - **A `Newer` record shows no card and moves nothing**, and an older ended record's copy outside the look is left to the worktree's removal.
+
+## The gates' words
+
+- **A gate key goes to the pipeline and any other key to the engine**: `AnswerFlow` reads `gate:` and `ended:` keys through `flowpipe.ParseKey` and hands them to `answerGate`; a `pipeline:<path>` key is a card's, never a word's, and takes the engine's path (`TestAnswerFlow_AGateKeyGoesToThePipelineAndAnyOtherToTheEngine`).
+- **A word acts only on the gate its sender saw**: admission compares the key with the look's record, and the job re-reads the record and applies `flowpipe.Move` with the look's two engine states before it compares again, so a move the look lost is not acted on twice (`TestGateAction_ReReadsTheRecordBeforeItActs`, `TestGateAction_AMoveThatTheLookLostIsAppliedFirst`).
+- **One action per pipeline, from admission to its result**: `markPipeline` comes before any other effect of a word, so a word refused as in flight has cancelled no job, paused nothing and queued no save (`TestGateWord_OneActionAtATimePerPipeline`).
+- **An answer equal to a word, trimmed and case-folded, is the word, never a note**, so the CLI refuses a send-back note that is one (`TestGateWord_EachStateTakesItsWordsOnly`, `TestFlowSendBack_RefusesANoteThatTheDaemonWouldTakeForAWord`).
+- **Approve works in an order**: the flow copy first (a failure there leaves the session as it was), then the launch held in the table and saved in the record, the pause, and the start; the start runs under the record's launch and flow root, never the session's, and only a paused session starts anything (`TestApprove_WritesTheCopyPausesTheSessionAndStartsTheDraft`, `TestApprove_AFailedPauseStartsNothing`).
+- **A send-back removes the record through `removePipeline`, and the copy's removal, the note and the Reply start from its `done`**, never from a job that waits on another: the removal runs after every write queued before it, and a removal that failed sends nothing, so the retry cannot send the note twice (`TestSendBack_RemovesInTheOrderOfEarlierWrites`, `TestSendBack_AFailedRemovalSendsNothing`).
+- **The mark is taken before any effect and outlasts an action until a look that saw it is delivered**, so no word is admitted on a snapshot older than the action's start or cancel (`TestGateWord_OneActionAtATimePerPipeline`, `TestApprove_AWordBeforeTheLookThatSeesItsStartIsRefused`).
+- **A cancel marks the record only after the engine's cancel succeeded, and leaves the copy to the sweep**: the mark holds until the `cancelled` save has landed, and the copy goes once the engine's job has ended (`TestCancel_StopsTheLiveEngineThenMarksTheRecordCancelled`).
+- **The four CLI commands refuse inside any process loom launched, and `loom flow submit` does not**: no agent passes a gate, and the design session is the one that submits (`TestFlowGate_RefusedInsideAProcessLoomLaunched`).
+
+Traps:
+
+- **A refusal inside the job (an unreadable record included) saves no `Failure`, and a failure of a word's own steps does**, so the card's last line (`the last action failed: …`) is only ever a real failure, never a stale key.
