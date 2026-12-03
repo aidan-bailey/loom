@@ -1,6 +1,6 @@
 # Flow agent jobs: what `--agent` leaves out
 
-`loom flow agent` and `/flow:run`'s engine run each flow agent as a headless `claude -p --agent flow:<role>` job (`agentCommand`, `internal/cli/flow_agent_exec.go`). `--agent` runs the definition's prompt as the main thread, which is not what a subagent gets, so the job adds back what it drops. Each item was probed against real Claude, and each probe is an opt-in test (`LOOM_TEST_REAL_CLAUDE=1`).
+`loom flow agent` and the run engine each run each flow agent as a headless `claude -p --agent flow:<role>` job (`agentCommand`, `internal/cli/flow_agent_exec.go`). `--agent` runs the definition's prompt as the main thread, which is not what a subagent gets, so the job adds back what it drops. Each item was probed against real Claude, and each probe is an opt-in test (`LOOM_TEST_REAL_CLAUDE=1`).
 
 | What `--agent` does | What the job does | Probe |
 |---|---|---|
