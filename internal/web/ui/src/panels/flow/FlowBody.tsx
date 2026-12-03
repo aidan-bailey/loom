@@ -145,7 +145,19 @@ function Labelled({ label, text }: { label: string; text: string }): ReactElemen
 // FreeAnswer is the card's text field and its Send. It is keyed by the card's key where it is
 // drawn, so a new question starts with an empty field; the text goes when the answer was taken,
 // and stays after a refusal.
-function FreeAnswer({ session, run, qkey }: { session: number; run: string; qkey: string }) {
+function FreeAnswer({
+  session,
+  run,
+  qkey,
+  label,
+  button,
+}: {
+  session: number;
+  run: string;
+  qkey: string;
+  label: string;
+  button: string;
+}) {
   const [text, setText] = useState("");
   const id = useId();
   const answer = text.trim();
@@ -154,14 +166,14 @@ function FreeAnswer({ session, run, qkey }: { session: number; run: string; qkey
   return (
     <div className="mt-3 flex flex-col gap-2">
       <label htmlFor={id} className={LEGEND}>
-        Your answer
+        {label}
       </label>
       <Textarea id={id} value={text} onChange={(e) => setText(e.target.value)} />
       <div>
         <CommandButton
           id="flow.answer"
           args={args}
-          label="Send"
+          label={button}
           variant="secondary"
           disabled={off}
           onRan={() => setText("")}
@@ -175,6 +187,16 @@ function FreeAnswer({ session, run, qkey }: { session: number; run: string; qkey
 // `loom flow run answer` reads), under the 64 KiB of a reply.
 const FLOW_ANSWER_BYTES = 48 * 1024;
 
+// The pipeline's cards: the legend of each kind. Their body is the gate's own lines, with no
+// manager's ask, so it is drawn preformatted; the first gate's field takes the send-back note.
+const PIPELINE_LEGEND: Record<string, string> = {
+  "gate-draft": "gate · the skeleton",
+  "gate-run": "gate · the draft",
+  "pipeline-ended": "pipeline · ended",
+  "pipeline-unreadable": "pipeline · record unreadable",
+};
+const GATE_DRAFT = "gate-draft";
+
 // Question is the card of a parked run or a lost engine: its kind and story, the manager's ask
 // (else the question), the reading and the recommendation, the paths, a button per word and,
 // when the answer is free, a text field.
@@ -186,18 +208,32 @@ function Question({ flow, id }: { flow: Flow; id: string }): ReactElement | null
   const lost = question.kind === ENGINE_LOST;
   const words = question.words ?? [];
   const paths = question.paths ?? [];
+  const pipelineLegend = PIPELINE_LEGEND[question.kind];
   const legend = lost
     ? "parked · engine lost"
-    : `parked · ${question.kind}${question.story !== "" ? ` · story ${question.story}` : ""}`;
+    : (pipelineLegend ??
+      `parked · ${question.kind}${question.story !== "" ? ` · story ${question.story}` : ""}`);
+  const note = question.kind === GATE_DRAFT;
   return (
     <div className={`${BOX} border-attention/40`}>
       <p className={LEGEND}>{legend}</p>
-      <p className="mt-1 break-words whitespace-pre-wrap">
-        {question.ask !== "" ? question.ask : question.text}
-      </p>
-      {question.ask !== "" ? <Labelled label="question" text={question.text} /> : null}
-      <Labelled label="the spec says" text={question.reading} />
-      <Labelled label="recommended" text={question.recommend} />
+      {pipelineLegend !== undefined ? (
+        <pre
+          aria-label="card body"
+          className="mt-1 font-mono text-xs break-words whitespace-pre-wrap"
+        >
+          {question.text}
+        </pre>
+      ) : (
+        <>
+          <p className="mt-1 break-words whitespace-pre-wrap">
+            {question.ask !== "" ? question.ask : question.text}
+          </p>
+          {question.ask !== "" ? <Labelled label="question" text={question.text} /> : null}
+          <Labelled label="the spec says" text={question.reading} />
+          <Labelled label="recommended" text={question.recommend} />
+        </>
+      )}
       {paths.length > 0 ? (
         <ul aria-label="paths" className="mt-2 text-muted-foreground">
           {paths.map((path) => (
@@ -231,7 +267,14 @@ function Question({ flow, id }: { flow: Flow; id: string }): ReactElement | null
         </div>
       ) : null}
       {question.free ? (
-        <FreeAnswer key={question.key} session={session} run={run} qkey={question.key} />
+        <FreeAnswer
+          key={question.key}
+          session={session}
+          run={run}
+          qkey={question.key}
+          label={note ? "Your note for the session" : "Your answer"}
+          button={note ? "Send back" : "Send"}
+        />
       ) : null}
     </div>
   );
@@ -378,6 +421,9 @@ function Header({ flow, error }: { flow: Flow; error: string }): ReactElement {
   );
 }
 
+// LIVE_PIPELINE is the states of a pipeline that has not ended: the phase line names them.
+const LIVE_PIPELINE = new Set<string>(["submitted", "drafting", "drafted", "running"]);
+
 // Lines are the lost and phase lines, which sit below the stage strip.
 function Lines({ flow, now }: { flow: Flow; now: number }): ReactElement {
   const { summary } = flow;
@@ -386,6 +432,14 @@ function Lines({ flow, now }: { flow: Flow; now: number }): ReactElement {
   const draft = summary.kind === "draft";
   const phase =
     draft && summary.status === "running" ? summary.phase : `${summary.status} · ${summary.phase}`;
+  const live = summary.pipeline !== null && LIVE_PIPELINE.has(summary.pipeline.state);
+  const line = [
+    live ? `pipeline ${summary.pipeline?.state}` : "",
+    summary.phase !== "" ? phase : "",
+    since,
+  ]
+    .filter((part) => part !== "")
+    .join(" · ");
   return (
     <>
       {summary.status === "lost" && (
@@ -395,10 +449,8 @@ function Lines({ flow, now }: { flow: Flow; now: number }): ReactElement {
             : `The run's engine has ended without it: loom flow run resume ${summary.run}`}
         </p>
       )}
-      {summary.phase !== "" && flow.question === null && (
-        <p className="text-xs text-muted-foreground">
-          {`${phase}${since !== "" ? ` · ${since}` : ""}`}
-        </p>
+      {(live || summary.phase !== "") && flow.question === null && (
+        <p className="text-xs text-muted-foreground">{line}</p>
       )}
     </>
   );

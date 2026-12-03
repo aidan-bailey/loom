@@ -612,6 +612,161 @@ describe("FlowBody boxes", () => {
     expect(flowResume).not.toHaveBeenCalled();
   });
 
+  // gate sets the card to a pipeline's and the summary's pipeline.
+  function gate(
+    over: Partial<NonNullable<Flow["question"]>>,
+    pipeline: Flow["summary"]["pipeline"] = null,
+  ): Flow {
+    return board((f) => {
+      f.question = {
+        kind: "gate-draft",
+        run: "p",
+        key: "gate:p:submitted",
+        text: "",
+        ask: "",
+        reading: "",
+        recommend: "",
+        paths: [],
+        words: [],
+        free: false,
+        story: "",
+        ...over,
+      };
+      f.summary.pipeline = pipeline;
+    });
+  }
+
+  it("a gate-draft card draws its body preformatted, an approve and a cancel button and the send-back field", async () => {
+    const flowAnswer = vi.spyOn(api, "flowAnswer").mockResolvedValue(noticesOk());
+    const text = "Budget: draft $15\n1  A  tier 2  brief";
+    show({ flow: gate({ text, words: ["approve", "cancel"], free: true }) });
+    expect(screen.getByText("gate · the skeleton")).toBeInTheDocument();
+    const body = screen.getByLabelText("card body");
+    expect(body.textContent).toBe(text);
+    expect(body).toHaveClass("whitespace-pre-wrap");
+    expect(
+      within(screen.getByRole("group", { name: "answers" }))
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["approve", "cancel"]);
+    await userEvent.click(screen.getByRole("button", { name: "approve" }));
+    expect(flowAnswer).toHaveBeenCalledOnce();
+    expect(flowAnswer).toHaveBeenCalledWith(6, {
+      run: "p",
+      key: "gate:p:submitted",
+      answer: "approve",
+    });
+
+    const send = screen.getByRole("button", { name: "Send back" });
+    const field = screen.getByRole("textbox", { name: "Your note for the session" });
+    expect(send).toBeDisabled();
+    await userEvent.type(field, "  tighten story 2  ");
+    await userEvent.click(send);
+    expect(flowAnswer).toHaveBeenCalledTimes(2);
+    expect(flowAnswer).toHaveBeenLastCalledWith(6, {
+      run: "p",
+      key: "gate:p:submitted",
+      answer: "tighten story 2",
+    });
+    expect(field).toHaveValue("");
+  });
+
+  it("a gate-run card has its words and no field, a pipeline-ended card has done and its paths, an unreadable one has neither", () => {
+    const view = show({
+      flow: gate({ kind: "gate-run", key: "gate:p:drafted", words: ["start", "cancel"] }),
+    });
+    expect(screen.getByText("gate · the draft")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("group", { name: "answers" })).getAllByRole("button"),
+    ).toHaveLength(2);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    view.unmount();
+
+    const ended = show({
+      flow: gate({
+        kind: "pipeline-ended",
+        key: "ended:p",
+        words: ["done"],
+        paths: ["docs/p.md", "/w/.flow/pipelines/p.json"],
+      }),
+    });
+    expect(screen.getByText("pipeline · ended")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "done" })).toBeInTheDocument();
+    expect(screen.getByText("docs/p.md")).toBeInTheDocument();
+    expect(screen.getByText("/w/.flow/pipelines/p.json")).toBeInTheDocument();
+    ended.unmount();
+
+    show({
+      flow: gate({ kind: "pipeline-unreadable", key: "pipeline:/w/p.json", text: "bad JSON" }),
+    });
+    expect(screen.getByText("pipeline · record unreadable")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "answers" })).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("an engine's question keeps its own legend, its ask and its field label", () => {
+    const flow = board((f) => {
+      if (f.question !== null) f.question.free = true;
+    });
+    show({ flow });
+    expect(screen.getByText("parked · blocked-decision · story 3")).toBeInTheDocument();
+    expect(screen.getByText(flow.question?.ask ?? "")).toBeInTheDocument();
+    expect(screen.queryByLabelText("card body")).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send back" })).toBeNull();
+  });
+
+  it("the phase line names a live pipeline's state", () => {
+    const line = (
+      state: string | null,
+      phase: string,
+      question: Flow["question"] = null,
+      pipelineState: string = state ?? "",
+    ): Flow =>
+      board((f) => {
+        f.question = question;
+        f.summary.phase = phase;
+        f.summary.status = "running";
+        f.summary.kind = "draft";
+        f.start = new Date(NOW - 100_000).toISOString();
+        f.end = "";
+        f.summary.pipeline =
+          state === null
+            ? null
+            : {
+                id: "p",
+                state: pipelineState as NonNullable<Flow["summary"]["pipeline"]>["state"],
+              };
+      });
+    const view = show({ flow: line("drafting", "reviewing") });
+    expect(screen.getByText("pipeline drafting · reviewing · 1m 40s")).toBeInTheDocument();
+    view.unmount();
+
+    const running = show({ flow: line("running", "") });
+    expect(screen.getByText("pipeline running · 1m 40s")).toBeInTheDocument();
+    running.unmount();
+
+    const none = show({ flow: line(null, "reviewing") });
+    expect(screen.getByText("reviewing · 1m 40s")).toBeInTheDocument();
+    none.unmount();
+
+    for (const state of ["ended", "cancelled", ""]) {
+      const v = show({ flow: line(state, "reviewing") });
+      expect(screen.getByText("reviewing · 1m 40s")).toBeInTheDocument();
+      expect(screen.queryByText(/pipeline /)).toBeNull();
+      v.unmount();
+    }
+
+    const empty = show({ flow: line("ended", "") });
+    expect(screen.queryByText(/1m 40s/)).toBeNull();
+    empty.unmount();
+
+    const q = fixtureFlow().question;
+    show({ flow: line("drafting", "reviewing", q) });
+    expect(screen.queryByText(/pipeline drafting/)).toBeNull();
+  });
+
   it("an engine-lost card offers one resume button that resumes the run", async () => {
     const flowAnswer = vi.spyOn(api, "flowAnswer").mockResolvedValue(noticesOk());
     const flowResume = vi.spyOn(api, "flowResume").mockResolvedValue(noticesOk());
