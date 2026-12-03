@@ -95,10 +95,16 @@ var archiveClaudeChatFn = archiveClaudeChat
 func archiveClaudeChat(configDir, src, worktreePath, reason string) (bool, error) {
 	zipPath := chatArchivePath(configDir, src)
 	dir := filepath.Dir(zipPath)
-	res, wrote, err := claudetmp.Snapshot(src, zipPath, claudetmp.Manifest{Worktree: worktreePath, Reason: reason})
 	lg := log.For("claudechat")
+	var res claudetmp.Result
+	var wrote bool
+	err := checkArchiveRoot()
+	if err == nil {
+		res, wrote, err = claudetmp.Snapshot(src, zipPath, claudetmp.Manifest{Worktree: worktreePath, Reason: reason})
+	}
+	starts := recordArchive(archiveBase(configDir), err)
 	if err != nil {
-		lg.Warn("claudechat.archive_failed", "source", src, "zip", zipPath, "reason", reason, "err", err.Error())
+		logArchiveFailure(lg, "claudechat.archive_failed", starts, err, "source", src, "zip", zipPath, "reason", reason)
 		return false, err
 	}
 	if wrote {

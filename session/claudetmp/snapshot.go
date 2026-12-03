@@ -68,7 +68,7 @@ func Snapshot(src, zipPath string, m Manifest) (Result, bool, error) {
 			prev = nil
 			name := strings.TrimSuffix(filepath.Base(zipPath), ".zip")
 			if err := os.Rename(zipPath, demotedPath(dir, name, zi.ModTime())); err != nil {
-				return Result{}, false, fmt.Errorf("move the unreadable %s aside: %w", zipPath, err)
+				return Result{}, false, fmt.Errorf("move the unreadable %s aside: %w", zipPath, DestinationError(err))
 			}
 		} else {
 			reuse = &reusable{stamp: zi.ModTime(), files: make(map[string]*zip.File, len(prev.File))}
@@ -95,12 +95,13 @@ func Snapshot(src, zipPath string, m Manifest) (Result, bool, error) {
 		m.ArchivedAt = start.UTC()
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return Result{}, false, fmt.Errorf("create the archive dir: %w", err)
+		return Result{}, false, fmt.Errorf("create the archive dir: %w", DestinationError(err))
 	}
-	f, partial, err := openArchiveFile(dir, filepath.Base(zipPath)+".*.partial")
+	raw, partial, err := openArchiveFile(dir, filepath.Base(zipPath)+".*.partial")
 	if err != nil {
-		return Result{}, false, fmt.Errorf("create a partial file for %s: %w", zipPath, err)
+		return Result{}, false, fmt.Errorf("create a partial file for %s: %w", zipPath, DestinationError(err))
 	}
+	f := destWriter{f: raw}
 	fail := func(err error) (Result, bool, error) {
 		_ = f.Close()
 		_ = os.Remove(partial)
@@ -121,7 +122,7 @@ func Snapshot(src, zipPath string, m Manifest) (Result, bool, error) {
 				continue
 			}
 			if err := zw.Copy(e); err != nil {
-				return fail(fmt.Errorf("carry %q forward: %w", e.Name, err))
+				return fail(fmt.Errorf("carry %q forward: %w", e.Name, DestinationError(err)))
 			}
 			seen[e.Name] = true
 			m.CarriedForward = append(m.CarriedForward, e.Name)
@@ -144,7 +145,7 @@ func Snapshot(src, zipPath string, m Manifest) (Result, bool, error) {
 	closePrev() // Windows renames over no open file
 	if err := os.Rename(partial, zipPath); err != nil {
 		_ = os.Remove(partial)
-		return Result{}, false, fmt.Errorf("move %s into place: %w", zipPath, err)
+		return Result{}, false, fmt.Errorf("move %s into place: %w", zipPath, DestinationError(err))
 	}
 	syncDir(dir)
 	stamp := start.Add(-snapshotSlack)

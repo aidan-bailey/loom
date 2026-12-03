@@ -33,6 +33,9 @@ type Manifest struct {
 	Reason        string         `json:"reason"`
 	ArchivedAt    time.Time      `json:"archived_at"`
 	SkippedCaches []SkippedCache `json:"skipped_caches,omitempty"`
+	// ArchiveError is why an export's fallback zip was written instead of
+	// the archive: the archive's error. Empty for every other zip.
+	ArchiveError string `json:"archive_error,omitempty"`
 	// CarriedForward names the entries a Snapshot copied from the previous
 	// zip because their source was gone: kept, never dropped.
 	CarriedForward []string `json:"carried_forward,omitempty"`
@@ -126,12 +129,13 @@ func Archive(src, zipPath string, m Manifest) (Result, error) {
 		m.ArchivedAt = time.Now().UTC()
 	}
 	if err := os.MkdirAll(filepath.Dir(zipPath), 0o700); err != nil {
-		return Result{}, fmt.Errorf("create the archive dir: %w", err)
+		return Result{}, fmt.Errorf("create the archive dir: %w", DestinationError(err))
 	}
-	f, partial, err := openArchiveFile(filepath.Dir(zipPath), filepath.Base(zipPath)+".*.partial")
+	raw, partial, err := openArchiveFile(filepath.Dir(zipPath), filepath.Base(zipPath)+".*.partial")
 	if err != nil {
-		return Result{}, fmt.Errorf("create a partial file for %s: %w", zipPath, err)
+		return Result{}, fmt.Errorf("create a partial file for %s: %w", zipPath, DestinationError(err))
 	}
+	f := destWriter{f: raw}
 	fail := func(err error) (Result, error) {
 		_ = f.Close()
 		_ = os.Remove(partial)
@@ -160,7 +164,7 @@ func Archive(src, zipPath string, m Manifest) (Result, error) {
 	}
 	if err := os.Rename(partial, zipPath); err != nil {
 		_ = os.Remove(partial)
-		return Result{}, fmt.Errorf("move %s into place: %w", zipPath, err)
+		return Result{}, fmt.Errorf("move %s into place: %w", zipPath, DestinationError(err))
 	}
 	written, err := os.Lstat(zipPath) // identifies this call's zip, should it have to be taken back
 	if err != nil {
@@ -309,7 +313,7 @@ func addTree(zw *zip.Writer, src string, m *Manifest, res *Result, seen map[stri
 		case mode.IsRegular():
 			if e := reuse.entry(name, info); e != nil {
 				if err := zw.Copy(e); err != nil {
-					return err
+					return DestinationError(err) // the previous zip is the archive side's
 				}
 				res.BytesIn += info.Size()
 			} else if err := addFile(zw, p, name, info, res); err != nil {
@@ -519,7 +523,7 @@ func ArchiveAs(dir, name, src string, m Manifest) (string, Result, error) {
 			stamp = time.Now()
 		}
 		if err := os.Rename(zipPath, demotedPath(dir, name, stamp)); err != nil {
-			return zipPath, Result{}, fmt.Errorf("move the earlier %s aside: %w", zipPath, err)
+			return zipPath, Result{}, fmt.Errorf("move the earlier %s aside: %w", zipPath, DestinationError(err))
 		}
 	}
 	res, err := Archive(src, zipPath, m)

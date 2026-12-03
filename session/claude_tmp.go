@@ -95,10 +95,16 @@ func archiveClaudeTemp(configDir, worktreePath, reason string) {
 func archiveClaudeTempDir(configDir, src, worktreePath, reason string) error {
 	dir := ClaudeTmpArchiveDir(configDir)
 	name := claudetmp.ArchiveName(filepath.Base(src), claudetmp.WorktreePrefixes(configDir))
-	zipPath, res, err := claudetmp.ArchiveAs(dir, name, src, claudetmp.Manifest{Worktree: worktreePath, Reason: reason})
 	lg := log.For("claudetmp")
+	zipPath := filepath.Join(dir, name+".zip")
+	var res claudetmp.Result
+	err := checkArchiveRoot()
+	if err == nil {
+		zipPath, res, err = claudetmp.ArchiveAs(dir, name, src, claudetmp.Manifest{Worktree: worktreePath, Reason: reason})
+	}
+	starts := recordArchive(archiveBase(configDir), err)
 	if err != nil {
-		lg.Warn("claudetmp.archive_failed", "source", src, "zip", zipPath, "reason", reason, "err", err.Error())
+		logArchiveFailure(lg, "claudetmp.archive_failed", starts, err, "source", src, "zip", zipPath, "reason", reason)
 		return err
 	}
 	lg.Info("claudetmp.archived", "source", src, "zip", zipPath, "reason", reason,
@@ -247,8 +253,13 @@ func SweepClaudeTemp(configDir string, claimed map[string]bool, otherConfigDirs 
 			log.For("claudetmp").Debug("claudetmp.sweep_skip_recent", "dir", dir)
 			continue
 		}
-		if archiveClaudeTempDir(configDir, dir, "", "sweep") != nil {
-			sweepFailedDirs.Store(dir, struct{}{})
+		if err := archiveClaudeTempDir(configDir, dir, "", "sweep"); err != nil {
+			// An archive dir that can't be written (an unmounted drive) is
+			// tried again by the next sweep; a source that can't be read is
+			// skipped for the rest of the run.
+			if !claudetmp.IsDestination(err) {
+				sweepFailedDirs.Store(dir, struct{}{})
+			}
 			continue
 		}
 		archived++

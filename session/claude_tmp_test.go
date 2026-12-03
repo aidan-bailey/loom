@@ -495,24 +495,24 @@ func TestSweepClaudeTemp_NoRootIsANoOp(t *testing.T) {
 
 // TestSweepClaudeTemp_AFailedDirIsNotRetriedInThisProcess: a dir that can
 // never be archived (an unreadable subdir, say) costs one warning per loom
-// run, not one per workspace load.
+// run, not one per workspace load. Only a failure on the source side is
+// remembered: TestSweepClaudeTemp_RetriesADestinationFailure has the other.
 func TestSweepClaudeTemp_AFailedDirIsNotRetriedInThisProcess(t *testing.T) {
 	noQuietPeriod(t)
 	root := claudeRoot(t)
 	cfg, wtDir := sweepWorkspace(t, t.TempDir(), "repo")
 	gone := claudeTempDir(t, root, filepath.Join(wtDir, "gone_18be000000000001"))
-	// A file where the archive dir must go makes the archive fail.
-	blocker := claudetmp.ArchiveDir(cfg)
-	require.NoError(t, os.MkdirAll(filepath.Dir(blocker), 0o700))
-	require.NoError(t, os.WriteFile(blocker, []byte("in the way"), 0o600))
+	// An unreadable subdir makes the archive fail on the source side.
+	sub := filepath.Join(gone, "sess-1")
+	unreadable(t, sub, 0o000)
 
 	assert.Zero(t, SweepClaudeTemp(cfg, nil, nil))
 	assert.DirExists(t, gone, "the archive failed")
 
-	require.NoError(t, os.Remove(blocker)) // a retry would succeed now
+	require.NoError(t, os.Chmod(sub, 0o755)) // a retry would succeed now
 	assert.Zero(t, SweepClaudeTemp(cfg, nil, nil), "the second sweep skips the dir")
 	assert.DirExists(t, gone)
-	assert.NoDirExists(t, claudetmp.ArchiveDir(cfg), "no second attempt was made")
+	assert.Empty(t, zipsIn(t, claudetmp.ArchiveDir(cfg)), "no second attempt was made")
 
 	sweepFailedDirs.Delete(gone) // a restart forgets what failed
 	assert.Equal(t, 1, SweepClaudeTemp(cfg, nil, nil))
