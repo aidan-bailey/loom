@@ -48,11 +48,11 @@ if [ "$headless" = no ]; then
 			return $code
 		}
 		while [ ! -e "${FLOWSTUB_GO:-/nonexistent}" ]; do sleep 0.2; done
-		mkdir -p docs .claude || exit 1
-		cp "$FLOWSTUB_DIR/plan.md" docs/plan.md &&
-			cp "$FLOWSTUB_DIR/spec.md" docs/spec.md &&
-			cp "$FLOWSTUB_DIR/flow.toml" .claude/flow.toml || exit 1
-		git add -f docs/plan.md docs/spec.md .claude/flow.toml &&
+		step "mkdir docs .claude" mkdir -p docs .claude &&
+			step "cp plan.md" cp "$FLOWSTUB_DIR/plan.md" docs/plan.md &&
+			step "cp spec.md" cp "$FLOWSTUB_DIR/spec.md" docs/spec.md &&
+			step "cp flow.toml" cp "$FLOWSTUB_DIR/flow.toml" .claude/flow.toml &&
+			step "git add" git add -f docs/plan.md docs/spec.md .claude/flow.toml &&
 			step commit git_id commit --no-verify -q -m "docs: the flow stub's plan and spec" -- docs/plan.md docs/spec.md .claude/flow.toml &&
 			step "flow submit docs/plan.md" "$FLOWSTUB_LOOM" flow submit docs/plan.md &&
 			step "flow approve docs/plan.md" "$FLOWSTUB_LOOM" flow approve docs/plan.md
