@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/core"
-	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/sched"
 )
@@ -71,11 +70,8 @@ func flowSummaryOf(f core.FlowSummary) flowSummaryJSON {
 	}
 	if p := f.Pipeline; p != nil {
 		s.Pipeline = &flowPipelineJSON{ID: p.ID}
-		switch st := flowPipelineState(p.State); st {
-		case flowPipelineState(flowpipe.StateSubmitted), flowPipelineState(flowpipe.StateDrafting),
-			flowPipelineState(flowpipe.StateDrafted), flowPipelineState(flowpipe.StateRunning),
-			flowPipelineState(flowpipe.StateEnded), flowPipelineState(flowpipe.StateCancelled):
-			s.Pipeline.State = st
+		if slices.Contains(flowPipelineStates, p.State) {
+			s.Pipeline.State = flowPipelineState(p.State)
 		}
 	}
 	if f.Priced {

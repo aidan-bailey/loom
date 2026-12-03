@@ -203,6 +203,11 @@ func TestFlowSummaryOf_CarriesThePipeline(t *testing.T) {
 	}
 	got := of(&flowpipe.Record{ID: "p", State: flowpipe.StateDrafting})
 	assert.Equal(t, &flowPipelineJSON{ID: "p", State: "drafting"}, got.Pipeline)
+	for _, state := range []string{"submitted", "drafting", "drafted", "running", "ended", "cancelled"} {
+		got := of(&flowpipe.Record{ID: "p", State: state})
+		require.NotNil(t, got.Pipeline, state)
+		assert.Equal(t, flowPipelineState(state), got.Pipeline.State, state)
+	}
 	raw, err := json.Marshal(got)
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), `"pipeline":{"id":"p","state":"drafting"}`)
