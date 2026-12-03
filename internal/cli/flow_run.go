@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowdraft"
@@ -714,10 +716,11 @@ func newFlowRunAnswerCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			unlock, err := lockRunState(dirs.runs)
+			lock, err := lockRunState(dirs.runs)
 			if err != nil {
 				return err
 			}
+			unlock := sync.OnceFunc(lock)
 			defer unlock()
 			st, err := loadRun(dirs.runs, id)
 			if err != nil {
@@ -728,6 +731,21 @@ func newFlowRunAnswerCmd() *cobra.Command {
 			}
 			if key != "" && st.Question.Key != key {
 				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run answer: %s's open question is %s, not %s; nothing was answered", id, st.Question.Key, key)}
+			}
+			if pipelineHandOff(dirs, &st.Common) {
+				if from != flowcore.FromOwner {
+					return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow run answer: %s belongs to pipeline %s, whose answers go to the daemon as the owner's; "+
+						"use --from owner, or answer on the board or in the TUI", id, st.Pipeline)}
+				}
+				question := st.Question.Key
+				unlock() // the daemon's command takes the lock
+				if err := handOff(c, engineRun, st.Plan, cwd, func(d *client, sess core.InstanceID) error {
+					return handAnswer(d, sess, id, question, string(text))
+				}); err != nil {
+					return err
+				}
+				fmt.Fprintf(c.OutOrStdout(), "answered %s: the daemon runs the answer under pipeline %s's launch\n", id, st.Pipeline)
+				return nil
 			}
 			word, err := flowrun.CheckAnswer(st.Question.Kind, string(text))
 			if err != nil {
@@ -875,14 +893,18 @@ func newFlowRunResumeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			unlock, err := lockRunState(dirs.runs)
+			lock, err := lockRunState(dirs.runs)
 			if err != nil {
 				return err
 			}
+			unlock := sync.OnceFunc(lock)
 			defer unlock()
 			st, err := loadRun(dirs.runs, id)
 			if err != nil {
 				return err
+			}
+			if pipelineHandOff(dirs, &st.Common) {
+				return handOffResume(c, engineRun, id, st.Pipeline, st.Plan, cwd, auto, unlock)
 			}
 			return resumeEngine(c, engineRun, id, &st.Common, auto,
 				func(d *client) error { return d.queueEngine(st, cwd) },

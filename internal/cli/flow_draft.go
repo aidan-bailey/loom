@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowdraft"
@@ -413,10 +415,11 @@ func newFlowDraftAnswerCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			unlock, err := lockDraftState(dirs.drafts)
+			lock, err := lockDraftState(dirs.drafts)
 			if err != nil {
 				return err
 			}
+			unlock := sync.OnceFunc(lock)
 			defer unlock()
 			st, err := loadDraft(dirs.drafts, id)
 			if err != nil {
@@ -428,6 +431,21 @@ func newFlowDraftAnswerCmd() *cobra.Command {
 			q := st.Question
 			if key != "" && q.Key != key {
 				return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow draft answer: %s's open question is %s, not %s; nothing was answered", id, q.Key, key)}
+			}
+			if pipelineHandOff(dirs, &st.Common) {
+				if from != flowcore.FromOwner {
+					return &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow draft answer: %s belongs to pipeline %s, whose answers go to the daemon as the owner's; "+
+						"use --from owner, or answer on the board or in the TUI", id, st.Pipeline)}
+				}
+				question := q.Key
+				unlock() // the daemon's command takes the lock
+				if err := handOff(c, engineDraft, st.Plan, cwd, func(d *client, sess core.InstanceID) error {
+					return handAnswer(d, sess, id, question, text)
+				}); err != nil {
+					return err
+				}
+				fmt.Fprintf(c.OutOrStdout(), "answered %s: the daemon runs the answer under pipeline %s's launch\n", id, st.Pipeline)
+				return nil
 			}
 			// The last round of a question the engine asked in rounds (the flag
 			// decide sets) takes exactly stop or continue, whatever its kind
@@ -512,14 +530,18 @@ func newFlowDraftResumeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			unlock, err := lockDraftState(dirs.drafts)
+			lock, err := lockDraftState(dirs.drafts)
 			if err != nil {
 				return err
 			}
+			unlock := sync.OnceFunc(lock)
 			defer unlock()
 			st, err := loadDraft(dirs.drafts, id)
 			if err != nil {
 				return err
+			}
+			if pipelineHandOff(dirs, &st.Common) {
+				return handOffResume(c, engineDraft, id, st.Pipeline, st.Plan, cwd, auto, unlock)
 			}
 			return resumeEngine(c, engineDraft, id, &st.Common, auto,
 				func(d *client) error { return d.queueDraftEngine(st, cwd) },
