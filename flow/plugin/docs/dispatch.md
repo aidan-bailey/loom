@@ -15,10 +15,11 @@ in claude-flow's archived `docs/evidence.md`, which no agent loads.
 supervised option of its own, it asks for the execution option before it
 writes the plan, and offers a third (loom's context says so in every session):
 
-**3. Supervised.** A skeleton now; `/clear`, then `/flow:draft <plan>`;
-`/clear`, then `/flow:run <plan>`. `flow:drafter`s write the stories from the
+**3. Supervised.** A skeleton now; then `loom flow submit <plan>`, and the
+owner approves the skeleton at the first gate and starts the run at the second.
+`flow:drafter`s write the stories from the
 skeleton ([the skeleton](#the-skeleton)), then loom's run engine runs the plan
-story by story ([the run engine](#the-run-engine-flowrun)). It dispatches a
+story by story ([the run engine](#the-run-engine)). It dispatches a
 developer per story, reviews each story and the whole, and asks you what the
 spec doesn't settle.
 
@@ -71,11 +72,12 @@ the run, so a design conversation carried into either is paid for again on
 each of them. A quiet spell longer than the cache lifetime (one hour on a
 subscription, five minutes on usage credits) makes the next turn write that
 whole context again. The design session therefore ends at a committed spec and
-skeleton, and the owner clears twice: once before `/flow:draft`, once before
-`/flow:run`. When the option is chosen, the design session:
+skeleton, and the design session ends its turn at `loom flow submit`; the
+daemon pauses it when the owner approves, so neither engine pays for the design
+conversation again. When the option is chosen, the design session:
 
 1. Moves every decision the conversation made into the spec, since after the
-   clear the spec is the only record of the design. That includes the limits
+   handover the spec is the only record of the design. That includes the limits
    a run would otherwise stop to ask about: for every outside service the
    feature calls, a rate budget, a timeout and what happens when it fails;
    and for every number an agent or a user supplies, a bound. A limit the
@@ -99,32 +101,32 @@ skeleton, and the owner clears twice: once before `/flow:draft`, once before
    line, and runs the skeleton check again. A plan that moved code between
    crates once cost $171 before anything ran, a figure no one saw coming (the
    owner, 2026-11-16).
-4. Commits the spec and the skeleton by pathspec and hands over: the owner
-   types `/clear`, then `/flow:draft <plan>`. The design session doesn't
-   draft, check or review.
+4. Commits the spec and the skeleton by pathspec, runs `loom flow submit <plan>`
+   and ends its turn. It doesn't draft, check or review, and asks the owner to
+   type nothing: the owner approves on the board, or sends the skeleton back
+   with a note, which arrives as a message in this session.
 
-`/flow:draft` starts the rest of the design stage from a fresh session, and
-loom's draft engine runs it ([the draft engine](#the-draft-engine-flowdraft)):
+The draft engine, which the owner's approval starts, runs the rest of the design
+stage ([the draft engine](#the-draft-engine)):
 it checks the skeleton, settles the names contract with the `flow:drafter`s in a
 question round and has them draft ([drafting the stories](#drafting-the-stories)),
 joins and checks the drafts, has `flow:risk-reviewer` read the risky tasks
 ([the plan review](#the-plan-review)), has fresh drafters fix what the
 checks found ([fixing the plan](#fixing-the-plan)), writes the
-`**Design stage:**` line and commits the plan by pathspec; the skill ends with
-"run `/clear`, then `/flow:run <plan>`" for the owner. The engine asks the owner
+`**Design stage:**` line and commits the plan by pathspec. The engine asks the owner
 only what the spec and the names contract don't settle, writes each answer into
 the spec and commits it at once, and reads the agents' reports, never the drafts.
 
 The draft's memory is its state, `<state>/drafts/<draft>.json`, which the engine
 replays from its memoized steps: a restarted or resumed engine (`loom flow draft
 resume`) follows the agent jobs it had queued and queues no second one, so no
-session's context holds anything a `/clear` can lose. `STATE.md` in the plan's
+session's context holds anything a pause can lose. `STATE.md` in the plan's
 drafts directory is a reserved name the join skips, not a file the engine reads.
 
-`/flow:run` also runs a plan written by hand, as every plan was before
-`/flow:draft`, once `loom flow check-plan` passes it. `loom flow run start`
+A plan written by hand, as every plan was before the draft engine, runs with
+`loom flow run start <plan>` once `loom flow check-plan` passes it. `loom flow run start`
 checks the repo with `loom flow conf doctor` and the plan with
-`loom flow check-plan`, and the engine ([the run engine](#the-run-engine-flowrun))
+`loom flow check-plan`, and the engine ([the run engine](#the-run-engine))
 writes the run's record to `~/.loom/flow/records/` ([`records.md`](records.md)
 gives the format), with a copy in the repo when the profile asks for one. The
 record's header copies the plan's `**Design stage:**` line, when it has one,
@@ -134,23 +136,23 @@ owner starts retros with `/flow:retro`.
 ### The skeleton
 
 The design session writes the skeleton beside the spec: what takes judgment,
-and none of the stories' code. `/flow:draft`'s question round reviews its
+and none of the stories' code. the draft engine's question round reviews its
 design before anything is drafted ([drafting the stories](#drafting-the-stories)).
 It holds, in order:
 
 - the header: writing-plans' title, Goal, Architecture and Tech Stack, the
-  `**Spec:**` line, and, when stories may overlap under `/flow:run`, a
+  `**Spec:**` line, and, when stories may overlap under the run engine, a
   `**Parallel:**` line ([parallel pairs](#parallel-pairs)); for a part of an
   epic, a `**Part:** N of M` line ([epics](#epics)); for a plan over the
   story budget, a `**Size:**` line with its reason; and the owner's
   approved `**Budget:** draft $<X>; run $<Y> (estimate YYYY-MM-DD)` line,
-  which `/flow:draft`'s Design stage line and the run's record measure each
+  which the draft engine's Design stage line and the run's record measure each
   stage against;
 - the file structure;
 - the names contract: every name, type and signature one story defines for
   another, such as functions and their signatures, types and their fields,
   file paths, CLI flags, configuration keys and the messages tests match.
-  The design session writes it, and after that only `/flow:draft`'s manager
+  The design session writes it, and after that only the draft engine's manager
   edits it. It sits under the exact heading `## Names contract`, above
   `## Stories`;
 - the story list, under the exact heading `## Stories`;
@@ -187,7 +189,7 @@ Each list entry gives the story's id, a paragraph and its six opening lines
 (**Developer**, **Files**, **Interfaces**, **Verify**, **Review**, **Form**), which the
 join writes into the story (a draft holds none of them), then a **Reading**
 line, which only the drafter reads: the spec sections the story needs, by § number or heading,
-never by line number (the spec's lines move while `/flow:draft` writes answers
+never by line number (the spec's lines move while the draft engine writes answers
 into it), and the file and recon line ranges it needs. The drafter reads the
 skeleton above `## Stories`, its entry and what that line names, and reads
 further only for what those lack. Each opening line, in the story list and in
@@ -269,14 +271,14 @@ reason.
 
 ### Drafting the stories
 
-The draft engine ([the draft engine](#the-draft-engine-flowdraft)) carries out
-this section and the four after it; `/flow:draft` only starts it. What they say
+The draft engine ([the draft engine](#the-draft-engine)) carries out
+this section and the four after it; its start is the owner's approval of the first gate. What they say
 is the procedure its briefs and steps follow.
 
-`/flow:draft` dispatches one `flow:drafter` per one or two stories, all in one
+the draft engine dispatches one `flow:drafter` per one or two stories, all in one
 parallel batch and without a name. Drafters are fresh agents, never forks: a
 fork re-reads its parent's whole context on every request, while a fresh agent
-starts small. A drafter runs on Sonnet at high, and `/flow:draft` dispatches
+starts small. A drafter runs on Sonnet at high, and the draft engine dispatches
 it with `effort: xhigh` for a story whose entry names one of the profile's
 `landmines.markers`, as a developer is; a shape only its notes describe, and a
 fix job, run at high. Notes sent drafters to xhigh until the 2026-11-11 retro:
@@ -361,7 +363,7 @@ gives the same file. The join reads the story list only from above the marker,
 doesn't take `STATE.md` for a draft, and fails on a missing or unlisted draft
 and on a draft that holds the marker line outside a fence (a draft quotes it
 inside one). Nothing edits a joined story in the plan file. The checks cite
-plan lines and a fixer works in its draft, so `/flow:draft` converts: draft
+plan lines and a fixer works in its draft, so the draft engine converts: draft
 line = plan line − the story's `start` in `join.json` + 1. A finding inside a
 story's `entry` lines is the entry's, which the manager amends.
 
@@ -421,7 +423,7 @@ cost $123 against the risk reviewer's $69, which found 22 behaviour bugs, 3 of
 them Critical (the owner, 2026-11-20; loom's `flow/PROVENANCE.md` has the
 evidence).
 
-`/flow:draft` copies every draft to `D/reviewing/` as the review starts, a
+the draft engine copies every draft to `D/reviewing/` as the review starts, a
 skipped story's too: the risk re-check diffs against it.
 A plan drafted before 2026-11-20 may carry a `**Plan review:**` line:
 `loom flow check-plan` warns that it ignores the line, and the run reviews
@@ -429,7 +431,7 @@ those stories in full too.
 
 ### Fixing the plan
 
-1. **Settle what spans stories first.** `/flow:draft` reads the findings,
+1. **Settle what spans stories first.** The draft engine reads the findings,
    never the drafts, and decides every cross-story name, type and seam they
    touch, writing each decision into the names contract. A design question
    the spec doesn't settle goes to the owner, and the answer into the spec,
@@ -471,7 +473,7 @@ those stories in full too.
    to the owner; there is no further automatic round. Each finding a fixer
    leaves unapplied, and each clash it reports, is settled: closed with a
    reason, given to the wave, or taken to the owner.
-5. **Record and commit.** `/flow:draft` prices its sessions with
+5. **Record and commit.** The draft engine prices its sessions with
    `loom flow costs session` unless `STATE.md`'s Design stage slot already holds
    the line, which it reuses (as after a session that died before the commit),
    then writes the `**Design stage:**` line into the skeleton's head, directly
@@ -543,7 +545,7 @@ commits>`, which expands `{packages}` to the Cargo packages the story changed
 and the packages that depend on them, and after the last story
 `loom flow gates start --final`. A controller that dispatches `flow:verifier`
 gives it the `[verifier]` block: the services and the vacuous patterns.
-`/flow:draft` runs `loom flow conf show --for drafter`
+The draft engine runs `loom flow conf show --for drafter`
 once, which the `supervisor` block leaves out, and pastes it into each
 drafter's brief: the prefix, the story gates, the generated globs, the
 landmine markers and notes, the idioms and the design registries.
@@ -601,9 +603,9 @@ divert that spend:
 | A quick lookup with one answer: where X is defined, what Y returns, which file handles Z, what the spec says about W, a summary of one file | `flow:glance` |
 | Enumeration sweeps, `file:line` inventories, verifying a claim against source, absence claims, live-endpoint probes | `flow:recon` |
 | Settling the plan premises `loom flow premises` flags (missing paths, stale "current" blocks, clashing definitions) | `flow:premise-check` |
-| Reviewing a story's risky tasks in `/flow:draft`'s plan review, and re-checking their fixes | `flow:risk-reviewer` |
-| Reviewing the design a spec and skeleton fix, in `/flow:draft`'s question round | `flow:skeleton-reviewer` |
-| Writing a plan's stories from its skeleton, and fixing the drafts | `flow:drafter`, from `/flow:draft` |
+| Reviewing a story's risky tasks in the draft engine's plan review, and re-checking their fixes | `flow:risk-reviewer` |
+| Reviewing the design a spec and skeleton fix, in the draft engine's question round | `flow:skeleton-reviewer` |
+| Writing a plan's stories from its skeleton, and fixing the drafts | `flow:drafter`, from the draft engine |
 | Every re-review of a fix round under `supervised`, a story's or the final round's | `flow:story-reviewer` |
 | Running the profile's gates (check-only, in the background) | `flow:verifier` |
 | Plan-task implementation | a developer: `flow:junior-dev` or `flow:intermediate-dev`; `flow:senior-dev` only as a last resort |
@@ -900,10 +902,10 @@ after another was made to hand back finishes the run with
 `loom flow gates wait <run>`, and `loom flow gates cancel <run>` ends one a
 story abandons.
 
-## The run engine (`/flow:run`)
+## The run engine
 
-`/flow:run <plan>` runs a drafted plan, or one written by hand that
-`loom flow check-plan` passes. `loom flow run start` queues an engine, a Go
+`loom flow run start <plan>` runs a drafted plan, or one written by hand that
+`loom flow check-plan` passes, and ends. It queues an engine, a Go
 process running as a `run` job, that takes every mechanical step itself:
 
 - it dispatches each developer, fixer, reviewer, doc writer and
@@ -939,7 +941,7 @@ over park the run as a card (every one but the last at once, with no manager
 call), which the owner answers from the PWA's flow board, the TUI's overlay or
 `loom flow run answer RUN --from owner [--key KEY] < answer`; `--key` refuses
 an answer to any question but the one its sender saw. No session waits on the
-run: `/flow:run` starts it and ends. The daemon resumes a lost engine once per
+run: `loom flow run start` queues it and ends. The daemon resumes a lost engine once per
 loss (`loom flow run resume RUN --auto`; the engine clears the mark of that
 resume on its first save after a step ends), and a loss of the resumed engine
 before that is a card too. The record counts the answers by source, and its
@@ -968,7 +970,7 @@ definitions, since `--agent` ignores `maxTurns`.
 
 ### Parallel pairs
 
-A plan may let `/flow:run` overlap two stories: `**Parallel:** 3+4, 7+8`,
+A plan may let the run engine overlap two stories: `**Parallel:** 3+4, 7+8`,
 one line before the first story. In each pair the second story's developer
 runs in a lane, a worktree the engine makes at the first story's base under
 `<global dir>/flow/lanes/`, while the first story runs whole in the session's
@@ -989,11 +991,12 @@ hand, `redo` to build the story again in the run's worktree, or `stop`. A
 lane is removed only once its commits are on the
 branch.
 
-## The draft engine (`/flow:draft`)
+## The draft engine
 
-`/flow:draft <plan>` starts a draft of a skeleton the design session committed,
-and ends. `loom flow draft start` queues an engine, a Go process running as a
-`run` job, that does what the skill's manager session did by hand: it forks one
+A draft starts when the owner approves a submitted skeleton (`loom flow approve`,
+or the board), as `loom flow draft start <plan> --pipeline <id>`, and ends. It
+queues an engine, a Go process running as a
+`run` job, that does what a manager session once did by hand: it forks one
 `flow:drafter` per story and a `flow:skeleton-reviewer` for the question round,
 asks `flow:manager` to settle the contract, resumes each drafter in waves by
 `Drafts after:`, joins and checks the plan, runs the premise checks and the
@@ -1015,12 +1018,22 @@ like a run's, so a pause of the session spares them. One engine works in a
 worktree: `start` of a run or a draft refuses while any run or draft hasn't
 ended. A drafts directory that holds files is moved aside to
 `<dir>.<draft>` when an ended draft of the plan names it, and refused
-otherwise: an older `/flow:draft`'s drafts are finished by hand or removed,
+otherwise: an older draft's drafts are finished by hand or removed,
 never adopted. The daemon resumes a lost engine once per loss
 (`loom flow draft resume DRAFT --auto`); `loom flow draft cancel` stops the
 engine and every agent run in flight and leaves the drafts and the plan file
 as they are. `loom flow draft show` prints the rows and, once the draft has
 ended, its summary.
+
+### The pipeline
+
+`loom flow submit` hands the committed skeleton to the daemon, which records a
+pipeline and shows the first gate (the stories, the estimate and the Budget
+line) as a card. `approve` pauses the design session and starts the draft
+engine; a note sends the skeleton back to the session instead. The second gate
+shows the draft's summary and its cost against the budget, and `start` starts
+the run. `cancel` ends the pipeline at any point. The CLI words refuse inside a
+process loom launched.
 
 ## The developers' git guard and turn caps
 

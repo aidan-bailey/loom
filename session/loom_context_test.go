@@ -145,6 +145,16 @@ func TestSubagentBrief_FollowsTheParentsContext(t *testing.T) {
 	assert.Empty(t, subagentBrief("claude", dir, false))
 }
 
+func TestLoomContextFlow_TeachesSubmitAndNamesNoRemovedSkill(t *testing.T) {
+	text := string(loomContextFlow)
+	for _, want := range []string{"loom flow submit", "loom flow run start", "/flow:init", "/flow:retro"} {
+		assert.Contains(t, text, want)
+	}
+	for _, gone := range []string{"/flow:draft", "/flow:run", "/clear"} {
+		assert.NotContains(t, text, gone)
+	}
+}
+
 func TestLoomContext_TheFlowFragmentFollowsTheSetting(t *testing.T) {
 	on, off := t.TempDir(), t.TempDir()
 	require.NoError(t, WriteLoomContextFiles(on, true))

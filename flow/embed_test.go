@@ -46,6 +46,18 @@ func TestWrite_TheSkillsAreInitRetroAndHabitsAndTheManifestNamesOnlyThose(t *tes
 	assert.NotContains(t, string(manifest), "/flow:run")
 }
 
+func TestDispatchGuide_TeachesSubmitAndNamesNoRemovedSkill(t *testing.T) {
+	b, err := fs.ReadFile(files, "plugin/docs/dispatch.md")
+	require.NoError(t, err)
+	text := string(b)
+	for _, want := range []string{"loom flow submit", "loom flow run start", "## The run engine", "## The draft engine"} {
+		assert.Contains(t, text, want)
+	}
+	for _, gone := range []string{"(/flow:run)", "(/flow:draft)", "the-run-engine-flowrun", "the-draft-engine-flowdraft", "/flow:draft", "/flow:run", "/clear", "clear twice"} {
+		assert.NotContains(t, text, gone)
+	}
+}
+
 func TestWrite_RefusesADirThatExistsAndLeavesIt(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "flow")
 	require.NoError(t, Write(dir))
