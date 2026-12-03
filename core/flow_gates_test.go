@@ -519,7 +519,7 @@ func TestApprove_ARefusedStartLeavesTheGateWithItsText(t *testing.T) {
 	assert.Equal(t, session.Paused, f.inst.GetStatus())
 	fs := f.m.flows[f.id]
 	require.NotEmpty(t, fs.sums)
-	card := fs.cardOf(fs.sums[0])
+	card := fs.cardOf(f.id, fs.sums[0])
 	require.NotNil(t, card)
 	assert.True(t, strings.HasSuffix(card.Text, "the last action failed: "+text), card.Text)
 
@@ -897,7 +897,7 @@ func TestStart_ARefusedStartLeavesTheSecondGate(t *testing.T) {
 	assert.Equal(t, text, rec.Failure)
 	fs := f.m.flows[f.id]
 	require.NotEmpty(t, fs.sums)
-	card := fs.cardOf(fs.sums[0])
+	card := fs.cardOf(f.id, fs.sums[0])
 	require.NotNil(t, card)
 	assert.Equal(t, FlowCardGateRun, card.Kind)
 	assert.True(t, strings.HasSuffix(card.Text, "the last action failed: "+text), card.Text)
@@ -1009,12 +1009,26 @@ func TestCancel_TheMarkHoldsUntilTheCancelledSaveLands(t *testing.T) {
 	assert.Empty(t, f.starts)
 }
 
+// A pipeline's gate card shows only on the session the record names:
+// answerGate refuses its words from any other session, so a card there would
+// answer into a refusal. Its engine's own card and the unreadable card are not
+// the record's.
+func TestPipelineCard_ShowsOnlyOnTheSessionTheRecordNames(t *testing.T) {
+	for _, state := range []string{flowpipe.StateSubmitted, flowpipe.StateDrafted, flowpipe.StateEnded} {
+		f := gateFixture(t, state)
+		fs := f.m.flows[f.id]
+		require.NotEmpty(t, fs.sums)
+		require.NotNil(t, fs.cardOf(f.id, fs.sums[0]), state)
+		assert.Nil(t, fs.cardOf(f.id+1, fs.sums[0]), "%s: another session shows no card of the record", state)
+	}
+}
+
 func TestDone_DismissesTheEndedRecordAndItsCardGoes(t *testing.T) {
 	f := gateFixture(t, flowpipe.StateEnded)
 	before := f.load(t)
 	fs := f.m.flows[f.id]
 	require.NotEmpty(t, fs.sums)
-	card := fs.cardOf(fs.sums[0])
+	card := fs.cardOf(f.id, fs.sums[0])
 	require.NotNil(t, card)
 	require.Equal(t, FlowCardPipelineEnded, card.Kind)
 
@@ -1032,7 +1046,7 @@ func TestDone_DismissesTheEndedRecordAndItsCardGoes(t *testing.T) {
 	assert.Equal(t, &want, f.load(t), "only Dismissed changed")
 	fs = f.m.flows[f.id]
 	require.NotEmpty(t, fs.sums)
-	assert.Nil(t, fs.cardOf(fs.sums[0]), "the card goes with the next look")
+	assert.Nil(t, fs.cardOf(f.id, fs.sums[0]), "the card goes with the next look")
 
 	hourAgo := time.Now().Add(-time.Hour)
 	require.NoError(t, os.Chtimes(f.path(), hourAgo, hourAgo))

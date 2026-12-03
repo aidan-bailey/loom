@@ -50,12 +50,12 @@ func flowCardOf(run string, q flowrun.Question, draft bool) *FlowCard {
 	}
 }
 
-// cardOf is the card of s: its pipeline's (pipelineCardOf), which goes ahead
-// of the engine's, else its parked run's question, or the engine-lost card of
-// its running run's engine job when the daemon could not resume that one; nil
-// for none.
-func (fs *flowState) cardOf(s flowview.Summary) *FlowCard {
-	if c := fs.pipelineCardOf(s); c != nil {
+// cardOf is the card of s, a flow of session id: its pipeline's
+// (pipelineCardOf), which goes ahead of the engine's, else its parked run's
+// question, or the engine-lost card of its running run's engine job when the
+// daemon could not resume that one; nil for none.
+func (fs *flowState) cardOf(id InstanceID, s flowview.Summary) *FlowCard {
+	if c := fs.pipelineCardOf(id, s); c != nil {
 		return c
 	}
 	switch {
@@ -519,10 +519,13 @@ func (m *Model) deliverFlowAct(r flowActResult) {
 // engine's own card shows: pipeline-unreadable when PipelineErr is set (ahead
 // of everything), gate-draft for a submitted record, gate-run for a drafted
 // one, and pipeline-ended for an ended, undismissed one whose plan still shows
-// the pipeline's own engine. A newer record, a cancelled or dismissed one and
-// a drafting or running one have none. Failure, the last gate action's, is the
-// last line of every card but the unreadable one.
-func (fs *flowState) pipelineCardOf(s flowview.Summary) *FlowCard {
+// the pipeline's own engine. A newer record, a cancelled or dismissed one, a
+// drafting or running one and one of another session (rec.Session is not id:
+// answerGate refuses its words from any session but the design session's, so
+// a card offered elsewhere would answer into a refusal) have none. Failure,
+// the last gate action's, is the last line of every card but the unreadable
+// one.
+func (fs *flowState) pipelineCardOf(id InstanceID, s flowview.Summary) *FlowCard {
 	if s.PipelineErr != "" {
 		return &FlowCard{
 			Run: strings.TrimSuffix(filepath.Base(s.PipelinePath), ".json"), Key: flowpipe.UnreadableKey(s.PipelinePath),
@@ -531,7 +534,7 @@ func (fs *flowState) pipelineCardOf(s flowview.Summary) *FlowCard {
 		}
 	}
 	rec := s.Pipeline
-	if rec == nil || rec.Newer() {
+	if rec == nil || rec.Newer() || rec.Session != uint64(id) {
 		return nil
 	}
 	card := &FlowCard{Run: rec.ID}
