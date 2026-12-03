@@ -14,6 +14,7 @@ import (
 
 	"github.com/aidan-bailey/loom/attention"
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/session"
@@ -646,6 +647,15 @@ func cardFlow(run, key, ask, text string) core.FlowSummary {
 	}
 }
 
+// pipelineCardFlow is a flow showing a pipeline card, the title `the plan` on
+// docs/p.md, with the pipeline's record (nil for none).
+func pipelineCardFlow(kind, id, key, text string, rec *flowpipe.Record) core.FlowSummary {
+	return core.FlowSummary{
+		Summary: flowview.Summary{Title: "the plan", Plan: "docs/p.md", Pipeline: rec},
+		Card:    &core.FlowCard{Run: id, Key: key, Kind: kind, Text: text},
+	}
+}
+
 // runFlow is a flow whose run has a status and a title.
 func runFlow(run, status, title string) core.FlowSummary {
 	return core.FlowSummary{Summary: flowview.Summary{Run: run, Status: status, Title: title}}
@@ -673,6 +683,91 @@ func TestPushWatch_AFlowCardPushesOnce(t *testing.T) {
 	require.Len(t, jobs, 1)
 	assert.Equal(t, pushJob{Kind: pushAsks, Session: 1, Title: "fix the build", Body: "flow asks: may the chip show asks?", Badge: 1, Plan: "docs/p.md"}, jobs[0])
 	assert.Empty(t, project(w, 10, views...), "the same card again pushes nothing")
+}
+
+func TestPushWatch_APipelineGateCardPushesItsWordsOnce(t *testing.T) {
+	w := newPushWatch()
+	project(w, 10)
+	draft := flowView(1, session.Running, pipelineCardFlow(core.FlowCardGateDraft, "p", "gate:p:submitted", "Budget: draft $15", nil))
+	jobs := project(w, 10, draft)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, pushJob{Kind: pushAsks, Session: 1, Title: "fix the build", Body: "the plan: approve the skeleton", Badge: 1, Plan: "docs/p.md"}, jobs[0])
+	assert.Empty(t, project(w, 10, draft), "the same projection again pushes nothing")
+
+	run := flowView(1, session.Running, pipelineCardFlow(core.FlowCardGateRun, "p", "gate:p:drafted", "drafted", nil))
+	jobs = project(w, 10, run)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, pushAsks, jobs[0].Kind)
+	assert.Equal(t, "the plan: drafted, start the run?", jobs[0].Body)
+
+	held := newPushWatch()
+	assert.Empty(t, project(held, 10, draft), "a baseline that already holds the gate card")
+	assert.Empty(t, project(held, 10, draft))
+}
+
+func TestPushWatch_APipelineEndedCardPushesItsOutcomeAsAFlowEnd(t *testing.T) {
+	body := func(rec *flowpipe.Record) pushJob {
+		w := newPushWatch()
+		project(w, 10, flowView(1, session.Running))
+		jobs := project(w, 10, flowView(1, session.Running, pipelineCardFlow(core.FlowCardPipelineEnded, "p", "ended:p", "ended", rec)))
+		require.Len(t, jobs, 1)
+		return jobs[0]
+	}
+	job := body(&flowpipe.Record{ID: "p", State: flowpipe.StateEnded, Outcome: "run done"})
+	assert.Equal(t, pushJob{Kind: pushFlowEnded, Session: 1, Title: "fix the build", Body: "the plan: run done", Badge: 1, Plan: "docs/p.md"}, job)
+	assert.Equal(t, "the plan: ended", body(nil).Body, "no record")
+	assert.Equal(t, "the plan: ended", body(&flowpipe.Record{ID: "p", State: flowpipe.StateEnded}).Body, "an empty outcome")
+
+	long := body(&flowpipe.Record{ID: "p", State: flowpipe.StateEnded, Outcome: "run\ndone" + strings.Repeat("x", 300)})
+	want := []rune("run done" + strings.Repeat("x", 300))[:attention.MaxGist-1]
+	assert.Equal(t, "the plan: "+string(want)+"…", long.Body)
+}
+
+func TestPushWatch_AnUnreadablePipelineCardPushesOnce(t *testing.T) {
+	w := newPushWatch()
+	project(w, 10)
+	card := flowView(1, session.Running, pipelineCardFlow(core.FlowCardPipelineUnreadable, "p", "pipeline:/w/.flow/pipelines/p.json", "bad JSON", nil))
+	jobs := project(w, 10, card)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, pushJob{Kind: pushAsks, Session: 1, Title: "fix the build", Body: "the plan: the pipeline needs fixing by hand", Badge: 1, Plan: "docs/p.md"}, jobs[0])
+	assert.Empty(t, project(w, 10, card), "the same projection again")
+
+	held := newPushWatch()
+	assert.Empty(t, project(held, 10, card), "a baseline that already holds it")
+}
+
+func TestPushWatch_ThePipelinesOwnEnginesEndWithoutTheirOwnPushes(t *testing.T) {
+	rec := func(schema int) *flowpipe.Record {
+		return &flowpipe.Record{Schema: schema, ID: "p", State: flowpipe.StateRunning}
+	}
+	engine := func(draft bool, status string, pipe string, r *flowpipe.Record) core.FlowSummary {
+		f := runFlow("e", status, "the plan")
+		if draft {
+			f = draftFlow("e", status, "the plan")
+		}
+		f.Plan, f.Pipeline, f.EnginePipeline = "docs/p.md", r, pipe
+		return f
+	}
+	ends := func(draft bool, after, pipe string, r *flowpipe.Record) []pushJob {
+		w := newPushWatch()
+		project(w, 10, flowView(1, session.Running, engine(draft, flowrun.Running, pipe, r)))
+		return project(w, 10, flowView(1, session.Running, engine(draft, after, pipe, r)))
+	}
+	assert.Empty(t, ends(true, flowrun.Done, "p", rec(flowpipe.Schema)), "a draft of the pipeline's own")
+	for _, after := range []string{flowrun.Done, flowrun.Stopped, flowrun.Cancelled} {
+		assert.Empty(t, ends(false, after, "p", rec(flowpipe.Schema)), "a run of the pipeline's own, "+after)
+	}
+
+	one := func(name string, jobs []pushJob, body string) {
+		require.Len(t, jobs, 1, name)
+		assert.Equal(t, pushFlowEnded, jobs[0].Kind, name)
+		assert.Equal(t, body, jobs[0].Body, name)
+	}
+	one("a hand run after a cancel", ends(false, flowrun.Done, "", rec(flowpipe.Schema)), "the plan: done")
+	one("another pipeline's engine", ends(false, flowrun.Done, "q", rec(flowpipe.Schema)), "the plan: done")
+	one("no record", ends(false, flowrun.Done, "p", nil), "the plan: done")
+	one("a newer record", ends(false, flowrun.Done, "p", rec(flowpipe.Schema+1)), "the plan: done")
+	one("a draft with no record", ends(true, flowrun.Done, "p", nil), "the plan: drafted")
 }
 
 func TestPushWatch_TheFirstFlowProjectionRecordsAndPushesNothing(t *testing.T) {
