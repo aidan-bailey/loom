@@ -52,7 +52,13 @@ type watchRow struct {
 // environment and returns its combined output. It never fails the test, so
 // it can run inside require.Eventually's condition; runLoom wraps it.
 func watchLoom(sb *devsandbox.Sandbox, argv ...string) (string, error) {
+	return watchLoomIn(sb, "", argv...)
+}
+
+// watchLoomIn is watchLoom run in dir ("" keeps the test's working directory).
+func watchLoomIn(sb *devsandbox.Sandbox, dir string, argv ...string) (string, error) {
 	c := sb.Cmd(argv...)
+	c.Dir = dir
 	var out bytes.Buffer
 	c.Stdout, c.Stderr = &out, &out
 	if err := c.Start(); err != nil {

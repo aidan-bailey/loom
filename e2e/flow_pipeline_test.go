@@ -44,24 +44,48 @@ type stubCall struct {
 
 var stubCallRE = regexp.MustCompile(`^role=(\S*) phase=start resume=(\S*) flow_root=(\S*) launch=(\S*) cwd=.* target=(.*)$`)
 
-// stubCalls reads the stub's call log; a missing log is no calls.
-func stubCalls(t *testing.T, path string) []stubCall {
-	t.Helper()
+// stubCallsTry reads the stub's call log; a missing log is no calls. It never fails the test, so a
+// require.Eventually condition can call it.
+func stubCallsTry(path string) ([]stubCall, error) {
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return nil
+		return nil, nil
 	}
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 	var calls []stubCall
 	for _, line := range strings.Split(string(raw), "\n") {
 		if line == "" {
 			continue
 		}
 		m := stubCallRE.FindStringSubmatch(line)
-		require.NotNil(t, m, "a call log line the test cannot read: %q", line)
+		if m == nil {
+			return nil, fmt.Errorf("a call log line the test cannot read: %q", line)
+		}
 		calls = append(calls, stubCall{Role: m[1], Resume: m[2], FlowRoot: m[3], Launch: m[4], Target: m[5]})
 	}
+	return calls, nil
+}
+
+// stubCalls is stubCallsTry that fails the test on an error.
+func stubCalls(t *testing.T, path string) []stubCall {
+	t.Helper()
+	calls, err := stubCallsTry(path)
+	require.NoError(t, err)
 	return calls
+}
+
+// flowAgentCalls counts the calls that name a role: the daemon's own queue advisor runs claude with
+// no --agent and is not a flow agent.
+func flowAgentCalls(calls []stubCall) int {
+	n := 0
+	for _, c := range calls {
+		if c.Role != "" {
+			n++
+		}
+	}
+	return n
 }
 
 // callsOf is the calls of role.
@@ -315,20 +339,34 @@ func pipelineSandbox(t *testing.T) *pipelineEnv {
 	return p
 }
 
-// pipelinesIn is `loom flow pipelines` run in worktree: its lines.
-func pipelinesIn(t *testing.T, sb *devsandbox.Sandbox, worktree string) []string {
-	t.Helper()
-	cmd := sb.Cmd(sb.LoomBin(), "flow", "pipelines")
-	cmd.Dir = worktree
-	out, err := runCmd(cmd)
-	require.NoError(t, err, out)
+// pipelinesInTry is `loom flow pipelines` run in worktree: its lines. It never fails the test, so a
+// require.Eventually condition can call it.
+func pipelinesInTry(sb *devsandbox.Sandbox, worktree string) ([]string, error) {
+	out, err := watchLoomIn(sb, worktree, sb.LoomBin(), "flow", "pipelines")
+	if err != nil {
+		return nil, fmt.Errorf("flow pipelines: %w: %s", err, out)
+	}
 	var lines []string
 	for _, l := range strings.Split(out, "\n") {
 		if strings.TrimSpace(l) != "" {
 			lines = append(lines, l)
 		}
 	}
+	return lines, nil
+}
+
+// pipelinesIn is pipelinesInTry that fails the test on an error.
+func pipelinesIn(t *testing.T, sb *devsandbox.Sandbox, worktree string) []string {
+	t.Helper()
+	lines, err := pipelinesInTry(sb, worktree)
+	require.NoError(t, err)
 	return lines
+}
+
+// pipelineIs is whether the pipeline is in state; an unreadable list is no.
+func pipelineIs(sb *devsandbox.Sandbox, worktree, state string) bool {
+	lines, err := pipelinesInTry(sb, worktree)
+	return err == nil && stateOf(lines, pipelineID) == state
 }
 
 // stateOf is the second field of the line of id, or "".
@@ -342,19 +380,6 @@ func stateOf(lines []string, id string) string {
 	return ""
 }
 
-// runCmd runs cmd with watchLoom's bound and returns its combined output.
-func runCmd(cmd *exec.Cmd) (string, error) {
-	var out strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Start(); err != nil {
-		return "", err
-	}
-	timer := time.AfterFunc(uiTimeout, func() { _ = cmd.Process.Kill() })
-	defer timer.Stop()
-	err := cmd.Wait()
-	return out.String(), err
-}
-
 // plainLoom runs `loom args…` in dir from a plain shell: none of the variables a process loom
 // launched carries (unset, never empty).
 func plainLoom(t *testing.T, sb *devsandbox.Sandbox, dir string, args ...string) (string, error) {
@@ -364,9 +389,7 @@ func plainLoom(t *testing.T, sb *devsandbox.Sandbox, dir string, args ...string)
 		argv = append(argv, "-u", name)
 	}
 	argv = append(argv, sb.LoomBin())
-	cmd := sb.Cmd(append(argv, args...)...)
-	cmd.Dir = dir
-	return runCmd(cmd)
+	return watchLoomIn(sb, dir, append(argv, args...)...)
 }
 
 // gate is `loom flow args…` from a plain shell in worktree.
@@ -450,7 +473,7 @@ type designerRow struct {
 
 // designerOf is the row of title; ok is false when it is not listed or the list cannot be read.
 func designerOf(sb *devsandbox.Sandbox, title string) (designerRow, bool) {
-	out, err := runLoom2(sb, "session", "list", "--json", "-w", devsandbox.WorkspaceName)
+	out, err := watchLoom(sb, sb.LoomBin(), "session", "list", "--json", "-w", devsandbox.WorkspaceName)
 	if err != nil {
 		return designerRow{}, false
 	}
@@ -464,10 +487,6 @@ func designerOf(sb *devsandbox.Sandbox, title string) (designerRow, bool) {
 		}
 	}
 	return designerRow{}, false
-}
-
-func runLoom2(sb *devsandbox.Sandbox, args ...string) (string, error) {
-	return watchLoom(sb, append([]string{sb.LoomBin()}, args...)...)
 }
 
 // startDesigner starts the design session and returns its row once its pane shows the persona's
@@ -561,7 +580,7 @@ func TestE2E_FlowPipeline_CarriesAPlanFromSubmitToTheEnd(t *testing.T) {
 	require.Eventually(t, func() bool { return isPaused(sb) }, uiTimeout, 200*time.Millisecond, "the session never paused")
 	first := stateOf(pipelinesIn(t, sb, worktree), pipelineID)
 	assert.Contains(t, []string{"drafting", "drafted"}, first)
-	require.Eventually(t, func() bool { return stateOf(pipelinesIn(t, sb, worktree), pipelineID) == "drafted" }, flowTimeout, 500*time.Millisecond,
+	require.Eventually(t, func() bool { return pipelineIs(sb, worktree, "drafted") }, flowTimeout, 500*time.Millisecond,
 		"the draft never reached drafted:\n%s", sb.TailLogs(40))
 	require.Eventually(t, func() bool { return cardIs(web, pipelineTitle, "gate-run", "drafted") }, uiTimeout, 200*time.Millisecond,
 		"no gate-run card for the drafted pipeline")
@@ -590,7 +609,8 @@ func TestE2E_FlowPipeline_CarriesAPlanFromSubmitToTheEnd(t *testing.T) {
 	out, err = gate(t, sb, worktree, "start", pipelinePlan)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "started the run of docs/plan.md")
-	require.Eventually(t, func() bool { return stateOf(pipelinesIn(t, sb, worktree), pipelineID) == "ended" }, flowTimeout, 500*time.Millisecond,
+	assert.Contains(t, []string{"running", "ended"}, stateOf(pipelinesIn(t, sb, worktree), pipelineID), "the record's first look after start")
+	require.Eventually(t, func() bool { return pipelineIs(sb, worktree, "ended") }, flowTimeout, 500*time.Millisecond,
 		"the run never ended:\n%s", sb.TailLogs(40))
 	require.Eventually(t, func() bool { return cardIs(web, pipelineTitle, "pipeline-ended", "ended") }, uiTimeout, 200*time.Millisecond,
 		"no pipeline-ended card")
@@ -656,10 +676,40 @@ func engineOf(rows []jobRow) []jobRow {
 
 // engineProcess is the pid of the sandbox build's `loom flow draft engine` process, 0 for none.
 func engineProcess(sb *devsandbox.Sandbox) int {
+	for _, c := range engineCandidates(sb) {
+		if c.mine && c.alive {
+			return c.pid
+		}
+	}
+	return 0
+}
+
+// engineEntries describes every process whose command line is `<x> flow draft engine …`, whichever
+// build it runs, for a failure message.
+func engineEntries(sb *devsandbox.Sandbox) string {
+	var parts []string
+	for _, c := range engineCandidates(sb) {
+		parts = append(parts, fmt.Sprintf("pid %d exe %q alive=%v sandbox-build=%v", c.pid, c.exe, c.alive, c.mine))
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, "; ")
+}
+
+// engineCandidate is a /proc entry whose command line is `<x> flow draft engine …`.
+type engineCandidate struct {
+	pid         int
+	exe         string
+	alive, mine bool // mine: its executable is in the sandbox's bin dir
+}
+
+func engineCandidates(sb *devsandbox.Sandbox) []engineCandidate {
 	bin, err := filepath.EvalSymlinks(sb.BinDir())
 	if err != nil {
 		bin = sb.BinDir()
 	}
+	var out []engineCandidate
 	entries, _ := os.ReadDir("/proc")
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
@@ -675,12 +725,12 @@ func engineProcess(sb *devsandbox.Sandbox) int {
 			continue
 		}
 		exe, err := filepath.EvalSymlinks(exeOf(pid))
-		if err != nil || filepath.Dir(exe) != bin || !alive(pid) {
-			continue
+		if err != nil {
+			exe = exeOf(pid)
 		}
-		return pid
+		out = append(out, engineCandidate{pid: pid, exe: exe, alive: alive(pid), mine: err == nil && filepath.Dir(exe) == bin})
 	}
-	return 0
+	return out
 }
 
 // environOf is the entries of process pid's environment.
@@ -712,7 +762,8 @@ func TestE2E_FlowPipeline_ARestartResumesTheDraftWithThePipelinesEnvironment(t *
 	out, err := gate(t, sb, worktree, "approve", pipelinePlan)
 	require.NoError(t, err, out)
 	require.Eventually(t, func() bool {
-		return len(callsOf(stubCalls(t, p.logOut), "drafter")) > 0 && stateOf(pipelinesIn(t, sb, worktree), pipelineID) == "drafting"
+		calls, err := stubCallsTry(p.logOut)
+		return err == nil && len(callsOf(calls, "drafter")) > 0 && pipelineIs(sb, worktree, "drafting")
 	}, uiTimeout, 200*time.Millisecond, "the drafter never started:\n%s", sb.TailLogs(40))
 
 	// 2. the draft's jobs are the design session's.
@@ -732,16 +783,22 @@ func TestE2E_FlowPipeline_ARestartResumesTheDraftWithThePipelinesEnvironment(t *
 
 	// 3. stop the engine's process, stop the daemon, kill the engine.
 	engine := engineProcess(sb)
-	require.NotZero(t, engine, "no `loom flow draft engine` process of this sandbox's build (jobs: %+v)", rows)
+	require.NotZero(t, engine, "no `loom flow draft engine` process of this sandbox's build (jobs: %+v; matching /proc entries: %s)", rows, engineEntries(sb))
 	require.NoError(t, syscall.Kill(engine, syscall.SIGSTOP))
-	t.Cleanup(func() { _ = syscall.Kill(engine, syscall.SIGKILL) })
+	engineDead := false // once waitExit has seen it dead its pid may be reused: the cleanup must not signal it
+	t.Cleanup(func() {
+		if !engineDead {
+			_ = syscall.Kill(engine, syscall.SIGKILL)
+		}
+	})
 	rec := servingDaemon(t, sb)
 	stopped, err := runLoom(t, sb, sb.LoomBin(), "serve", "stop")
 	require.NoError(t, err, stopped)
 	require.True(t, waitExit(rec.PID, uiTimeout), "the daemon did not stop")
 	require.NoError(t, syscall.Kill(engine, syscall.SIGKILL))
 	require.True(t, waitExit(engine, uiTimeout), "the engine did not die")
-	before := len(stubCalls(t, p.logOut))
+	engineDead = true
+	before := flowAgentCalls(stubCalls(t, p.logOut))
 
 	// 4. the next daemon starts from a plain shell and resumes the engine, once.
 	t.Cleanup(func() {
@@ -779,13 +836,15 @@ func TestE2E_FlowPipeline_ARestartResumesTheDraftWithThePipelinesEnvironment(t *
 	resumed := otherEngine(engineOf(jobRows(t, sb)), firstEngine).ID
 	drafters := callsOf(stubCalls(t, p.logOut), "drafter")
 	require.Len(t, drafters, 1, "the held drafter was sent again")
+	require.NotEmpty(t, drafters[0].Target, "the held drafter's questions path was not read from its prompt")
+	require.Equal(t, "no", drafters[0].Resume, "the held drafter is a fresh start")
 	_, statErr := os.Stat(drafters[0].Target)
 	assert.True(t, os.IsNotExist(statErr), "the held drafter's questions file is already written")
 	assert.True(t, drafterRunning(jobRows(t, sb)), "the restart killed the held drafter")
 	require.NoError(t, os.Remove(p.holdFile))
 
 	// 5. the draft finishes.
-	require.Eventually(t, func() bool { return stateOf(pipelinesIn(t, sb, worktree), pipelineID) == "drafted" }, flowTimeout, 500*time.Millisecond,
+	require.Eventually(t, func() bool { return pipelineIs(sb, worktree, "drafted") }, flowTimeout, 500*time.Millisecond,
 		"the draft never reached drafted:\n%s", sb.TailLogs(40))
 	calls := stubCalls(t, p.logOut)
 	var fresh int
@@ -796,7 +855,7 @@ func TestE2E_FlowPipeline_ARestartResumesTheDraftWithThePipelinesEnvironment(t *
 	}
 	assert.Equal(t, 1, fresh, "one drafter start, never a replay")
 	requirePipelineCalls(t, calls, filepath.Join(absGitDir(t, worktree), "loom-flow", pipelineID), designer.ID)
-	assert.Greater(t, len(calls), before, "calls followed the restart")
+	assert.Greater(t, flowAgentCalls(calls), before, "flow agent calls followed the restart")
 	rows = jobRows(t, sb)
 	eng := engineOf(rows)
 	require.Len(t, eng, 2, "the engine is resumed once per loss")
