@@ -1007,3 +1007,48 @@ func TestCancel_TheMarkHoldsUntilTheCancelledSaveLands(t *testing.T) {
 	assert.Equal(t, flowpipe.StateCancelled, f.load(t).State)
 	assert.Empty(t, f.starts)
 }
+
+func TestDone_DismissesTheEndedRecordAndItsCardGoes(t *testing.T) {
+	f := gateFixture(t, flowpipe.StateEnded)
+	before := f.load(t)
+	fs := f.m.flows[f.id]
+	require.NotEmpty(t, fs.sums)
+	card := fs.cardOf(fs.sums[0])
+	require.NotNil(t, card)
+	require.Equal(t, FlowCardPipelineEnded, card.Kind)
+
+	f.m.AnswerFlow(f.id, "p", "ended:p", "done", 4)
+	out := f.m.Drain()
+	require.NoError(t, replyFor(t, out.Events, 4).Err, "the Reply comes at once")
+	assert.False(t, f.m.pipelineActing(f.id, "p"), "done takes no mark")
+	for _, j := range out.Jobs {
+		f.m.Deliver(j())
+	}
+	f.pump(t)
+
+	want := *before
+	want.Dismissed = true
+	assert.Equal(t, &want, f.load(t), "only Dismissed changed")
+	fs = f.m.flows[f.id]
+	require.NotEmpty(t, fs.sums)
+	assert.Nil(t, fs.cardOf(fs.sums[0]), "the card goes with the next look")
+
+	hourAgo := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(f.path(), hourAgo, hourAgo))
+	f.m.AnswerFlow(f.id, "p", "ended:p", "done", 5)
+	events := f.pump(t)
+	require.NoError(t, replyFor(t, events, 5).Err)
+	st, err := os.Stat(f.path())
+	require.NoError(t, err)
+	assert.True(t, st.ModTime().Before(hourAgo.Add(time.Minute)), "a second done writes nothing")
+}
+
+func TestDone_OnARecordThatIsNotEndedChangesNothing(t *testing.T) {
+	f := gateFixture(t, flowpipe.StateDrafted)
+	saved := f.file(t)
+	f.m.AnswerFlow(f.id, "p", "ended:p", "done", 5)
+	err := replyErr(t, f.pump(t), 5)
+	require.ErrorIs(t, err, ErrRefused)
+	assert.Contains(t, err.Error(), "p's gate is gate:p:drafted, not ended:p; nothing was done")
+	assert.Equal(t, saved, f.file(t))
+}

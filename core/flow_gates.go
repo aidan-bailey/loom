@@ -268,6 +268,19 @@ func (m *Model) answerGate(id InstanceID, pipe, key, answer string, req ReqID) {
 		refuse("%s is not a word of %s", word, kind)
 		return
 	}
+	if word == flowpipe.WordDone {
+		// No job and no mark: the write and the look follow, and the card goes
+		// with the next look. A second done changes nothing.
+		m.savePipeline(inst, s.PipelinePath, func(r *flowpipe.Record) bool {
+			if r.State != flowpipe.StateEnded || r.Dismissed {
+				return false
+			}
+			r.Dismissed = true
+			return true
+		})
+		m.reply(req, Reply{ID: id})
+		return
+	}
 	if !m.markPipeline(id, rec.ID) {
 		refuse("%s has a gate action in flight; nothing was done", rec.ID)
 		return
