@@ -215,6 +215,7 @@ func TestAnswerFlow_AGateKeyGoesToThePipelineAndAnyOtherToTheEngine(t *testing.T
 }
 
 func TestGateWord_EachStateTakesItsWordsOnly(t *testing.T) {
+	withMod(t) // a note at submitted is sent to the session's mod, which must be there
 	takes := map[string]map[string]bool{
 		flowpipe.StateSubmitted: {"approve": true, "cancel": true, "note": true},
 		flowpipe.StateDrafting:  {"cancel": true},
