@@ -1,22 +1,48 @@
 package core
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
+	"github.com/aidan-bailey/loom/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// gateFix is a pipeFix whose record p is saved at a state, with the engine
-// states that state implies in the summary its look reads.
+// startCall is one call of the swapped runPipelineStart, with what the world
+// looked like at the call.
+type startCall struct {
+	dir    string
+	env    []string
+	args   []string
+	isRoot bool              // the env's flow root is a flow root
+	status session.Status    // the design session's
+	launch string            // the saved record's
+	held   *session.Instance // instByLaunch of the launch the env names
+}
+
+// gateFix is a pipeFix whose record p is saved at a state. Its look reads the
+// summary of the file as it is on disk, with the engine states draft and run
+// (what the engines' state files would show), unless frozen: then it answers
+// f.sums as a test set them. It swaps runPipelineStart to record each call and
+// answer startErr; on a nil answer the engine's state shows running from the
+// next look on.
 type gateFix struct {
 	*pipeFix
+	draft, run *flowpipe.Seen
+	frozen     bool
+	starts     []startCall
+	startErr   error
+	pauses     int // pause jobs that ran
 }
 
 // gateSeen is the engine states record rec's state implies: the draft's, the
@@ -43,7 +69,9 @@ func gateSeen(rec *flowpipe.Record) (draft, run *flowpipe.Seen) {
 // implies, and pumps one look, so the summary and the git dir are known.
 func gateFixture(t *testing.T, state string) *gateFix {
 	t.Helper()
-	f := &gateFix{pipeFixture(t)}
+	f := &gateFix{pipeFix: pipeFixture(t)}
+	// A served workspace has storage, which a pause saves the record into.
+	f.m.holding(f.inst).storage = storedWorkspace(t, "gates").storage
 	rec := f.load(t)
 	rec.State = state
 	if state == flowpipe.StateSubmitted {
@@ -63,18 +91,49 @@ func gateFixture(t *testing.T, state string) *gateFix {
 		rec.Outcome, rec.EndedAt = "cancelled", "2026-11-25T12:00:00Z"
 	}
 	f.save(t, rec)
-	f.sums = []flowview.Summary{f.summaryOf(t)}
+	f.draft, f.run = gateSeen(rec)
+	swap(t, &findFlows, func(string, string, string) ([]flowview.Summary, error) {
+		f.looks++
+		if !f.frozen {
+			if rec, err := flowpipe.Load(f.path()); err == nil {
+				f.sums = []flowview.Summary{f.pipeSummary(rec, f.draft, f.run)}
+			}
+		}
+		return f.sums, nil
+	})
+	swap(t, &runPipelineStart, func(dir string, env []string, args ...string) error {
+		call := startCall{dir: dir, env: env, args: args, isRoot: flow.IsRoot(envValue(env, flow.EnvRoot)), status: f.inst.GetStatus(),
+			held: f.m.instByLaunch(envValue(env, "LOOM_LAUNCH"))}
+		if rec, err := flowpipe.Load(f.path()); err == nil {
+			call.launch = rec.Launch
+		}
+		f.starts = append(f.starts, call)
+		if f.startErr != nil {
+			return f.startErr
+		}
+		if len(args) > 0 && args[0] == "run" {
+			f.draft, f.run = &flowpipe.Seen{ID: "p-draft", Status: flowcore.Done}, &flowpipe.Seen{ID: "r", Status: flowrun.Running}
+		} else {
+			f.draft = &flowpipe.Seen{ID: "p-draft", Status: flowcore.Running}
+		}
+		return nil
+	})
+	swap(t, &gatePause, func(m *Model, ws *Workspace, inst *session.Instance) Job {
+		job := m.pauseInst(ws, inst)
+		return func() any { // counted when it runs: admission takes the job
+			f.pauses++
+			return job()
+		}
+	})
 	f.look(t)
 	return f
 }
 
-// summaryOf is the summary the file's record shows with the engine states
-// its state implies.
+// summaryOf is the summary the file's record shows with the fixture's engine
+// states.
 func (f *gateFix) summaryOf(t *testing.T) flowview.Summary {
 	t.Helper()
-	rec := f.load(t)
-	draft, run := gateSeen(rec)
-	return f.pipeSummary(rec, draft, run)
+	return f.pipeSummary(f.load(t), f.draft, f.run)
 }
 
 // file is the record's bytes on disk.
@@ -120,6 +179,7 @@ func TestAnswerFlow_AGateKeyGoesToThePipelineAndAnyOtherToTheEngine(t *testing.T
 	f := gateFixture(t, flowpipe.StateSubmitted)
 	q := &flowrun.Question{Key: "needs-context:r-s1-dev1", Kind: flowrun.KindNeedsContext, Story: "1", Text: "NEEDS_CONTEXT"}
 	parked := flowview.Summary{Plan: "docs/q.md", Kind: flowview.KindRun, Status: flowrun.Parked, Run: "r", Asks: q.Kind, OpenQuestion: q}
+	f.frozen = true
 	f.sums = []flowview.Summary{parked, f.summaryOf(t)}
 	f.look(t)
 
@@ -228,6 +288,7 @@ func TestGateWord_ARecordItCannotActOnIsRefused(t *testing.T) {
 			f := gateFixture(t, flowpipe.StateSubmitted)
 			s := f.summaryOf(t)
 			tc.mutate(&s, f.id)
+			f.frozen = true
 			f.sums = []flowview.Summary{s}
 			f.look(t)
 			f.m.AnswerFlow(f.id, tc.run, tc.key, "cancel", 5)
@@ -286,6 +347,29 @@ func TestGateWord_OneActionAtATimePerPipeline(t *testing.T) {
 	}
 	f.pump(t)
 	assert.True(t, f.m.markPipeline(f.id, "p"), "the mark is dropped once the action's result and its look are in")
+
+	// A word refused as in flight has changed nothing: an approve behind a
+	// marked cancel pauses nothing, holds no launch and saves nothing.
+	g := gateFixture(t, flowpipe.StateSubmitted)
+	was := g.inst.GetStatus()
+	saved := g.file(t)
+	g.answer(5, "gate:p:submitted", "cancel")
+	g.answer(6, "gate:p:submitted", "approve")
+	out = g.m.Drain()
+	err = replyErr(t, out.Events, 6)
+	require.ErrorIs(t, err, ErrRefused)
+	assert.Contains(t, err.Error(), "p has a gate action in flight; nothing was done")
+	assert.Equal(t, was, g.inst.GetStatus(), "not Loading")
+	assert.Zero(t, g.pauses)
+	assert.Nil(t, g.m.instByLaunch(flowpipe.LaunchOf(uint64(g.id), "p")))
+	assert.Equal(t, saved, g.file(t))
+	require.Len(t, out.Jobs, 1, "only the cancel's job")
+
+	// A refusal after the mark drops it at once, before any pump.
+	h := gateFixture(t, flowpipe.StateSubmitted)
+	h.m.flows[h.id].gitDir = ""
+	h.answer(7, "gate:p:submitted", "approve")
+	assert.True(t, h.m.markPipeline(h.id, "p"), "an approve refused after its mark leaves it free at once")
 }
 
 func TestGateAction_ReReadsTheRecordBeforeItActs(t *testing.T) {
@@ -332,4 +416,243 @@ func TestGateAction_ARecordThatCannotBeReadIsRefusedAndSavesNoFailure(t *testing
 	assert.Empty(t, f.calls)
 	assert.Equal(t, "not json", string(f.file(t)))
 	assert.True(t, f.m.markPipeline(f.id, "p"), "unmarked after the pump")
+}
+
+// approve sends approve for the record's current key and pumps.
+func (f *gateFix) approve(t *testing.T, req ReqID) []Event {
+	t.Helper()
+	f.m.AnswerFlow(f.id, "p", "gate:p:submitted", "approve", req)
+	return f.pump(t)
+}
+
+func TestApprove_WritesTheCopyPausesTheSessionAndStartsTheDraft(t *testing.T) {
+	f := gateFixture(t, flowpipe.StateSubmitted)
+	launch := flowpipe.LaunchOf(uint64(f.id), "p")
+
+	events := f.approve(t, 9)
+
+	require.Len(t, f.starts, 1)
+	c := f.starts[0]
+	assert.Equal(t, f.inst.GetWorktreePath(), c.dir)
+	assert.Equal(t, []string{"draft", "start", "docs/p.md", "--pipeline", "p"}, c.args)
+	assert.Equal(t, []string{"LOOM_FLOW_ROOT=" + flowpipe.CopyDir(f.gitDir, "p"), "LOOM_LAUNCH=" + launch}, c.env)
+	assert.NotContains(t, c.env, "LOOM_LAUNCH=L1", "not the session's own launch")
+	assert.NotContains(t, c.env, flow.EnvRoot+"="+f.root, "not the session's own flow root")
+	assert.True(t, c.isRoot, "the copy was written before the start")
+	assert.Equal(t, session.Paused, c.status, "the session was paused before the start")
+	assert.Equal(t, launch, c.launch, "the launch was saved before the start")
+	assert.Same(t, f.inst, c.held, "the launch was in the table before the start")
+
+	assert.Same(t, f.inst, f.m.instByLaunch(launch), "the launch is in the table")
+	r := replyFor(t, events, 9)
+	require.NoError(t, r.Err)
+	assert.Equal(t, f.id, r.ID)
+	assert.Empty(t, f.load(t).Failure)
+	assert.False(t, f.m.pipelineActing(f.id, "p"))
+}
+
+func TestApprove_ASessionAlreadyPausedIsNotPausedAgain(t *testing.T) {
+	f := gateFixture(t, flowpipe.StateSubmitted)
+	f.m.Pause(f.id, 3)
+	require.NoError(t, replyErr(t, f.pump(t), 3))
+	require.Equal(t, session.Paused, f.inst.GetStatus())
+	require.Equal(t, 0, f.pauses)
+
+	require.NoError(t, replyErr(t, f.approve(t, 4), 4))
+	assert.Equal(t, 0, f.pauses, "a paused session is not paused again")
+	require.Len(t, f.starts, 1)
+	assert.Equal(t, session.Paused, f.inst.GetStatus())
+
+	// The sparing side: a running session is paused, once.
+	g := gateFixture(t, flowpipe.StateSubmitted)
+	require.NoError(t, replyErr(t, g.approve(t, 5), 5))
+	assert.Equal(t, 1, g.pauses)
+}
+
+func TestApprove_AFailedPauseStartsNothing(t *testing.T) {
+	f := gateFixture(t, flowpipe.StateSubmitted)
+	real := gatePause
+	swap(t, &gatePause, func(m *Model, ws *Workspace, inst *session.Instance) Job {
+		return func() any {
+			return OpFailed{Instance: inst, Title: inst.Title, Op: "pause", Previous: session.Running, Err: errors.New("boom")}
+		}
+	})
+
+	err := replyErr(t, f.approve(t, 5), 5)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "the pause failed: boom")
+	assert.Empty(t, f.starts)
+	assert.Equal(t, session.Running, f.inst.GetStatus(), "the session is put back")
+	rec := f.load(t)
+	assert.Equal(t, flowpipe.StateSubmitted, rec.State)
+	assert.Equal(t, "the pause failed: boom", rec.Failure)
+	assert.False(t, f.m.pipelineActing(f.id, "p"))
+
+	gatePause = real
+	require.NoError(t, replyErr(t, f.approve(t, 6), 6))
+	require.Len(t, f.starts, 1)
+	assert.Empty(t, f.load(t).Failure)
+}
+
+func TestApprove_ARefusedStartLeavesTheGateWithItsText(t *testing.T) {
+	f := gateFixture(t, flowpipe.StateSubmitted)
+	launch := flowpipe.LaunchOf(uint64(f.id), "p")
+	text := "loom flow draft start: pipeline p is drafted, not submitted; nothing was started"
+	f.startErr = errors.New(text)
+
+	err := replyErr(t, f.approve(t, 5), 5)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), text)
+	rec := f.load(t)
+	assert.Equal(t, flowpipe.StateSubmitted, rec.State)
+	assert.Equal(t, text, rec.Failure)
+	assert.Equal(t, launch, rec.Launch, "the launch is saved")
+	assert.Same(t, f.inst, f.m.instByLaunch(launch), "and held")
+	assert.Equal(t, session.Paused, f.inst.GetStatus())
+	fs := f.m.flows[f.id]
+	require.NotEmpty(t, fs.sums)
+	card := fs.cardOf(fs.sums[0])
+	require.NotNil(t, card)
+	assert.True(t, strings.HasSuffix(card.Text, "the last action failed: "+text), card.Text)
+
+	marker := filepath.Join(flowpipe.CopyDir(f.gitDir, "p"), "marker")
+	require.NoError(t, os.WriteFile(marker, []byte("x"), 0o600))
+	f.startErr = nil
+	require.NoError(t, replyErr(t, f.approve(t, 6), 6))
+	require.Len(t, f.starts, 2)
+	assert.NoFileExists(t, marker, "the old copy is replaced")
+	assert.Empty(t, f.load(t).Failure)
+}
+
+func TestApprove_AFailedCopyWriteChangesNothing(t *testing.T) {
+	f := gateFixture(t, flowpipe.StateSubmitted)
+	was := f.inst.GetStatus()
+	swap(t, &writeFlowCopy, func(string) error { return errors.New("disk full") })
+
+	err := replyErr(t, f.approve(t, 5), 5)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "disk full")
+	assert.Equal(t, was, f.inst.GetStatus(), "the status is put back, not left Loading")
+	assert.Zero(t, f.pauses)
+	assert.Empty(t, f.starts)
+	assert.Equal(t, "disk full", f.load(t).Failure)
+	assert.False(t, f.m.pipelineActing(f.id, "p"))
+}
+
+func TestApprove_ARefusalInTheJobRevertsTheSession(t *testing.T) {
+	f := gateFixture(t, flowpipe.StateSubmitted)
+	was := f.inst.GetStatus()
+	f.m.AnswerFlow(f.id, "p", "gate:p:submitted", "approve", 5)
+	require.Equal(t, session.Loading, f.inst.GetStatus(), "admitted: the pause is taken")
+	rec := f.load(t)
+	rec.State, rec.Outcome, rec.EndedAt = flowpipe.StateCancelled, "cancelled", "2026-11-25T12:00:00Z"
+	f.save(t, rec)
+	saved := f.file(t)
+
+	err := replyErr(t, f.pump(t), 5)
+	require.ErrorIs(t, err, ErrRefused)
+	assert.Contains(t, err.Error(), "p's gate is gate:p:cancelled, not gate:p:submitted")
+	assert.Equal(t, was, f.inst.GetStatus(), "not left Loading")
+	assert.Zero(t, f.pauses, "the pause never ran")
+	assert.Empty(t, f.starts)
+	assert.NoDirExists(t, flowpipe.CopyDir(f.gitDir, "p"), "no copy was written")
+	assert.Equal(t, saved, f.file(t), "a refusal saves no Failure")
+	assert.True(t, f.m.markPipeline(f.id, "p"), "unmarked")
+}
+
+func TestApprove_AWordBeforeTheLookThatSeesItsStartIsRefused(t *testing.T) {
+	f := gateFixture(t, flowpipe.StateSubmitted)
+	f.m.AnswerFlow(f.id, "p", "gate:p:submitted", "approve", 5)
+	out := f.m.Drain()
+	for _, j := range out.Jobs {
+		f.m.Deliver(j())
+	}
+	require.Len(t, f.starts, 1)
+	marker := filepath.Join(flowpipe.CopyDir(f.gitDir, "p"), "marker")
+	require.NoError(t, os.WriteFile(marker, []byte("x"), 0o600))
+	look := f.m.Drain() // the look the action asked for: taken, not yet run
+	require.NotEmpty(t, look.Jobs)
+
+	for i, word := range []string{"approve", "cancel"} {
+		req := ReqID(10 + i)
+		f.m.AnswerFlow(f.id, "p", "gate:p:submitted", word, req)
+		err := replyErr(t, f.m.Drain().Events, req)
+		require.ErrorIs(t, err, ErrRefused)
+		assert.Contains(t, err.Error(), "p has a gate action in flight; nothing was done", word)
+	}
+	assert.FileExists(t, marker, "the live draft's copy is not rewritten")
+
+	for _, j := range look.Jobs {
+		f.m.Deliver(j())
+	}
+	f.pump(t)
+	assert.Equal(t, flowpipe.StateDrafting, f.load(t).State, "the look that saw the draft moved the record")
+
+	f.m.AnswerFlow(f.id, "p", "gate:p:submitted", "cancel", 20)
+	err := replyErr(t, f.pump(t), 20)
+	require.ErrorIs(t, err, ErrRefused)
+	assert.Contains(t, err.Error(), "p's gate is gate:p:drafting, not gate:p:submitted")
+}
+
+func TestApprove_RefusesWhatItCannotStartFrom(t *testing.T) {
+	t.Run("a busy session", func(t *testing.T) {
+		f := gateFixture(t, flowpipe.StateSubmitted)
+		require.NoError(t, f.inst.TransitionTo(session.Loading))
+		saved := f.file(t)
+		f.m.AnswerFlow(f.id, "p", "gate:p:submitted", "approve", 5)
+		require.True(t, f.m.markPipeline(f.id, "p"), "the mark is dropped at once")
+		f.m.unmarkPipeline(f.id, "p")
+		err := replyErr(t, f.pump(t), 5)
+		require.ErrorIs(t, err, ErrRefused)
+		// A Loading session is refused before approve's own checks (a look
+		// serves no session that is loading); the precondition behind them
+		// is the same gate Pause applies.
+		assert.Contains(t, err.Error(), "the session has no worktree to read its flows from")
+		assert.Equal(t, session.Loading, f.inst.GetStatus())
+		assert.Zero(t, f.pauses)
+		assert.Nil(t, f.m.instByLaunch(flowpipe.LaunchOf(uint64(f.id), "p")), "no launch held")
+		assert.Equal(t, saved, f.file(t))
+	})
+	t.Run("an unknown git dir", func(t *testing.T) {
+		f := gateFixture(t, flowpipe.StateSubmitted)
+		f.m.flows[f.id].gitDir = ""
+		was := f.inst.GetStatus()
+		saved := f.file(t)
+		f.m.AnswerFlow(f.id, "p", "gate:p:submitted", "approve", 5)
+		require.True(t, f.m.markPipeline(f.id, "p"), "the mark is dropped at once")
+		f.m.unmarkPipeline(f.id, "p")
+		err := replyErr(t, f.pump(t), 5)
+		require.ErrorIs(t, err, ErrRefused)
+		assert.Contains(t, err.Error(), "the worktree's git directory is not known yet")
+		assert.Equal(t, was, f.inst.GetStatus())
+		assert.Empty(t, f.starts)
+		assert.Nil(t, f.m.instByLaunch(flowpipe.LaunchOf(uint64(f.id), "p")))
+		assert.Equal(t, saved, f.file(t))
+	})
+}
+
+func TestWaitLaunchSaved(t *testing.T) {
+	dir := t.TempDir()
+	path := flowpipe.Path(dir, "p")
+	rec := &flowpipe.Record{Schema: flowpipe.Schema, ID: "p", State: flowpipe.StateSubmitted, Launch: "pipeline:1:p", Submitted: "2026-11-25T11:00:00Z"}
+	require.NoError(t, flowpipe.Save(path, rec))
+	start := time.Now()
+	require.NoError(t, waitLaunchSaved(path, "pipeline:1:p", time.Second))
+	assert.Less(t, time.Since(start), 500*time.Millisecond, "a record with the launch returns at once")
+
+	late := &flowpipe.Record{Schema: flowpipe.Schema, ID: "q", State: flowpipe.StateSubmitted, Submitted: "2026-11-25T11:00:00Z"}
+	qpath := flowpipe.Path(dir, "q")
+	require.NoError(t, flowpipe.Save(qpath, late))
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		late.Launch = "pipeline:1:q"
+		_ = flowpipe.Save(qpath, late)
+	}()
+	require.NoError(t, waitLaunchSaved(qpath, "pipeline:1:q", 2*time.Second), "a launch that appears is waited for")
+
+	start = time.Now()
+	err := waitLaunchSaved(path, "pipeline:1:other", 100*time.Millisecond)
+	require.EqualError(t, err, "the launch was not saved")
+	assert.GreaterOrEqual(t, time.Since(start), 100*time.Millisecond)
+	assert.Less(t, time.Since(start), 2*time.Second, "bounded")
 }

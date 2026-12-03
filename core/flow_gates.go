@@ -1,11 +1,13 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/log"
@@ -21,6 +23,34 @@ import (
 // wordSendBack is the model's name for a note at the first gate; it is no
 // word a client sends.
 const wordSendBack = "send-back"
+
+// The seams of the gates' actions; a test swaps each.
+const (
+	// pipelineStartTimeout bounds `loom flow draft start` and `loom flow run
+	// start`, which read the plan, check it and queue the engine.
+	pipelineStartTimeout = 5 * time.Minute
+	// launchSaveWait is how long approve's job waits for the record to hold
+	// the launch before it starts the engine.
+	launchSaveWait = 5 * time.Second
+)
+
+// runPipelineStart runs this binary's `loom flow <args>` in dir with env
+// added to the daemon's environment, under pipelineStartTimeout, and returns
+// its error, whose text is the command's first stderr line. A test swaps it.
+var runPipelineStart = loomPipelineStart
+
+func loomPipelineStart(dir string, env []string, args ...string) error {
+	_, err := loomFlow(dir, env, pipelineStartTimeout, "", append([]string{"flow"}, args...)...)
+	return err
+}
+
+// writeFlowCopy writes the flow tree a pipeline's agents run from; a test
+// swaps it.
+var writeFlowCopy = flow.Write
+
+// gatePause is the pause job of approve: the model's own pause of the design
+// session. A test swaps it.
+var gatePause = func(m *Model, ws *Workspace, inst *session.Instance) Job { return m.pauseInst(ws, inst) }
 
 // gateNoteCut is how many characters of an answer a refusal quotes.
 const gateNoteCut = 40
@@ -182,7 +212,7 @@ func (m *Model) gateRefuse(req ReqID, id InstanceID, inst *session.Instance, pip
 // the session's state, in that order, then the mark, which comes before any
 // other effect of the word, then the word's own checks and effects.
 func (m *Model) answerGate(id InstanceID, pipe, key, answer string, req ReqID) {
-	inst, _, ok := m.admit(opAnswerFlow, id, req)
+	inst, ws, ok := m.admit(opAnswerFlow, id, req)
 	if !ok {
 		return
 	}
@@ -245,11 +275,17 @@ func (m *Model) answerGate(id InstanceID, pipe, key, answer string, req ReqID) {
 		draft: seenCopy(s.PipelineDraft), run: seenCopy(s.PipelineRun),
 		key: key, word: word, note: note, now: flowNow(),
 	}
+	if word == flowpipe.WordApprove && !m.gateApprove(a, ws, req) {
+		return
+	}
 	m.spawn(m.track(req, id, func() any { return gateJob(a) }))
 }
 
 // gateJob runs a's word. Each word's own job replaces its refusal.
 func gateJob(a *gateAction) *gateResult {
+	if a.word == flowpipe.WordApprove {
+		return gateApproveJob(a)
+	}
 	r := a.result()
 	if _, err := gateFresh(a); err != nil {
 		return a.refused(r, err)
@@ -295,4 +331,113 @@ func (m *Model) deliverGate(r *gateResult) {
 		return
 	}
 	m.wantFlowLook(r.inst)
+}
+
+// gateApprove is approve's part of admission, after the mark: its checks, each
+// refused through gateRefuse (the mark dropped, nothing yet changed), then its
+// effects in order: the session's queued jobs cancelled and its pause job
+// taken before it goes Loading (when it is not paused already), the launch
+// held in the table, and the launch saved in the record. All come before the
+// job is spawned, so the table and the saved launch exist before any engine
+// submits a job. It reports false for a refusal.
+func (m *Model) gateApprove(a *gateAction, ws *Workspace, req ReqID) bool {
+	inst := a.inst
+	refuse := func(err error) bool {
+		m.gateRefuse(req, a.id, inst, a.rec.ID, err)
+		return false
+	}
+	gitDir, ok := m.flowGitDirOf(inst)
+	if !ok {
+		return refuse(errors.New("the worktree's git directory is not known yet"))
+	}
+	a.gitDir = gitDir
+	a.launch = flowpipe.LaunchOf(a.rec.Session, a.rec.ID)
+	withLaunch := a.rec
+	withLaunch.Launch = a.launch
+	env, err := m.pipelineEnv(inst, &withLaunch)
+	if err != nil {
+		return refuse(fmt.Errorf("the pipeline's environment: %w", err))
+	}
+	a.env = env
+	paused := inst.GetStatus() == session.Paused
+	if !paused {
+		if err := precondition(opPause, inst); err != nil {
+			why := strings.TrimPrefix(err.Error(), fmt.Sprintf("%s %s: ", opPause, inst.Title))
+			return refuse(fmt.Errorf("the session can't be paused: %s", why))
+		}
+		// The steps Pause takes, in its order: the session's queued jobs go
+		// first, then the pause job is taken before the status moves.
+		m.cancelOwnerJobs(map[InstanceID]bool{a.id: true}, "because the session was paused", true)
+		a.pause = gatePause(m, ws, inst)
+		a.prev = inst.GetStatus()
+		if err := inst.TransitionTo(session.Loading); err != nil {
+			log.For("core").Warn("flow.gate_pause_transition_failed", "err", err)
+		}
+	}
+	m.holdLaunch(a.launch, a.id)
+	launch := a.launch
+	m.savePipeline(inst, a.path, func(rec *flowpipe.Record) bool {
+		if !rec.Live() || rec.State != flowpipe.StateSubmitted {
+			return false
+		}
+		changed := rec.Launch != launch || rec.Failure != ""
+		rec.Launch, rec.Failure = launch, ""
+		return changed
+	})
+	return true
+}
+
+// gateApproveJob is approve's job: the record is read afresh, a copy an
+// earlier approve left is replaced by one from the daemon's build, the session
+// is paused (its pause job, when it was not paused already), the launch is
+// waited for on disk, and the draft engine is started. A step before the pause
+// ran leaves the session's status to deliverGate (revert). A refusal or a
+// failure leaves the record submitted.
+func gateApproveJob(a *gateAction) *gateResult {
+	r := a.result()
+	unrun := func(r *gateResult) *gateResult {
+		if a.pause != nil {
+			r.revert, r.prev = true, a.prev
+		}
+		return r
+	}
+	rec, err := gateFresh(a)
+	if err != nil {
+		return unrun(a.refused(r, err))
+	}
+	if err := flowpipe.RemoveCopy(a.gitDir, rec.ID); err != nil {
+		return unrun(a.failure(r, err.Error()))
+	}
+	if err := writeFlowCopy(flowpipe.CopyDir(a.gitDir, rec.ID)); err != nil {
+		return unrun(a.failure(r, err.Error()))
+	}
+	if a.pause != nil {
+		res := a.pause()
+		r.pause = res
+		if of, ok := res.(OpFailed); ok {
+			return a.failure(r, "the pause failed: "+of.Err.Error())
+		}
+	}
+	if err := waitLaunchSaved(a.path, a.launch, launchSaveWait); err != nil {
+		return a.failure(r, err.Error())
+	}
+	if err := runPipelineStart(a.dir, a.env, "draft", "start", rec.Plan, "--pipeline", rec.ID); err != nil {
+		return a.failure(r, err.Error())
+	}
+	return r
+}
+
+// waitLaunchSaved polls the record at path every 20 ms until it holds launch,
+// for at most within.
+func waitLaunchSaved(path, launch string, within time.Duration) error {
+	deadline := time.Now().Add(within)
+	for {
+		if rec, err := flowpipe.Load(path); err == nil && rec.Launch == launch {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return errors.New("the launch was not saved")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
