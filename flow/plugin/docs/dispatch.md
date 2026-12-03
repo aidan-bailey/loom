@@ -65,16 +65,16 @@ Questions climb a ladder — developer, manager, owner — and each rung costs
 more than the one below, which is why the engine has `loom flow premises`
 check the plan's code against the tree before the first story.
 
-**The design stage and the run each start from a fresh session.** Every
-manager turn re-reads the whole conversation. The drafting manager's turns are
-its agents' reports, and the run session has only the few it takes to start
-the run, so a design conversation carried into either is paid for again on
-each of them. A quiet spell longer than the cache lifetime (one hour on a
-subscription, five minutes on usage credits) makes the next turn write that
-whole context again. The design session therefore ends at a committed spec and
-skeleton, and the design session ends its turn at `loom flow submit`; the
-daemon pauses it when the owner approves, so neither engine pays for the design
-conversation again. When the option is chosen, the design session:
+**The design stage and the run each start from a fresh session.** Every manager
+turn re-reads the whole conversation. The drafting manager's turns are its
+agents' reports, and the run session has only the few it takes to start the run,
+so a design conversation carried into either is paid for again on each of them.
+A quiet spell longer than the cache lifetime (one hour on a subscription, five
+minutes on usage credits) makes the next turn write that whole context again.
+The design session therefore ends at a committed spec and skeleton, and the
+design session ends its turn at `loom flow submit`; the daemon pauses it when
+the owner approves, so neither engine pays for the design conversation again.
+When the option is chosen, the design session:
 
 1. Moves every decision the conversation made into the spec, since after the
    handover the spec is the only record of the design. That includes the limits
@@ -135,10 +135,10 @@ owner starts retros with `/flow:retro`.
 
 ### The skeleton
 
-The design session writes the skeleton beside the spec: what takes judgment,
-and none of the stories' code. the draft engine's question round reviews its
-design before anything is drafted ([drafting the stories](#drafting-the-stories)).
-It holds, in order:
+The design session writes the skeleton beside the spec: what takes judgment, and
+none of the stories' code. The draft engine's question round reviews its design
+before anything is drafted ([drafting the stories](#drafting-the-stories)). It
+holds, in order:
 
 - the header: writing-plans' title, Goal, Architecture and Tech Stack, the
   `**Spec:**` line, and, when stories may overlap under the run engine, a
@@ -271,21 +271,21 @@ reason.
 
 ### Drafting the stories
 
-The draft engine ([the draft engine](#the-draft-engine)) carries out
-this section and the four after it; its start is the owner's approval of the first gate. What they say
-is the procedure its briefs and steps follow.
+The draft engine ([the draft engine](#the-draft-engine)) carries out this
+section and the four after it; its start is the owner's approval of the first
+gate. What they say is the procedure its briefs and steps follow.
 
-the draft engine dispatches one `flow:drafter` per one or two stories, all in one
-parallel batch and without a name. Drafters are fresh agents, never forks: a
+The draft engine dispatches one `flow:drafter` per one or two stories, all in
+one parallel batch and without a name. Drafters are fresh agents, never forks: a
 fork re-reads its parent's whole context on every request, while a fresh agent
 starts small. A drafter runs on Sonnet at high, and the draft engine dispatches
 it with `effort: xhigh` for a story whose entry names one of the profile's
 `landmines.markers`, as a developer is; a shape only its notes describe, and a
 fix job, run at high. Notes sent drafters to xhigh until the 2026-11-11 retro:
 those stories cost three times as much to draft and drew more review findings
-than their stage mates. The Agent
-tool sets a per-call effort only when written instructions name a level, and
-the draft skill was that instruction for drafters before the engine.
+than their stage mates. The Agent tool sets a per-call effort only when written
+instructions name a level, and the draft skill was that instruction for drafters
+before the engine.
 
 A drafter's brief holds the plan's and the spec's paths, the drafts directory
 D, its story ids and their files, `D/S<id>.md`, and the drafter's profile
@@ -423,11 +423,10 @@ cost $123 against the risk reviewer's $69, which found 22 behaviour bugs, 3 of
 them Critical (the owner, 2026-11-20; loom's `flow/PROVENANCE.md` has the
 evidence).
 
-the draft engine copies every draft to `D/reviewing/` as the review starts, a
-skipped story's too: the risk re-check diffs against it.
-A plan drafted before 2026-11-20 may carry a `**Plan review:**` line:
-`loom flow check-plan` warns that it ignores the line, and the run reviews
-those stories in full too.
+The draft engine copies every draft to `D/reviewing/` as the review starts, a
+skipped story's too: the risk re-check diffs against it. A plan drafted before
+2026-11-20 may carry a `**Plan review:**` line: `loom flow check-plan` warns
+that it ignores the line, and the run reviews those stories in full too.
 
 ### Fixing the plan
 
@@ -993,19 +992,19 @@ branch.
 
 ## The draft engine
 
-A draft starts when the owner approves a submitted skeleton (`loom flow approve`,
-or the board), as `loom flow draft start <plan> --pipeline <id>`, and ends. It
-queues an engine, a Go process running as a
-`run` job, that does what a manager session once did by hand: it forks one
-`flow:drafter` per story and a `flow:skeleton-reviewer` for the question round,
-asks `flow:manager` to settle the contract, resumes each drafter in waves by
-`Drafts after:`, joins and checks the plan, runs the premise checks and the
-risk reviews, writes each story's findings and runs the fix round, the wave and
-the re-checks, then prices the draft, writes the Design stage line
-and commits the plan. Every judgement is a question, as the run engine's are:
-the manager answers it from the spec when it can (the plan file it may edit is
-the skeleton), and what only the owner can answer parks the draft as a card the
-owner answers from the PWA's flow board, the TUI's overlay or
+A draft starts when the owner approves a submitted skeleton
+(`loom flow approve`, or the board), as
+`loom flow draft start <plan> --pipeline <id>`, and ends. It queues an engine, a
+Go process running as a `run` job, that does what a manager session once did by
+hand: it forks one `flow:drafter` per story and a `flow:skeleton-reviewer` for
+the question round, asks `flow:manager` to settle the contract, resumes each
+drafter in waves by `Drafts after:`, joins and checks the plan, runs the premise
+checks and the risk reviews, writes each story's findings and runs the fix
+round, the wave and the re-checks, then prices the draft, writes the Design
+stage line and commits the plan. Every judgement is a question, as the run
+engine's are: the manager answers it from the spec when it can (the plan file it
+may edit is the skeleton), and what only the owner can answer parks the draft as
+a card the owner answers from the PWA's flow board, the TUI's overlay or
 `loom flow draft answer DRAFT --from owner [--key KEY] < answer`. A manager's
 question gets two attempts a round and five rounds; the fifth round's card takes
 only `stop`, or `continue` once the owner has edited the skeleton by hand. The

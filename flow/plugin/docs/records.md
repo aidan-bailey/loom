@@ -39,23 +39,22 @@ A record has four parts.
      digits of its hash, as the `Profile:` line of
      `loom flow conf show --for supervisor` prints them;
    - `- Design stage:` the text after the label of the plan's
-     `**Design stage:**` line, when the plan has one: the draft engine writes
-     it as it commits the plan, and an older draft session did, with its
-     sessions, their window, their logged cost and the plan's length. The line
-     has two shapes:
-     `/flow:draft session <ids>, <start> to <end> UTC: …` (a draft a session
-     wrote, before 2026-11-26) and `draft run <id>, <start> to <end> UTC: …`
-     (the draft engine's, which has no session, so `costs design` excludes
-     none for it). Both carry `$<X> logged`, `$<X> with estimated thinking`,
-     `<n> plan lines`, `skeleton review $<X>`, `risk review $<X>`,
-     `budget $<X>` and `forms: …`; the second also `manager $<X>`,
-     `recon $<X>` and `premise $<X>` after the risk review's figure, which the
-     logged total holds. In the second a form holds its stories' drafter and
-     fixer rows alone: the risk review, the skeleton review, the manager, the
-     seams recon (a draft from before 2026-11-30) and the premise checks are in
-     no form, each with its own figure (the first spreads its unowned rows over
-     the forms). A plan written without a draft has none, and its record
-     leaves the line out;
+     `**Design stage:**` line, when the plan has one: the draft engine writes it
+     as it commits the plan, and an older draft session did, with its sessions,
+     their window, their logged cost and the plan's length. The line has two
+     shapes: `/flow:draft session <ids>, <start> to <end> UTC: …` (a draft a
+     session wrote, before 2026-11-26) and
+     `draft run <id>, <start> to <end> UTC: …` (the draft engine's, which has no
+     session, so `costs design` excludes none for it). Both carry `$<X> logged`,
+     `$<X> with estimated thinking`, `<n> plan lines`, `skeleton review $<X>`,
+     `risk review $<X>`, `budget $<X>` and `forms: …`; the second also
+     `manager $<X>`, `recon $<X>` and `premise $<X>` after the risk review's
+     figure, which the logged total holds. In the second a form holds its
+     stories' drafter and fixer rows alone: the risk review, the skeleton
+     review, the manager, the seams recon (a draft from before 2026-11-30) and
+     the premise checks are in no form, each with its own figure (the first
+     spreads its unowned rows over the forms). A plan written without a draft
+     has none, and its record leaves the line out;
    - `- Part:` `N of M of <spec path>`, when the plan has a `**Part:**`
      line: the run is one part of an epic, and `loom flow costs epic <spec>`
      totals its parts.
