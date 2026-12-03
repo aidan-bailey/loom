@@ -51,6 +51,11 @@ type Query struct {
 	// agent-<Agent>.jsonl beside the conversation's, with the same paging,
 	// instead of the conversation. It must pass subagent.ValidAgentID.
 	Agent string
+	// Of, when set, names the conversation to read, a conversation ID
+	// (ValidConversationID) from the session's Index, in place of the one
+	// the session's launch named. The caller resolves its path, which it
+	// passes to Read with Of as the conversation; Read itself ignores Of.
+	Of string
 }
 
 // Page is the turns a query read, oldest first.
