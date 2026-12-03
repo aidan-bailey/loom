@@ -285,7 +285,7 @@ fix job, run at high. Notes sent drafters to xhigh until the 2026-11-11 retro:
 those stories cost three times as much to draft and drew more review findings
 than their stage mates. The Agent
 tool sets a per-call effort only when written instructions name a level, and
-the skill is that instruction for drafters.
+the draft skill was that instruction for drafters before the engine.
 
 A drafter's brief holds the plan's and the spec's paths, the drafts directory
 D, its story ids and their files, `D/S<id>.md`, and the drafter's profile
