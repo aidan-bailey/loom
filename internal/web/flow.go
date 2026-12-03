@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/sched"
 )
@@ -43,6 +44,15 @@ type flowSummaryJSON struct {
 	Updated    string           `json:"updated"`
 	Unreadable string           `json:"unreadable"`
 	Spent      *float64         `json:"spent"`
+	// Pipeline is the plan's pipeline record, null when it has none.
+	Pipeline *flowPipelineJSON `json:"pipeline"`
+}
+
+// flowPipelineJSON is a summary's pipeline (flowpipe.Record): its id and
+// state, "" for a state this build does not know.
+type flowPipelineJSON struct {
+	ID    string            `json:"id"`
+	State flowPipelineState `json:"state"`
 }
 
 func flowSummaryOf(f core.FlowSummary) flowSummaryJSON {
@@ -58,6 +68,15 @@ func flowSummaryOf(f core.FlowSummary) flowSummaryJSON {
 	}
 	if f.Lost {
 		s.Status = flowLost
+	}
+	if p := f.Pipeline; p != nil {
+		s.Pipeline = &flowPipelineJSON{ID: p.ID}
+		switch st := flowPipelineState(p.State); st {
+		case flowPipelineState(flowpipe.StateSubmitted), flowPipelineState(flowpipe.StateDrafting),
+			flowPipelineState(flowpipe.StateDrafted), flowPipelineState(flowpipe.StateRunning),
+			flowPipelineState(flowpipe.StateEnded), flowPipelineState(flowpipe.StateCancelled):
+			s.Pipeline.State = st
+		}
 	}
 	if f.Priced {
 		v := f.Spent

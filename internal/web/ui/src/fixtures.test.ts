@@ -207,6 +207,10 @@ const flowQuestionKind: Record<FlowQuestionKind, true> = {
   "plan-check": true,
   form: true,
   "open-finding": true,
+  "gate-draft": true,
+  "gate-run": true,
+  "pipeline-ended": true,
+  "pipeline-unreadable": true,
   "engine-lost": true,
   "": true,
 };

@@ -515,3 +515,17 @@ POST /api/v1/worker/join body=JoinRequest resp=JoinResponse ok=200 open
 GET /api/v1/worker/binary ok=200 open page
 GET /api/v1/worker/jobs/{job}/source ok=200 worker page
 GET /api/v1/worker/connect ok=101 worker page
+FlowPipeline.id: string
+FlowPipeline.state: FlowPipelineState
+FlowSummary.pipeline: FlowPipeline | null
+union FlowPipelineState ""
+union FlowPipelineState "cancelled"
+union FlowPipelineState "drafted"
+union FlowPipelineState "drafting"
+union FlowPipelineState "ended"
+union FlowPipelineState "running"
+union FlowPipelineState "submitted"
+union FlowQuestionKind "gate-draft"
+union FlowQuestionKind "gate-run"
+union FlowQuestionKind "pipeline-ended"
+union FlowQuestionKind "pipeline-unreadable"

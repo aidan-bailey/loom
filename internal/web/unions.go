@@ -3,7 +3,9 @@ package web
 import (
 	"reflect"
 
+	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/internal/flowcore"
+	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowview"
 )
 
@@ -81,6 +83,9 @@ type flowCell string
 // flowStepKind types flowStepJSON.Kind.
 type flowStepKind string
 
+// flowPipelineState types flowPipelineJSON.State.
+type flowPipelineState string
+
 // flowQuestionKind types flowQuestionJSON.Kind and flowSummaryJSON.Asks.
 type flowQuestionKind string
 
@@ -129,6 +134,10 @@ func unions() map[reflect.Type]union {
 			"needs-context", "blocked-decision", "design-finding", "premise-design", "unresolved-findings",
 			"gate-failure", "agent-failed", "tree-moved", "docs-strayed", "usage-limit", "lane", "commit-failed",
 			flowcore.KindSettle, flowcore.KindTriage, flowcore.KindPlanCheck, flowcore.KindForm, flowcore.KindOpenFinding,
+			core.FlowCardGateDraft, core.FlowCardGateRun, core.FlowCardPipelineEnded, core.FlowCardPipelineUnreadable,
 			"engine-lost", ""}},
+		reflect.TypeFor[flowPipelineState](): {"FlowPipelineState", []string{
+			flowpipe.StateSubmitted, flowpipe.StateDrafting, flowpipe.StateDrafted, flowpipe.StateRunning,
+			flowpipe.StateEnded, flowpipe.StateCancelled, ""}},
 	}
 }
