@@ -7,23 +7,14 @@ or loom's run engine) must do. Nothing enforces any of it; every
 failure below is silent. The history and measurements behind these rules are
 in claude-flow's archived `docs/evidence.md`, which no agent loads.
 
-## Offering the execution choice
+## The supervised option
 
-`superpowers:writing-plans` ends by offering two ways to execute the plan:
-**Subagent-Driven** (a fresh subagent per task, reviewed between tasks) and
-**Inline Execution**. In a repo with a flow profile whose CLAUDE.md defines no
-supervised option of its own, it asks for the execution option before it
-writes the plan, and offers a third (loom's context says so in every session):
+The design session's side of this option (offering it, the skeleton, story
+forms, the design of an epic's later parts, a brainstorm's dispatches and the
+builder check) is [the design-session guide](design-session.md). This section
+and the ones under it are the plan a run reads and the drafting.
 
-**3. Supervised.** A skeleton now; then `loom flow submit <plan>`, and the
-owner approves the skeleton at the first gate and starts the run at the second.
-`flow:drafter`s write the stories from the
-skeleton ([the skeleton](#the-skeleton)), then loom's run engine runs the plan
-story by story ([the run engine](#the-run-engine)). It dispatches a
-developer per story, reviews each story and the whole, and asks you what the
-spec doesn't settle.
-
-A plan for it names its spec in a `**Spec:**` (or `**Design:**`) line before
+A plan for the supervised option names its spec in a `**Spec:**` (or `**Design:**`) line before
 the first story, and groups its tasks into `## Story` sections. Each story
 opens with four lines before its first `###` task, and may add a fifth:
 
@@ -35,7 +26,7 @@ opens with four lines before its first `###` task, and may add a fifth:
     - **Form:** full | mechanical | brief, each optionally followed by a reason in parentheses
 
 A story without a **Review** line is deep, and one without a **Form** line is
-full ([story forms](#story-forms)). Each opening line is one physical
+full ([story forms](design-session.md#story-forms)). Each opening line is one physical
 line, because `loom flow check-plan` reads only a field's first line, and the plan
 holds no `###` heading outside a `## Story` section.
 
@@ -65,49 +56,9 @@ Questions climb a ladder — developer, manager, owner — and each rung costs
 more than the one below, which is why the engine has `loom flow premises`
 check the plan's code against the tree before the first story.
 
-**The design stage and the run each start from a fresh session.** Every manager
-turn re-reads the whole conversation. The drafting manager's turns are its
-agents' reports, and the run session has only the few it takes to start the run,
-so a design conversation carried into either is paid for again on each of them.
-A quiet spell longer than the cache lifetime (one hour on a subscription, five
-minutes on usage credits) makes the next turn write that whole context again.
-The design session therefore ends at a committed spec and skeleton, and the
-design session ends its turn at `loom flow submit`; the daemon pauses it when
-the owner approves, so neither engine pays for the design conversation again.
-When the option is chosen, the design session:
-
-1. Moves every decision the conversation made into the spec, since after the
-   handover the spec is the only record of the design. That includes the limits
-   a run would otherwise stop to ask about: for every outside service the
-   feature calls, a rate budget, a timeout and what happens when it fails;
-   and for every number an agent or a user supplies, a bound. A limit the
-   spec never set holds a story up while the manager asks the owner.
-2. Writes the plan skeleton ([the skeleton](#the-skeleton)): the header, the
-   file structure, the names contract and the story list, and none of the
-   stories' code. A plan is drafted from its spec, never generated from a
-   prototype of the code. It runs `loom flow check-plan --skeleton <plan>`
-   until it passes: the names contract's rules and the story list
-   ([the skeleton](#the-skeleton)). When the spec splits into an epic, it
-   writes only the next part's skeleton ([epics](#epics)).
-3. Proposes how the plan is written and what it will cost. It writes each
-   entry's **Form** line with a one-line reason ([story forms](#story-forms)),
-   runs `loom flow estimate <plan>`, and shows the owner the forms, their
-   reasons and the estimate: a row a story with what a full story would cost
-   as mechanical or brief, the draft and run totals, the design session's
-   spend so far, and each figure's basis (the records, or a prior from loom's
-   `flow/lib/estimates.toml`). It changes the forms the owner changes and runs
-   the estimate again until the owner approves, then writes the `**Budget:**`
-   line the estimate prints into the skeleton's head, beside the `**Spec:**`
-   line, and runs the skeleton check again. A plan that moved code between
-   crates once cost $171 before anything ran, a figure no one saw coming (the
-   owner, 2026-11-16).
-4. Commits the spec and the skeleton by pathspec, runs `loom flow submit <plan>`
-   and ends its turn. It doesn't draft, check or review, and asks the owner to
-   type nothing: the owner approves on the board, or sends the skeleton back
-   with a note, which arrives as a message in this session.
-
-The draft engine, which the owner's approval starts, runs the rest of the design
-stage ([the draft engine](#the-draft-engine)):
+The draft engine, which the owner's approval of a submitted skeleton starts
+([the pipeline](#the-pipeline)), runs the rest of the design stage
+([the draft engine](#the-draft-engine)):
 it checks the skeleton, settles the names contract with the `flow:drafter`s in a
 question round and has them draft ([drafting the stories](#drafting-the-stories)),
 joins and checks the drafts, has `flow:risk-reviewer` read the risky tasks
@@ -133,146 +84,10 @@ record's header copies the plan's `**Design stage:**` line, when it has one,
 so `/flow:retro` reads the design stage and its run together. Facts only: the
 owner starts retros with `/flow:retro`.
 
-### The skeleton
-
-The design session writes the skeleton beside the spec: what takes judgment, and
-none of the stories' code. The draft engine's question round reviews its design
-before anything is drafted ([drafting the stories](#drafting-the-stories)). It
-holds, in order:
-
-- the header: writing-plans' title, Goal, Architecture and Tech Stack, the
-  `**Spec:**` line, and, when stories may overlap under the run engine, a
-  `**Parallel:**` line ([parallel pairs](#parallel-pairs)); for a part of an
-  epic, a `**Part:** N of M` line ([epics](#epics)); for a plan over the
-  story budget, a `**Size:**` line with its reason; and the owner's
-  approved `**Budget:** draft $<X>; run $<Y> (estimate YYYY-MM-DD)` line,
-  which the draft engine's Design stage line and the run's record measure each
-  stage against;
-- the file structure;
-- the names contract: every name, type and signature one story defines for
-  another, such as functions and their signatures, types and their fields,
-  file paths, CLI flags, configuration keys and the messages tests match.
-  The design session writes it, and after that only the draft engine's manager
-  edits it. It sits under the exact heading `## Names contract`, above
-  `## Stories`;
-- the story list, under the exact heading `## Stories`;
-- the marker line, which ends it:
-  `<!-- plan_join: the stories below are generated from the drafts; edit the drafts, then re-join -->`
-
-The contract's rules are what lets every drafter write against it at once:
-
-1. **Every shared name is written in full.** A function or method gives
-   every parameter's name and type and its return type. A type lists its
-   fields with their types, inline (`{ a: T, b: U }`, or a tuple's
-   `(T, U)`) or in bullets nested under it, or says `(opaque)` when no other
-   story reads its fields. No `..`, `...` or `…` stands for parameters or
-   fields.
-2. **Every line that defines a name names its owning story:** `Story <id>`
-   on the line, on a bullet it is nested under, or on the unindented line
-   that introduces its list (`**crate-a** (Story 1)`).
-3. **A line may hand its exact form on:** `(Story N proposes)` waives rule 1
-   on that line, and the question round asks Story N's drafter for the form.
-
-`loom flow check-plan --skeleton <plan>` checks them, with the head (the
-`**Spec:**` line, the headings, the marker) and each entry's lines, and prints
-one FAIL line a problem. Its rules are heuristics over backticked spans: a
-contract written as an expression draws a false flag, and the cure is to type
-it. It also fails a skeleton listing more stories than the profile's
-`[size] plan` (15 when unset) unless a `**Size:**` line says why it stays one
-plan, and a `**Part:**` line that disagrees with the spec's `## Delivery`
-list, or is missing when the spec has one, and a **Drafts after:** line that
-names no listed story, its own story, or a circle of stories. Story count predicts a plan's size
-well (r = 0.82 over 51 past plans), and plans over 15 stories mostly ran at
-$9 to $10 a story against $3 to $4 for the three parts of a split spec.
-
-Each list entry gives the story's id, a paragraph and its six opening lines
-(**Developer**, **Files**, **Interfaces**, **Verify**, **Review**, **Form**), which the
-join writes into the story (a draft holds none of them), then a **Reading**
-line, which only the drafter reads: the spec sections the story needs, by § number or heading,
-never by line number (the spec's lines move while the draft engine writes answers
-into it), and the file and recon line ranges it needs. The drafter reads the
-skeleton above `## Stories`, its entry and what that line names, and reads
-further only for what those lack. Each opening line, in the story list and in
-every story, is one physical line, because `loom flow check-plan` reads only a
-field's first line. The join parses the list by its grammar, so an entry is a
-`-` bullet at column 0 whose bold label is `**Story <id>**`, followed by a
-space or the end of the line, never by a colon, inside the bold or after it;
-its paragraph and six lines are indented below it:
-
-    ## Stories
-
-    - **Story 1** — <title>.
-
-      <the paragraph: what the story does and why>
-
-      - **Developer:** intermediate-dev
-      - **Files:** `lib/a.py`, `lib/a_test.py`
-      - **Interfaces:** what it exposes to later stories and uses from earlier ones, or none
-      - **Verify:** `the command`
-      - **Review:** deep
-      - **Form:** brief
-      - **Reading:** spec §4, §6.2; `lib/b.py:10-80`
-
-An entry may add a **Drafts after:** line, which, like **Reading**, only the
-drafter reads: `- **Drafts after:** Story 3, Story 6`. Give it to a story
-whose code documents, tests or renders what other stories add (a docs story,
-an end-to-end story, a UI story over another story's service): its drafter
-drafts once those stories' drafts exist, and writes against their code
-rather than their contract lines. Drafted beside its subjects, such a story
-guessed at their behaviour: in the runs of 2026-11-10 to 2026-11-12, docs
-tables missed the tests later stories added, and a test expected a box
-another story always renders.
-
-The skeleton names the code a story reuses, on its **Reading** line, never
-code to mirror or copy: entries that said "mirroring `X`" or "copied where its
-shape fits" got copies, and the run's reviews asked for them to be shared.
-
-`- **Story 1:** title`, `- **Story 1**: title`, `1. **Story 1**`, an indented
-bullet and a heading other than `## Stories` (`### Stories`, `## Story list`)
-are not read, and the join fails with "the plan has no ## Stories section" or
-"the ## Stories section lists no stories", or, when other entries parse,
-"S<id>.md is not in the plan's story list". The skeleton holds no `## Story`
-heading, and no `###` heading either: `loom flow check-plan` fails on a `###`
-heading above the first story, so the skeleton's sections are `##` or plain
-text.
-
-### Story forms
-
-An entry's **Form** line says how its story is written, and the design
-session chooses it, with the owner. Brief is the default for new behaviour
-(the brief-default spec, 2026-11-30): plan code landed as written (23 of 26
-blocks in one story), so the drafters were writing the code twice, blind,
-and drafting cost 1.4 to 2.5 times the run; and a brief story's drafting
-and run cost $7.14 against a full one's $10.71 for one more finding in nine
-stories. Full is for code whose exact bytes are the spec and code that must
-hold a landmine marker. A plan that moved code between crates paid $61 for
-drafters to copy 7,766 lines of it, and $45 more to review and fix the
-copies (the owner, 2026-11-16): moves are mechanical.
-
-| | brief | mechanical | full |
-|---|---|---|---|
-| For | new behaviour, risky logic included: store writes and ids, transactions, concurrency, outside calls, bounds, auth | where code lives or what it is called, not what it does: moves, renames, visibility, import rewiring, dead code | code whose exact bytes are the spec (a wire layout, a file format); code that must hold a landmine marker |
-| Plan text | per task: Files and Reading, the behaviour naming its contract items, each test by name with what it asserts and its `Fails without:` line, and for a risk-listed task a `**Sketch:**` (its steps) with `**Invariants:**` and `**Failure paths:**`, each pinned by a test; no fenced block, doc changes as one-line pointers | per task, the items it moves or renames (now, new path, new visibility), the grep that lists their uses, the rewrites, the gate; fenced code only for glue | the complete code and tests |
-| Developer | `flow:intermediate-dev` | as the code needs | as the code needs |
-| Plan review | when its risk file lists tasks (their sketches), or is missing | never | when `loom flow plan-review --select` marks it |
-| First run review | `flow:code-quality-reviewer`, told the plan holds none of the code and to check the story's exposed items against their Behaviour sentences | `flow:code-quality-reviewer`, told to read the diff with git's moved-code detection and review only what isn't a move | `flow:code-quality-reviewer` |
-
-`loom flow check-plan` fails a mechanical or brief story whose code holds a
-landmine marker its Form reason doesn't name; warns on each mechanical task
-whose fenced code passes `[mechanical] code_cap` in loom's
-`flow/lib/estimates.toml`, on each fenced block of a brief story, on a brief
-story longer than `[brief] line_cap`, and on a risk-listed brief task without
-its sketch's three labels (the draft engine gives each warning to the
-story's fix job). `loom flow plan-review --select` fails a mechanical story
-whose drafter's risk file lists a task its Form reason doesn't name, and a
-brief story whose listed task still lacks its sketch: the owner decides, make
-the story full (or, for brief, have it sketched), or name the task in the
-reason.
-
 ### Drafting the stories
 
 The draft engine ([the draft engine](#the-draft-engine)) carries out this
-section and the four after it; its start is the owner's approval of the first
+section and the three after it; its start is the owner's approval of the first
 gate. What they say is the procedure its briefs and steps follow.
 
 The draft engine dispatches one `flow:drafter` per one or two stories, all in
@@ -399,7 +214,7 @@ drafter writes `D/risk/S<id>.md`, the tasks whose code invents logic for store
 writes, transactions, concurrency, outside calls, bounds or auth, or `none`,
 and `loom flow plan-review --select <plan>` marks a story for review when that
 file lists a task (or is missing) or its code holds a landmine marker. A
-mechanical story ([story forms](#story-forms)) is always skipped, since it
+mechanical story ([story forms](design-session.md#story-forms)) is always skipped, since it
 invents nothing; a brief story is read on its risk file, its listed tasks'
 sketches in place of code. Every other story is skipped. In one batch, one
 `flow:risk-reviewer` (Opus @ high) per marked story reads the tasks its risk
@@ -480,43 +295,6 @@ that it ignores the line, and the run reviews those stories in full too.
    commits the plan by pathspec; each spec answer was committed as it was
    written.
 
-
-
-### Epics
-
-A spec too big for one plan is an epic: a `## Delivery` section names its
-parts, each a plan merged to main before the next part is designed, so each
-later part is designed and drafted against the code as it landed.
-
-    ## Delivery
-
-    An epic of 3 parts, each a plan merged to main before the next part is designed.
-
-    1. **Part 1: kernel and ops.** Stages 0 and 1: …
-    2. **Part 2: markets, trading and ledger.** Stages 2 to 4: …
-
-Each item is `N. **Part N: <title>.** <scope>`, numbered 1 to M in merge
-order. The first design session writes the spec with this section and only
-part 1's skeleton, with `**Part:** 1 of M` beside its `**Spec:**` line. When a
-run ends on part N of M with N below M, the owner merges it and starts part
-N+1's design session, on a branch cut from main, which:
-
-1. reads the spec, its Delivery section and the settlements so far;
-2. runs a fresh recon at the new main, scoped to part N+1 and to what earlier
-   parts landed: the names, files and seams it builds on, and what came out
-   other than the spec said;
-3. appends `### Part N+1 settlements (YYYY-MM-DD)` under `## Delivery`: the
-   recon's findings and the decisions made with the owner, which hold where
-   they disagree with earlier sections, and any re-cut of the parts not yet
-   started (a merged part stays as it landed);
-4. writes the skeleton with `**Part:** N+1 of M`, runs
-   `loom flow check-plan --skeleton <plan>` until it passes, and commits the
-   spec and the skeleton by pathspec.
-
-A run's record copies the Part line, `loom flow costs design` prices a later
-part's design session without earlier parts' sessions, and
-`loom flow costs epic <spec>` gives each part's design, drafting and run
-cost.
 ## The repo's profile
 
 Each repo the flow runs in has a profile: `.claude/flow.toml` in the repo,
@@ -554,7 +332,7 @@ landmine markers and notes, the idioms and the design registries.
 | Task shape | Developer |
 |------------|-----------|
 | The plan gives the task's code in full and it lands in one or two files with no wiring between them; or a fully specified procedure | `flow:junior-dev` (Haiku @ xhigh) |
-| The plan gives the code, and fitting it into the codebase spans several files — the usual output of brainstorming then writing-plans | `flow:intermediate-dev` (Sonnet @ high) |
+| The plan gives the code, or a writing-plans plan gives signatures and tests for the developer to fit, and fitting it spans several files | `flow:intermediate-dev` (Sonnet @ high) |
 | The last resort: a slice an `flow:intermediate-dev` failed twice, the second time with the answer to its question in its brief, or one the owner asks for | `flow:senior-dev` (Opus @ high) |
 
 **Opus writes code only as a last resort.** Sonnet writes every story that
@@ -630,38 +408,6 @@ jobs — sweeps, inventories, anything that must be complete — go to `flow:rec
 never to Explore, which runs at the session's model. Corollary: don't ack an
 agent that has already delivered and gone idle, and keep relay turns terse —
 every coordination turn is the expensive part of the dispatch.
-
-## Dispatching during a brainstorm
-
-Agents get pulled into design conversations without any skill asking for it:
-the controller reaches for one mid-discussion. Two things make that different
-from every other dispatch in this guide.
-
-**There is no gate upstream of a spec.** `flow:spec-reviewer` checks a diff against
-its task, `flow:code-quality-reviewer` checks craftsmanship, the verifier checks
-the build — all of them verify work *against the spec*, so none can report
-that the spec was wrong. Cheap tiers are safe downstream because something
-checks them; at design time nothing does, and an error propagates into the
-plan and every task cut from it. That asymmetry is why `flow:recon` runs on Sonnet
-at **medium** rather than low.
-
-Safe to reach for mid-design:
-
-- `flow:recon` — the workhorse. When a discussion turns on "does this API actually
-  behave that way?", dispatch one rather than raising the session's effort.
-- `flow:glance` — for lookups. A premise the design rests on goes to `flow:recon`
-  instead: `flow:glance` runs on Haiku, and nothing downstream would catch its
-  mistake.
-- `flow:verifier` — executing gate commands doesn't depend on the conversation.
-
-**Do not dispatch a developer during a brainstorm.** The
-developers assume a plan task and are told to commit (format, follow the
-commit convention, stage what they touched), and they share the controller's
-git index, so an exploratory "could this even work?" spike can land a commit
-in the middle of a design conversation. If a design question turns on how
-existing code behaves, dispatch `flow:recon`. `flow:spec-reviewer` and
-`flow:code-quality-reviewer` don't apply: both need a real `BASE_SHA..HEAD_SHA`,
-which doesn't exist yet.
 
 ## Dispatch by plan reference, not inlined text
 
@@ -791,7 +537,7 @@ which blocks landed as written, which didn't, and which changed lines no block
 covers. `flow:code-quality-reviewer` then does a combined pass on every
 story: the plan's code, quality and the seam. A mechanical story's brief adds
 how to read a move diff, and a brief story's that the plan holds none of its
-code ([story forms](#story-forms)). Each fix round's re-review, a story's or
+code ([story forms](design-session.md#story-forms)). Each fix round's re-review, a story's or
 the final round's, goes to `flow:story-reviewer` (Opus @ high): it confirms
 each finding is fixed and reviews the fix's own lines. Until 2026-11-20 a story
 the plan review vouched for got a narrower first review from it instead.

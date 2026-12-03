@@ -95,6 +95,7 @@ type InstanceView struct {
 	ParityKnown         bool
 	Issue               int
 	Account             string
+	CreatedBy           string // the integration token that created the session, "" for every other
 	HeadroomProxy       bool
 	CacheTTL1h          bool
 	IsWorkspaceTerminal bool
@@ -128,6 +129,14 @@ type FlowSummary struct {
 // may be nil. A pipeline's card (the FlowCardGate… kinds,
 // FlowCardPipelineEnded and FlowCardPipelineUnreadable) has the pipeline's id
 // as its Run, the file's stem for an unreadable record.
+//
+// What the owner answers from (card discussion spec
+// docs/superpowers/specs/2026-12-02-manager-card-discussion-design.md §1):
+// Context is the manager's account of what went wrong, Options its fixes in
+// the answer's form (the one Recommend names marked), Meanings what each of
+// Words does (the engine's own line, flowcore.WordMeaning), and Thread the
+// owner's discussion with the manager so far. Discuss says a message can be
+// sent (a spec and turns left), Replying that the last turn still replies.
 type FlowCard struct {
 	// Run is the id of the run or draft that asks.
 	Run       string
@@ -141,6 +150,37 @@ type FlowCard struct {
 	Paths     []string
 	Words     []string
 	FreeText  bool
+	Context   string
+	Options   []FlowOption
+	Meanings  map[string]string
+	Thread    []FlowTurn
+	// Earlier is how many older entries of the discussion Thread leaves out:
+	// a view carries only the newest within flowThreadMax.
+	Earlier  int
+	Discuss  bool
+	Replying bool
+}
+
+// FlowOption is one answer a card offers: Answer is what is sent as the
+// answer, Note what it does with its pro and con. Redo marks the draft's
+// ready redo of a manager step that failed on form, Recommended the one the
+// manager would pick.
+type FlowOption struct {
+	Answer      string
+	Note        string
+	Redo        bool
+	Recommended bool
+}
+
+// FlowTurn is one entry of a card's discussion: the owner's message (Owner),
+// or the manager's reply, with the options it proposes, Replying while its
+// turn runs, or Failed with why its turn ended without one.
+type FlowTurn struct {
+	Owner    bool
+	Text     string
+	Options  []FlowOption
+	Replying bool
+	Failed   string
 }
 
 // FlowCardEngineLost is the Kind of the card for a run whose engine is lost

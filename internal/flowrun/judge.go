@@ -3,6 +3,8 @@ package flowrun
 import (
 	"fmt"
 	"strings"
+
+	"github.com/aidan-bailey/loom/internal/flowcore"
 )
 
 // ManagerBrief is the brief of a manager step for question q (spec §4). The
@@ -32,7 +34,7 @@ func ManagerBrief(st *State, q Question, answers string, earlier string) string 
 		}
 	}
 	fmt.Fprintf(&b, "Its answer takes: %s.\n\n%s\n", Takes(q.Kind), q.Text)
-	b.WriteString("\n## Your report\n\nAnswer in the form the question takes with `ANSWER: <the decision>`, and add `AMEND: <the text that records it in the spec>` when the spec should keep it; or hand the question to the owner with `OWNER: <the question, as the owner should read it>`, `READING: <what the spec says on it>` and `RECOMMEND: <the answer you would give>`. Never answer `stop`: that is the owner's. Each value is one line. End with `STATUS: DONE`.\n")
+	b.WriteString("\n## Your report\n\nAnswer in the form the question takes with `ANSWER: <the decision>`, and add `AMEND: <the text that records it in the spec>` when the spec should keep it; or hand the question to the owner with `OWNER: <the question, as the owner should read it>`, `CONTEXT: <what was being done, what went wrong, what the answer decides>`, `READING: <what the spec says on it>`, an " + flowcore.OptionLine + " line for each of two or three real fixes (never stop), and `RECOMMEND: <the option you would pick>`. Never answer `stop`: that is the owner's. Each value is one line. End with `STATUS: DONE`.\n")
 	if e := strings.TrimSpace(earlier); e != "" {
 		fmt.Fprintf(&b, "\n## Your last attempt failed\n\n%s\n\nFix it, or hand the question to the owner.\n", e)
 	}

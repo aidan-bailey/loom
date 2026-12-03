@@ -70,6 +70,7 @@ func (v ModelView) Clone() ModelView {
 	v.Registry.Open = slices.Clone(v.Registry.Open)
 	v.Web.Devices = slices.Clone(v.Web.Devices)
 	v.Web.QuickReplies = slices.Clone(v.Web.QuickReplies)
+	v.Web.Integration.Tokens = slices.Clone(v.Web.Integration.Tokens)
 	return v
 }
 

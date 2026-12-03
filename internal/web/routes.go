@@ -30,6 +30,12 @@ type spec struct {
 	client string // the generated TS function's name, lowerCamelCase, unique in the table
 	ok     int    // the success status: 200, 201 or 204, or 101 for a WebSocket upgrade (a page entry)
 	doc    string // what the route does and refuses, limits included, in one to three sentences
+
+	// integration also mounts the route on the integration listener, behind
+	// integrationAuthed (an integration token's bearer, never the cookie). The
+	// phone listener serves it as any other route, and the generated files do
+	// not change.
+	integration bool
 }
 
 // route is one entry of the table.
@@ -193,6 +199,13 @@ func typed[In, Out any](l *Layer, s spec, h func(c *call, in In) (Out, error)) r
 		}
 		fail := func(err error) {
 			if errors.Is(err, errPending) {
+				if _, integ := callerToken(device); integ {
+					// An integration caller has no stream for the outcome to follow
+					// on, so it is told the wait ran out; the request is not
+					// cancelled.
+					refuse(http.StatusServiceUnavailable, "the request did not finish in time")
+					return
+				}
 				if logged {
 					l.record(c.a, http.StatusAccepted, "pending")
 				}
@@ -271,7 +284,7 @@ func lifecycleDoc(request string) string {
 func (l *Layer) routes() []route {
 	return []route{
 		typed(l, spec{
-			method: http.MethodPost, path: "/api/v1/sessions/{id}/send", log: "send", client: "send", ok: http.StatusOK,
+			method: http.MethodPost, path: "/api/v1/sessions/{id}/send", integration: true, log: "send", client: "send", ok: http.StatusOK,
 			doc: "`{text}`: sends the text to the session through its loom mod as the person's own words (`core.OriginWeb`); a reply that is an allowed slash command runs it, and its result arrives as a notice. The text is 1 byte to 64 KiB after trimming, else 400.",
 		}, l.sendReply),
 		typed(l, spec{
@@ -279,15 +292,15 @@ func (l *Layer) routes() []route {
 			doc: "`{source}`: merges the session `source` names into the session in the URL, as the TUI's picker does. A `source` that is no session ID is 400, one that names no session 404, and a merge the model refuses 409 with its words.",
 		}, l.mergeInto),
 		typed(l, spec{
-			method: http.MethodPost, path: "/api/v1/sessions/{id}/pause", log: "pause", client: "pause", ok: http.StatusOK,
+			method: http.MethodPost, path: "/api/v1/sessions/{id}/pause", integration: true, log: "pause", client: "pause", ok: http.StatusOK,
 			doc: lifecycleDoc("pause"),
 		}, l.sessionOp(core.Core.Pause)),
 		typed(l, spec{
-			method: http.MethodPost, path: "/api/v1/sessions/{id}/resume", log: "resume", client: "resume", ok: http.StatusOK,
+			method: http.MethodPost, path: "/api/v1/sessions/{id}/resume", integration: true, log: "resume", client: "resume", ok: http.StatusOK,
 			doc: lifecycleDoc("resume"),
 		}, l.sessionOp(core.Core.Resume)),
 		typed(l, spec{
-			method: http.MethodPost, path: "/api/v1/sessions/{id}/kill", log: "kill", client: "kill", ok: http.StatusOK,
+			method: http.MethodPost, path: "/api/v1/sessions/{id}/kill", integration: true, log: "kill", client: "kill", ok: http.StatusOK,
 			doc: lifecycleDoc("kill"),
 		}, l.sessionOp(core.Core.Kill)),
 		typed(l, spec{
@@ -299,7 +312,7 @@ func (l *Layer) routes() []route {
 			doc: "The session's last message as a tree of plain nodes (`markdown.go`) with the text it was built from: `{text, blocks, truncated}`. No screen draws it now, and the route stays. A workspace terminal is no session of the app's: 404.",
 		}, l.message),
 		typed(l, spec{
-			method: http.MethodGet, path: "/api/v1/sessions/{id}/turns", log: "turns", client: "turns", ok: http.StatusOK,
+			method: http.MethodGet, path: "/api/v1/sessions/{id}/turns", integration: true, log: "turns", client: "turns", ok: http.StatusOK,
 			doc: "A page of the session's conversation: `{conversation, turns, earlier, reset, skipped}` and, on a subagent's page, `agent`. `before` (the page before, from a page's `earlier`) and `after` (the turns from a turn's `id` on) are byte offsets, at most one set, else 400; `agent` reads that subagent's own transcript in place of the conversation, and an id Claude could not have written is 400. A text item crosses as its tree, never as its text; a page holds at most 10 turns and, past its newest, 256 KiB of text.",
 		}, l.readTurns),
 		typed(l, spec{
@@ -331,21 +344,33 @@ func (l *Layer) routes() []route {
 			doc: "`{run}`: queues the engine of a flow run whose engine is lost again, as `loom flow run resume` does for a run and `loom flow draft resume` for a draft. An empty `run` is 400 and the model's refusal 409.",
 		}, l.resumeFlow),
 		typed(l, spec{
+			method: http.MethodPost, path: "/api/v1/sessions/{id}/flow/discuss", log: "flow-discuss", client: "flowDiscuss", ok: http.StatusOK,
+			doc: "`{run, key, text}`: the owner's message to the manager about the open question `key` of the flow run `run`, as `loom flow run discuss` takes it for a run and `loom flow draft discuss` for a draft. It answers once the turn is queued; the reply shows on the card's `thread`. A missing or empty field is 400, and the model's refusal (a text over 4 KiB, a run that is not the session's, a question that is no longer open, a turn still replying, a command that failed) is the model's 409 with its words.",
+		}, l.discussFlow),
+		typed(l, spec{
 			method: http.MethodPost, path: "/api/v1/sessions/{id}/jobs/{job}/{action}", log: "job_control", client: "jobControl", ok: http.StatusOK,
 			doc: "A control of one of the session's jobs (the job controls spec): `action` is `start` (start a queued job now, past the queue's fit), `park` or `unpark` (a waiting job), `pause` or `resume` (a running one). Any other action is 404 (`no such action`), a malformed `job` 400, and a refusal, a job that is not the session's included, the model's 409.",
 		}, l.jobControl),
 		typed(l, spec{
-			method: http.MethodPost, path: "/api/v1/sessions/{id}/asks/{ask}/answer", log: "answer", client: "answer", ok: http.StatusOK,
+			method: http.MethodPost, path: "/api/v1/sessions/{id}/asks/{ask}/answer", integration: true, log: "answer", client: "answer", ok: http.StatusOK,
 			doc: "`{answers}` (each question's `labels`, `other` and `note`, by its text), `{chat, chat_text}`, or `{allow, suggestion}` / `{allow: false, message}`: answers one of the session's asks. 200 once the session's loom mod took the answer, 409 with the model's words for every refusal; an `ask` ID over 128 bytes, more than 8 answers or 8 labels a question, or a text over 64 KiB is 400.",
 		}, l.answerAsk),
 		typed(l, spec{
-			method: http.MethodPost, path: "/api/v1/sessions", log: "create", client: "create", ok: http.StatusCreated,
-			doc: "`{workspace, title, prompt}` and the optional `account`, `model`, `permission_mode`, `effort`: creates and starts a session as `loom session new` does; 201 `{id, notices}`. The prompt is at most 64 KiB and the title as `core.CheckNewTitle` says; an override that is no registered account, no model in `config.ClaudeModelAliases()`, no mode in `config.ClaudePermissionModes` or no effort in `config.ClaudeEfforts` is 400, and a workspace that is full or read-only, a title the workspace holds, or remote control the account's login can't use is 409.",
+			method: http.MethodPost, path: "/api/v1/sessions", integration: true, log: "create", client: "create", ok: http.StatusCreated,
+			doc: "`{workspace, title, prompt}` (`workspace` is an ID as a JSON number or a registered name as a JSON string) and the optional `account`, `model`, `permission_mode`, `effort` and `mcp_servers` (`{<name>: {command, args, env}}`, at most 8 servers, a Claude workspace only; the limits are `session.ValidateMCPServers`'s): creates and starts a session as `loom session new` does, owned by the integration token that asks; 201 `{id, notices}`. The prompt is at most 64 KiB; a bad override or `mcp_servers` is 400 with a text that quotes no value, and a full or read-only workspace, a taken title or remote control the login can't use is 409.",
 		}, l.createSession),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/launch-defaults", log: "launch-defaults", client: "launchDefaults", ok: http.StatusOK,
 			doc: "`?workspace=<id>`: what the new-session sheet pre-fills (`account`, `model`, `permission_mode`, `effort`) and the choices it offers (`accounts`, `models`, `permission_modes`, `efforts`), from the account registry, `config.ClaudeModelAliases()`, `config.ClaudePermissionModes` and `config.ClaudeEfforts`, so the app hard-codes none. An unknown workspace is 400.",
 		}, l.launchDefaults),
+		typed(l, spec{
+			method: http.MethodGet, path: "/api/v1/workspaces", log: "workspaces", client: "workspaces", ok: http.StatusOK, integration: true,
+			doc: "`[{name, label}]`: the registered workspaces the daemon serves, in registry order, after rereading the registry. The unnamed global workspace is left out. An unreadable registry is 503.",
+		}, l.listWorkspaces),
+		typed(l, spec{
+			method: http.MethodGet, path: "/api/v1/sessions/{id}", log: "session", client: "session", ok: http.StatusOK, integration: true,
+			doc: "The `Session` object the stream's snapshot carries for that session, with its jobs. An unknown session or a workspace terminal is 404.",
+		}, l.getSession),
 		typed(l, spec{
 			method: http.MethodPut, path: "/api/v1/device", log: "notify", client: "putDevice", ok: http.StatusOK,
 			doc: "`{waiting, finished, pause}`: this device's notification settings, each field optional and a missing one left as it is; `pause` is `\"1h\"` (until an hour from now) or `\"none\"` (ends a pause), any other value is 400. Answers the device as the model stored it.",

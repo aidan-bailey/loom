@@ -123,6 +123,15 @@ type Adapter interface {
 	// already present, loom's or the user's, and for agents without a
 	// settings-file concept.
 	ApplySettingsFlag(program, path string) string
+	// ApplyMCPConfigFlag returns the program string with "--mcp-config
+	// '<path>'" inserted after the command, pointing the agent at an MCP
+	// config file. path == "" is a no-op. Idempotent on loom's own
+	// flag+path; unchanged for agents without an MCP config flag. The flag
+	// takes several values, so it must be followed by another flag or
+	// nothing: insertion right after the command guarantees that (every
+	// other Apply…Flag inserts there too, and loom adds no positional
+	// argument).
+	ApplyMCPConfigFlag(program, path string) string
 }
 
 // Registry is a prioritized list of adapters. Lookup returns the first

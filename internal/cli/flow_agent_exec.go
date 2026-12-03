@@ -15,6 +15,7 @@ import (
 
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/flow"
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/sched"
 )
@@ -51,7 +52,9 @@ const docWriterPreamble = "Before your STATUS line, end your report with one lin
 // pipeline spec §4): the run engine's judge step reads these lines.
 const managerPreamble = "Your report states your decision in tagged lines, each value on one physical line: `ANSWER: <the decision>`, " +
 	"with `AMEND: <the text that records it in the spec>` when the spec should keep it; or `OWNER: <the question as the owner should read it>` " +
-	"with `READING: <what the spec says on it>` and `RECOMMEND: <the answer you would give>`. " +
+	"with `CONTEXT: <what was being done, what went wrong, what the answer decides>`, `READING: <what the spec says on it>`, " +
+	"an " + flowcore.OptionLine + " line for each of two or three real fixes (never stop), " +
+	"and `RECOMMEND: <the option you would pick>`. " +
 	"Never answer `stop`, and never end NEEDS_CONTEXT: hand any question the spec does not settle to the owner with `OWNER:`. " +
 	"For a draft's settle, triage, plan-check and form questions, edit the plan or skeleton your brief names; after the edit the answer may list, " +
 	"one line each with the value on one physical line, `SETTLED: <finding id>: <what changed>`, `CLOSE: <finding id>: <why it is wrong>`, " +
@@ -438,6 +441,13 @@ func cacheTTLValue(entry string) string {
 // unknown role, an empty or oversized brief, a preloaded skill or the
 // settings it can't read. prefix is agentCommand's.
 func agentArgv(root, role, effort, cwd string, brief []byte, rules []string, prefix string) ([]string, error) {
+	return agentArgvWith(root, role, effort, cwd, rolePreamble(role), brief, rules, prefix)
+}
+
+// agentArgvWith is agentArgv with preamble in place of role's own: a
+// discussion turn's fresh run is the manager without the judge's tagged
+// lines (flowcore.DiscussBrief says how it replies).
+func agentArgvWith(root, role, effort, cwd, preamble string, brief []byte, rules []string, prefix string) ([]string, error) {
 	definition, ok := agentDefinition(root, role)
 	if !ok {
 		return nil, &ExitError{Code: exitUsage, Msg: fmt.Sprintf("loom flow agent: the flow plugin has no agent %s", role)}
@@ -457,7 +467,7 @@ func agentArgv(root, role, effort, cwd string, brief []byte, rules []string, pre
 		return nil, err
 	}
 	return agentCommand(agentProgram(), role, agentEffort(effort, definition), frontmatterMaxTurns(definition), agentPermissionMode(), root, settings,
-		rolePreamble(role)+"\n\n"+skills+string(brief), "", rules, prefix), nil
+		preamble+"\n\n"+skills+string(brief), "", rules, prefix), nil
 }
 
 // frontmatter is the text between a file's opening `---` line and the next.

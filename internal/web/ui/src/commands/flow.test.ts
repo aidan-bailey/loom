@@ -104,3 +104,35 @@ describe("the flow commands in the palette", () => {
     expect(command("flow.resume").palette).toBeUndefined();
   });
 });
+
+describe("flow.discuss", () => {
+  const discussArgs = { session: 6, run: "r1", key: "k1", text: "why?" };
+
+  it("sends the run, the key and the text to the session of its args", async () => {
+    const flowDiscuss = vi.spyOn(api, "flowDiscuss").mockResolvedValue(noticesOk());
+    await runCommand(command("flow.discuss"), context(makeSession({ id: 1 })), discussArgs);
+    expect(flowDiscuss).toHaveBeenCalledOnce();
+    expect(flowDiscuss).toHaveBeenCalledWith(6, { run: "r1", key: "k1", text: "why?" });
+  });
+
+  it("toasts a refusal", async () => {
+    vi.spyOn(api, "flowDiscuss").mockResolvedValue({
+      kind: "refused",
+      status: 409,
+      message: "discuss a flow of x: the manager is still replying",
+    });
+    await runCommand(command("flow.discuss"), context(makeSession()), discussArgs);
+    expect(add).toHaveBeenCalledWith(
+      expect.objectContaining({
+        description: "discuss a flow of x: the manager is still replying",
+      }),
+    );
+  });
+
+  it("is off with no session", () => {
+    const session = makeSession();
+    seed([session]);
+    expect(commandEnabled(command("flow.discuss"), context(session))).toBe(true);
+    expect(commandEnabled(command("flow.discuss"), context(undefined))).toBe(false);
+  });
+});

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -59,6 +60,7 @@ type recordingBackend struct {
 
 	flowAnswers []flowAnswerCall
 	flowResumes []flowResumeCall
+	flowDiscuss []flowDiscussCall
 }
 
 // flowAnswerCall is one AnswerFlow the web layer made, and flowResumeCall
@@ -71,6 +73,19 @@ type flowAnswerCall struct {
 type flowResumeCall struct {
 	id  core.InstanceID
 	run string
+}
+
+// flowDiscussCall is one DiscussFlow the web layer made.
+type flowDiscussCall struct {
+	id             core.InstanceID
+	run, key, text string
+}
+
+func (b *recordingBackend) DiscussFlow(id core.InstanceID, run, key, text string, req core.ReqID) {
+	b.mu.Lock()
+	b.flowDiscuss = append(b.flowDiscuss, flowDiscussCall{id, run, key, text})
+	b.mu.Unlock()
+	b.Loop.DiscussFlow(id, run, key, text, req)
 }
 
 func (b *recordingBackend) AnswerFlow(id core.InstanceID, run, key, answer string, req core.ReqID) {
@@ -132,6 +147,8 @@ type apiEnv struct {
 	ws     core.WorkspaceID
 	ids    map[string]core.InstanceID
 	rb     *recordingBackend
+	// def is the workspace "toy"'s registry entry.
+	def config.Workspace
 
 	actMu   sync.Mutex
 	actions []loggedAction
@@ -150,6 +167,9 @@ func newAPIEnv(t *testing.T, f apiFixture) *apiEnv {
 	def := config.Workspace{Name: "toy", Path: t.TempDir()}
 	cfgDir := config.WorkspaceConfigDir(&def)
 	require.NoError(t, os.MkdirAll(cfgDir, 0o755))
+	// The registry the daemon would hold: without the file a ReloadRegistry
+	// reads none, takes that for an empty registry and unloads "toy".
+	require.NoError(t, config.SaveWorkspaceRegistry(&config.WorkspaceRegistry{Workspaces: []config.Workspace{def}}))
 	wsConfig := f.workspaceConfig
 	if wsConfig == "" {
 		wsConfig = `{"default_program":"claude"}`
@@ -200,7 +220,7 @@ func newAPIEnv(t *testing.T, f apiFixture) *apiEnv {
 	})
 	_ = s.loop.JobsForTest() // what the boot queued is never run
 	s.start(t)
-	env := &apiEnv{webStack: s, t: t, ws: ws.ID, ids: ids, rb: rb}
+	env := &apiEnv{webStack: s, t: t, ws: ws.ID, ids: ids, rb: rb, def: def}
 	s.layer.onAction = func(a actionLog, result string) {
 		env.actMu.Lock()
 		defer env.actMu.Unlock()
@@ -1377,4 +1397,274 @@ func TestAPI_TheMessageAndTheQuickRepliesNeedADevice(t *testing.T) {
 		status, _, _ := env.send(c.method, c.path, c.body, false)
 		assert.Equal(t, http.StatusUnauthorized, status, c.path)
 	}
+}
+
+// created POSTs a create body as the paired device and returns the answer.
+func (e *apiEnv) created(body map[string]any) (int, []byte) {
+	e.t.Helper()
+	return e.do(http.MethodPost, "/api/v1/sessions", body)
+}
+
+// requireCreatedIn requires that out is a 201 whose session is in workspace ws.
+func (e *apiEnv) requireCreatedIn(status int, out []byte, ws core.WorkspaceID) {
+	e.t.Helper()
+	require.Equal(e.t, http.StatusCreated, status, string(out))
+	var got createdJSON
+	require.NoError(e.t, json.Unmarshal(out, &got))
+	for _, v := range e.layer.client.Views(ws) {
+		if v.ID == got.ID {
+			return
+		}
+	}
+	e.t.Fatalf("session %d is not in workspace %d", got.ID, ws)
+}
+
+func TestAPI_CreateTakesTheWorkspaceAsANumberOrAName(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "bynumber"})
+	env.requireCreatedIn(status, out, env.ws)
+	status, out = env.created(map[string]any{"workspace": "toy", "title": "byname"})
+	env.requireCreatedIn(status, out, env.ws)
+
+	env.writeRegistry(env.def, config.Workspace{Name: "alias", Path: env.def.Path})
+	status, out = env.created(map[string]any{"workspace": "alias", "title": "byalias"})
+	env.requireCreatedIn(status, out, env.ws)
+}
+
+func TestAPI_CreateTakesAStringAsANameAndANumberAsAnIDNeverTheOtherWay(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	digits := strconv.FormatUint(uint64(env.ws), 10)
+	numbered := newWorkspaceDef(t, digits)
+	env.writeRegistry(env.def, numbered)
+
+	status, out := env.created(map[string]any{"workspace": digits, "title": "bystring"})
+	require.Equal(t, http.StatusCreated, status, string(out))
+	var numberedWS core.WorkspaceID
+	for _, v := range env.layer.client.Workspaces() {
+		if v.Name == digits {
+			numberedWS = v.ID
+		}
+	}
+	require.NotZero(t, numberedWS, "the registry reload served the numbered workspace")
+	require.NotEqual(t, env.ws, numberedWS)
+	env.requireCreatedIn(status, out, numberedWS)
+	assert.Empty(t, env.layer.client.Views(env.ws), "not in the workspace with that ID")
+
+	status, out = env.created(map[string]any{"workspace": env.ws, "title": "bynumber"})
+	env.requireCreatedIn(status, out, env.ws)
+
+	env.writeRegistry(env.def)
+	status, out = env.created(map[string]any{"workspace": digits, "title": "nosuch"})
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Equal(t, "workspace: no such workspace", apiErrorOf(t, out))
+}
+
+func TestAPI_CreateRefusesAWorkspaceThatIsNoIDAndNoName(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	digits := strconv.FormatUint(uint64(env.ws), 10)
+	for _, raw := range []string{
+		`{}`, `null`, `true`, `[1]`, `""`, `"nope"`, `"to"`, `"Toy"`, `"0"`, `"` + digits + `"`,
+		`0`, `-2`, `1.5`, `99999`,
+	} {
+		status, out := env.send2(http.MethodPost, "/api/v1/sessions", `{"workspace": `+raw+`, "title": "x"}`)
+		assert.Equal(t, http.StatusBadRequest, status, raw)
+		assert.Equal(t, "workspace: no such workspace", apiErrorOf(t, out), raw)
+	}
+	status, out := env.send2(http.MethodPost, "/api/v1/sessions", `{"title": "x"}`)
+	assert.Equal(t, http.StatusBadRequest, status, "absent")
+	assert.Equal(t, "workspace: no such workspace", apiErrorOf(t, out))
+	assert.Empty(t, env.layer.client.Views(env.ws), "nothing was created")
+}
+
+// send2 is do with a raw body.
+func (e *apiEnv) send2(method, path, body string) (int, []byte) {
+	e.t.Helper()
+	status, out, _ := e.send(method, path, body, true)
+	return status, out
+}
+
+func TestAPI_CreateByANameNeedsAReadableRegistryAndByAnIDDoesNot(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv(config.EnvGlobalDir), "workspaces.json"), []byte("not json"), 0o644))
+
+	status, out := env.created(map[string]any{"workspace": "toy", "title": "byname"})
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Equal(t, "workspace: no such workspace", apiErrorOf(t, out))
+	assert.Empty(t, env.layer.client.Views(env.ws))
+
+	status, out = env.created(map[string]any{"workspace": env.ws, "title": "byid"})
+	env.requireCreatedIn(status, out, env.ws)
+}
+
+func TestResolveWorkspace_IsExactAndNeverTheGlobalByName(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	l := env.layer
+
+	v, ok := l.resolveWorkspace("toy")
+	require.True(t, ok)
+	assert.Equal(t, env.ws, v.ID)
+
+	var globalID core.WorkspaceID
+	for _, w := range l.client.Workspaces() {
+		if w.Name == "" {
+			globalID = w.ID
+		}
+	}
+	require.NotZero(t, globalID)
+	for _, name := range []string{"", "0", strconv.FormatUint(uint64(env.ws), 10), strconv.FormatUint(uint64(globalID), 10), "global"} {
+		_, ok := l.resolveWorkspace(name)
+		assert.False(t, ok, "%q", name)
+	}
+}
+
+// mcpSentinel is the secret value the MCP tests plant: no log line, error or
+// notice of the layer may hold it.
+const mcpSentinel = "s3cret-value"
+
+// mcpMap is a valid mcp_servers body holding the sentinel as an env value.
+func mcpMap() map[string]any {
+	return map[string]any{"files": map[string]any{
+		"command": "npx", "args": []string{"-y", "files-mcp"}, "env": map[string]string{"TOKEN": mcpSentinel},
+	}}
+}
+
+func TestAPI_CreateWithMCPServersReachesTheModelAndWritesItsFile(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	cfgDir := config.WorkspaceConfigDir(&env.def)
+
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "mcpone", "mcp_servers": mcpMap()})
+	require.Equal(t, http.StatusCreated, status, string(out))
+	var got createdJSON
+	require.NoError(t, json.Unmarshal(out, &got))
+
+	assert.Equal(t, 1, strings.Count(env.view(got.ID).Program, "--mcp-config"))
+	path := session.MCPConfigPath(cfgDir, "mcpone")
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"mcpServers": {"files": {"type": "stdio", "command": "npx", "args": ["-y", "files-mcp"], "env": {"TOKEN": "s3cret-value"}}}}`, string(data))
+
+	assert.Equal(t, []loggedAction{{device: "phone", name: "create", session: got.ID, result: "201 created"}}, env.logged())
+	assert.NotContains(t, fmt.Sprint(env.logged()), mcpSentinel)
+}
+
+func TestAPI_CreateRefusesAnMCPMapThatBreaksALimit(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	mcpDir := filepath.Join(config.WorkspaceConfigDir(&env.def), "mcp")
+	server := func(command string, args []string, envs map[string]string) map[string]any {
+		return map[string]any{"command": command, "args": args, "env": envs}
+	}
+	nine := map[string]any{}
+	for i := range 9 {
+		nine[fmt.Sprintf("s%d", i)] = server("npx", []string{mcpSentinel}, nil)
+	}
+	manyArgs := make([]string, 65)
+	for i := range manyArgs {
+		manyArgs[i] = mcpSentinel
+	}
+	manyEnv := map[string]string{}
+	for i := range 65 {
+		manyEnv[fmt.Sprintf("K%d", i)] = mcpSentinel
+	}
+	for name, servers := range map[string]map[string]any{
+		"nine servers":   nine,
+		"a bad name":     {"a b": server("npx", []string{mcpSentinel}, nil)},
+		"an empty cmd":   {"files": server("", []string{mcpSentinel}, nil)},
+		"a long command": {"files": server(strings.Repeat("x", 4097), nil, map[string]string{"A": mcpSentinel})},
+		"65 args":        {"files": server("npx", manyArgs, nil)},
+		"65 env entries": {"files": server("npx", nil, manyEnv)},
+		"a bad env key":  {"files": server("npx", nil, map[string]string{"1A": mcpSentinel})},
+	} {
+		before := len(env.layer.client.Views(env.ws))
+		status, out := env.created(map[string]any{"workspace": env.ws, "title": "limit", "mcp_servers": servers})
+		assert.Equal(t, http.StatusBadRequest, status, name)
+		msg := apiErrorOf(t, out)
+		assert.True(t, strings.HasPrefix(msg, "mcp_servers:"), "%s: %q", name, msg)
+		assert.NotContains(t, string(out), mcpSentinel, name)
+		assert.Len(t, env.layer.client.Views(env.ws), before, name)
+		assert.NoDirExists(t, mcpDir, name)
+	}
+}
+
+func TestAPI_CreateWithMCPServersOnANonClaudeWorkspaceIs400(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{workspaceConfig: `{"default_program":"aider"}`})
+	mcpDir := filepath.Join(config.WorkspaceConfigDir(&env.def), "mcp")
+
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "x", "mcp_servers": mcpMap()})
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Equal(t, "mcp_servers: the workspace's program is not Claude", apiErrorOf(t, out))
+	assert.Empty(t, env.layer.client.Views(env.ws))
+	assert.NoDirExists(t, mcpDir)
+
+	status, out = env.created(map[string]any{"workspace": env.ws, "title": "y", "mcp_servers": map[string]any{}})
+	assert.Equal(t, http.StatusCreated, status, string(out))
+}
+
+func TestAPI_CreateWithAnEmptyMCPMapWritesNoFile(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	mcpDir := filepath.Join(config.WorkspaceConfigDir(&env.def), "mcp")
+
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "empty", "mcp_servers": map[string]any{}})
+	require.Equal(t, http.StatusCreated, status, string(out))
+	var got createdJSON
+	require.NoError(t, json.Unmarshal(out, &got))
+	assert.NotContains(t, env.view(got.ID).Program, "--mcp-config")
+	assert.NoDirExists(t, mcpDir)
+}
+
+func TestAPI_CreateRefusesABodyThatNamesItsOwner(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "x", "created_by": "weaver"})
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Contains(t, apiErrorOf(t, out), "unknown field")
+	assert.Empty(t, env.layer.client.Views(env.ws))
+}
+
+func TestAPI_ACreateFromThePhoneRecordsNoOwner(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "mine"})
+	require.Equal(t, http.StatusCreated, status, string(out))
+	var got createdJSON
+	require.NoError(t, json.Unmarshal(out, &got))
+	assert.Equal(t, "", env.view(got.ID).CreatedBy)
+}
+
+func TestIntegration_ACreateRecordsItsTokenAndTheTokenReachesTheSession(t *testing.T) {
+	env, addr, tokens := integrationEnv(t, nil, "weaver", "other")
+	env.layer.reqs.timeout = 10 * time.Second
+	do := func(token, method, path string, body any) (int, []byte) {
+		t.Helper()
+		var raw string
+		if body != nil {
+			enc, err := json.Marshal(body)
+			require.NoError(t, err)
+			raw = string(enc)
+		}
+		return answerOf(t, integrationDo(t, addr, token, method, path, raw))
+	}
+
+	status, out := do(tokens["weaver"], http.MethodPost, "/api/v1/sessions", map[string]any{"workspace": "toy", "title": "w1", "mcp_servers": mcpMap()})
+	require.Equal(t, http.StatusCreated, status, string(out))
+	var got createdJSON
+	require.NoError(t, json.Unmarshal(out, &got))
+	assert.Equal(t, "weaver", env.view(got.ID).CreatedBy)
+
+	path := fmt.Sprintf("/api/v1/sessions/%d", got.ID)
+	status, out = do(tokens["weaver"], http.MethodGet, path, nil)
+	require.Equal(t, http.StatusOK, status, string(out))
+	var sess sessionJSON
+	require.NoError(t, json.Unmarshal(out, &sess))
+	assert.Equal(t, got.ID, sess.ID)
+	assert.Equal(t, "w1", sess.Title)
+
+	status, out = do(tokens["other"], http.MethodGet, path, nil)
+	assert.Equal(t, http.StatusNotFound, status)
+	assert.Equal(t, "no such session", apiErrorOf(t, out))
+
+	status, out = do(tokens["weaver"], http.MethodGet, "/api/v1/workspaces", nil)
+	require.Equal(t, http.StatusOK, status, string(out))
+	assert.JSONEq(t, `[{"name":"toy","label":"toy"}]`, string(out))
 }

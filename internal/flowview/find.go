@@ -57,6 +57,11 @@ type Summary struct {
 	// otherwise: the daemon's owner card. (FlowDetail's own Question is the
 	// same question, read for the board.)
 	OpenQuestion *flowrun.Question
+	// Thread is OpenQuestion's discussion with the manager, its replies read
+	// from the turns' agent records, and Discuss whether its card offers one
+	// (the run has a spec, and the thread is under flowcore.DiscussTurns).
+	Thread  []ThreadEntry
+	Discuss bool
 	// RunWritten is when the shown run's state file was last written (its
 	// mtime), zero for no run: the daemon resumes a lost engine on its own
 	// only for a run written recently (core/flow_cards.go).
@@ -248,6 +253,11 @@ func summaryOf(f *flow, stages []Stage) Summary {
 			s.Asks = r.st.Question.Kind
 			q := *r.st.Question
 			s.OpenQuestion = &q
+			var mod time.Time
+			s.Thread, s.Discuss, mod = discussOf(f.stateDir, &r.st.Common, q, false)
+			if mod.After(s.Updated) {
+				s.Updated = mod
+			}
 		}
 	} else if d := f.draft(); kind == KindDraft && d != nil && d.st != nil {
 		s.Kind = KindDraft
@@ -259,6 +269,11 @@ func summaryOf(f *flow, stages []Stage) Summary {
 			s.Asks = d.st.Question.Kind
 			q := *d.st.Question
 			s.OpenQuestion = &q
+			var mod time.Time
+			s.Thread, s.Discuss, mod = discussOf(f.stateDir, &d.st.Common, q, true)
+			if mod.After(s.Updated) {
+				s.Updated = mod
+			}
 		}
 	} else if f.supervised != "" {
 		s.Phase = f.supPhase

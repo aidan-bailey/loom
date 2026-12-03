@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,7 +48,9 @@ func TestFlowCards_AParkedRunsQuestionIsTheOwnersCard(t *testing.T) {
 			v := f.m.viewOf(f.inst)
 			require.Len(t, v.Flows, 1)
 			require.NotNil(t, v.Flows[0].Card)
-			assert.Equal(t, tc.want, *v.Flows[0].Card)
+			want := tc.want
+			want.Meanings = meaningsFor(want.Kind, want.Words, false)
+			assert.Equal(t, want, *v.Flows[0].Card)
 			assert.True(t, v.NeedsYou(), "the card counts as needing the owner")
 
 			if len(q.Paths) > 0 {
@@ -86,7 +89,7 @@ func TestFlowCards_ADraftsQuestionIsTheOwnersCard(t *testing.T) {
 	words, text := flowrun.AnswerForm(flowcore.KindSettle)
 	assert.Equal(t, FlowCard{
 		Run: "p-draft", Key: "settle:1", Kind: "settle", Text: "The contract names no port.", Ask: "Which port?",
-		Paths: []string{"findings/skeleton.md"}, Words: words, FreeText: text,
+		Paths: []string{"findings/skeleton.md"}, Words: words, FreeText: text, Meanings: meaningsFor(flowcore.KindSettle, words, true),
 	}, *v.Flows[0].Card)
 	assert.NotEmpty(t, words, "the owner's way to answer a settlement is a button")
 	assert.True(t, v.NeedsYou(), "the card counts as needing the owner")
@@ -160,6 +163,21 @@ func TestFlowCards_ALastRoundQuestionOffersOnlyStopAndContinue(t *testing.T) {
 			})
 		}
 	}
+}
+
+// meaningsFor is a card's Meanings for words of kind: each word's
+// flowcore.WordMeaning, nil for none.
+func meaningsFor(kind string, words []string, draft bool) map[string]string {
+	var m map[string]string
+	for _, w := range words {
+		if line := flowcore.WordMeaning(kind, w, draft); line != "" {
+			if m == nil {
+				m = map[string]string{}
+			}
+			m[w] = line
+		}
+	}
+	return m
 }
 
 // actCall is one run of a flow command, as runFlowAct saw it.
@@ -616,7 +634,8 @@ func TestFlowAuto_AResumeThatFailsGivesTheEngineLostCard(t *testing.T) {
 			require.Len(t, f.calls, 1)
 			v := f.m.viewOf(f.inst)
 			require.NotNil(t, v.Flows[0].Card)
-			want := FlowCard{Run: "r", Key: "engine:7", Kind: FlowCardEngineLost, Paths: []string{logPath}, Words: []string{"resume"}}
+			want := FlowCard{Run: "r", Key: "engine:7", Kind: FlowCardEngineLost, Paths: []string{logPath}, Words: []string{"resume"},
+				Meanings: map[string]string{"resume": engineResumeMeaning}}
 			want.Text = "loom flow run resume: the daemon already resumed r once; the engine (job 7) " + tc.ended + "; its log ends: loom flow run: the engine stopped: boom"
 			assert.Equal(t, want, *v.Flows[0].Card)
 			assert.True(t, v.NeedsYou(), "a lost engine the daemon could not resume is the owner's")
@@ -1193,4 +1212,224 @@ func TestFlowCards_ThePipelineShowsNoCardWhereItsEnginesOrNoneAreTheOwners(t *te
 	card, _ := f.cardAfter(t)
 	require.NotNil(t, card)
 	assert.Equal(t, flowrun.KindNeedsContext, card.Kind, "a drafting record shows its engine's question")
+}
+
+// A card carries what the manager made of its question for the owner: the
+// context, the options (the one RECOMMEND names marked), what each word does
+// (the engine's own line, flowcore.WordMeaning), and the discussion so far,
+// which the summary reads from the turns' records.
+func TestFlowCards_ACardCarriesContextOptionsMeaningsAndThread(t *testing.T) {
+	f := newFlowFixture(t)
+	q := flowrun.Question{Key: "gate-failure:r-s1-gates1", Kind: flowrun.KindGateFailure, Text: "go test failed", Ask: "Retry or accept?",
+		Context: "S1's tests fail on a renamed field.", Recommend: "retry",
+		Options: []flowcore.Option{{Answer: "accept", Note: "the final gates may fail too"}, {Answer: "retry", Note: "after the fix"}}}
+	thread := []flowview.ThreadEntry{{Owner: true, Text: "Why?"}, {Text: "The field moved.", Options: []flowcore.Option{{Answer: "retry", Note: "once fixed"}}, Run: "r-talk-1"}}
+	f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindRun, Status: flowrun.Parked, Run: "r", Asks: q.Kind, OpenQuestion: &q, Thread: thread, Discuss: true}}
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+
+	v := f.m.viewOf(f.inst)
+	require.Len(t, v.Flows, 1)
+	require.NotNil(t, v.Flows[0].Card)
+	card := *v.Flows[0].Card
+	assert.Equal(t, "S1's tests fail on a renamed field.", card.Context)
+	assert.Equal(t, []FlowOption{{Answer: "accept", Note: "the final gates may fail too"}, {Answer: "retry", Note: "after the fix", Recommended: true}}, card.Options)
+	require.NotEmpty(t, card.Words)
+	assert.Len(t, card.Meanings, len(card.Words))
+	for _, w := range card.Words {
+		assert.NotEmpty(t, card.Meanings[w], w)
+		assert.Equal(t, flowcore.WordMeaning(q.Kind, w, false), card.Meanings[w], w)
+	}
+	assert.Equal(t, []FlowTurn{{Owner: true, Text: "Why?"}, {Text: "The field moved.", Options: []FlowOption{{Answer: "retry", Note: "once fixed"}}}}, card.Thread)
+	assert.True(t, card.Discuss)
+	assert.False(t, card.Replying)
+}
+
+// A turn still replying marks the card, so a client waits before it asks
+// again (the command would refuse).
+func TestFlowCards_ATurnStillReplyingMarksTheCard(t *testing.T) {
+	f := newFlowFixture(t)
+	q := flowrun.Question{Key: "k", Kind: flowrun.KindNeedsContext, Text: "Which port?"}
+	thread := []flowview.ThreadEntry{{Owner: true, Text: "Why?"}, {Replying: true, Run: "r-talk-1"}}
+	f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindRun, Status: flowrun.Parked, Run: "r", Asks: q.Kind, OpenQuestion: &q, Thread: thread, Discuss: true}}
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	card := f.m.viewOf(f.inst).Flows[0].Card
+	require.NotNil(t, card)
+	assert.True(t, card.Replying)
+	assert.Equal(t, FlowTurn{Replying: true}, card.Thread[1])
+}
+
+// A give-up that offers the ready redo makes continue say what it costs:
+// continue drops the manager's rejected work, which the redo keeps.
+func TestFlowCards_ARedoMakesContinueSayItDropsTheWork(t *testing.T) {
+	f := newFlowFixture(t)
+	q := flowrun.Question{Key: "settle:1", Kind: flowcore.KindSettle, Text: "The plan check failed.", Last: true,
+		Options: []flowcore.Option{{Answer: "Redo: keep your settlement from s, and fix: x", Note: "the manager's work, fixed", Redo: true}}}
+	f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindDraft, Status: flowrun.Parked, Run: "p-draft", Asks: q.Kind, OpenQuestion: &q}}
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	card := f.m.viewOf(f.inst).Flows[0].Card
+	require.NotNil(t, card)
+	assert.Equal(t, []FlowOption{{Answer: "Redo: keep your settlement from s, and fix: x", Note: "the manager's work, fixed", Redo: true}}, card.Options)
+	assert.True(t, strings.HasPrefix(card.Meanings["continue"], flowcore.LastRoundMeaning("continue")), "a last round's continue: %s", card.Meanings["continue"])
+	assert.Contains(t, card.Meanings["continue"], "drops the manager's rejected work")
+	assert.NotContains(t, card.Meanings["stop"], "drops")
+}
+
+// An engine-lost card has no manager behind it: nothing to discuss, and its
+// one word says what it does.
+func TestFlowCards_AnEngineLostCardOffersNoDiscuss(t *testing.T) {
+	card := engineLostCard("r", 7, engineCard{text: "ended"})
+	assert.False(t, card.Discuss)
+	assert.Empty(t, card.Thread)
+	assert.NotEmpty(t, card.Meanings[flowCardResume])
+}
+
+// DiscussFlow runs `loom flow <kind> discuss` where and as AnswerFlow runs
+// its answer, the message on stdin, and a fresh look follows.
+func TestDiscussFlow_RunsDiscussWithTheTextOnStdin(t *testing.T) {
+	for _, draft := range []bool{false, true} {
+		t.Run(map[bool]string{false: "run", true: "draft"}[draft], func(t *testing.T) {
+			f := newActFixture(t, true, true)
+			run, kind := "r", "run"
+			if draft {
+				q := &flowrun.Question{Key: "needs-context:r-s1-dev1", Kind: flowcore.KindSettle, Text: "x"}
+				f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindDraft, Status: flowrun.Parked, Run: "p-draft", Asks: q.Kind, OpenQuestion: q}}
+				f.m.wantFlowLook(f.inst)
+				f.pump(t)
+				f.calls, run, kind = nil, "p-draft", "draft"
+			}
+			before := f.looks
+			f.m.DiscussFlow(f.id, run, "needs-context:r-s1-dev1", "Why did it fail?", 5)
+			events := f.pump(t)
+
+			require.Len(t, f.calls, 1)
+			c := f.calls[0]
+			assert.Equal(t, f.inst.GetWorktreePath(), c.dir)
+			assert.Equal(t, []string{kind, "discuss", run, "--key=needs-context:r-s1-dev1"}, c.args)
+			assert.Equal(t, "Why did it fail?", c.stdin)
+			assert.Contains(t, c.env, "LOOM_LAUNCH=L1")
+			assert.Contains(t, c.env, "LOOM_FLOW_ROOT="+f.root)
+			assert.NoError(t, replyFor(t, events, 5).Err)
+			assert.Equal(t, before+1, f.looks)
+		})
+	}
+}
+
+// DiscussFlow is refused for what AnswerFlow is refused for, before any
+// command runs.
+func TestDiscussFlow_RefusesWhatAnswerFlowRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		hooked, rooted bool
+		run, want      string
+	}{
+		{"a run the session's flows do not hold", true, true, "other", `discuss a flow of owner: "other" is not a run of the session's flows`},
+		{"a session with no launch id", false, true, "r", "discuss a flow of owner: the session has no launch id, so the run's jobs would have no owner"},
+		{"a launch with no flow files", true, false, "r", "discuss a flow of owner: the session's launch has no flow files"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newActFixture(t, tc.hooked, tc.rooted)
+			f.m.DiscussFlow(f.id, tc.run, "k", "Why?", 1)
+			r := replyFor(t, f.pump(t), 1)
+			assert.EqualError(t, r.Err, tc.want)
+			assert.ErrorIs(t, r.Err, ErrRefused)
+			assert.Empty(t, f.calls)
+		})
+	}
+}
+
+// A message past what the command takes is refused before it runs; one at
+// the limit goes through.
+func TestDiscussFlow_RefusesATextOverTheLimit(t *testing.T) {
+	f := newActFixture(t, true, true)
+	f.m.DiscussFlow(f.id, "r", "k", strings.Repeat("x", flowcore.DiscussMax+1), 1)
+	err := replyFor(t, f.pump(t), 1).Err
+	require.ErrorIs(t, err, ErrRefused)
+	assert.EqualError(t, err, "discuss a flow of owner: the message is longer than 4 KiB")
+	assert.Empty(t, f.calls)
+
+	f.m.DiscussFlow(f.id, "r", "k", strings.Repeat("x", flowcore.DiscussMax), 2)
+	f.pump(t)
+	assert.Len(t, f.calls, 1)
+}
+
+// A turn whose agent job has ended, but whose reply nobody read (its follower
+// died with the host, or was cancelled), is no longer replying: the owner can
+// ask again, and the ask reads the ended turn first.
+func TestFlowCards_AReplyingTurnWhoseJobEndedIsNoLongerReplying(t *testing.T) {
+	f := newFlowFixture(t)
+	q := flowrun.Question{Key: "k", Kind: flowrun.KindNeedsContext, Text: "Which port?"}
+	thread := []flowview.ThreadEntry{{Owner: true, Text: "Why?"}, {Replying: true, Run: "r-talk-1", Job: 41}}
+	f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindRun, Status: flowrun.Parked, Run: "r", Asks: q.Kind, OpenQuestion: &q, Thread: thread, Discuss: true}}
+	f.job(41, sched.KindAgent, 0, sched.Running)
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	card := f.m.viewOf(f.inst).Flows[0].Card
+	require.NotNil(t, card)
+	assert.True(t, card.Replying, "its job still runs")
+
+	f.setState(41, sched.Done)
+	card = f.m.viewOf(f.inst).Flows[0].Card
+	assert.False(t, card.Replying, "its job ended: nothing is replying")
+	assert.Equal(t, FlowTurn{Failed: flowTurnUnread}, card.Thread[1])
+
+	f.m.queue.store.Jobs = nil
+	card = f.m.viewOf(f.inst).Flows[0].Card
+	assert.False(t, card.Replying, "a job the queue no longer holds is no reply in progress")
+}
+
+// The view carries a discussion once, on the card, and only its newest
+// entries within flowThreadMax, counting the rest in Earlier: every view
+// change sends every client every session's flows.
+func TestFlowCards_TheViewCarriesTheThreadOnceAndBounded(t *testing.T) {
+	f := newFlowFixture(t)
+	q := flowrun.Question{Key: "k", Kind: flowrun.KindNeedsContext, Text: "Which port?"}
+	var thread []flowview.ThreadEntry
+	for i := range 12 {
+		thread = append(thread,
+			flowview.ThreadEntry{Owner: true, Text: fmt.Sprintf("q%02d %s", i, strings.Repeat("x", 3000))},
+			flowview.ThreadEntry{Text: fmt.Sprintf("a%02d %s", i, strings.Repeat("y", 6000)), Options: []flowcore.Option{{Answer: "4300", Note: "the default"}}})
+	}
+	f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindRun, Status: flowrun.Parked, Run: "r", Asks: q.Kind, OpenQuestion: &q, Thread: thread, Discuss: true}}
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	v := f.m.viewOf(f.inst)
+	assert.Nil(t, v.Flows[0].Thread, "the summary's own copy goes once the card holds it")
+	card := v.Flows[0].Card
+	require.NotNil(t, card)
+	size := 0
+	for _, e := range card.Thread {
+		size += len(e.Text) + len(e.Failed)
+		for _, o := range e.Options {
+			size += len(o.Answer) + len(o.Note)
+		}
+	}
+	assert.LessOrEqual(t, size, flowThreadMax)
+	require.NotEmpty(t, card.Thread)
+	assert.True(t, strings.HasPrefix(card.Thread[len(card.Thread)-1].Text, "a11 "), "the newest entries stay")
+	assert.Equal(t, 24-len(card.Thread), card.Earlier)
+	assert.Positive(t, card.Earlier)
+
+	f.sums[0].Thread = thread[:4]
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	card = f.m.viewOf(f.inst).Flows[0].Card
+	assert.Len(t, card.Thread, 4, "a short thread goes whole")
+	assert.Zero(t, card.Earlier)
+}
+
+// A draft's last round says what continue does there: it runs the question's
+// check on the skeleton as it stands, which the kind's own line doesn't say.
+func TestFlowCards_ALastRoundCardSaysWhatContinueDoesThere(t *testing.T) {
+	f := newFlowFixture(t)
+	q := flowrun.Question{Key: "settle:5", Kind: flowcore.KindSettle, Text: "Question.", Last: true}
+	f.sums = []flowview.Summary{{Plan: "docs/p.md", Kind: flowview.KindDraft, Status: flowrun.Parked, Run: "p-draft", Asks: q.Kind, OpenQuestion: &q}}
+	f.m.wantFlowLook(f.inst)
+	f.pump(t)
+	card := f.m.viewOf(f.inst).Flows[0].Card
+	require.NotNil(t, card)
+	assert.Equal(t, flowcore.LastRoundMeaning(flowcore.WordContinue), card.Meanings[flowcore.WordContinue])
+	assert.Equal(t, flowcore.LastRoundMeaning(flowcore.WordStop), card.Meanings[flowcore.WordStop])
 }

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -367,6 +368,11 @@ func (f *fakeFX) OnlyPlanCommits(_, head string) (bool, error) {
 	return f.planOnly[head], nil
 }
 
+// Advisor is refused: the run hands no question to the owner with advice.
+func (f *fakeFX) Advisor(name, brief string) (Report, error) {
+	return Report{}, fmt.Errorf("the run asked for advice: %s", name)
+}
+
 // Manager is the scripted manager step. Its brief names the question
 // ("Question key: <key>"), and the step's attempt is its name's last number.
 func (f *fakeFX) Manager(name, brief string) (Report, error) {
@@ -613,7 +619,7 @@ func TestRun_NeedsContextParksAndTheAnswerResumes(t *testing.T) {
 	st := newState(story("1", "intermediate-dev"))
 	require.NoError(t, runSettled(st, f))
 	require.Equal(t, Parked, st.Status)
-	assert.Equal(t, Question{Key: "ctx:r-s1-dev1:1", Kind: KindNeedsContext, Story: "1", Text: "Which colour?", Paths: []string{"/reports/r-s1-dev1"}, At: "h0"}, *st.Question)
+	assert.Equal(t, Question{Key: "ctx:r-s1-dev1:1", Kind: KindNeedsContext, Story: "1", Text: "Which colour?", Paths: []string{"/reports/r-s1-dev1"}, At: "h0", Manager: flowcore.MgrStep("r", "s1-", "ctx:r-s1-dev1:1", 1)}, *st.Question)
 	require.NoError(t, st.Answer("blue", "m2", FromSpec, ""))
 	drive(t, st, f, nil)
 	assert.Contains(t, f.calls, "resume r-s1-dev1 blue")
@@ -1371,7 +1377,8 @@ func TestRun_TheDocPass(t *testing.T) {
 		require.NoError(t, runSettled(st, f))
 		require.Equal(t, Parked, st.Status)
 		assert.Equal(t, Question{Key: "strays:r-s1-docs1", Kind: KindDocsStrayed, Story: "1", At: "h2",
-			Text: "r-s1-docs1 changed paths that aren't doc paths:\n- main.go\n- go.sum", Paths: []string{"/reports/r-s1-docs1"}}, *st.Question)
+			Text: "r-s1-docs1 changed paths that aren't doc paths:\n- main.go\n- go.sum", Paths: []string{"/reports/r-s1-docs1"},
+			Manager: flowcore.MgrStep("r", "s1-", "strays:r-s1-docs1", 1)}, *st.Question)
 		require.NoError(t, st.Answer("accept", "m", FromSpec, ""))
 		drive(t, st, f, nil)
 		assert.Contains(t, f.submits(), "gates r-s1-gates2")

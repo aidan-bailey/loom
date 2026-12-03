@@ -121,6 +121,10 @@ type Core interface {
 	// submit.Launch resolves to (spec 2026-11-25-flow-pipeline T2); its
 	// Reply's ID is that session's, and every refusal matches ErrRefused.
 	SubmitFlow(submit FlowSubmit, req ReqID)
+	// A message about a parked question to the manager: `loom flow run
+	// discuss`, whose Reply comes once the turn is queued; the reply shows
+	// on the card (FlowCard.Thread).
+	DiscussFlow(id InstanceID, run string, key string, text string, req ReqID)
 	// Delete idle and paused sessions' unused Rust executables now, or
 	// with DryRun list them: the Reply's Sweep (buildsweep.Report).
 	SweepBuilds(opts buildsweep.Options, req ReqID)
@@ -180,6 +184,18 @@ type Core interface {
 	ConfigureWeb(listen, origin string) error
 	PairDevice(name string) (Pairing, error)
 	RevokeDevice(name string) error
+	// ConfigureIntegration sets where the integration API listens (any IP
+	// literal and port; "" turns it off, keeping the tokens) and writes
+	// web.json. Every success bumps WebView.Integration.Rev, which makes the
+	// web layer rebind.
+	ConfigureIntegration(listen string) error
+	// AddIntegrationToken mints a token for the integration API under name
+	// and returns it once: the unpadded base64url of 32 random bytes, of
+	// which the model keeps only the SHA-256.
+	AddIntegrationToken(name string) (string, error)
+	// RevokeIntegrationToken drops the token called name, so its bearer is
+	// refused from then on.
+	RevokeIntegrationToken(name string) error
 	// SetWebTerminal turns the web terminal on or off and writes web.json.
 	// It never bumps WebView.Rev, so the layer neither rebinds nor ends its
 	// streams; the layer follows WebView.Terminal.

@@ -447,9 +447,19 @@ describe("FlowBody boxes", () => {
     expect(screen.getByText(q.text)).toBeInTheDocument();
     expect(screen.getByText("the spec says")).toBeInTheDocument();
     expect(screen.getByText(q.reading)).toBeInTheDocument();
-    expect(screen.getByText("recommended")).toBeInTheDocument();
-    expect(screen.getByText(q.recommend)).toBeInTheDocument();
+    // The manager's pick among the options carries the recommendation, which is not said twice.
+    expect(screen.getByText("the manager's pick")).toBeInTheDocument();
+    expect(screen.queryByText("recommended")).toBeNull();
     view.unmount();
+
+    const plain = show({
+      flow: board((f) => {
+        if (f.question !== null) f.question.options = [];
+      }),
+    });
+    expect(screen.getByText("recommended")).toBeInTheDocument();
+    expect(screen.getAllByText(q.recommend)[0]).toBeInTheDocument();
+    plain.unmount();
 
     show({
       flow: board((f) => {
@@ -519,10 +529,10 @@ describe("FlowBody boxes", () => {
     const flowAnswer = vi.spyOn(api, "flowAnswer").mockResolvedValue(noticesOk());
     show({
       flow: board((f) => {
-        if (f.question !== null) f.question.free = true;
+        if (f.question !== null) Object.assign(f.question, { free: true, discuss: false });
       }),
     });
-    const send = screen.getByRole("button", { name: "Send" });
+    const send = screen.getByRole("button", { name: "Answer with this" });
     const field = screen.getByRole("textbox", { name: "Your answer" });
     expect(send).toBeDisabled();
     await userEvent.type(field, "   ");
@@ -548,23 +558,23 @@ describe("FlowBody boxes", () => {
       .mockResolvedValueOnce(noticesOk());
     show({
       flow: board((f) => {
-        if (f.question !== null) f.question.free = true;
+        if (f.question !== null) Object.assign(f.question, { free: true, discuss: false });
       }),
     });
     const field = screen.getByRole("textbox", { name: "Your answer" });
     await userEvent.type(field, "use the kind");
-    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await userEvent.click(screen.getByRole("button", { name: "Answer with this" }));
     expect(flowAnswer).toHaveBeenCalledTimes(1);
     expect(field).toHaveValue("use the kind");
-    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await userEvent.click(screen.getByRole("button", { name: "Answer with this" }));
     expect(flowAnswer).toHaveBeenCalledTimes(2);
     expect(field).toHaveValue("");
   });
 
-  it("a card that takes no text draws no field", () => {
+  it("a card that takes no text and offers no discussion draws no field", () => {
     show({
       flow: board((f) => {
-        if (f.question !== null) f.question.free = false;
+        if (f.question !== null) Object.assign(f.question, { free: false, discuss: false });
       }),
     });
     expect(screen.queryByRole("textbox")).toBeNull();
@@ -575,6 +585,7 @@ describe("FlowBody boxes", () => {
       board((f) => {
         if (f.question === null) return;
         f.question.free = true;
+        f.question.discuss = false;
         f.question.key = key;
       });
     const view = show({ flow: free("k1") });
@@ -582,6 +593,141 @@ describe("FlowBody boxes", () => {
     vi.mocked(useFlow).mockReturnValue({ flow: free("k2"), error: "", loading: false });
     view.rerender(<FlowBody sessionId={6} params={{ id: "6" }} search={{}} />);
     expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("");
+  });
+
+  it("shows the context, the options as buttons with the recommended one marked, and each word's meaning", () => {
+    const flow = board();
+    const q = flow.question;
+    if (q === null) throw new Error("the canned board holds no question");
+    show({ flow });
+    expect(screen.getByText(q.context)).toBeInTheDocument();
+    const options = within(screen.getByRole("group", { name: "options" }));
+    expect(options.getAllByRole("button").map((b) => b.textContent)).toEqual(
+      (q.options ?? []).map((o) => o.answer),
+    );
+    expect(options.getByText("the manager's pick")).toBeInTheDocument();
+    for (const o of q.options ?? []) expect(options.getByText(o.note)).toBeInTheDocument();
+    const answers = within(screen.getByRole("group", { name: "answers" }));
+    expect(answers.getByText(q.meanings?.stop ?? "")).toBeInTheDocument();
+  });
+
+  it("sends an option's answer through flowAnswer when tapped", async () => {
+    const flowAnswer = vi.spyOn(api, "flowAnswer").mockResolvedValue(noticesOk());
+    const flow = board();
+    show({ flow });
+    const options = within(screen.getByRole("group", { name: "options" }));
+    await userEvent.click(options.getByRole("button", { name: "Show the word asks." }));
+    expect(flowAnswer).toHaveBeenCalledOnce();
+    expect(flowAnswer).toHaveBeenCalledWith(6, {
+      run: flow.question?.run,
+      key: flow.question?.key,
+      answer: "Show the word asks.",
+    });
+  });
+
+  it("shows the thread, and a replying turn disables Ask", async () => {
+    const flow = board();
+    const view = show({ flow });
+    const thread = within(screen.getByRole("list", { name: "discussion" }));
+    expect(thread.getByText("Does the longest kind really fit on the phone?")).toBeInTheDocument();
+    expect(thread.getByText(/blocked-decision is the longest/)).toBeInTheDocument();
+    expect(thread.getByRole("button", { name: "Show the kind." })).toBeInTheDocument();
+
+    const replying = board((f) => {
+      if (f.question === null) return;
+      f.question.replying = true;
+      f.question.thread = [
+        ...(f.question.thread ?? []),
+        { owner: true, text: "And on a tablet?", options: [], replying: false, failed: "" },
+        { owner: false, text: "", options: [], replying: true, failed: "" },
+      ];
+    });
+    view.unmount();
+    show({ flow: replying });
+    expect(screen.getByText("replying…")).toBeInTheDocument();
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Ask the manager, or answer" }),
+      "more?",
+    );
+    expect(screen.getByRole("button", { name: "Ask" })).toBeDisabled();
+  });
+
+  it("shows why a turn failed", () => {
+    show({
+      flow: board((f) => {
+        if (f.question === null) return;
+        f.question.thread = [
+          { owner: true, text: "Why?", options: [], replying: false, failed: "" },
+          { owner: false, text: "", options: [], replying: false, failed: "a usage limit" },
+        ];
+      }),
+    });
+    expect(screen.getByText(/a usage limit/)).toBeInTheDocument();
+  });
+
+  it("says how many earlier entries the card left out, and nothing when it left none", () => {
+    const view = show({
+      flow: board((f) => {
+        if (f.question !== null) f.question.earlier = 6;
+      }),
+    });
+    expect(screen.getByText("6 earlier entries not shown")).toBeInTheDocument();
+    view.unmount();
+    show({ flow: board() });
+    expect(screen.queryByText(/earlier entries/)).toBeNull();
+  });
+
+  it("sends the text through flowDiscuss on Ask and through flowAnswer on Answer with this", async () => {
+    const flowDiscuss = vi.spyOn(api, "flowDiscuss").mockResolvedValue(noticesOk());
+    const flowAnswer = vi.spyOn(api, "flowAnswer").mockResolvedValue(noticesOk());
+    const flow = board();
+    show({ flow });
+    const field = screen.getByRole("textbox", { name: "Ask the manager, or answer" });
+    const ask = screen.getByRole("button", { name: "Ask" });
+    expect(ask).toBeDisabled();
+    await userEvent.type(field, "  why not both?  ");
+    await userEvent.click(ask);
+    expect(flowDiscuss).toHaveBeenCalledOnce();
+    expect(flowDiscuss).toHaveBeenCalledWith(6, {
+      run: flow.question?.run,
+      key: flow.question?.key,
+      text: "why not both?",
+    });
+    expect(field).toHaveValue("");
+
+    await userEvent.type(field, "Show both.");
+    await userEvent.click(screen.getByRole("button", { name: "Answer with this" }));
+    expect(flowAnswer).toHaveBeenCalledWith(6, {
+      run: flow.question?.run,
+      key: flow.question?.key,
+      answer: "Show both.",
+    });
+
+    fireEvent.change(field, { target: { value: "x".repeat(4 * 1024) } });
+    expect(ask).toBeEnabled();
+    fireEvent.change(field, { target: { value: "x".repeat(4 * 1024 + 1) } });
+    expect(ask).toBeDisabled();
+  });
+
+  it("offers no Ask when discuss is false", () => {
+    show({
+      flow: board((f) => {
+        if (f.question !== null) f.question.discuss = false;
+      }),
+    });
+    expect(screen.queryByRole("button", { name: "Ask" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toBeInTheDocument();
+  });
+
+  it("a card that takes no text but offers a discussion draws Ask alone", () => {
+    show({
+      flow: board((f) => {
+        if (f.question !== null) f.question.free = false;
+      }),
+    });
+    expect(screen.getByRole("textbox", { name: "Ask the manager" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ask" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Answer with this" })).toBeNull();
   });
 
   it("a draft's question card answers through flow.answer with the draft's id", async () => {
@@ -630,6 +776,13 @@ describe("FlowBody boxes", () => {
         words: [],
         free: false,
         story: "",
+        context: "",
+        options: null,
+        meanings: null,
+        thread: null,
+        discuss: false,
+        replying: false,
+        earlier: 0,
         ...over,
       };
       f.summary.pipeline = pipeline;
@@ -706,14 +859,14 @@ describe("FlowBody boxes", () => {
 
   it("an engine's question keeps its own legend, its ask and its field label", () => {
     const flow = board((f) => {
-      if (f.question !== null) f.question.free = true;
+      if (f.question !== null) Object.assign(f.question, { free: true, discuss: false });
     });
     show({ flow });
     expect(screen.getByText("parked · blocked-decision · story 3")).toBeInTheDocument();
     expect(screen.getByText(flow.question?.ask ?? "")).toBeInTheDocument();
     expect(screen.queryByLabelText("card body")).toBeNull();
     expect(screen.getByRole("textbox", { name: "Your answer" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Answer with this" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send back" })).toBeNull();
   });
 

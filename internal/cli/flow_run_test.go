@@ -65,9 +65,10 @@ esac
 // fakeRunTools is runTools with a fixed plan of stories, whose check-plan
 // fails with fails when it is set.
 type fakeRunTools struct {
-	stories   []flowrun.Story
-	fails     string
-	generated string // the supervisor block's Generated line's list, when set
+	stories     []flowrun.Story
+	fails       string
+	generated   string // the supervisor block's Generated line's list, when set
+	constraints bool   // check-plan's `constraints`: the plan has a Global Constraints block
 }
 
 func (f fakeRunTools) Doctor() (string, bool, error) { return "OK: everything", true, nil }
@@ -75,7 +76,11 @@ func (f fakeRunTools) CheckPlan(string) ([]byte, string, error) {
 	if f.fails != "" {
 		return nil, f.fails, nil
 	}
-	b, err := json.Marshal(map[string]any{"spec": "docs/spec.md", "stories": f.stories})
+	out := map[string]any{"spec": "docs/spec.md", "stories": f.stories}
+	if f.constraints {
+		out["constraints"] = true
+	}
+	b, err := json.Marshal(out)
 	return b, "", err
 }
 func (f fakeRunTools) Show() (string, error) {
@@ -224,7 +229,7 @@ func TestFlowRun_EndToEnd(t *testing.T) {
 	assert.Contains(t, st.Record, filepath.Join("records", "-the-repo", st.Start[:10]+"-the-plan.md"))
 	assert.Contains(t, text, "- Plan: docs/2026-11-06-the-plan.md (2 stories)")
 	assert.Contains(t, text, "- Design stage: 1 session, 20 minutes")
-	assert.Contains(t, text, "- Manager: claude-fake m1")
+	assert.Contains(t, text, "- Started from: claude-fake m1")
 	assert.Contains(t, text, "COST of "+id)
 	assert.Contains(t, text, "| 1 | intermediate-dev | deep | full | 3 | done | 1 | 0 | 0 | 1/0/0 | no | 1 | 0 |")
 	assert.Contains(t, text, "- Questions: 1; answered by the manager: 0; from the spec: 0; by the owner: 1.")
@@ -1086,4 +1091,35 @@ func TestFlowRun_StartPipelineRefusesARecordNotAtItsGate(t *testing.T) {
 			assert.Len(t, d.jobs(), jobs, "nothing queued")
 		})
 	}
+}
+
+// Cancel cancels every agent run in flight, not only the last one named: a
+// lane partner works while the run is parked, and a discussion turn appended
+// after it would otherwise be the only one cancelled.
+func TestFlowRun_CancelCancelsEveryAgentInFlight(t *testing.T) {
+	_, state, _ := runFixture(t, runStory("2", "intermediate-dev"))
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	_, _, err = runRun(t, "", "engine", "plan")
+	require.NoError(t, err)
+	path := filepath.Join(state, "runs", "plan.json")
+	agents := filepath.Join(state, "agents")
+	st, err := flowrun.Load(path)
+	require.NoError(t, err)
+	st.Agents = append(st.Agents, "plan-s2-dev2", "plan-talk-0a1b2c3d-1")
+	require.NoError(t, flowrun.Save(path, st))
+	require.NoError(t, flowrun.SaveAgent(agents, &flowrun.AgentRecord{Schema: flowrun.AgentSchema, ID: "plan-s2-dev2", Role: "intermediate-dev",
+		Jobs: []flowrun.AgentRecordJob{{ID: 7}}, Status: flowrun.AgentRunning}))
+	require.NoError(t, flowrun.SaveAgent(agents, &flowrun.AgentRecord{Schema: flowrun.AgentSchema, ID: "plan-talk-0a1b2c3d-1", Role: "manager",
+		Jobs: []flowrun.AgentRecordJob{{ID: 8}}, Status: "DONE"}))
+
+	out, _, err := runRun(t, "", "cancel", "plan")
+
+	require.NoError(t, err, out)
+	rec, err := flowrun.LoadAgent(agents, "plan-s2-dev2")
+	require.NoError(t, err)
+	assert.Equal(t, flowrun.AgentCancelled, rec.Status, "the partner still at work is cancelled, though a turn came after it")
+	rec, err = flowrun.LoadAgent(agents, "plan-talk-0a1b2c3d-1")
+	require.NoError(t, err)
+	assert.Equal(t, "DONE", rec.Status, "an ended run stays as it ended")
 }

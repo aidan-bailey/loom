@@ -170,6 +170,7 @@ func (m *Model) reconcileOrphans(ws *Workspace, cfgDir, program string, cmdExec 
 	claimed := make(map[string]bool)
 	claimTitles(claimed, ws)
 	session.SweepSubagentHooks(cfgDir, claimed, cmdExec)
+	session.SweepMCPConfigs(cfgDir, claimed, cmdExec)
 	return summary
 }
 

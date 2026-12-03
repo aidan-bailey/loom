@@ -19,6 +19,7 @@
         "updated": "now-4m",
         "unreadable": "",
         "spent": 4.71,
+        "replying": false,
         "pipeline": null,
         "part": ""
       }
@@ -42,6 +43,7 @@
         "updated": "now-20m",
         "unreadable": "",
         "spent": null,
+        "replying": false,
         "pipeline": null,
         "part": ""
       }

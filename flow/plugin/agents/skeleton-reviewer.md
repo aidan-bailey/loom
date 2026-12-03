@@ -65,6 +65,12 @@ Ask of the spec and the contract:
    sentence contradicts. The run's developers check the landed code against
    these sentences, so a missing or wrong one surfaces mid-run, when a story
    is already built.
+10. **Review Focus.** Each line of the skeleton's `## Review Focus` is an
+   input or condition the spec implies, owned by the story whose test pins
+   it. Report a line owned by a story that doesn't own the code it exercises
+   (`ENTRY`, on the owner's entry), and an input the spec clearly implies,
+   that a reasonable user would hit and no story's tests exercise, which the
+   block leaves out (`SPEC`, at the section that implies it).
 
 Report only what breaks, naming the interleaving, input or path. Out of
 scope: story sizes, names' exact forms and entry formats (the question round

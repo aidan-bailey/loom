@@ -102,6 +102,17 @@ func TestFlowTool_RefusesARootThatIsNotOne(t *testing.T) {
 	assert.ErrorContains(t, err, "is not a flow root")
 }
 
+// Outside a session a tool runs from a temporary copy, which never needs
+// superpowers: it is written only into a launch's copy.
+func TestFlowRoot_OutsideASessionCopiesNoSuperpowers(t *testing.T) {
+	t.Setenv(flow.EnvRoot, "")
+	root, cleanup, err := flowRoot()
+	require.NoError(t, err)
+	defer cleanup()
+	assert.True(t, flow.IsRoot(root))
+	assert.NoDirExists(t, filepath.Join(root, flow.SuperpowersDir))
+}
+
 func TestFlowTool_RefusesWithoutPython(t *testing.T) {
 	t.Setenv(flow.EnvRoot, fakeFlowRoot(t, nil))
 	t.Setenv("PATH", t.TempDir())

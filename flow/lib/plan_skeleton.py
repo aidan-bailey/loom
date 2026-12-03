@@ -12,6 +12,10 @@ landmine markers the entry's text names).
 
 - the head: a `**Spec:**` line naming a file that exists, the exact heading `## Names contract` above
   `## Stories`, one marker line, and no `## Story` or `###` heading;
+- the header blocks (the superpowers v7 design, §4): `## Global Constraints` and `## Review Focus`, each above
+  `## Names contract`, neither empty, either body `None.`; Review Focus holds `- ` lines (a line may wrap onto indented
+  continuation lines), at most five, each naming exactly one listed story as `(Story <id>)`, the story whose
+  test pins it;
 - rule 1, every shared name in full, over each backticked span of the contract: no `..`, `...` or `…`
   in a span with parentheses or braces (a range such as `0..5` or `..=` passes); no parameter of a
   `name(args)` span that is a lone identifier starting in lower case, unless it is a primitive type
@@ -47,8 +51,9 @@ import re
 from pathlib import Path
 
 from check_plan import (
-    BUDGET_LABEL_RE, BUDGET_VALUE_RE, CODE_RE, DEVELOPERS, FIELDS, FORM_VALUE_RE, H2_RE, PART_RE, PART_VALUE_RE, REVIEW_VALUE_RE, SPEC_RE, STORY_RE, TASK_RE,
-    budget_line, declared_pairs, plan_part, repo_root,
+    BUDGET_LABEL_RE, BUDGET_VALUE_RE, CODE_RE, CONSTRAINTS_HEADING, DEVELOPERS, FIELDS, FOCUS_HEADING, FOCUS_MAX, FORM_VALUE_RE, H2_RE,
+    OWNED_RE, PART_RE, PART_VALUE_RE, REVIEW_VALUE_RE, SPEC_RE, STORY_RE, TASK_RE,
+    block, budget_line, declared_pairs, is_none, items, plan_part, repo_root,
 )
 from flowconf import DEFAULT_PLAN_SIZE, FlowError, optional_profile
 from plan_join import ENTRY_RE, MARKER, STORIES_HEADING, Entry, JoinError, entries, unfenced
@@ -175,18 +180,42 @@ def owner_lines(contract: list[tuple[int, str]], i: int) -> list[str]:
     return found
 
 
-def section(head: list[tuple[int, str]], heading: str) -> list[tuple[int, str]] | None:
-    """The numbered lines under a `##` heading up to the next one; None without the heading."""
-    out: list[tuple[int, str]] | None = None
-    for n, line in head:
-        if line.rstrip() == heading:
-            out = []
-        elif H2_RE.match(line):
-            if out is not None:
-                break
-        elif out is not None:
-            out.append((n, line))
-    return out
+def block_problems(head: list[tuple[int, str]]) -> list[str]:
+    """Each of the two header blocks present, above the names contract."""
+    problems: list[str] = []
+    places = {line.rstrip(): n for n, line in reversed(head) if line.rstrip() in (CONSTRAINTS_HEADING, FOCUS_HEADING, CONTRACT_HEADING)}
+    for heading, what in ((CONSTRAINTS_HEADING, "the spec's project-wide rules"), (FOCUS_HEADING, "the inputs the spec implies")):
+        if heading not in places:
+            problems.append(f"no {heading} heading: {what} sit under it, above {CONTRACT_HEADING} (None. when it has none)")
+            continue
+        if CONTRACT_HEADING in places and places[heading] > places[CONTRACT_HEADING]:
+            problems.append(f"the {heading} section must sit above {CONTRACT_HEADING}")
+        if not any(line.strip() for _, line in block(head, heading) or []):
+            problems.append(f"the {heading} section is empty: write its lines, or None.")
+    return problems
+
+
+def focus_problems(head: list[tuple[int, str]], ids: set[str]) -> list[str]:
+    """The Review Focus block's lines: `- ` bullets (or `None.`), at most FOCUS_MAX, each owned by one listed story."""
+    lines = block(head, FOCUS_HEADING)
+    if lines is None or is_none(lines):
+        return []
+    problems: list[str] = []
+    bulleted = False  # an indented line continues a bullet only once one has started
+    for n, line in lines:
+        bulleted = bulleted or line.startswith("- ")
+        if line.strip() and not line.startswith("- ") and not (bulleted and line[0] in " \t"):
+            problems.append(f"line {n}: {FOCUS_HEADING} holds - lines, or None.")
+    bullets = items(lines)
+    if len(bullets) > FOCUS_MAX:
+        problems.append(f"{FOCUS_HEADING} has {len(bullets)} lines, at most {FOCUS_MAX}")
+    for n, text in bullets:
+        owners = OWNED_RE.findall(text)
+        if len(owners) > 1:
+            problems.append(f"line {n}: a Review Focus line names {len(owners)} stories; one story owns and pins it")
+        elif not owners or owners[0] not in ids:
+            problems.append(f"line {n}: a Review Focus line names no listed story: end it with (Story <id>)")
+    return problems
 
 
 def entry_problems(entry: Entry) -> list[str]:
@@ -365,13 +394,14 @@ def lint(text: str, plan: Path) -> tuple[list[str], int, int]:
         elif TASK_RE.match(line):
             problems.append(f"line {n}: a ### heading: the skeleton's sections are ## headings or plain text")
 
-    contract = section(head, CONTRACT_HEADING)
+    contract = block(head, CONTRACT_HEADING)
     if contract is None:
         problems.append(f"no {CONTRACT_HEADING} heading: the names contract sits under it, above {STORIES_HEADING}")
         contract = []
     headings = {line.rstrip(): n for n, line in reversed(head) if line.rstrip() in (CONTRACT_HEADING, STORIES_HEADING)}
     if len(headings) == 2 and headings[STORIES_HEADING] < headings[CONTRACT_HEADING]:
         problems.append(f"the names contract must sit above {STORIES_HEADING}")
+    problems += block_problems(head)
 
     try:
         listed = entries(head_text)
@@ -381,11 +411,12 @@ def lint(text: str, plan: Path) -> tuple[list[str], int, int]:
     for entry in listed:
         problems += entry_problems(entry)
     problems += wave_problems(listed)
-    for n, line in section(head, STORIES_HEADING) or []:
+    for n, line in block(head, STORIES_HEADING) or []:
         if LOOSE_ENTRY_RE.match(line) and not ENTRY_RE.match(line):
             problems.append(f"line {n}: the join reads an entry only as `- **Story <id>**` at column 0: {line.strip()}")
     if listed:
         problems += contract_problems(contract, {entry.sid for entry in listed})
+        problems += focus_problems(head, {entry.sid for entry in listed})
     try:
         profile = optional_profile(repo_root(plan))
         budget = profile.plan_size if profile else DEFAULT_PLAN_SIZE

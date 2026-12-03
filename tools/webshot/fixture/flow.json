@@ -15,6 +15,7 @@
     "updated": "now-4m",
     "unreadable": "",
     "spent": 4.71,
+    "replying": false,
     "pipeline": null,
     "part": ""
   },
@@ -511,7 +512,42 @@
     "recommend": "Show the kind.",
     "paths": ["internal/flowview/detail.go"],
     "words": ["stop"],
-    "free": true
+    "free": true,
+    "context": "Story 3's developer stopped: the spec doesn't say what the fleet chip shows for a parked run, and the chip has room for one short word.",
+    "options": [
+      {
+        "answer": "Show the kind.",
+        "note": "the chip names what the run waits on; the longest kind fits",
+        "redo": false,
+        "recommended": true
+      },
+      {
+        "answer": "Show the word asks.",
+        "note": "one fixed word; the kind is a tap away on the board",
+        "redo": false,
+        "recommended": false
+      }
+    ],
+    "meanings": { "stop": "ends the run here; what it committed stays" },
+    "thread": [
+      {
+        "owner": true,
+        "text": "Does the longest kind really fit on the phone?",
+        "options": [],
+        "replying": false,
+        "failed": ""
+      },
+      {
+        "owner": false,
+        "text": "Yes: blocked-decision is the longest at 16 characters, and the chip takes 18 at the phone's width (detail.go draws it).",
+        "options": [{ "answer": "Show the kind.", "note": "as recommended", "redo": false, "recommended": false }],
+        "replying": false,
+        "failed": ""
+      }
+    ],
+    "discuss": true,
+    "replying": false,
+    "earlier": 0
   },
   "kept": [
     "Minor internal/flowview/detail.go:88 name the cache key"

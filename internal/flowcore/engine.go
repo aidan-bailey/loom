@@ -53,6 +53,10 @@ type Effects interface {
 	// appends name to Common.Agents and saves before it calls Manager, so a
 	// cancel, the record and the board see the run; there is no tree check.
 	Manager(name, brief string) (Report, error)
+	// Advisor is Manager for a step that may edit nothing (Judge.Advise):
+	// the same agent and spec prefix, with no plan named for its guard, so
+	// the guard refuses every write, on a resume too.
+	Advisor(name, brief string) (Report, error)
 	// Answers is the text under the spec's `## Answers` heading, or "" when
 	// it has none.
 	Answers() (string, error)

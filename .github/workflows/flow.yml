@@ -14,12 +14,18 @@ on:
 
 jobs:
   flow:
-    name: Flow's tools and agent lint
+    name: Flow's tools, agent lint and superpowers
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: superpowers' companion test dependency
+        working-directory: flow/superpowers/tests/brainstorm-server
+        run: npm ci
       - name: flow/lib/test.sh
         run: bash flow/lib/test.sh

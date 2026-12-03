@@ -105,13 +105,14 @@ export interface Block {
 }
 
 export interface CreateBody {
-  workspace?: number;
+  workspace?: unknown;
   title?: string;
   prompt?: string;
   account?: string;
   model?: string;
   permission_mode?: string;
   effort?: string;
+  mcp_servers?: Record<string, McpServer>;
 }
 
 export interface Created {
@@ -191,6 +192,12 @@ export interface FlowCosts {
   error: string;
 }
 
+export interface FlowDiscussBody {
+  run?: string;
+  key?: string;
+  text?: string;
+}
+
 export interface FlowDoc {
   path: string;
   blocks: (MdNode | null)[] | null;
@@ -206,6 +213,13 @@ export interface FlowGate {
   text: string;
   verdict: string;
   job: number;
+}
+
+export interface FlowOption {
+  answer: string;
+  note: string;
+  redo: boolean;
+  recommended: boolean;
 }
 
 export interface FlowOther {
@@ -236,6 +250,13 @@ export interface FlowQuestion {
   recommend: string;
   words: string[] | null;
   free: boolean;
+  context: string;
+  options: FlowOption[] | null;
+  meanings: Record<string, string> | null;
+  thread: FlowTurn[] | null;
+  discuss: boolean;
+  replying: boolean;
+  earlier: number;
 }
 
 export interface FlowResumeBody {
@@ -297,7 +318,16 @@ export interface FlowSummary {
   updated: string;
   unreadable: string;
   spent: number | null;
+  replying: boolean;
   pipeline: FlowPipeline | null;
+}
+
+export interface FlowTurn {
+  owner: boolean;
+  text: string;
+  options: FlowOption[] | null;
+  replying: boolean;
+  failed: string;
 }
 
 export interface Flows {
@@ -386,6 +416,12 @@ export interface LiveFlow {
   session: number;
   title: string;
   flow: FlowSummary;
+}
+
+export interface McpServer {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
 }
 
 export interface MdNode {
@@ -624,6 +660,11 @@ export interface Workspace {
   shown: boolean;
 }
 
+export interface WorkspaceEntry {
+  name: string;
+  label: string;
+}
+
 export interface Workspaces {
   workspaces: Workspace[] | null;
   badge: number;
@@ -678,10 +719,13 @@ export interface Client {
   flows(): Promise<Outcome<Flows>>;
   flowAnswer(id: number, body: FlowAnswerBody): Promise<Outcome<Notices>>;
   flowResume(id: number, body: FlowResumeBody): Promise<Outcome<Notices>>;
+  flowDiscuss(id: number, body: FlowDiscussBody): Promise<Outcome<Notices>>;
   jobControl(id: number, job: number, action: string): Promise<Outcome<Notices>>;
   answer(id: number, ask: string, body: AnswerBody): Promise<Outcome<Notices>>;
   create(body: CreateBody): Promise<Outcome<Created>>;
   launchDefaults(query?: Partial<LaunchDefaultsParams>): Promise<Outcome<LaunchDefaults>>;
+  workspaces(): Promise<Outcome<WorkspaceEntry[]>>;
+  session(id: number): Promise<Outcome<Session>>;
   putDevice(body: DeviceBody): Promise<Outcome<Device>>;
   putQuickReplies(body: QuickRepliesBody): Promise<Outcome<QuickReplies>>;
   postPush(body: SubscriptionBody): Promise<Outcome<Device>>;
@@ -727,10 +771,13 @@ export function createClient(t: Transport): Client {
     flows: () => t.send<Flows>("GET", "/api/v1/flows", undefined, undefined),
     flowAnswer: (id, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/flow/answer`, undefined, body),
     flowResume: (id, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/flow/resume`, undefined, body),
+    flowDiscuss: (id, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/flow/discuss`, undefined, body),
     jobControl: (id, job, action) => t.send<Notices>("POST", `/api/v1/sessions/${id}/jobs/${job}/${encodeURIComponent(action)}`, undefined, undefined),
     answer: (id, ask, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/asks/${encodeURIComponent(ask)}/answer`, undefined, body),
     create: (body) => t.send<Created>("POST", "/api/v1/sessions", undefined, body),
     launchDefaults: (query) => t.send<LaunchDefaults>("GET", "/api/v1/launch-defaults", queryOf(query), undefined),
+    workspaces: () => t.send<WorkspaceEntry[]>("GET", "/api/v1/workspaces", undefined, undefined),
+    session: (id) => t.send<Session>("GET", `/api/v1/sessions/${id}`, undefined, undefined),
     putDevice: (body) => t.send<Device>("PUT", "/api/v1/device", undefined, body),
     putQuickReplies: (body) => t.send<QuickReplies>("PUT", "/api/v1/quick-replies", undefined, body),
     postPush: (body) => t.send<Device>("POST", "/api/v1/device/push", undefined, body),

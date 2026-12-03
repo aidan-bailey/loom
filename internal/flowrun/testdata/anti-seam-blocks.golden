@@ -1,0 +1,8 @@
+Review the whole implementation of the plan p.md, h0..h9, for its seams: contracts between stories, values one story produces that no other reads, units or limits that disagree across a boundary. The spec is s.md.
+Docs the run changed that contradict the code are findings too, each at the doc's file:line.
+Check that every line of the plan's `## Review Focus` section is pinned by a test that exercises it and passes, and that the plan's `## Global Constraints` hold across story boundaries.
+
+[reviewer]
+Prefix: none
+Landmine notes:
+    Never drop a stash.

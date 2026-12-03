@@ -156,6 +156,12 @@ type Verdict struct {
 	Ask       string
 	Reading   string
 	Recommend string
+	// Context is the OWNER: report's CONTEXT: line (what was being done,
+	// what went wrong, what the answer decides) and Options its OPTION:
+	// lines, in order: the fixes the manager offers the owner. Both are
+	// optional; a report without them reads as before.
+	Context string   `json:",omitempty"`
+	Options []Option `json:",omitempty"`
 	// Lines is the report's lines, in order, whose tag is one of the tags the
 	// host named to ParseVerdict, each as "<TAG> <value>" (the tag with its
 	// colon: "SETTLED: K1: split"; a tag with no value is the bare tag). A
@@ -163,8 +169,54 @@ type Verdict struct {
 	Lines []string `json:",omitempty"`
 }
 
-// ParseVerdict reads report's ANSWER:, AMEND:, OWNER:, READING: and
-// RECOMMEND: lines, each through TagLine. A report with neither an ANSWER:
+// OptionLine is how every manager prompt asks for an OPTION: line: an
+// answer, then " — ", what it does and a brief pro and con of it, which the
+// card shows under the option's button (Option.Note).
+const OptionLine = "`OPTION: <an answer, in the form the question takes> — <what it does>. Pro: <what it gains>. Con: <what it costs>.`"
+
+// Option is a fix the manager offers the owner (an OPTION: line): an answer
+// in the form its question takes, and what it does with its pro and con.
+// Redo marks the ready answer the engine writes when the manager's work
+// failed only on form (RedoText).
+type Option struct {
+	Answer string `json:"answer"`
+	Note   string `json:"note,omitempty"`
+	Redo   bool   `json:"redo,omitempty"`
+}
+
+// OptionsMax is the most options a report gives a card, and OptionMax the
+// most bytes of an option's answer and note together: every view change
+// sends every client the open cards, and a card has no room for more.
+const (
+	OptionsMax = 6
+	OptionMax  = 1 << 10
+)
+
+// addOption is options with the OPTION: line value read onto its end, unless
+// options already hold OptionsMax or the option is over OptionMax, which is
+// dropped whole: a cut answer would be another answer.
+func addOption(options []Option, value string) []Option {
+	o := ParseOption(value)
+	if len(options) >= OptionsMax || len(o.Answer)+len(o.Note) > OptionMax {
+		return options
+	}
+	return append(options, o)
+}
+
+// ParseOption reads an OPTION: line's value: the answer before its first
+// " — " (else " -- "), the note after it, both trimmed. With no separator
+// all of it is the answer.
+func ParseOption(value string) Option {
+	for _, sep := range []string{" — ", " -- "} {
+		if a, n, ok := strings.Cut(value, sep); ok {
+			return Option{Answer: strings.TrimSpace(a), Note: strings.TrimSpace(n)}
+		}
+	}
+	return Option{Answer: strings.TrimSpace(value)}
+}
+
+// ParseVerdict reads report's ANSWER:, AMEND:, OWNER:, READING:,
+// RECOMMEND:, CONTEXT: and OPTION: lines, each through TagLine. A report with neither an ANSWER:
 // nor an OWNER: line, with both, with an empty or a second ANSWER: line, is
 // an error: the engine never guesses a decision. An OWNER: line with no
 // text is still an OWNER: (the question's own text is then the card's). Every
@@ -186,6 +238,10 @@ func ParseVerdict(report string, tags []string) (Verdict, error) {
 			v.Reading = t
 		} else if t, ok := TagLine(line, "RECOMMEND:"); ok {
 			v.Recommend = t
+		} else if t, ok := TagLine(line, "CONTEXT:"); ok {
+			v.Context = t
+		} else if t, ok := TagLine(line, "OPTION:"); ok {
+			v.Options = addOption(v.Options, t)
 		} else {
 			for _, tag := range tags {
 				if t, ok := TagLine(line, tag); ok {

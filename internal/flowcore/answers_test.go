@@ -248,3 +248,25 @@ func TestCheckDraftAnswer(t *testing.T) {
 	_, err = CheckDraftAnswer("nope", "x")
 	assert.Error(t, err)
 }
+
+func TestWordMeaning_EveryWordOfEveryKindHasOne(t *testing.T) {
+	for kind, k := range takes {
+		for _, w := range k.words {
+			assert.NotEmpty(t, WordMeaning(kind, w, false), "the run's %s %s", kind, w)
+		}
+	}
+	for kind, k := range answerKinds {
+		for _, w := range k.words {
+			assert.NotEmpty(t, WordMeaning(kind, w, true), "the draft's %s %s", kind, w)
+		}
+	}
+	for kind := range takes {
+		for _, w := range []string{WordStop, WordContinue} {
+			assert.NotEmpty(t, WordMeaning(kind, w, true), "a draft's last round of %s, %s", kind, w)
+		}
+	}
+	assert.Contains(t, WordMeaning(KindTriage, WordContinue, true), "no cross-story decisions")
+	assert.Empty(t, WordMeaning(KindTriage, "nope", true))
+	assert.Equal(t, lastContinue, LastRoundMeaning(WordContinue), "a last round's continue runs the check on the skeleton as it stands")
+	assert.Equal(t, draftStop, LastRoundMeaning(WordStop))
+}

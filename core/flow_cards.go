@@ -35,7 +35,12 @@ import (
 // draft's last round), whose
 // form is stop and continue and no free text, whatever its kind: those are the
 // only answers `loom flow draft answer` takes on it.
-func flowCardOf(run string, q flowrun.Question, draft bool) *FlowCard {
+//
+// The card also carries the manager's context and options (the one
+// q.Recommend names marked), each word's meaning (on a last round, the last
+// round's continue; with a ready redo offered, continue says it drops the
+// work the redo keeps), and the discussion s holds (thread, discuss).
+func flowCardOf(run string, q flowrun.Question, draft bool, thread []flowview.ThreadEntry, discuss bool) *FlowCard {
 	words, text := flowrun.AnswerForm(q.Kind)
 	if draft {
 		words, text = flowcore.DraftAnswerForm(q.Kind)
@@ -43,11 +48,103 @@ func flowCardOf(run string, q flowrun.Question, draft bool) *FlowCard {
 	if q.Last {
 		words, text = []string{flowrun.WordStop, flowrun.WordContinue}, false
 	}
-	return &FlowCard{
+	card := &FlowCard{
 		Run: run, Key: q.Key, Kind: q.Kind, Story: q.Story, Text: q.Text,
 		Ask: q.Ask, Reading: q.Reading, Recommend: q.Recommend,
 		Paths: slices.Clone(q.Paths), Words: words, FreeText: text,
+		Context: q.Context, Options: flowOptions(q.Options, q.Recommend), Discuss: discuss,
 	}
+	redo := slices.ContainsFunc(q.Options, func(o flowcore.Option) bool { return o.Redo })
+	for _, w := range words {
+		m := flowcore.WordMeaning(q.Kind, w, draft)
+		if q.Last {
+			m = flowcore.LastRoundMeaning(w)
+		}
+		if m == "" {
+			continue
+		}
+		if w == flowrun.WordContinue && redo {
+			m += redoContinue
+		}
+		if card.Meanings == nil {
+			card.Meanings = map[string]string{}
+		}
+		card.Meanings[w] = m
+	}
+	for _, e := range thread {
+		card.Thread = append(card.Thread, FlowTurn{Owner: e.Owner, Text: e.Text, Options: flowOptions(e.Options, ""), Replying: e.Replying, Failed: e.Failed})
+	}
+	card.Replying = len(thread) > 0 && thread[len(thread)-1].Replying
+	card.Thread, card.Earlier = newestTurns(card.Thread, flowThreadMax)
+	return card
+}
+
+// flowThreadMax is the most bytes of a discussion's text a card carries in a
+// view: every view change sends every client every session's flows, and a
+// thread can reach twelve turns of a 4 KiB message and a 6 KiB reply each.
+const flowThreadMax = 32 << 10
+
+// turnBytes is what turn costs a view: its texts and its options'.
+func turnBytes(t FlowTurn) int {
+	n := len(t.Text) + len(t.Failed)
+	for _, o := range t.Options {
+		n += len(o.Answer) + len(o.Note)
+	}
+	return n
+}
+
+// newestTurns is the newest entries of thread whose bytes fit within max,
+// the newest always, and how many older ones it leaves out.
+func newestTurns(thread []FlowTurn, max int) ([]FlowTurn, int) {
+	size, i := 0, len(thread)
+	for i > 0 {
+		n := turnBytes(thread[i-1])
+		if size+n > max && i < len(thread) {
+			break
+		}
+		size += n
+		i--
+	}
+	return thread[i:], i
+}
+
+// flowTurnUnread is a turn's entry when the record says it replies but its
+// agent job has ended: its follower ended first (a host crash, a cancel),
+// so nobody read the reply. The next ask reads it (flow_discuss.go's
+// settleLastTurn), so the card lets the owner ask.
+const flowTurnUnread = "the turn ended, but its reply was not read: ask again, and it is read first"
+
+// settleReplying marks c's replying turn as ended when its agent job (job,
+// from the look's thread) is no longer running in the queue, as engineLost
+// judges an engine: a queue that isn't loaded has no opinion.
+func (m *Model) settleReplying(c *FlowCard, job int64) {
+	if c == nil || !c.Replying || job == 0 || len(c.Thread) == 0 {
+		return
+	}
+	q := m.queue
+	if q == nil || !q.ready() {
+		return
+	}
+	if i := q.index(sched.JobID(job)); i >= 0 && !q.store.Jobs[i].State.Finished() {
+		return
+	}
+	c.Replying = false
+	c.Thread[len(c.Thread)-1] = FlowTurn{Failed: flowTurnUnread}
+}
+
+// redoContinue is added to continue's meaning on a card that offers the
+// ready redo (flowcore.Judge.Redo): continue goes on without what the
+// manager did, which the redo keeps.
+const redoContinue = " This drops the manager's rejected work, which the redo option keeps."
+
+// flowOptions is opts as a card's, the one whose answer is recommend marked;
+// nil for none.
+func flowOptions(opts []flowcore.Option, recommend string) []FlowOption {
+	var out []FlowOption
+	for _, o := range opts {
+		out = append(out, FlowOption{Answer: o.Answer, Note: o.Note, Redo: o.Redo, Recommended: recommend != "" && o.Answer == recommend})
+	}
+	return out
 }
 
 // cardOf is the card of s, a flow of session id: its pipeline's
@@ -60,7 +157,7 @@ func (fs *flowState) cardOf(id InstanceID, s flowview.Summary) *FlowCard {
 	}
 	switch {
 	case s.OpenQuestion != nil:
-		return flowCardOf(s.Run, *s.OpenQuestion, s.Kind == flowview.KindDraft)
+		return flowCardOf(s.Run, *s.OpenQuestion, s.Kind == flowview.KindDraft, s.Thread, s.Discuss)
 	case s.Status == flowrun.Running && s.Engine != 0:
 		if c, ok := fs.lost[s.Engine]; ok {
 			return engineLostCard(s.Run, s.Engine, c)
@@ -71,6 +168,9 @@ func (fs *flowState) cardOf(id InstanceID, s flowview.Summary) *FlowCard {
 
 // flowCardResume is the one word of an engine-lost card: ResumeFlow.
 const flowCardResume = "resume"
+
+// engineResumeMeaning is what an engine-lost card's resume does.
+const engineResumeMeaning = "queues the engine again: it replays the steps its state holds and goes on from where it stopped"
 
 // engineCard is what the model keeps of one lost engine job whose automatic
 // resume did not queue it again: its card's text, and its log's path, "" when
@@ -84,7 +184,7 @@ type engineCard struct {
 func engineLostCard(run string, engine int64, c engineCard) *FlowCard {
 	card := &FlowCard{
 		Run: run, Key: "engine:" + strconv.FormatInt(engine, 10), Kind: FlowCardEngineLost,
-		Text: c.text, Words: []string{flowCardResume},
+		Text: c.text, Words: []string{flowCardResume}, Meanings: map[string]string{flowCardResume: engineResumeMeaning},
 	}
 	if c.log != "" {
 		card.Paths = []string{c.log}
@@ -499,6 +599,25 @@ func (m *Model) ResumeFlow(id InstanceID, run string, req ReqID) {
 	}
 	args := []string{c.kind, "resume", run}
 	m.spawn(m.track(req, id, func() any { return flowActJob(c, "", args) }))
+}
+
+// DiscussFlow sends text, the owner's message about the open question key of
+// run, to the manager, as AnswerFlow sends an answer: it runs `loom flow
+// <kind> discuss <run> --key=<key>` in the session's worktree with the text on
+// stdin, and the Reply comes when the command ends, which is once the turn is
+// queued (card discussion spec §5). A text past flowcore.DiscussMax is
+// refused, as the command would.
+func (m *Model) DiscussFlow(id InstanceID, run string, key string, text string, req ReqID) {
+	c, ok := m.flowCommand(opDiscussFlow, id, run, false, req)
+	if !ok {
+		return
+	}
+	if len(text) > flowcore.DiscussMax {
+		m.refuse(req, id, fmt.Errorf("%s %s: the message is longer than %d KiB", opDiscussFlow, c.inst.Title, flowcore.DiscussMax>>10))
+		return
+	}
+	args := []string{c.kind, "discuss", run, "--key=" + key}
+	m.spawn(m.track(req, id, func() any { return flowActJob(c, text, args) }))
 }
 
 // deliverFlowAct asks for a fresh look at the session's flows once a command

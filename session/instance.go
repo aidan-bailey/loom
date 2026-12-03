@@ -150,6 +150,10 @@ type Instance struct {
 	// launch resolves it to a CLAUDE_CONFIG_DIR (see launchEnv). Set with
 	// SetAccount alongside SetLaunchOptions; persisted (InstanceData v8).
 	account string
+	// createdBy is the name of the integration token that created this
+	// instance, "" for every session not made through the integration
+	// listener. Persisted (InstanceData v9).
+	createdBy string
 	// Height is the height of the instance.
 	Height int
 	// Width is the width of the instance.
@@ -334,6 +338,7 @@ func (i *Instance) Snapshot() InstanceData {
 		IsWorkspaceTerminal: i.IsWorkspaceTerminal,
 		Issue:               i.issue,
 		Account:             i.account,
+		CreatedBy:           i.createdBy,
 
 		ClaudeSessionID:      i.claude.sessionID,
 		ClaudeTranscriptPath: i.claude.transcriptPath,
@@ -401,6 +406,7 @@ func FromInstanceData(data InstanceData, configDir string) (*Instance, error) {
 		IsWorkspaceTerminal: data.IsWorkspaceTerminal,
 		issue:               data.Issue,
 		account:             acctName,
+		createdBy:           data.CreatedBy,
 		claude:              claudeState{sessionID: data.ClaudeSessionID, transcriptPath: data.ClaudeTranscriptPath},
 		logger:              log.For("instance", "title", data.Title),
 	}
@@ -804,6 +810,22 @@ func (i *Instance) SetAccount(name string) {
 	i.account = name
 }
 
+// CreatedBy returns the name of the integration token that created this
+// instance, or "" when it was made any other way.
+func (i *Instance) CreatedBy() string {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.createdBy
+}
+
+// SetCreatedBy records the integration token that created this instance.
+// The name is stored as given.
+func (i *Instance) SetCreatedBy(name string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.createdBy = name
+}
+
 // launchEnv snapshots the launch fields under one lock, so a concurrent
 // SetLaunchOptions can't tear them, and resolves the account's config dir.
 // When launching, an unregistered account on a Claude program is an error
@@ -1012,6 +1034,13 @@ func (i *Instance) Start(firstTimeSetup bool) (err error) {
 // session Paused. Deleting the tree under a live agent would orphan it,
 // writing into a directory git has unlinked.
 func (i *Instance) failedStartCleanup(ts *tmux.Session, gw *git.GitWorktree, startErr error) error {
+	if errors.Is(startErr, tmux.ErrSessionExists) {
+		// Nothing launched under the refused name, so the MCP config file is
+		// this create's own; another workspace's live session holding the name
+		// would otherwise keep it, and the load's sweep spare it, for as long
+		// as that session runs.
+		i.removeMCPConfig()
+	}
 	if !errors.Is(startErr, tmux.ErrSessionExists) && ts.SessionLiveness() != tmux.LivenessDead {
 		i.getLogger().Warn("instance.start.cleanup_skipped", "worktree", gw.GetWorktreePath(), "err", startErr.Error())
 		return fmt.Errorf("failed to start new session, and its agent may still be running: tmux session %s could not be confirmed gone, so the worktree %s and branch %s were left in place (check `tmux ls`; the next workspace load offers the worktree for recovery, or cleans it up once nothing runs in it): %w",
@@ -1197,6 +1226,12 @@ func (i *Instance) Kill() (err error) {
 	if gitWT != nil && !isWorkspaceTerm {
 		archiveClaudeTempFn(i.ConfigDir, gitWT.GetWorktreePath(), "kill")
 		i.archiveChat(gitWT.GetWorktreePath(), "kill")
+	}
+	// Last: the file is the record's own only once nothing failed (a failed
+	// kill returned above, its restored Program still naming the file), and
+	// a session started elsewhere under the name keeps it.
+	if !nameHeld {
+		i.removeMCPConfig()
 	}
 	return NewNotice(notices...)
 }

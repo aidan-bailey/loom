@@ -69,6 +69,11 @@ type Model struct {
 	workspaces []*Workspace
 	booted     bool
 
+	// mcpHeld counts, per MCP config path, the failed starts whose removal
+	// job is in flight (deliverStart adds, Deliver's mcpReleased subtracts).
+	// createWS refuses a create over a held path. Loop goroutine only.
+	mcpHeld map[string]int
+
 	// rcAuth is the default account's remote-control auth: detected at
 	// boot (Boot) and refreshed by the accounts refresh
 	// (deliverAccountsRefreshed), and read by every launch decision.
@@ -114,6 +119,9 @@ type Model struct {
 	// persistence under the global config dir. Built by newModel, loaded by
 	// Boot. Loop-goroutine only.
 	queue *queueState
+	// cadence overrides the tick's and the queue's timing for a test
+	// daemon (SetCadencesForTest); zero keeps production's.
+	cadence cadences
 
 	// dirtySessions records tmux session names that emitted output since the
 	// last health tick (event mode only). Consumed by takeDirty to gate
@@ -509,6 +517,12 @@ func (m *Model) Deliver(msg any) {
 		m.deliverResume(msg)
 	case RecoverResult:
 		m.deliverRecover(msg)
+	case mcpReleased:
+		if m.mcpHeld[msg.path] > 1 {
+			m.mcpHeld[msg.path]--
+		} else {
+			delete(m.mcpHeld, msg.path)
+		}
 	case KillResult:
 		m.deliverKill(msg)
 	case PauseResult:

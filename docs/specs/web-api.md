@@ -147,6 +147,16 @@ Every session's flows and the host's past runs: `{live, past}`, a live one `{ses
 - Body: `FlowResumeBody`
 - Response: `Notices`
 
+### `POST /api/v1/sessions/{id}/flow/discuss`
+
+`{run, key, text}`: the owner's message to the manager about the open question `key` of the flow run `run`, as `loom flow run discuss` takes it for a run and `loom flow draft discuss` for a draft. It answers once the turn is queued; the reply shows on the card's `thread`. A missing or empty field is 400, and the model's refusal (a text over 4 KiB, a run that is not the session's, a question that is no longer open, a turn still replying, a command that failed) is the model's 409 with its words.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `flowDiscuss`
+- Body: `FlowDiscussBody`
+- Response: `Notices`
+
 ### `POST /api/v1/sessions/{id}/jobs/{job}/{action}`
 
 A control of one of the session's jobs (the job controls spec): `action` is `start` (start a queued job now, past the queue's fit), `park` or `unpark` (a waiting job), `pause` or `resume` (a running one). Any other action is 404 (`no such action`), a malformed `job` 400, and a refusal, a job that is not the session's included, the model's 409.
@@ -168,7 +178,7 @@ A control of one of the session's jobs (the job controls spec): `action` is `sta
 
 ### `POST /api/v1/sessions`
 
-`{workspace, title, prompt}` and the optional `account`, `model`, `permission_mode`, `effort`: creates and starts a session as `loom session new` does; 201 `{id, notices}`. The prompt is at most 64 KiB and the title as `core.CheckNewTitle` says; an override that is no registered account, no model in `config.ClaudeModelAliases()`, no mode in `config.ClaudePermissionModes` or no effort in `config.ClaudeEfforts` is 400, and a workspace that is full or read-only, a title the workspace holds, or remote control the account's login can't use is 409.
+`{workspace, title, prompt}` (`workspace` is an ID as a JSON number or a registered name as a JSON string) and the optional `account`, `model`, `permission_mode`, `effort` and `mcp_servers` (`{<name>: {command, args, env}}`, at most 8 servers, a Claude workspace only; the limits are `session.ValidateMCPServers`'s): creates and starts a session as `loom session new` does, owned by the integration token that asks; 201 `{id, notices}`. The prompt is at most 64 KiB; a bad override or `mcp_servers` is 400 with a text that quotes no value, and a full or read-only workspace, a taken title or remote control the login can't use is 409.
 
 - Auth: the device cookie
 - Success: 201
@@ -185,6 +195,24 @@ A control of one of the session's jobs (the job controls spec): `action` is `sta
 - Client: `launchDefaults`
 - Query: `LaunchDefaultsParams`
 - Response: `LaunchDefaults`
+
+### `GET /api/v1/workspaces`
+
+`[{name, label}]`: the registered workspaces the daemon serves, in registry order, after rereading the registry. The unnamed global workspace is left out. An unreadable registry is 503.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `workspaces`
+- Response: `WorkspaceEntry[]`
+
+### `GET /api/v1/sessions/{id}`
+
+The `Session` object the stream's snapshot carries for that session, with its jobs. An unknown session or a workspace terminal is 404.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `session`
+- Response: `Session`
 
 ### `PUT /api/v1/device`
 
@@ -374,13 +402,14 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 
 ### `CreateBody`
 
-- `workspace?`: `number`
+- `workspace?`: `unknown`
 - `title?`: `string`
 - `prompt?`: `string`
 - `account?`: `string`
 - `model?`: `string`
 - `permission_mode?`: `string`
 - `effort?`: `string`
+- `mcp_servers?`: `Record<string, McpServer>`
 
 ### `Created`
 
@@ -459,6 +488,12 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `this`: `number | null`
 - `error`: `string`
 
+### `FlowDiscussBody`
+
+- `run?`: `string`
+- `key?`: `string`
+- `text?`: `string`
+
 ### `FlowDoc`
 
 - `path`: `string`
@@ -475,6 +510,13 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `text`: `string`
 - `verdict`: `string`
 - `job`: `number`
+
+### `FlowOption`
+
+- `answer`: `string`
+- `note`: `string`
+- `redo`: `boolean`
+- `recommended`: `boolean`
 
 ### `FlowOther`
 
@@ -505,6 +547,13 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `recommend`: `string`
 - `words`: `string[] | null`
 - `free`: `boolean`
+- `context`: `string`
+- `options`: `FlowOption[] | null`
+- `meanings`: `Record<string, string> | null`
+- `thread`: `FlowTurn[] | null`
+- `discuss`: `boolean`
+- `replying`: `boolean`
+- `earlier`: `number`
 
 ### `FlowResumeBody`
 
@@ -566,7 +615,16 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `updated`: `string`
 - `unreadable`: `string`
 - `spent`: `number | null`
+- `replying`: `boolean`
 - `pipeline`: `FlowPipeline | null`
+
+### `FlowTurn`
+
+- `owner`: `boolean`
+- `text`: `string`
+- `options`: `FlowOption[] | null`
+- `replying`: `boolean`
+- `failed`: `string`
 
 ### `Flows`
 
@@ -655,6 +713,12 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `session`: `number`
 - `title`: `string`
 - `flow`: `FlowSummary`
+
+### `McpServer`
+
+- `command?`: `string`
+- `args?`: `string[]`
+- `env?`: `Record<string, string>`
 
 ### `MdNode`
 
@@ -891,6 +955,11 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `name`: `string`
 - `label`: `string`
 - `shown`: `boolean`
+
+### `WorkspaceEntry`
+
+- `name`: `string`
+- `label`: `string`
 
 ### `Workspaces`
 

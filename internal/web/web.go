@@ -46,7 +46,16 @@ type Layer struct {
 	// and the unbinding take it for.
 	bindMu sync.Mutex
 	srv    *http.Server
+	ln     net.Listener // the listener srv serves, which a test closes to stop it
 	closed bool
+
+	// phoneDown carries a phone listener's serve that stopped by itself to the
+	// drain (applyPhoneDown).
+	phoneDown chan phoneDown
+
+	// integ is the integration listener's own state, apart from the phone
+	// listener's: the two bind, retry and stop each on their own.
+	integ integrationState
 
 	// applied, rev and reported are the drain's own: whether it has acted on
 	// a published WebView yet, the Rev of the last one it acted on, and
@@ -168,6 +177,8 @@ func Start(o Options) (*Layer, error) {
 		done:     make(chan struct{}),
 		drained:  make(chan struct{}),
 	}
+	l.phoneDown = make(chan phoneDown, 1)
+	l.integ.down = make(chan integrationDown, 1)
 	l.startParts()
 	go l.drain()
 	log.For("web").Info("web.started", "host", l.hostname, "build", l.build)
@@ -188,8 +199,9 @@ func (l *Layer) Close() {
 // stop is the layer's one stop, shared by Close and fail: whichever comes
 // first runs it, and any other caller waits until it is complete (sync.Once),
 // so a fail racing a Close neither hangs nor closes anything twice. A non-nil
-// cause is told to the host last, once the drain has returned: a binding the
-// drain was making cannot report "serving" over it.
+// cause is told to the host last, once the drain has returned, for both
+// listeners: a binding the drain was making cannot report "serving" over it,
+// and neither view is left serving over a dead listener.
 func (l *Layer) stop(cause error) {
 	l.stopOnce.Do(func() {
 		l.stopPartsSafely()
@@ -205,6 +217,7 @@ func (l *Layer) stop(cause error) {
 		// report "serving" over the failure.
 		if cause != nil {
 			l.report("", cause)
+			l.reportIntegration(l.integ.rev.Load(), "", cause)
 		}
 	})
 }
@@ -226,7 +239,10 @@ func (l *Layer) stopPartsSafely() {
 func (l *Layer) drain() {
 	defer l.recoverPanic("drain")
 	defer close(l.drained)
-	l.applyWeb(l.client.Web())
+	defer l.stopIntegrationRetry()
+	w := l.client.Web()
+	l.applyWeb(w)
+	l.applyIntegration(w.Integration)
 	for {
 		l.deliver(l.client.Sync())
 		if err := l.client.Err(); err != nil {
@@ -238,6 +254,12 @@ func (l *Layer) drain() {
 			if !ok {
 				return
 			}
+		case d := <-l.phoneDown:
+			l.applyPhoneDown(d)
+		case <-l.integ.retryC:
+			l.retryIntegration()
+		case d := <-l.integ.down:
+			l.integrationStopped(d)
 		case <-l.done:
 			return
 		}
@@ -259,6 +281,7 @@ func (l *Layer) deliver(evs []core.Event) {
 	for _, ev := range evs {
 		if m, ok := ev.(core.ModelChanged); ok {
 			l.applyWeb(m.View.Web)
+			l.applyIntegration(m.View.Web.Integration)
 		}
 	}
 }
@@ -298,6 +321,17 @@ func (l *Layer) applyWeb(v core.WebView) {
 		l.reported = false
 		l.host.WebServing("", nil)
 	}
+}
+
+// reportIntegration tells the host the integration listener's state for rev,
+// and logs a panic from the host rather than raising it.
+func (l *Layer) reportIntegration(rev uint64, addr string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.For("web").Error("web.report_failed", "panic", r)
+		}
+	}()
+	l.host.IntegrationServing(rev, addr, err)
 }
 
 // recoverPanic ends a goroutine of the layer that panicked, and is deferred

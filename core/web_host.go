@@ -65,6 +65,19 @@ type WebHost interface {
 	// not: WebView.Serving, Addr and Error. A non-nil err also raises a
 	// Notice, once per distinct error, which waits for the next TUI.
 	WebServing(addr string, err error)
+	// IntegrationTokenByHash finds the integration token whose hash is hash,
+	// the SHA-256 of the 32 raw bytes the bearer's text decodes to, never of
+	// its text; false for an unknown or revoked one, and for any while
+	// web.json is left alone.
+	IntegrationTokenByHash(hash [32]byte) (name string, ok bool)
+	// TouchIntegrationToken records that the token was used, written at most
+	// once a minute per token.
+	TouchIntegrationToken(name string)
+	// IntegrationServing records that the integration listener listens on
+	// addr, or why it does not: IntegrationView.Serving, Addr and Error. rev
+	// is the IntegrationView.Rev the layer bound (or turned off, or stopped)
+	// for: the model drops a report for any other. It raises no Notice.
+	IntegrationServing(rev uint64, addr string, err error)
 	// RedeemEnrollment trades a remote worker's enrollment token for a worker
 	// and its credential, which is returned once: 32 random bytes as unpadded
 	// base64url, kept only as the SHA-256 of those bytes. The token is spent;

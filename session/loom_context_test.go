@@ -174,3 +174,17 @@ func TestLoomContext_TheFlowFragmentFollowsTheSetting(t *testing.T) {
 	SetFlowEnabled(on, false)
 	assert.NotContains(t, subagentBrief("claude", on, false), "## The agent flow")
 }
+
+// The flow fragment keeps only what is general to flow: loom's superpowers
+// carries the design steps (writing-plans' Supervised offer, the builder
+// check, brainstorming's spike) and flow's design-session guide the
+// procedure, both loaded only when used (the flow injections design).
+func TestLoomContext_TheFlowFragmentKeepsOnlyWhatIsGeneralToFlow(t *testing.T) {
+	flow := string(loomContextFlow)
+	for _, want := range []string{"the owner's to type", "loom flow check-plan", "loom flow path docs/dispatch.md"} {
+		assert.Contains(t, flow, want)
+	}
+	for _, gone := range []string{"**Supervised**", "Subagent-driven", "builder-check", "skeleton", "spike", "loom flow estimate", "## Delivery"} {
+		assert.NotContains(t, flow, gone)
+	}
+}

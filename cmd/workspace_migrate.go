@@ -47,6 +47,7 @@ type migrationInstance struct {
 	ClaudeSessionID      string `json:"claude_session_id,omitempty"`
 	ClaudeTranscriptPath string `json:"claude_transcript_path,omitempty"`
 	Account              string `json:"account,omitempty"`
+	CreatedBy            string `json:"created_by,omitempty"`
 }
 
 type migrationWorktreeData struct {

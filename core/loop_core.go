@@ -133,6 +133,9 @@ func (l *Loop) ResumeFlow(id InstanceID, run string, req ReqID) {
 func (l *Loop) SubmitFlow(submit FlowSubmit, req ReqID) {
 	l.do(func(m *Model) { m.SubmitFlow(submit, req) })
 }
+func (l *Loop) DiscussFlow(id InstanceID, run string, key string, text string, req ReqID) {
+	l.do(func(m *Model) { m.DiscussFlow(id, run, key, text, req) })
+}
 func (l *Loop) SweepBuilds(opts buildsweep.Options, req ReqID) {
 	l.do(func(m *Model) { m.SweepBuilds(opts, req) })
 }
@@ -237,6 +240,21 @@ func (l *Loop) PairDevice(name string) (Pairing, error) {
 // RevokeDevice runs Model.RevokeDevice on the loop.
 func (l *Loop) RevokeDevice(name string) error {
 	return get(l, func(m *Model) error { return m.RevokeDevice(name) })
+}
+
+// ConfigureIntegration runs Model.ConfigureIntegration on the loop.
+func (l *Loop) ConfigureIntegration(listen string) error {
+	return get(l, func(m *Model) error { return m.ConfigureIntegration(listen) })
+}
+
+// AddIntegrationToken runs Model.AddIntegrationToken on the loop.
+func (l *Loop) AddIntegrationToken(name string) (string, error) {
+	return get2(l, func(m *Model) (string, error) { return m.AddIntegrationToken(name) })
+}
+
+// RevokeIntegrationToken runs Model.RevokeIntegrationToken on the loop.
+func (l *Loop) RevokeIntegrationToken(name string) error {
+	return get(l, func(m *Model) error { return m.RevokeIntegrationToken(name) })
 }
 
 // SetWebTerminal runs Model.SetWebTerminal on the loop.

@@ -15,7 +15,7 @@ func TestCheckRoom_RefusesAtTheLimit(t *testing.T) {
 	assert.NoError(t, CheckRoom(InstanceLimit-1))
 	err := CheckRoom(InstanceLimit)
 	require.Error(t, err)
-	assert.Equal(t, "you can't create more than 10 instances", err.Error())
+	assert.Equal(t, "you can't create more than 16 instances", err.Error())
 }
 
 func TestCheckWritable_RefusesALatchedWorkspace(t *testing.T) {

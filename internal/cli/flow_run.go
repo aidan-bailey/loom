@@ -43,7 +43,7 @@ func newFlowRunCmd() *cobra.Command {
 		Short: "Run a plan with the run engine: it drives the stories, asks a headless manager each question it can, and parks on what only the owner can answer",
 	}
 	cmd.AddCommand(newFlowRunStartCmd(), newFlowRunEngineCmd(), newFlowRunWaitCmd(), newFlowRunAnswerCmd(),
-		newFlowRunShowCmd(), newFlowRunListCmd(), newFlowRunCancelCmd(), newFlowRunResumeCmd())
+		newFlowRunShowCmd(), newFlowRunListCmd(), newFlowRunCancelCmd(), newFlowRunResumeCmd(), newFlowRunDiscussCmd())
 	return cmd
 }
 
@@ -154,8 +154,9 @@ func newFlowRunStartCmd() *cobra.Command {
 				return &ExitError{Code: exitUsage, Msg: "loom flow run: loom flow check-plan failed:\n" + strings.TrimSpace(fails)}
 			}
 			var checked struct {
-				Spec    string          `json:"spec"`
-				Stories []flowrun.Story `json:"stories"`
+				Spec        string          `json:"spec"`
+				Constraints bool            `json:"constraints"`
+				Stories     []flowrun.Story `json:"stories"`
 			}
 			if err := json.Unmarshal(raw, &checked); err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: check_plan.py --json: " + err.Error()}
@@ -204,8 +205,9 @@ func newFlowRunStartCmd() *cobra.Command {
 				RecordCopy:  strings.TrimSuffix(blockLine(blocks["supervisor"], "Record copy in the repo: "), "none"),
 				Blocks: flowrun.Blocks{Developer: blocks["developer"], Verifier: blocks["verifier"], Reviewer: blocks["reviewer"],
 					Supervisor: blocks["supervisor"], DocWriter: blocks["doc-writer"], Services: services},
-				Docs:    blocks["doc-writer"] != "", // a flow root from before the doc pass prints no [doc-writer] block
-				Stories: checked.Stories,
+				Docs:        blocks["doc-writer"] != "", // a flow root from before the doc pass prints no [doc-writer] block
+				Constraints: checked.Constraints,
+				Stories:     checked.Stories,
 			}
 			// The engine commits these when a gate run leaves only them changed
 			// (feedback thread 22); an older flow root prints no such line.
@@ -782,7 +784,10 @@ func newFlowRunAnswerCmd() *cobra.Command {
 			if err := flowrun.Save(path, st); err != nil {
 				return &ExitError{Code: exitNotRun, Msg: "loom flow run: the state: " + err.Error()}
 			}
-			if err := flowDaemon(c, func(d *client) error { return d.queueEngine(st, cwd) }); err != nil {
+			if err := flowDaemon(c, func(d *client) error {
+				d.cancelTurn(c.ErrOrStderr(), "loom flow run answer: ", dirs.agents, st.Answers[len(st.Answers)-1].Thread)
+				return d.queueEngine(st, cwd)
+			}); err != nil {
 				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("%v; the answer is kept, and loom flow run resume %s queues the engine", err, id)}
 			}
 			if err := flowrun.Save(path, st); err != nil {
@@ -960,8 +965,15 @@ func newFlowRunCancelCmd() *cobra.Command {
 						return err
 					}
 				}
-				if n := len(st.Agents); n > 0 && agentRecorded(dirs.agents, st.Agents[n-1]) {
-					if _, _, err := d.cancelAgentRun(dirs.agents, st.Agents[n-1]); err != nil {
+				// Every run in flight is cancelled, not the last named: a lane
+				// partner works while the run is parked, and a discussion turn
+				// is named after it. A step named before it started has no
+				// record and nothing to cancel.
+				for _, name := range st.Agents {
+					if !agentRecorded(dirs.agents, name) {
+						continue
+					}
+					if _, _, err := d.cancelAgentRun(dirs.agents, name); err != nil {
 						return err
 					}
 				}

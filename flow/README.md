@@ -11,9 +11,10 @@ Moved into loom from the private claude-flow repo at d937675 on 2026-11-05. Its 
 | `plugin/.claude-plugin/plugin.json` | the plugin's manifest, name `flow` |
 | `plugin/agents/` | the 15 pinned agents: `drafter`, `junior-dev`, `intermediate-dev`, `senior-dev`, `doc-writer`, `verifier`, `spec-reviewer`, `code-quality-reviewer`, `story-reviewer`, `skeleton-reviewer`, `risk-reviewer`, `premise-check`, `recon`, `glance`, `manager` |
 | `plugin/skills/` | `init` and `retro` (owner-started, `disable-model-invocation: true`) and `habits` (preloaded by the developers) |
-| `plugin/docs/` | `plugin/docs/dispatch.md`, `plugin/docs/records.md` |
+| `plugin/docs/` | `plugin/docs/dispatch.md`, `plugin/docs/design-session.md` (the design session's side of the supervised option), `plugin/docs/records.md` |
 | `lib/` | the Python and bash tools, their tests (`*_test.py`, `lib/test.sh`), `lib/guarded-agents.txt`, `lib/banned-tokens.txt`, `lib/prices.toml`, `lib/estimates.toml` (the mechanical form's code cap) |
-| `embed.go` | the Go package: the embed, `Write`, `RosterID`, `Guarded`, `GuardedMode`, `IsRoot` |
+| `superpowers/` | loom's copy of superpowers, specialised for Claude Code: a squashed subtree of obra/superpowers; `superpowers/UPSTREAM.md` names the upstream version and lists every change loom made |
+| `embed.go` | the Go package: the embed, `Write`, `SuperpowersDir`, `RosterID`, `Guarded`, `GuardedMode`, `IsRoot` |
 | `PROVENANCE.md` | pin changes from the move on |
 
 ## Names
@@ -22,7 +23,7 @@ Claude namespaces a plugin's names: the skills are `/flow:init`, `/flow:retro` a
 
 ## A launch's copy
 
-`session` writes a copy into each Claude launch's hooks folder, `<hooks folder>/flow/`, as `Write` lays it out: `plugin/`, `lib/` without its tests, and `ROSTER`, the roster ID (`loom flow roster <12 hex>`, the SHA-256 over `plugin/`'s files). The launch gets `--plugin-dir <hooks folder>/flow/plugin`, `LOOM_FLOW_ROOT=<hooks folder>/flow`, and a PreToolUse hook on Bash, Write and Edit running `loom flow guard`, which runs `lib/git_guard.py` for the agents `lib/guarded-agents.txt` lists. The `flow` setting (`config.json`, default on) turns all of it off.
+`session` writes a copy into each Claude launch's hooks folder, `<hooks folder>/flow/`, as `Write` lays it out: `plugin/`, `lib/` without its tests, `superpowers/` (its manifest, agents, hooks, skills and licence; scripts keep their execute bit), and `ROSTER`, the roster ID (`loom flow roster <12 hex>`, the SHA-256 over `plugin/`'s files). The launch gets `--plugin-dir <hooks folder>/flow/plugin` and `--plugin-dir <hooks folder>/flow/superpowers` (Claude loads that copy in place of an installed superpowers), `LOOM_FLOW_ROOT=<hooks folder>/flow`, and a PreToolUse hook on Bash, Write and Edit running `loom flow guard`, which runs `lib/git_guard.py` for the agents `lib/guarded-agents.txt` lists. The `flow` setting (`config.json`, default on) turns all of it off.
 
 ## Tools
 

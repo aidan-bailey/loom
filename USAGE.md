@@ -336,7 +336,7 @@ Use the workspace terminal for work that needs unrestricted access to the root c
 | `W` | Open workspace picker |
 | `w` | Open the work view: the host's job queue (see [The Work Queue](#the-work-queue)) |
 | `F` | Open the feedback view: the notes sessions filed about loom (see [Feedback from Sessions](#feedback-from-sessions)) |
-| `A` | Answer the selected session's open flow question: a card shows the question, the manager's reading and recommendation, and any paths; a number key sends a listed answer, `Tab` switches to typing one where the question takes text (`Enter` sends it), `Esc` closes. A pipeline's gate card (the skeleton to approve, the draft to start the run from) shows its longer body and, on the skeleton, takes a typed note to send it back; the ended and unreadable cards say so. Not available in overview mode |
+| `A` | Answer the selected session's open flow question (the status line offers it while the selected session has one): a card shows what happened, the question, the manager's reading, its fix options (its pick marked), each word with what it does, any paths, and your discussion with the manager. A number key sends an option or a word (the options first, then the words, then the options of the manager's newest reply that proposed some); `Tab` switches to the text field, where `Enter` asks the manager (while it replies, Enter waits) and `ctrl+s` sends the text as your answer where the question takes one (on a card with no discussion, `Enter` sends the answer; once the discussion has had its turns, `Enter` sends nothing and `ctrl+s` answers); `PgUp`/`PgDn` scroll the discussion, and a reply shows without reopening the card; `Esc` closes. A pipeline's gate card (the skeleton to approve, the draft to start the run from) shows its longer body and, on the skeleton, takes a typed note to send it back; the ended and unreadable cards say so. Not available in overview mode |
 | `S` | Open settings (edit the workspace's config.json: Default Program, Branch Prefix, Base Branch, Profiles, Claude Preferences, Theme; Build Sweep, Job Borrowing and Web Terminal, which apply to all workspaces; Accounts) |
 | `{` / `l` | Previous workspace tab |
 | `}` / `;` | Next workspace tab |
@@ -727,7 +727,9 @@ and answers only phones you have paired.
   is on and the session runs, **info**, and **mockup** while the
   brainstorming skill's visual companion runs in the session's worktree
   (marked when its screen changed in the latest turn): the page the
-  companion shows, sandboxed, with a full-screen view. A **flow** tab
+  companion shows, sandboxed, with a full-screen view (loom reads it
+  with the session key the companion writes, which superpowers 6 and
+  later require). A **flow** tab
   shows while the session's worktree holds a flow (a plan with the
   `plan_join` marker or a `**Spec:**` line on its branch, a run of
   `loom flow run`, or a spec still in design), dotted amber while its run
@@ -747,12 +749,17 @@ and answers only phones you have paired.
   pipeline's cards push in the same way (`<plan title>: approve the
   skeleton`, `drafted, start the run?`, the outcome, `the pipeline needs
   fixing by hand`), and the ends of its own draft and run push nothing
-  beyond them. The board's card is the one
-  flow screen that answers: a button sends a word, the text field sends a
-  typed answer (on a pipeline's skeleton, a note to send it back), and an
-  engine-lost card has a resume button; the other
-  flow screens only show. A live pipeline's state leads the board's phase
-  line. A strip under the tabs shows the session's state
+  beyond them. The
+  board's card is the one
+  flow screen that answers: it shows what happened, the manager's fix
+  options (its pick marked) and each word with what it does; a button
+  sends an option or a word, the text field's **Ask** sends a message to
+  the manager, whose reply (with any options it proposes) shows in the
+  card's discussion, and **Answer with this** sends the text as your
+  answer where the question takes one (on a pipeline's skeleton, the
+  field takes a note and **Send back** sends it back); an engine-lost card has a resume
+  button; the other flow screens only show. A live pipeline's state leads the
+  board's phase line. A strip under the tabs shows the session's state
   and age, its line counts, its pull request and its account's usage; tap
   it for the info tab. The
   conversation is its recent turns: each prompt (yours, a background
@@ -1074,6 +1081,19 @@ and the restarted daemon adopts the jobs that are still running (see
 | The fleet is greyed with every action off | The app shows its last snapshot until the stream is back |
 | No notifications | The app is not installed to the Home Screen, notifications are off or paused for the device, the origin is a development `http://127.0.0.1:<port>` or `http://localhost:<port>` (push needs `https`), or `loom web devices` shows `expired` or `failing` |
 | `loom web enable` says the daemon did not say whether it serves | The web layer may have stopped (a panic, or it failed to start with the daemon, which is only logged), and `loom web status` then shows `Serving: no` with no reason. Restart the daemon to start it again (`systemctl --user restart loom`, or see [The Loom Daemon](#the-loom-daemon)); sessions keep running; the daemon's `serve.log` says what happened |
+
+### Integration API
+
+A second listener for programs on this machine, such as Weaver. It takes a bearer token only: no cookie, no Host or Origin check, plain HTTP. The phone web's listener still refuses a bearer.
+
+Set it up with `loom integration enable --listen 127.0.0.1:7421` and `loom integration token add weaver`, then send `Authorization: Bearer <token>` with each request.
+
+It serves nine routes, and every other path is a 404: `GET /api/v1/workspaces`, `POST /api/v1/sessions`, `GET /api/v1/sessions/{id}`, `GET /api/v1/sessions/{id}/turns`, `POST /api/v1/sessions/{id}/send`, `POST /api/v1/sessions/{id}/asks/{ask}/answer`, and `POST /api/v1/sessions/{id}/pause`, `/resume` and `/kill`. Their bodies are in [`docs/specs/web-api.md`](docs/specs/web-api.md).
+
+- **Create.** `workspace` is an ID or a registered name. `mcp_servers` (`{<name>: {command, args, env}}`, at most 8, a Claude workspace only) is written 0600 to the workspace's config dir under `mcp/` and removed with the session.
+- **Ownership.** A token reaches only the sessions it created; any other is a 404 `no such session`. Revoking a token and adding one under the same name reaches them again.
+- **Statuses.** 401 `this token is not valid`; 400 `an integration route takes no cookie`; 503 `the request did not finish in time`, where the phone gets a 202.
+- **Security.** A token is a credential for whatever the sessions it creates can do, and a non-loopback bind exposes it to that network.
 
 ### The Work Queue
 
@@ -1471,18 +1491,18 @@ Inside a session loom launched, each tool runs from the session's own copy (`$LO
 | `flow estimate <plan>` | Price a plan skeleton's stories by form (full, mechanical or brief), stage by stage, from the run records or the priors, and print the `**Budget:**` line the owner approves |
 | `flow plan-review --select <plan>` | Which stories the draft engine's plan review reads |
 | `flow join`, `flow premises`, `flow conformance` | The drafting and review tools the draft and run engines run |
-| `flow costs session [<id>] [--since T] [--until T] [--plan P]`, `flow costs records [FILE …]`, `flow costs run <run>`, `flow costs draft <draft> [--json]` | Token usage and API-price cost of a session's agents, totals over run records, a run's manager sessions and headless agent runs, or a draft's agent runs |
+| `flow costs session [<id>] [--since T] [--until T] [--plan P]`, `flow costs records [FILE …]`, `flow costs run <run>`, `flow costs draft <draft> [--json]`, `flow costs reprice [--write] [FILE …]` | Token usage and API-price cost of a session's agents, totals over run records, a run's manager sessions and headless agent runs, or a draft's agent runs; `reprice` prices records whose starting session ran on a model priced only later (a dry run without `--write`) |
 | `flow doctor` | Check that a supervised run can start here (`flow conf doctor`) |
 | `flow check-agents` | Lint the flow plugin's agents and skills |
 | `flow wait start <name> -- <cmd>`, `flow wait wait (<name> \| --job <N>) [secs]` | Queue a long step for an agent as a job and print its ID; wait for it inside a turn (75: still running, 70: lost); refuses polls |
-| `flow agent run <role> [--effort E] [--name N] < brief`, `flow agent wait [<id>] [secs]`, `flow agent answer <id> < answer`, `flow agent show\|list\|cancel [<id>]` | Run a flow agent headless as an agent job (inside a session: its account, flow root and permission mode, the git guard, your plugins off), wait for its report inside a turn (0: a report, 1: failed or cancelled, 75: running), and resume it with an answer (a run that finished takes a second brief the same way) |
-| `flow run start <plan> [--pipeline <id>]`, `flow run wait [<run>]`, `flow run answer <run> --from spec\|owner [--key <key>] < answer`, `flow run resume [<run>] [--auto]`, `flow run show\|list\|cancel [<run>]` | The run engine: queue the engine (`--pipeline <id>` stores the pipeline record's id in the state and refuses, exit 2, a record that is missing, unreadable, newer, another plan's, not `drafted`, or not approved under the pipeline's launch; its engine is a `run` job; it refuses unless `claude_permission_mode` is `auto` or `bypassPermissions`, since its agents run headless), wait with no cap until it parks on a question or ends (0: parked or ended, 1: cancelled or the engine lost, with its cause; a restarted daemon is joined again; a newer one is carried on under by re-executing its build, else ends it at once, exit 125: resume the run with the new loom), answer the question in the form it takes (a decision, or `stop`, `accept`, `retry`, `continue`; an answer that carries an edited plan re-reads its stories' line ranges) and say where the answer came from (`spec`: settled without you; `owner`: you were asked), which the record counts (`--key` refuses an answer to any question but the one named), queue a lost engine again (`--auto` is the daemon's automatic resume, once per loss: it does nothing for an engine that isn't lost and refuses a run it resumed whose engine has made no progress since), or cancel the run and write its record (the engine and a cancel commit the record's in-repo copy by pathspec when the profile names a directory). For a pipeline's engine, `answer` (`--from owner` only) and `resume` (not `--auto`) from a shell that is neither the daemon's own command nor under the pipeline's launch queue nothing themselves: they ask the daemon, as the board does, which runs them under the pipeline's launch, flow copy and account. |
-| `flow draft start <plan> [--pipeline <id>]`, `flow draft wait [<draft>]`, `flow draft answer <draft> --from spec\|owner [--key <key>] < answer`, `flow draft resume [<draft>] [--auto]`, `flow draft show\|list\|cancel [<draft>]` | The draft engine: queue it (the owner's approval starts it) from a committed skeleton (`--pipeline <id>` names its pipeline, stores the pipeline record's id in the state and refuses, exit 2, a record that is missing, unreadable, newer, another plan's, not `submitted`, or not approved under the pipeline's launch; its engine is a `run` job; it refuses unless `claude_permission_mode` is `auto` or `bypassPermissions`, a dirty tree, a failing skeleton check, a plan that names no spec, and any run or draft here that hasn't ended; a drafts directory an ended draft of the plan names is moved aside to `<dir>.<draft>`, any other with files is refused), wait with no cap until it parks on a question or ends (as `flow run wait` does), answer the question in the form it takes (a decision, or `stop`, `accept`, `continue`; `continue` on a moved tree takes only the plan file changed, and the last round of a question the engine asked in rounds, its fifth, takes only `stop` or `continue`, whatever its kind), queue a lost engine again (`--auto` is the daemon's, once per loss), or cancel the draft: its engine and every agent run in flight, the drafts and the plan file left as they are; `show` prints each story's row and, once the draft has ended, its summary. For a pipeline's engine, `answer` (`--from owner` only) and `resume` (not `--auto`) from a shell that is neither the daemon's own command nor under the pipeline's launch queue nothing themselves: they ask the daemon, as the board does, which runs them under the pipeline's launch, flow copy and account. |
+| `flow agent run <role> [--effort E] [--name N] < brief`, `flow agent wait [<id>] [secs]`, `flow agent answer <id> < answer`, `flow agent show\|list\|cancel [<id>]`, `flow agent follow <id>` | Run a flow agent headless as an agent job (inside a session: its account, flow root and permission mode, the git guard, your plugins off), wait for its report inside a turn (0: a report, 1: failed or cancelled, 75: running), and resume it with an answer (a run that finished takes a second brief the same way); `follow` waits up to a day for a run to end and records its report, as the follower job of a discussion turn does |
+| `flow run start <plan> [--pipeline <id>]`, `flow run wait [<run>]`, `flow run answer <run> --from spec\|owner [--key <key>] < answer`, `flow run resume [<run>] [--auto]`, `flow run show\|list\|cancel [<run>]`, `flow run discuss <run> --key <key> < message` | The run engine: queue the engine (`--pipeline <id>` stores the pipeline record's id in the state and refuses, exit 2, a record that is missing, unreadable, newer, another plan's, not `drafted`, or not approved under the pipeline's launch; its engine is a `run` job; it refuses unless `claude_permission_mode` is `auto` or `bypassPermissions`, since its agents run headless), wait with no cap until it parks on a question or ends (0: parked or ended, 1: cancelled or the engine lost, with its cause; a restarted daemon is joined again; a newer one is carried on under by re-executing its build, else ends it at once, exit 125: resume the run with the new loom), answer the question in the form it takes (a decision, or `stop`, `accept`, `retry`, `continue`; an answer that carries an edited plan re-reads its stories' line ranges) and say where the answer came from (`spec`: settled without you; `owner`: you were asked), which the record counts (`--key` refuses an answer to any question but the one named), queue a lost engine again (`--auto` is the daemon's automatic resume, once per loss: it does nothing for an engine that isn't lost and refuses a run it resumed whose engine has made no progress since), or cancel the run and write its record (the engine and a cancel commit the record's in-repo copy by pathspec when the profile names a directory); `discuss` asks the manager about the open question named by `--key` (at most 4 KiB on stdin) and returns once the turn is queued: the turn continues the session of the manager step that handed the question over, or of the turn before, edits nothing, and replies in prose with options, which the card shows; a question takes 12 turns, one at a time, a run with no spec has no manager to ask, and an answer cancels a turn still replying. For a pipeline's engine, `answer` (`--from owner` only) and `resume` (not `--auto`) from a shell that is neither the daemon's own command nor under the pipeline's launch queue nothing themselves: they ask the daemon, as the board does, which runs them under the pipeline's launch, flow copy and account. |
+| `flow draft start <plan> [--pipeline <id>]`, `flow draft wait [<draft>]`, `flow draft answer <draft> --from spec\|owner [--key <key>] < answer`, `flow draft resume [<draft>] [--auto]`, `flow draft show\|list\|cancel [<draft>]`, `flow draft discuss <draft> --key <key> < message` | The draft engine: queue it (the owner's approval starts it) from a committed skeleton (`--pipeline <id>` names its pipeline, stores the pipeline record's id in the state and refuses, exit 2, a record that is missing, unreadable, newer, another plan's, not `submitted`, or not approved under the pipeline's launch; its engine is a `run` job; it refuses unless `claude_permission_mode` is `auto` or `bypassPermissions`, a dirty tree, a failing skeleton check, a plan that names no spec, and any run or draft here that hasn't ended; a drafts directory an ended draft of the plan names is moved aside to `<dir>.<draft>`, any other with files is refused), wait with no cap until it parks on a question or ends (as `flow run wait` does), answer the question in the form it takes (a decision, or `stop`, `accept`, `continue`; `continue` on a moved tree takes only the plan file changed, and the last round of a question the engine asked in rounds, its fifth, takes only `stop` or `continue`, whatever its kind), queue a lost engine again (`--auto` is the daemon's, once per loss), or cancel the draft: its engine and every agent run in flight, the drafts and the plan file left as they are; `show` prints each story's row and, once the draft has ended, its summary; `discuss` asks the manager about the open question, as `flow run discuss` does. For a pipeline's engine, `answer` (`--from owner` only) and `resume` (not `--auto`) from a shell that is neither the daemon's own command nor under the pipeline's launch queue nothing themselves: they ask the daemon, as the board does, which runs them under the pipeline's launch, flow copy and account. |
 | `flow submit <plan>`, `flow pipelines` | The design session's hand-off: `submit` (inside a session loom launched) checks the committed skeleton (a **Budget:** line, a clean tree with the plan and spec committed, the permission mode, the doctor, no roster of the repo's own, an estimate within 16 KiB), refusing with exit 2 and sending nothing, then asks the daemon to write the pipeline record; the first gate then waits on the board. `pipelines` lists this worktree's pipeline records and their states from the files, calling no daemon |
 | `flow approve <plan>`, `flow send-back <plan> --note <text>`, `flow start <plan>`, `flow cancel <plan>` | The owner's gates for a pipeline, asked of the daemon for the session whose worktree is the current one: `approve` at the first gate (the skeleton) pauses the design session and starts the draft; `send-back` at the same gate removes the pipeline's record and hands the design session the note (not empty, at most 48 KiB, and not one of the words `approve`, `start`, `cancel`, `done`); `start` at the second gate (drafted) starts the run; `cancel` works in any state before `ended`, stopping the live engine, and says `nothing to cancel` for a pipeline that has ended. They run from a shell outside loom and are refused (exit 2) inside any process loom launched, the design session's pane included: no agent passes a gate. The board and the TUI send the same words |
 | `flow gates start (--story <commits>… \| --final)`, `flow gates wait [<run>] [secs]`, `flow gates cancel [<run>]` | Queue a story's gates or the final gates as a chain of jobs, wait for the run inside a turn and print each step's verdict (0: passed, 1: failed, 75: not ended, or the daemon still away after a restart), or cancel it; a start or wait that loses the daemon mid-submit joins it again and queues no gate twice |
 | `flow guard` | Loom's PreToolUse hook: the guard for flow's developers (no sweeping or history-rewriting git), drafter (read-only git, writes under its drafts directory) and manager (read-only git, writes to the plan file alone); reads the hook's JSON on stdin |
-| `flow path <file>` | The absolute path of a file in this session's copy of the plugin (`docs/dispatch.md`, …); inside a session only |
+| `flow path <file>` | The absolute path of a file in this session's copy of the plugin (`docs/dispatch.md`, `docs/design-session.md`, …); inside a session only |
 | `flow import <checkout>` | Copy a standalone flow checkout's run records into `~/.loom/flow/records` (an identical one is skipped, a differing one refused and listed: exit 1) and print where each of its profiles belongs |
 
 ### Web Subcommands
@@ -1498,6 +1518,17 @@ Inside a session loom launched, each tool runs from the session's own copy (`$LO
 | `web devices [--json]` | Each device: name, when paired, last seen, notifications, push state (`ok`, `expired`, `failing: <status>`, or none) |
 | `web revoke <name>` or `web revoke --all` | Unpair a device, or every device: its app returns to pairing and its push subscription is dropped |
 | `web status` | The settings, whether the web app serves or why not, its local origin (the `Local:` row), the number of devices and the `Terminal:` switch |
+
+### Integration Subcommands
+
+| Command | Description |
+|---------|-------------|
+| `integration enable --listen <addr>` | Turn the integration API on, or move it: `--listen` is any IP address and port, such as `127.0.0.1:7421`. The daemon applies it at once and retries a failed bind every 30 s; the command waits up to 5 s and says whether it serves. It warns on stderr for a non-loopback address, and more strongly for `0.0.0.0` and `[::]`. The same values while it serves change nothing |
+| `integration disable` | Turn the integration API off; its tokens are kept |
+| `integration status` | The settings, whether it serves (its address, or why not) and each token's created and last-used times |
+| `integration token add <name>` | Mint a token: it is the only thing printed on stdout, once, and stderr says it is not shown again. At most 16 tokens, names of 1 to 32 characters |
+| `integration token list [--json]` | Each token's name, when it was made and when it was last used (never the token) |
+| `integration token revoke <name>` | Revoke a token: its bearer is refused from then on |
 
 ### Worker Subcommands
 
@@ -1536,6 +1567,10 @@ loom session send fix-login -w my-project --from po --wait --text "Status?"
 # Serve the fleet to a phone, then pair it
 loom web enable --listen 127.0.0.1:7420 --origin https://loom.example.com
 loom web pair --name iPhone
+
+# Serve the integration API to a program on this machine, and mint its token
+loom integration enable --listen 127.0.0.1:7421
+loom integration token add weaver
 ```
 
 ---

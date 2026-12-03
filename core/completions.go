@@ -170,6 +170,14 @@ func (m *Model) deliverStart(r StartResult) {
 		}
 		m.notifyErr(r.Err)
 		m.emit(InstancesChanged{})
+		// Reserve the MCP config path until the removal job reports: a
+		// same-name create in the gap would write the file the job deletes.
+		if inst.ConfigDir != "" {
+			if m.mcpHeld == nil {
+				m.mcpHeld = make(map[string]int)
+			}
+			m.mcpHeld[session.MCPConfigPath(inst.ConfigDir, inst.Title)]++
+		}
 		m.spawn(killUnstarted(inst))
 		return
 	}

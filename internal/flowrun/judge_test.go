@@ -142,7 +142,7 @@ func TestRun_AnOwnerVerdictParksTheCard(t *testing.T) {
 	require.NoError(t, runSettled(st, f))
 	require.Equal(t, Parked, st.Status)
 	assert.Equal(t, Question{Key: ctxKey, Kind: KindNeedsContext, Story: "1", Text: "Which colour?", Paths: []string{"/reports/r-s1-dev1"}, At: "h0",
-		Ask: "Which tint is it?", Reading: "The spec says blue once and teal once.", Recommend: "blue"}, *st.Question)
+		Ask: "Which tint is it?", Reading: "The spec says blue once and teal once.", Recommend: "blue", Manager: flowcore.MgrStep("r", "s1-", ctxKey, 1)}, *st.Question)
 	assert.Empty(t, st.Answers)
 	drive(t, st, f, map[string]string{ctxKey: "teal"})
 	assert.Equal(t, Done, st.Status)

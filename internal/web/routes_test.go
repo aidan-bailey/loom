@@ -740,6 +740,8 @@ func TestRoutes_TheReadRoutesAreOnTheTable(t *testing.T) {
 		{http.MethodGet, "/api/v1/sessions/{id}/flow", "flow", http.StatusOK, reflect.TypeFor[flowParams](), nil, reflect.TypeFor[flowJSON]()},
 		{http.MethodGet, "/api/v1/sessions/{id}/flow/doc", "flowDoc", http.StatusOK, reflect.TypeFor[flowDocParams](), nil, reflect.TypeFor[flowDocJSON]()},
 		{http.MethodGet, "/api/v1/flows", "flows", http.StatusOK, nil, nil, reflect.TypeFor[flowsJSON]()},
+		{http.MethodGet, "/api/v1/workspaces", "workspaces", http.StatusOK, nil, nil, reflect.TypeFor[workspaceListJSON]()},
+		{http.MethodGet, "/api/v1/sessions/{id}", "session", http.StatusOK, nil, nil, reflect.TypeFor[sessionJSON]()},
 	})
 }
 
@@ -775,6 +777,36 @@ func TestAPI_FlowAnswerReachesCoreWithItsFieldsAndAnswers409WithItsText(t *testi
 	assert.Contains(t, env.logged(), loggedAction{device: "phone", name: "flow-answer", session: id, result: "409 " + text})
 }
 
+func TestAPI_FlowDiscussWithAnEmptyFieldIsBadRequestAndReachesNoModel(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running)}})
+	path := fmt.Sprintf("/api/v1/sessions/%d/flow/discuss", env.ids["one"])
+	for field, body := range map[string]map[string]any{
+		"run":  {"run": "", "key": "k", "text": "why?"},
+		"key":  {"run": "r", "key": "", "text": "why?"},
+		"text": {"run": "r", "key": "k", "text": ""},
+	} {
+		status, out := env.do(http.MethodPost, path, body)
+		assert.Equal(t, http.StatusBadRequest, status, field)
+		assert.Contains(t, apiErrorOf(t, out), field)
+	}
+	env.rb.mu.Lock()
+	defer env.rb.mu.Unlock()
+	assert.Empty(t, env.rb.flowDiscuss)
+}
+
+func TestAPI_FlowDiscussReachesCoreWithItsFieldsAndAnswers409WithItsText(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running)}})
+	id := env.ids["one"]
+	status, out := env.do(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/flow/discuss", id), map[string]any{"run": "r1", "key": "k1", "text": "why?"})
+	assert.Equal(t, http.StatusConflict, status)
+	text := apiErrorOf(t, out)
+	assert.True(t, strings.HasPrefix(text, "discuss a flow of one: "), text)
+	env.rb.mu.Lock()
+	assert.Equal(t, []flowDiscussCall{{id, "r1", "k1", "why?"}}, env.rb.flowDiscuss)
+	env.rb.mu.Unlock()
+	assert.Contains(t, env.logged(), loggedAction{device: "phone", name: "flow-discuss", session: id, result: "409 " + text})
+}
+
 func TestAPI_FlowResumeWithAnEmptyRunIsBadRequestAndReachesNoModel(t *testing.T) {
 	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running)}})
 	status, out := env.do(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/flow/resume", env.ids["one"]), map[string]any{"run": ""})
@@ -802,6 +834,7 @@ func TestRoutes_TheFlowRoutesAreOnTheTable(t *testing.T) {
 	requireRows(t, []tableRow{
 		{http.MethodPost, "/api/v1/sessions/{id}/flow/answer", "flowAnswer", http.StatusOK, nil, reflect.TypeFor[flowAnswerBody](), reflect.TypeFor[noticesJSON]()},
 		{http.MethodPost, "/api/v1/sessions/{id}/flow/resume", "flowResume", http.StatusOK, nil, reflect.TypeFor[flowResumeBody](), reflect.TypeFor[noticesJSON]()},
+		{http.MethodPost, "/api/v1/sessions/{id}/flow/discuss", "flowDiscuss", http.StatusOK, nil, reflect.TypeFor[flowDiscussBody](), reflect.TypeFor[noticesJSON]()},
 	})
 }
 
@@ -928,6 +961,8 @@ func TestRoutes_TheTableHoldsExactlyTheRoutesOfTheAPI(t *testing.T) {
 		"POST /api/v1/pair pair",
 		"GET /api/v1/push-key pushKey",
 		"POST /api/v1/sessions create",
+		"GET /api/v1/workspaces workspaces",
+		"GET /api/v1/sessions/{id} session",
 		"GET /api/v1/launch-defaults launchDefaults",
 		"POST /api/v1/sessions/{id}/send send",
 		"POST /api/v1/sessions/{id}/asks/{ask}/answer answer",
@@ -948,6 +983,7 @@ func TestRoutes_TheTableHoldsExactlyTheRoutesOfTheAPI(t *testing.T) {
 		"GET /api/v1/flows flows",
 		"POST /api/v1/sessions/{id}/flow/answer flowAnswer",
 		"POST /api/v1/sessions/{id}/flow/resume flowResume",
+		"POST /api/v1/sessions/{id}/flow/discuss flowDiscuss",
 		"PUT /api/v1/device putDevice",
 		"PUT /api/v1/quick-replies putQuickReplies",
 		"POST /api/v1/device/push postPush",
@@ -1135,4 +1171,51 @@ func TestRoutes_TheWorkerConnectIsAWorkerPageEntryForAWebSocket(t *testing.T) {
 	assert.Nil(t, rt.resp)
 	assert.Nil(t, rt.query)
 	assert.Nil(t, rt.body)
+}
+
+func TestRoutes_TheIntegrationFlagIsOnTheSevenAndNothingMutatingElse(t *testing.T) {
+	want := map[string]bool{
+		"POST /api/v1/sessions":                        true,
+		"GET /api/v1/sessions/{id}/turns":              true,
+		"POST /api/v1/sessions/{id}/send":              true,
+		"POST /api/v1/sessions/{id}/asks/{ask}/answer": true,
+		"POST /api/v1/sessions/{id}/pause":             true,
+		"POST /api/v1/sessions/{id}/resume":            true,
+		"POST /api/v1/sessions/{id}/kill":              true,
+	}
+	readOnly := map[string]bool{"GET /api/v1/workspaces": true, "GET /api/v1/sessions/{id}": true}
+	seen := map[string]bool{}
+	for _, rt := range (&Layer{}).routes() {
+		if !rt.spec.integration {
+			continue
+		}
+		key := rt.spec.method + " " + rt.spec.path
+		seen[key] = true
+		assert.False(t, rt.spec.open || rt.spec.worker || rt.page, "%s is a browser's JSON route", key)
+		assert.True(t, want[key] || readOnly[key], "%s must not be flagged for the integration listener", key)
+	}
+	for key := range want {
+		assert.True(t, seen[key], "%s is flagged", key)
+	}
+}
+
+func TestTyped_AnIntegrationCallerIsNever202(t *testing.T) {
+	l, got := newRouteLayer()
+	rt := typed(l, spec{method: http.MethodGet, path: "/api/v1/echo", log: "echo", client: "echo", ok: http.StatusOK},
+		func(c *call, _ struct{}) (echoOut, error) { return echoOut{}, errPending })
+	serve := func(device string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		rt.serve(rec, httptest.NewRequest(http.MethodGet, "/api/v1/echo", nil), device)
+		return rec
+	}
+
+	rec := serve(integrationCaller("weaver"))
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.JSONEq(t, `{"error":"the request did not finish in time"}`, rec.Body.String())
+	assert.Equal(t, "503 the request did not finish in time", (*got)[0].result)
+
+	rec = serve("phone")
+	assert.Equal(t, http.StatusAccepted, rec.Code)
+	assert.JSONEq(t, `{"pending":true}`, rec.Body.String())
+	assert.Equal(t, "202 pending", (*got)[1].result)
 }

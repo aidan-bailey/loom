@@ -35,6 +35,18 @@ const managerRole = "manager"
 // jobs' 48 KiB) is a failed report, which the judge hands to the owner with
 // the reason, not an error that stops the engine.
 func (fx *runFX) Manager(name, brief string) (flowrun.Report, error) {
+	return fx.manager(name, brief, true)
+}
+
+// Advisor is Manager with no LOOM_FLOW_PLAN in the run's environment or its
+// record, so its guard refuses every write, on a resume too: the advice step
+// of a question the owner decides (flowcore.Judge.Advise).
+func (fx *runFX) Advisor(name, brief string) (flowrun.Report, error) {
+	return fx.manager(name, brief, false)
+}
+
+// manager is Manager, whose run may edit the plan only when edits says so.
+func (fx *runFX) manager(name, brief string, edits bool) (flowrun.Report, error) {
 	started, err := fx.AgentStarted(name)
 	if err != nil {
 		return flowrun.Report{}, err
@@ -44,9 +56,12 @@ func (fx *runFX) Manager(name, brief string) (flowrun.Report, error) {
 		if err != nil {
 			return flowrun.Report{Status: agentFailed, Why: err.Error()}, nil
 		}
-		plan := fx.plan
-		if !filepath.IsAbs(plan) {
-			plan = filepath.Join(fx.cwd, plan)
+		plan := ""
+		if edits {
+			plan = fx.plan
+			if !filepath.IsAbs(plan) {
+				plan = filepath.Join(fx.cwd, plan)
+			}
 		}
 		argv, err := agentArgv(fx.root, managerRole, "", fx.cwd, []byte(brief), nil, prefix)
 		if msg, ok := refused(err); ok {

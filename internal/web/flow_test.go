@@ -123,13 +123,28 @@ func TestFlowOf_TheBoardAsJSON(t *testing.T) {
 func TestFlowOf_TheQuestionIsTheCard(t *testing.T) {
 	view := core.FlowView{Detail: flowview.FlowDetail{Question: &flowrun.Question{Key: "raw", Kind: flowrun.KindBlocked, Text: "raw text"}}}
 	card := &core.FlowCard{Run: "r", Key: "k1", Kind: "needs-context", Story: "3", Text: "the question", Ask: "may the chip show asks?",
-		Reading: "the spec is silent", Recommend: "show the kind", Paths: []string{"a.go", "b.go"}, Words: []string{"retry", "stop"}, FreeText: true}
+		Reading: "the spec is silent", Recommend: "show the kind", Paths: []string{"a.go", "b.go"}, Words: []string{"retry", "stop"}, FreeText: true,
+		Context: "the chip has no room", Options: []core.FlowOption{{Answer: "show the kind", Note: "short", Recommended: true}, {Answer: "Redo: x", Redo: true}},
+		Meanings: map[string]string{"retry": "runs it again", "stop": "ends the run here"},
+		Thread:   []core.FlowTurn{{Owner: true, Text: "why?"}, {Text: "no room", Options: []core.FlowOption{{Answer: "hide it", Note: "simple"}}}, {Owner: true, Text: "and?"}, {Replying: true}, {Failed: "a usage limit"}},
+		Discuss:  true, Replying: true}
 	raw, err := json.Marshal(flowOf(view, false, card))
 	require.NoError(t, err)
 	var got map[string]any
 	require.NoError(t, json.Unmarshal(raw, &got))
+	opt := func(answer, note string, redo, recommended bool) map[string]any {
+		return map[string]any{"answer": answer, "note": note, "redo": redo, "recommended": recommended}
+	}
+	turn := func(owner bool, text string, options []any, replying bool, failed string) map[string]any {
+		return map[string]any{"owner": owner, "text": text, "options": options, "replying": replying, "failed": failed}
+	}
 	assert.Equal(t, map[string]any{"run": "r", "key": "k1", "kind": "needs-context", "story": "3", "text": "the question", "ask": "may the chip show asks?",
-		"reading": "the spec is silent", "recommend": "show the kind", "paths": []any{"a.go", "b.go"}, "words": []any{"retry", "stop"}, "free": true}, got["question"])
+		"reading": "the spec is silent", "recommend": "show the kind", "paths": []any{"a.go", "b.go"}, "words": []any{"retry", "stop"}, "free": true,
+		"context": "the chip has no room", "options": []any{opt("show the kind", "short", false, true), opt("Redo: x", "", true, false)},
+		"meanings": map[string]any{"retry": "runs it again", "stop": "ends the run here"},
+		"thread": []any{turn(true, "why?", []any{}, false, ""), turn(false, "no room", []any{opt("hide it", "simple", false, false)}, false, ""),
+			turn(true, "and?", []any{}, false, ""), turn(false, "", []any{}, true, ""), turn(false, "", []any{}, false, "a usage limit")},
+		"discuss": true, "replying": true, "earlier": float64(0)}, got["question"])
 }
 
 func TestFlowOf_ACardWithNoPathsOrWordsSendsEmptyLists(t *testing.T) {
@@ -137,6 +152,9 @@ func TestFlowOf_ACardWithNoPathsOrWordsSendsEmptyLists(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), `"paths":[]`)
 	assert.Contains(t, string(raw), `"words":[]`)
+	assert.Contains(t, string(raw), `"options":[]`)
+	assert.Contains(t, string(raw), `"meanings":{}`)
+	assert.Contains(t, string(raw), `"thread":[]`)
 	assert.NotContains(t, string(raw), `"paths":null`)
 	assert.NotContains(t, string(raw), `"words":null`)
 }
@@ -331,4 +349,24 @@ func TestFlowSummaryOf_AsksFollowsTheCardWhenTheSummaryHasNoQuestion(t *testing.
 	assert.Equal(t, flowQuestionKind("engine-lost"), flowSummaryOf(f).Asks)
 	f.Card = nil
 	assert.Equal(t, flowQuestionKind(""), flowSummaryOf(f).Asks)
+}
+
+// The fleet's flow summary changes when the manager starts or stops replying,
+// which is what reads the board again (flowKey): a reply that lands in the
+// same second as the owner's message moves no Updated stamp.
+func TestFlowSummaryOf_SaysWhenTheManagerIsReplying(t *testing.T) {
+	assert.False(t, flowSummaryOf(core.FlowSummary{}).Replying)
+	assert.False(t, flowSummaryOf(core.FlowSummary{Card: &core.FlowCard{Run: "r"}}).Replying)
+	got := flowSummaryOf(core.FlowSummary{Card: &core.FlowCard{Run: "r", Replying: true}})
+	assert.True(t, got.Replying)
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"replying":true`)
+}
+
+func TestFlowOf_TheCardSaysHowManyEarlierEntriesItLeftOut(t *testing.T) {
+	view := core.FlowView{Detail: flowview.FlowDetail{Question: &flowrun.Question{Key: "k1", Kind: flowrun.KindBlocked}}}
+	raw, err := json.Marshal(flowOf(view, false, &core.FlowCard{Run: "r", Key: "k1", Kind: "blocked", Thread: []core.FlowTurn{{Owner: true, Text: "q"}}, Earlier: 6}))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"earlier":6`)
 }

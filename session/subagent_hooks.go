@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aidan-bailey/loom/flow"
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
 	"github.com/aidan-bailey/loom/log"
 	"github.com/aidan-bailey/loom/session/agent"
@@ -172,10 +173,11 @@ func (i *Instance) recoveryLaunch() (launch string, env []string, err error) {
 // tracker, so scan results from before this launch are dropped. When a
 // daemon serves the loom mod, it also writes the mod into the folder and
 // adds --plugin-dir (prepareMod). When flow is on for the config dir, it
-// also writes flow into the folder and adds its plugin dir and the guard
-// hook (prepareFlow, flowGuardCommand). A non-empty brief is what each of the
-// launch's subagents but a fork is told at its start (subagentBrief,
-// hooks.Prepare).
+// also writes flow into the folder and adds its plugin dir, loom's
+// superpowers plugin dir (which Claude loads in place of an installed
+// superpowers) and the guard hook (prepareFlow, flowGuardCommand). A
+// non-empty brief is what each of the launch's subagents but a fork is told
+// at its start (subagentBrief, hooks.Prepare).
 func (i *Instance) prepareHooks(program, claudeConfigDir, brief string) string {
 	if i.ConfigDir == "" || runtime.GOOS == "windows" || !IsClaudeProgram(program) {
 		return program
@@ -217,6 +219,7 @@ func (i *Instance) prepareHooks(program, claudeConfigDir, brief string) string {
 	}
 	if flowEnv != nil {
 		program = agent.ApplyClaudePluginDir(program, filepath.Join(flowDirOf(dir), "plugin"))
+		program = agent.ApplyClaudePluginDir(program, filepath.Join(flowDirOf(dir), flow.SuperpowersDir))
 	}
 	return program
 }

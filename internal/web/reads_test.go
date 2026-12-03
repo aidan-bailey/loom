@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/git"
@@ -442,4 +443,178 @@ func TestPatchOf_EveryStatusAndOmittedIsInItsUnion(t *testing.T) {
 		assert.Contains(t, u[reflect.TypeFor[fileStatus]()].values, string(f.Status))
 		assert.Contains(t, u[reflect.TypeFor[fileOmitted]()].values, string(f.Omitted))
 	}
+}
+
+// newWorkspaceDef is a registry entry for a new workspace named name: a
+// temp dir as its path, whose .loom dir holds the config and state files the
+// daemon loads one from.
+func newWorkspaceDef(t *testing.T, name string) config.Workspace {
+	t.Helper()
+	def := config.Workspace{Name: name, Path: t.TempDir()}
+	dir := config.WorkspaceConfigDir(&def)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, config.ConfigFileName), []byte(`{"default_program":"claude"}`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, config.StateFileName), []byte(`{"instances":[]}`), 0o644))
+	return def
+}
+
+// writeRegistry makes the registry file hold exactly defs, in that order.
+func (e *apiEnv) writeRegistry(defs ...config.Workspace) {
+	e.t.Helper()
+	require.NoError(e.t, config.SaveWorkspaceRegistry(&config.WorkspaceRegistry{Workspaces: defs}))
+}
+
+func (e *apiEnv) workspaces() (int, workspaceListJSON, []byte) {
+	e.t.Helper()
+	status, out := e.do(http.MethodGet, "/api/v1/workspaces", nil)
+	var got workspaceListJSON
+	if status == http.StatusOK {
+		require.NoError(e.t, json.Unmarshal(out, &got), "body: %s", out)
+	}
+	return status, got, out
+}
+
+func TestAPI_WorkspacesAreTheRegisteredServedOnesInRegistryOrder(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	beta, alpha := newWorkspaceDef(t, "beta"), newWorkspaceDef(t, "alpha")
+	env.writeRegistry(beta, env.def, alpha)
+
+	global := false
+	for _, v := range env.layer.client.Workspaces() {
+		global = global || v.Name == ""
+	}
+	require.True(t, global, "the global workspace is served")
+
+	status, got, out := env.workspaces()
+	require.Equal(t, http.StatusOK, status, string(out))
+	assert.Equal(t, workspaceListJSON{{"beta", "beta"}, {"toy", "toy"}, {"alpha", "alpha"}}, got)
+	for _, e := range got {
+		assert.NotEmpty(t, e.Name)
+	}
+}
+
+func TestAPI_WorkspacesRereadTheRegistry(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	_, got, _ := env.workspaces()
+	assert.Equal(t, workspaceListJSON{{"toy", "toy"}}, got)
+
+	late := newWorkspaceDef(t, "late")
+	env.writeRegistry(env.def, late)
+	status, got, out := env.workspaces()
+	require.Equal(t, http.StatusOK, status, string(out))
+	assert.Equal(t, workspaceListJSON{{"toy", "toy"}, {"late", "late"}}, got)
+}
+
+func TestAPI_WorkspacesNameADirectoryRegisteredTwiceByEachEntry(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	alias := config.Workspace{Name: "alias", Path: env.def.Path}
+	env.writeRegistry(env.def, alias)
+
+	status, got, out := env.workspaces()
+	require.Equal(t, http.StatusOK, status, string(out))
+	assert.Equal(t, workspaceListJSON{{"toy", "toy"}, {"alias", "toy"}}, got)
+}
+
+func TestServedFor_NeverMatchesTheGlobalWorkspaceOrAnUnservedEntry(t *testing.T) {
+	toy := config.Workspace{Name: "toy", Path: t.TempDir()}
+	toyDir := config.WorkspaceConfigDir(&toy)
+	twin := config.Workspace{Name: "twin", Path: t.TempDir()}
+	global := core.WorkspaceView{ID: 1, Name: "", Label: "global", ConfigDir: config.WorkspaceConfigDir(&twin)}
+	served := []core.WorkspaceView{global, {ID: 2, Name: "toy", Label: "toy", ConfigDir: toyDir}}
+
+	_, ok := servedFor(config.Workspace{Name: "ghost", Path: t.TempDir()}, served)
+	assert.False(t, ok, "a path no view holds")
+
+	_, ok = servedFor(twin, []core.WorkspaceView{global})
+	assert.False(t, ok, "the global twin: a view with no name")
+	_, ok = servedFor(config.Workspace{Name: "", Path: toy.Path}, served)
+	assert.False(t, ok, "an entry with no name")
+
+	moved := config.Workspace{Name: "toy", Path: t.TempDir()}
+	_, ok = servedFor(moved, served)
+	assert.False(t, ok, "a name re-registered at another directory")
+
+	for _, name := range []string{"toy", "alias"} {
+		v, ok := servedFor(config.Workspace{Name: name, Path: toy.Path}, served)
+		assert.True(t, ok, name)
+		assert.Equal(t, core.WorkspaceID(2), v.ID, name)
+	}
+}
+
+func TestAPI_WorkspacesWithAnUnreadableRegistryIs503(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	global := os.Getenv(config.EnvGlobalDir)
+	require.NoError(t, os.WriteFile(filepath.Join(global, "workspaces.json"), []byte("not json"), 0o644))
+
+	status, out := env.do(http.MethodGet, "/api/v1/workspaces", nil)
+	assert.Equal(t, http.StatusServiceUnavailable, status)
+	assert.Equal(t, "the workspace registry could not be read", apiErrorOf(t, out))
+	assert.NotContains(t, string(out), global)
+	assert.NotContains(t, string(out), "workspaces.json")
+}
+
+func TestAPI_SessionIsTheObjectTheStreamCarries(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running), apiInstance(t, "two", session.Paused)}})
+	hubHolds := func(id core.InstanceID) (sessionJSON, bool) {
+		env.layer.hub.mu.Lock()
+		defer env.layer.hub.mu.Unlock()
+		for _, s := range env.layer.hub.fleet.sessions[env.ws] {
+			if s.ID == id {
+				return s, true
+			}
+		}
+		return sessionJSON{}, false
+	}
+	require.Eventually(t, func() bool {
+		_, one := hubHolds(env.ids["one"])
+		_, two := hubHolds(env.ids["two"])
+		return one && two
+	}, 5*time.Second, 10*time.Millisecond, "the hub never held both sessions")
+
+	for _, title := range []string{"one", "two"} {
+		id := env.ids[title]
+		status, out := env.do(http.MethodGet, fmt.Sprintf("/api/v1/sessions/%d", id), nil)
+		require.Equal(t, http.StatusOK, status, string(out))
+		mine, _ := hubHolds(id)
+		want, err := json.Marshal(mine)
+		require.NoError(t, err)
+		assert.JSONEq(t, string(want), string(out), title)
+		var got sessionJSON
+		require.NoError(t, json.Unmarshal(out, &got))
+		assert.Equal(t, env.ws, got.Workspace)
+	}
+}
+
+func TestAPI_SessionCarriesItsJobsBadge(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running)}})
+	id := env.ids["one"]
+	env.layer.hub.mu.Lock()
+	env.layer.hub.fleet.jobs = map[core.InstanceID]sessionJobs{id: {label: "2 running"}}
+	env.layer.hub.mu.Unlock()
+
+	status, out := env.do(http.MethodGet, fmt.Sprintf("/api/v1/sessions/%d", id), nil)
+	require.Equal(t, http.StatusOK, status, string(out))
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(out, &raw))
+	assert.JSONEq(t, `"2 running"`, string(raw["jobs_label"]))
+	assert.JSONEq(t, `[]`, string(raw["jobs"]))
+}
+
+func TestAPI_SessionOfAnUnknownIDOrAWorkspaceTerminalIs404(t *testing.T) {
+	term, err := session.NewInstance(session.InstanceOptions{Title: "term", Path: t.TempDir(), Program: "claude", IsWorkspaceTerminal: true})
+	require.NoError(t, err)
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{term}})
+	for _, id := range []string{fmt.Sprint(env.ids["term"]), "999999", "0", "abc", "9007199254740993"} {
+		status, out := env.do(http.MethodGet, "/api/v1/sessions/"+id, nil)
+		assert.Equal(t, http.StatusNotFound, status, id)
+		assert.Equal(t, "no such session", apiErrorOf(t, out), id)
+	}
+}
+
+func TestAPI_SessionNeedsADevice(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "one", session.Running)}})
+	status, out, _ := env.send(http.MethodGet, fmt.Sprintf("/api/v1/sessions/%d", env.ids["one"]), nil, false)
+	assert.Equal(t, http.StatusUnauthorized, status)
+	assert.NotEmpty(t, apiErrorOf(t, out))
+	assert.Empty(t, env.logged(), "the model saw nothing")
 }

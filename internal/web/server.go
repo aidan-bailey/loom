@@ -130,6 +130,14 @@ func (s originSet) allowsOrigin(header string) bool {
 	return false
 }
 
+// setSecurityHeaders sets the headers every answer of either listener carries:
+// the Content-Security-Policy, nosniff and no referrer.
+func setSecurityHeaders(h http.Header) {
+	h.Set("Content-Security-Policy", contentSecurityPolicy)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+}
+
 // guard is the door every route stands behind. It sets the security headers
 // on every answer, refuses a Host that is not a member of the origin set's
 // (421: DNS rebinding), refuses any request but a GET or HEAD without exactly
@@ -140,10 +148,7 @@ func (s originSet) allowsOrigin(header string) bool {
 // stream flushes through http.NewResponseController.
 func (l *Layer) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h := w.Header()
-		h.Set("Content-Security-Policy", contentSecurityPolicy)
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Referrer-Policy", "no-referrer")
+		setSecurityHeaders(w.Header())
 		rule := l.rule.Load()
 		if rule == nil || !rule.allowsHost(r.Host) {
 			writeError(w, http.StatusMisdirectedRequest, "this is not the host loom serves")
@@ -219,6 +224,7 @@ func (l *Layer) bind(key webKey) (string, error) {
 		return "", err
 	}
 	origins := originsFor(rule, ln.Addr().String())
+	l.ln = ln
 	l.srv = &http.Server{
 		Handler:           l.guard(l.mux()),
 		ReadHeaderTimeout: readHeaderTimeout,
@@ -244,6 +250,7 @@ func (l *Layer) unbindLocked() {
 		_ = l.srv.Close()
 		l.srv = nil
 	}
+	l.ln = nil
 }
 
 // shutListener closes the listener for good: bind binds nothing after it.
@@ -252,13 +259,45 @@ func (l *Layer) shutListener() {
 	defer l.bindMu.Unlock()
 	l.closed = true
 	l.unbindLocked()
+	l.closeIntegration()
 }
 
-// serve serves ln until it closes. A listener that stops on its own is a
-// failure of the layer.
+// phoneDown is a phone listener's serve that stopped by itself: its server, to
+// tell a stale one from the current, and why.
+type phoneDown struct {
+	srv *http.Server
+	err error
+}
+
+// serve serves ln until it closes. A listener that stops on its own is told
+// to the drain (phoneDown), which unbinds and reports it; serve reports
+// nothing itself, so its report is ordered with every bind's, and it never
+// blocks the layer's stop.
 func (l *Layer) serve(srv *http.Server, ln net.Listener) {
 	defer l.recoverPanic("listener")
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		l.fail(fmt.Errorf("the listener stopped: %w", err))
+		select {
+		case l.phoneDown <- phoneDown{srv: srv, err: err}:
+		case <-l.done:
+		}
 	}
+}
+
+// applyPhoneDown is the drain's case for a phone listener that stopped by
+// itself. A serve of a server that is no longer the current one is stale and
+// does nothing; otherwise the listener is unbound as a rebind would (the rule
+// goes, the terminals and workers end) and the stop reported, here on the
+// drain and in turn with applyWeb, so it cannot land after a later bind's
+// WebServing. The layer, the hub and the integration listener go on, and a
+// later ConfigureWeb binds again.
+func (l *Layer) applyPhoneDown(d phoneDown) {
+	l.bindMu.Lock()
+	if l.srv != d.srv {
+		l.bindMu.Unlock()
+		return
+	}
+	l.unbindLocked()
+	l.bindMu.Unlock()
+	l.report("", fmt.Errorf("the listener stopped: %w", d.err))
+	l.reported = true
 }

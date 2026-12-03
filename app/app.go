@@ -2124,6 +2124,11 @@ func (m *home) render() tea.View {
 		} else if m.viewMode == viewFeedback {
 			hint = m.feedbackHint()
 		}
+		if m.viewMode == viewFocus && flowCardOf(m.list.GetSelectedInstance()) != nil {
+			// A flow of the selected session waits on its owner's answer.
+			help := keys.GlobalkeyBindings[keys.KeyAnswerFlow].Help()
+			hint = help.Key + " " + help.Desc + " · " + hint
+		}
 		if m.viewMode == viewFocus || m.viewMode == viewOverview {
 			hint = m.feedbackBadge() + hint
 		}

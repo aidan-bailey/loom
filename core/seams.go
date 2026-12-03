@@ -133,6 +133,15 @@ func (m *Model) SetJobRunnerForTest(r sched.Runner) {
 	m.queue.runner, m.queue.runnerErr = r, nil
 }
 
+// SetCadencesForTest sets the model's health tick and the work queue's
+// cadence, both 3 s in production (tickInterval on the default emulator pane
+// path, queueInterval). A test daemon's queued job is otherwise admitted and
+// settled on those ticks, so each costs about 3 s however fast it runs. Call
+// it between core.New and core.Start, which reads the tick.
+func (m *Model) SetCadencesForTest(tick, queue time.Duration) {
+	m.cadence = cadences{tick: tick, queue: queue}
+}
+
 // SetConfinerForTest installs c as the work queue's confiner (cgroup spec
 // §5): starts are contained through it, and no probe replaces it.
 func (m *Model) SetConfinerForTest(c sched.Confiner) {

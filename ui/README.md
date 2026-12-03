@@ -9,7 +9,7 @@ Bubble Tea view components. Everything here renders `core.InstanceView` copies t
 - **Overview** (`overview.go`): the fleet card grid of overview mode.
 - **Workbench** (`workbench.go`): the right half of workbench mode, with markdown (`markdown.go`; Glamour styles in `markdown_style.go`), diff, files, terminal and review tabs. It holds the review pane through the `ReviewPane` interface.
 - **Work** (`work.go`): the work view, the host's job queue, rendered from a `core.QueueView` (`RenderWork`, and `RenderWorkPager` for a job's log). Everything an agent wrote is cleaned before it is drawn (`CleanText`). The rail and overview cards show a job badge, set by `app` through `SetJobBadges` (`card.go`).
-- `quick_input.go` is the inline input bar that sends text to tmux; `workspace_tab_bar.go` renders the workspace tabs; `account_strip.go` the accounts row (`AccountStrip`, whose `SetWarning` leads the row with the credential-override warning); `menu.go` the bottom menu; `err.go` the error and info bar.
+- `quick_input.go` is the inline input bar that sends text to tmux; `workspace_tab_bar.go` renders the workspace tabs; `account_strip.go` the accounts row (`AccountStrip`, whose `SetWarning` leads the row with the credential-override warning); `menu.go` the menu's state (`Menu`: its mode, the selected row, the key last pressed), whose options no screen draws, since the bottom bar is the status line `app/app.go`'s `View` builds, where a key's hint goes; `err.go` the error and info bar.
 
 ## Panes and scrolling
 

@@ -440,6 +440,19 @@ type SubmitFlowParams struct {
 type SubmitFlowResult struct {
 }
 
+// DiscussFlowParams are DiscussFlow's parameters on the wire.
+type DiscussFlowParams struct {
+	ID   core.InstanceID `json:"id"`
+	Run  string          `json:"run"`
+	Key  string          `json:"key"`
+	Text string          `json:"text"`
+	Req  core.ReqID      `json:"req"`
+}
+
+// DiscussFlowResult is DiscussFlow's result on the wire; an error travels in the reply.
+type DiscussFlowResult struct {
+}
+
 // SweepBuildsParams are SweepBuilds's parameters on the wire.
 type SweepBuildsParams struct {
 	Opts buildsweep.Options `json:"opts"`
@@ -785,6 +798,34 @@ type RevokeDeviceParams struct {
 type RevokeDeviceResult struct {
 }
 
+// ConfigureIntegrationParams are ConfigureIntegration's parameters on the wire.
+type ConfigureIntegrationParams struct {
+	Listen string `json:"listen"`
+}
+
+// ConfigureIntegrationResult is ConfigureIntegration's result on the wire; an error travels in the reply.
+type ConfigureIntegrationResult struct {
+}
+
+// AddIntegrationTokenParams are AddIntegrationToken's parameters on the wire.
+type AddIntegrationTokenParams struct {
+	Name string `json:"name"`
+}
+
+// AddIntegrationTokenResult is AddIntegrationToken's result on the wire; an error travels in the reply.
+type AddIntegrationTokenResult struct {
+	Value string `json:"value"`
+}
+
+// RevokeIntegrationTokenParams are RevokeIntegrationToken's parameters on the wire.
+type RevokeIntegrationTokenParams struct {
+	Name string `json:"name"`
+}
+
+// RevokeIntegrationTokenResult is RevokeIntegrationToken's result on the wire; an error travels in the reply.
+type RevokeIntegrationTokenResult struct {
+}
+
 // SetWebTerminalParams are SetWebTerminal's parameters on the wire.
 type SetWebTerminalParams struct {
 	On bool `json:"on"`
@@ -1088,6 +1129,7 @@ var methods = []methodInfo{
 	{Name: "AnswerFlow", Kind: kindRequest, Params: AnswerFlowParams{}, Result: AnswerFlowResult{}},
 	{Name: "ResumeFlow", Kind: kindRequest, Params: ResumeFlowParams{}, Result: ResumeFlowResult{}},
 	{Name: "SubmitFlow", Kind: kindRequest, Params: SubmitFlowParams{}, Result: SubmitFlowResult{}},
+	{Name: "DiscussFlow", Kind: kindRequest, Params: DiscussFlowParams{}, Result: DiscussFlowResult{}},
 	{Name: "SweepBuilds", Kind: kindRequest, Params: SweepBuildsParams{}, Result: SweepBuildsResult{}},
 	{Name: "BuildSweep", Kind: kindLocal, Params: BuildSweepParams{}, Result: BuildSweepResult{}},
 	{Name: "ConfigureBuildSweep", Kind: kindRequest, Params: ConfigureBuildSweepParams{}, Result: ConfigureBuildSweepResult{}},
@@ -1125,6 +1167,9 @@ var methods = []methodInfo{
 	{Name: "ConfigureWeb", Kind: kindRequest, Params: ConfigureWebParams{}, Result: ConfigureWebResult{}},
 	{Name: "PairDevice", Kind: kindRequest, Params: PairDeviceParams{}, Result: PairDeviceResult{}},
 	{Name: "RevokeDevice", Kind: kindRequest, Params: RevokeDeviceParams{}, Result: RevokeDeviceResult{}},
+	{Name: "ConfigureIntegration", Kind: kindRequest, Params: ConfigureIntegrationParams{}, Result: ConfigureIntegrationResult{}},
+	{Name: "AddIntegrationToken", Kind: kindRequest, Params: AddIntegrationTokenParams{}, Result: AddIntegrationTokenResult{}},
+	{Name: "RevokeIntegrationToken", Kind: kindRequest, Params: RevokeIntegrationTokenParams{}, Result: RevokeIntegrationTokenResult{}},
 	{Name: "SetWebTerminal", Kind: kindRequest, Params: SetWebTerminalParams{}, Result: SetWebTerminalResult{}},
 	{Name: "EnrollWorker", Kind: kindRequest, Params: EnrollWorkerParams{}, Result: EnrollWorkerResult{}},
 	{Name: "SetWorkspaceRemote", Kind: kindRequest, Params: SetWorkspaceRemoteParams{}, Result: SetWorkspaceRemoteResult{}},
@@ -1513,6 +1558,16 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		}
 		b.SubmitFlow(p.Submit, p.Req)
 		return SubmitFlowResult{}, nil, true
+	case "DiscussFlow":
+		var p DiscussFlowParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.DiscussFlow(p.ID, p.Run, p.Key, p.Text, p.Req)
+		return DiscussFlowResult{}, nil, true
 	case "SweepBuilds":
 		var p SweepBuildsParams
 		if err := decodeParams(params, &p); err != nil {
@@ -1762,6 +1817,27 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		}
 		err := b.RevokeDevice(p.Name)
 		return RevokeDeviceResult{}, err, true
+	case "ConfigureIntegration":
+		var p ConfigureIntegrationParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		err := b.ConfigureIntegration(p.Listen)
+		return ConfigureIntegrationResult{}, err, true
+	case "AddIntegrationToken":
+		var p AddIntegrationTokenParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		v, err := b.AddIntegrationToken(p.Name)
+		return AddIntegrationTokenResult{Value: v}, err, true
+	case "RevokeIntegrationToken":
+		var p RevokeIntegrationTokenParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		err := b.RevokeIntegrationToken(p.Name)
+		return RevokeIntegrationTokenResult{}, err, true
 	case "SetWebTerminal":
 		var p SetWebTerminalParams
 		if err := decodeParams(params, &p); err != nil {
@@ -2257,6 +2333,12 @@ func (c *Client) SubmitFlow(submit core.FlowSubmit, req core.ReqID) {
 	c.noteRefused(c.requestNoErr("SubmitFlow", SubmitFlowParams{Submit: submit, Req: req}, &r), req)
 }
 
+// DiscussFlow is core.Core's DiscussFlow (request).
+func (c *Client) DiscussFlow(id core.InstanceID, run string, key string, text string, req core.ReqID) {
+	var r DiscussFlowResult
+	c.noteRefused(c.requestNoErr("DiscussFlow", DiscussFlowParams{ID: id, Run: run, Key: key, Text: text, Req: req}, &r), req)
+}
+
 // SweepBuilds is core.Core's SweepBuilds (request).
 func (c *Client) SweepBuilds(opts buildsweep.Options, req core.ReqID) {
 	var r SweepBuildsResult
@@ -2494,6 +2576,25 @@ func (c *Client) PairDevice(name string) (core.Pairing, error) {
 func (c *Client) RevokeDevice(name string) error {
 	var r RevokeDeviceResult
 	return c.request("RevokeDevice", RevokeDeviceParams{Name: name}, &r)
+}
+
+// ConfigureIntegration is core.Core's ConfigureIntegration (request).
+func (c *Client) ConfigureIntegration(listen string) error {
+	var r ConfigureIntegrationResult
+	return c.request("ConfigureIntegration", ConfigureIntegrationParams{Listen: listen}, &r)
+}
+
+// AddIntegrationToken is core.Core's AddIntegrationToken (request).
+func (c *Client) AddIntegrationToken(name string) (string, error) {
+	var r AddIntegrationTokenResult
+	err := c.request("AddIntegrationToken", AddIntegrationTokenParams{Name: name}, &r)
+	return r.Value, err
+}
+
+// RevokeIntegrationToken is core.Core's RevokeIntegrationToken (request).
+func (c *Client) RevokeIntegrationToken(name string) error {
+	var r RevokeIntegrationTokenResult
+	return c.request("RevokeIntegrationToken", RevokeIntegrationTokenParams{Name: name}, &r)
 }
 
 // SetWebTerminal is core.Core's SetWebTerminal (request).

@@ -67,6 +67,10 @@ func (m *Model) killInst(ws *Workspace, selected *session.Instance) (pre func(),
 			if err := storage.DeleteInstance(title, createdAt); err != nil && !errors.Is(err, session.ErrInstanceNotFound) {
 				log.For("core").Error("kill.storage_delete_failed", "title", title, "err", err)
 			}
+			// Kill is never called here, so a create's MCP config file would
+			// stay until the next load's sweep. The instance is still on the
+			// list until KillResult is delivered: no path reservation needed.
+			selected.RemoveUnstartedMCPConfig()
 			return KillResult{Instance: selected, Title: title}
 		}
 		worktree, err := selected.GetGitWorktree()
@@ -318,18 +322,34 @@ func (m *Model) mergeInst(target, source *session.Instance) Job {
 	}
 }
 
+// mcpReleased is killUnstarted's result: the instance's MCP config path is
+// no longer reserved (Model.mcpHeld).
+type mcpReleased struct{ path string }
+
 // killUnstarted returns the job running the blocking Kill of an instance
 // already removed from every list (an aborted creation flow, a failed
-// start); a failure is only logged.
+// start); a failure is only logged. Kill does nothing for an instance that
+// never started, so the job then removes its MCP config file itself, as a
+// failed start's file would otherwise stay until the next load. A started
+// instance is skipped, read before Kill: a successful Kill clears started,
+// and the file it kept (a session started elsewhere holds the name) is not
+// this call's to delete. The result releases the path's reservation.
 func killUnstarted(inst *session.Instance) Job {
 	if inst == nil {
 		return nil
 	}
 	return func() any {
+		started := inst.Started()
 		if err := inst.Kill(); err != nil {
 			log.For("core").Error("background_instance_kill_failed", "err", err)
 		}
-		return nil
+		if !started {
+			inst.RemoveUnstartedMCPConfig()
+		}
+		if inst.ConfigDir == "" {
+			return nil
+		}
+		return mcpReleased{path: session.MCPConfigPath(inst.ConfigDir, inst.Title)}
 	}
 }
 

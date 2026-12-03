@@ -24,6 +24,10 @@ only the estimate beyond it is booked. It reads files only and costs no model to
     agent_costs.py draft DRAFT [--json]
     agent_costs.py design SPEC [--plan PLAN] [--json]
     agent_costs.py epic SPEC
+    agent_costs.py reprice [--write] [FILE ...]
+
+`reprice` prices the starting session of each run record whose cost comment left it unpriced, when that
+session ran on one model `prices.toml` prices now (Fable 5.2 before 2026-11-30): a dry run unless --write.
 
 `session` prints markdown tables and closes with an `<!-- agent-costs {...} -->`
 comment carrying the same totals as JSON. SESSION is a session id, a session
@@ -43,7 +47,7 @@ names the session of an agent run whose record has none yet. `design` prices the
 transcripts in the worktree's project dir that wrote SPEC with a request in the window, up to the commit that
 added PLAN; for a later part of an epic (PLAN's `**Part:** N of M`, N above 1) the window opens at the previous
 part's last commit to its plan, and the sessions earlier parts' Design stage lines and run records name are left
-out. `epic` prints a row per part of SPEC's epic (design, draft and run cost, plan lines, $ per 1,000
+out; its `builder_check` prices those sessions' builder check subagents apart from the total. `epic` prints a row per part of SPEC's epic (design, draft and run cost, plan lines, $ per 1,000
 lines) and the total, from the plans' Part and Design stage lines and the run records' Part lines.
 
 Prices are Anthropic API list prices, read from prices.toml beside this script;
@@ -457,7 +461,7 @@ def run_inputs(run: str, hints: dict[str, str] | None = None, kind: str = "runs"
         if path is None:
             print(f"agent_costs: no transcript for manager session {sid}", file=sys.stderr)
             continue
-        label = f"manager {sid[:8]}"
+        label = f"session {sid[:8]}"  # the session that started the run; the flow:manager judge is an agent run
         managers.append((label, sid, [("main", label, path, True), *subagent_entries(path)]))
     agents: list[tuple[str, str, Path | None, str]] = []
     for name in st.get("agents") or []:
@@ -567,7 +571,9 @@ LOGGED_RE = re.compile(r"\$([0-9][0-9,]*(?:\.[0-9]+)?) logged")
 PLAN_LINES_RE = re.compile(r"([0-9][0-9,]*) plan lines")
 RECORD_SPEC_RE = re.compile(r"^- Spec: (.*)$", re.M)
 RECORD_PART_RE = re.compile(r"^- Part: (\d+) of (\d+)", re.M)
-RECORD_MANAGER_RE = re.compile(r"^- Manager: (.*)$", re.M)
+# The header line naming the sessions that started a run: "Started from" since 2026-12-01, "Manager" before, when
+# that session also answered the run's questions.
+RECORD_MANAGER_RE = re.compile(r"^- (?:Started from|Manager): (.*)$", re.M)
 MANAGERS_RE = re.compile(r"<!-- agent-costs-managers (\{.*?\}) -->", re.S)
 DELIVERY_ITEM_RE = re.compile(r"^(\d+)\.\s+\*\*Part\s+(\d+):", re.M)
 
@@ -614,7 +620,8 @@ def epic_records(top: Path, spec: str) -> dict[int, list[Path]]:
 
 
 def record_managers(path: Path) -> set[str]:
-    """The manager session ids a run record names: its Manager line and its agent-costs-managers comment."""
+    """The ids of the sessions that started a run, as its record names them: its Started from (or older Manager)
+    line and its agent-costs-managers comment."""
     text = read_text(path)
     ids = set()
     line = RECORD_MANAGER_RE.search(text)
@@ -656,11 +663,17 @@ def design_window(top: Path, spec: str, plan: str) -> tuple[datetime | None, set
     return (parse_time(last) if last else None), excluded, None
 
 
+# The agent types brainstorming's builder check runs as: loom's superpowers' agent, and flow's before 2026-12-02 (the
+# superpowers v7 design, §3; the flow injections design, decision 4).
+BUILDER_CHECKS = ("superpowers:builder-check", "flow:builder-check")
+
+
 def design_json(spec: str, plan: str | None) -> dict:
     """The design session's cost (flow visualisation spec §3): the transcripts in the worktree's project dir that
     wrote the spec, each priced from its first request up to the commit that added the plan (now while it isn't
     committed). For a later part of an epic (the spec-splitting spec, §7) the window opens at the previous part's
-    last commit to its plan, and the sessions earlier parts name are left out."""
+    last commit to its plan, and the sessions earlier parts name are left out. `builder_check` prices those sessions'
+    builder check subagents (BUILDER_CHECKS) over the same window, apart: `total` is the main transcripts' alone."""
     top = toplevel()
     target = (top / spec).resolve()
     until = None
@@ -672,7 +685,7 @@ def design_json(spec: str, plan: str | None) -> dict:
     # The worktree's spellings: Claude names a project dir after the cwd it ran in, which may be a symlinked path.
     spellings = {str(top), os.getcwd(), os.path.realpath(top), os.path.realpath(os.getcwd())}
     projects = sorted({projects_root() / re.sub(r"[^A-Za-z0-9]", "-", s) for s in spellings})
-    sessions, total = [], Usage()
+    sessions, total, builder = [], Usage(), Usage()
     for project in projects:
         for path in sorted(project.glob("*.jsonl")):
             if path.stem in excluded or not wrote(path, target):
@@ -682,8 +695,12 @@ def design_json(spec: str, plan: str | None) -> dict:
                 continue  # it wrote the spec, but outside this design's window
             total.add(usage)
             sessions.append({"session": path.stem, **usd_cells(usage)})
+            for kind, _, sub, _ in subagent_entries(path):
+                if kind in BUILDER_CHECKS:
+                    builder.add(transcript_usage(sub, since, until)[0])
     return {"spec": spec, "since": since.isoformat() if since else None, "until": until.isoformat() if until else None,
-            "excluded": sorted(excluded), "note": note, "sessions": sessions, "total": usd_cells(total)}
+            "excluded": sorted(excluded), "note": note, "sessions": sessions, "total": usd_cells(total),
+            "builder_check": usd_cells(builder)}
 
 
 def epic_report(spec: str) -> tuple[str, int]:
@@ -766,7 +783,7 @@ STORY_TOKEN_RE = re.compile(r"\bS([0-9]\w*)\b|\bStor(?:y|ies) ([0-9]\w*)")
 NO_FORM_TYPES = frozenset({"skeleton-reviewer", "plan-reviewer", "risk-reviewer"})
 FORM_ORDER = ("full", "mechanical", "brief")
 # The draft engine's rows a form's figure holds: a story's drafter and fixer rows (both run as flow:drafter, named
-# `<draft>-s<story>-draft<k>` and `-fix<k>`). The risk reviews (`-risk<k>`, `-recheck<k>`), the skeleton review, the
+# `<draft>-s<story>-draft<k>`, `-fix<k>` and `-minorfix<k>`). The risk reviews (`-risk<k>`, `-recheck<k>`), the skeleton review, the
 # manager, the seams recon and the premise checks belong to no form, each with its own figure.
 DRAFT_FORM_ROLES = frozenset({"drafter"})
 # What flowcore.StoryPrefix turns a story id's other characters into.
@@ -778,7 +795,7 @@ def draft_json(draft: str) -> str:
     priced: the draft is its agent records), plus the skeleton review's, the risk review's, the manager's, the seams
     recon's and the premise checks' logged USD, the total with estimated thinking, and the per-form split: each form
     a story has, with its story count and the USD of its stories' drafter and fixer rows
-    (`<draft>-s<story>-<draft|fix><k>`); the risk review, skeleton review, manager, recon and premise rows are in no
+    (`<draft>-s<story>-<draft|fix|minorfix><k>`); the risk review, skeleton review, manager, recon and premise rows are in no
     form, so a form's figures plus those five and the rest sum to the total."""
     out, st = figures_and_state(draft, {}, "drafts")
     rows = out["agents"]
@@ -1010,7 +1027,94 @@ def record_path(arg: str) -> str:
     return str(stored) if stored.exists() else arg
 
 
+def reprice_entry(entry: dict, model: str) -> tuple[float, float] | None:
+    """An unpriced cost-comment entry's (usd, usd_thinking) at model's current prices, from its token counts; None
+    when the entry isn't wholly unpriced, the model has no price, or it has a long-prompt tier, which totals can't
+    place a request in. Requests are priced at the standard geography: totals don't say which ran US-only."""
+    requests, unpriced = entry.get("requests", 0), entry.get("unpriced", 0)
+    priced = price_of(model)
+    if not requests or unpriced != requests or priced is None or priced[0] in LONG_PROMPT:
+        return None
+    p_in, p_5m, p_1h, p_read, p_out = priced[1]
+    usd = (entry.get("input", 0) * p_in + entry.get("write_5m", 0) * p_5m + entry.get("write_1h", 0) * p_1h
+           + entry.get("cache_read", 0) * p_read + entry.get("output", 0) * p_out) / 1e6
+    return usd, entry.get("thinking", 0) * p_out / 1e6
+
+
+def reprice_record(text: str, today: str) -> tuple[str, list[str], list[str]]:
+    """A run record's text with each cost comment's `main` entry priced when its requests were all unpriced and the
+    sessions that started the run (its agent-costs-managers comment) ran on one model now priced; the comment is
+    marked `repriced` and a note above it says so, while the cost table keeps the figures of the day it was written.
+    Also the changes made and the unpriced entries left as written."""
+    models: set[str] = set()
+    for comment in MANAGERS_RE.finditer(text):
+        for names in json.loads(comment.group(1)).values():
+            models |= set(names)
+    changes: list[str] = []
+    left: list[str] = []
+
+    def one(match: re.Match) -> str:
+        data = json.loads(match.group(1))
+        changed = False
+        for kind, entry in sorted((data.get("by_type") or {}).items()):
+            if not entry.get("unpriced"):
+                continue
+            got = reprice_entry(entry, next(iter(models))) if kind == "main" and len(models) == 1 else None
+            if got is None:
+                left.append(f"{kind}, {entry.get('unpriced')} of {entry.get('requests')} requests unpriced, models "
+                            f"{', '.join(sorted(models)) or 'unnamed'}: left as written")
+                continue
+            usd, thinking = got
+            total = data.setdefault("total", {})
+            total["usd"] = total.get("usd", 0.0) + usd
+            total["usd_thinking"] = total.get("usd_thinking", 0.0) + thinking
+            total["unpriced"] = total.get("unpriced", 0) - entry["unpriced"]
+            changes.append(f"{kind}, {next(iter(models))}, {entry['requests']} requests, ${usd:,.2f} "
+                           f"(${usd + thinking:,.2f} with estimated thinking)")
+            entry.update(usd=usd, usd_thinking=thinking, unpriced=0)
+            changed = True
+        if not changed:
+            return match.group(0)
+        data["repriced"] = today
+        note = (f"Repriced {today}: the starting session's {next(iter(models))} requests had no price when this "
+                f"record was written; the comment below prices them at flow/lib/prices.toml, and the cost table "
+                f"keeps the figures of the day it was written.\n\n")
+        return note + f"<!-- agent-costs {json.dumps(data, sort_keys=True)} -->"
+
+    return COMMENT_RE.sub(one, text), changes, left
+
+
+def reprice_report(paths: list[str], write: bool) -> tuple[str, int]:
+    """`reprice`: each record whose starting session is now priced, and with write, each such record rewritten."""
+    from datetime import date  # noqa: PLC0415
+    lines: list[str] = []
+    count = 0
+    for name in paths:
+        path = Path(name)
+        text = read_text(path)
+        if not text:
+            return f"agent_costs: {name}: no such record", 1
+        new, changes, left = reprice_record(text, date.today().isoformat())
+        lines += [f"{name}: {c}" for c in changes] + [f"{name}: {x}" for x in left]
+        if changes:
+            count += 1
+            if write:
+                tmp = path.with_name(path.name + ".reprice")
+                tmp.write_text(new, encoding="utf-8")
+                os.replace(tmp, path)
+    if not count:
+        lines.append("no record needs repricing")
+    elif write:
+        lines.append(f"repriced {count} record{'s' if count != 1 else ''}")
+    else:
+        lines.append(f"{count} record{'s' if count != 1 else ''} would be repriced; run again with --write to rewrite them")
+    return "\n".join(lines), 0
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["reprice"] and "--" not in argv[1:] and not {"-h", "--help"} & set(argv[1:]):
+        # Record names begin with '-' (see records below): every argument but --write is a file.
+        argv = ["reprice", *(["--write"] if "--write" in argv[1:] else []), "--", *[a for a in argv[1:] if a != "--write"]]
     if argv[:1] == ["records"] and "--" not in argv[1:] and not {"-h", "--help"} & set(argv[1:]):
         # A record's key is a path with its slashes as dashes, so every name begins with '-', which argparse
         # reads as an option; records takes none, so every argument is a file (feedback thread 21).
@@ -1038,7 +1142,15 @@ def main(argv: list[str]) -> int:
     design.add_argument("--json", action="store_true", help="one JSON object")
     epic = sub.add_parser("epic", help="price an epic part by part: design, draft and run")
     epic.add_argument("spec", help="the epic's spec, from the top level")
+    reprice = sub.add_parser("reprice", help="price run records' starting sessions that ran on a model priced later "
+                                             "(default: every record in the home store; a dry run without --write)")
+    reprice.add_argument("--write", action="store_true", help="rewrite the records")
+    reprice.add_argument("files", nargs="*")
     args = parser.parse_args(argv)
+    if args.command == "reprice":
+        text, code = reprice_report([record_path(arg) for arg in args.files] or home_records(), args.write)
+        print(text, file=sys.stderr if code else sys.stdout)
+        return code
     if args.command == "session":
         print(session_report(find_session(args.session), parse_time(args.since), parse_time(args.until), args.plan))
         return 0
@@ -1064,6 +1176,7 @@ def main(argv: list[str]) -> int:
         else:
             print(f"design {args.spec}: {len(data['sessions'])} sessions, ${data['total']['usd']:.2f} logged, "
                   f"${data['total']['usd_incl_est']:.2f} with estimated thinking")
+            print(f"builder check: ${data['builder_check']['usd']:.2f} logged")
             if data["note"]:
                 print(f"note: {data['note']}")
         return 0

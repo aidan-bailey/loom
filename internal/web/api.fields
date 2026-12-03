@@ -461,7 +461,6 @@ CreateBody.model?: string
 CreateBody.permission_mode?: string
 CreateBody.prompt?: string
 CreateBody.title?: string
-CreateBody.workspace?: number
 DeviceBody.finished?: boolean
 DeviceBody.pause?: string
 DeviceBody.waiting?: boolean
@@ -515,6 +514,36 @@ POST /api/v1/worker/join body=JoinRequest resp=JoinResponse ok=200 open
 GET /api/v1/worker/binary ok=200 open page
 GET /api/v1/worker/jobs/{job}/source ok=200 worker page
 GET /api/v1/worker/connect ok=101 worker page
+FlowDiscussBody.key?: string
+FlowDiscussBody.run?: string
+FlowDiscussBody.text?: string
+FlowOption.answer: string
+FlowOption.note: string
+FlowOption.recommended: boolean
+FlowOption.redo: boolean
+FlowQuestion.context: string
+FlowQuestion.discuss: boolean
+FlowQuestion.meanings: Record<string, string> | null
+FlowQuestion.options: FlowOption[] | null
+FlowQuestion.replying: boolean
+FlowQuestion.thread: FlowTurn[] | null
+FlowTurn.failed: string
+FlowTurn.options: FlowOption[] | null
+FlowTurn.owner: boolean
+FlowTurn.replying: boolean
+FlowTurn.text: string
+POST /api/v1/sessions/{id}/flow/discuss body=FlowDiscussBody resp=Notices ok=200
+FlowQuestion.earlier: number
+FlowSummary.replying: boolean
+GET /api/v1/workspaces resp=WorkspaceEntry[] ok=200
+WorkspaceEntry.label: string
+WorkspaceEntry.name: string
+GET /api/v1/sessions/{id} resp=Session ok=200
+CreateBody.workspace?: unknown
+CreateBody.mcp_servers?: Record<string, McpServer>
+McpServer.args?: string[]
+McpServer.command?: string
+McpServer.env?: Record<string, string>
 FlowPipeline.id: string
 FlowPipeline.state: FlowPipelineState
 FlowSummary.pipeline: FlowPipeline | null

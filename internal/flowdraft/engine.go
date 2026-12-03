@@ -48,6 +48,9 @@ type engine struct {
 	forms map[string]int
 	// reviews is each story's findings/review-S<id>.md as written.
 	reviews map[string]string
+	// rechecked is the ids of the findings the risk re-check raised, in
+	// order: askOpen gives its Minor ones to a fixer with no card.
+	rechecked []string
 }
 
 // drafterRun is a story's drafter step and the report it ended with.
@@ -92,11 +95,15 @@ func (e *engine) newJudge() *flowcore.Judge {
 		Plan:    st.Plan,
 		Spec:    st.Spec,
 		Open:    true,
+		Redo:    true,
 		Tags:    []string{"SETTLED:", "CLOSE:", "SPLIT:", "FIX:", "WAVE:"},
 		Managed: managed,
 		Answers: flowcore.CheckDraftAnswer,
 		Brief: func(q flowcore.Question, answers string, earlier string) string {
 			return managerBrief(st, q, answers, earlier)
+		},
+		AdviceBrief: func(q flowcore.Question, answers string) string {
+			return adviceBrief(st, q, answers)
 		},
 		Before: func(t *flowcore.Track, name string) error { return e.fx.KeepPlan(name) },
 		Check:  e.check,
@@ -106,7 +113,7 @@ func (e *engine) newJudge() *flowcore.Judge {
 
 // managed reports whether the manager is asked about a question of kind in a
 // draft: the run's kinds, and the draft's settle, triage, plan-check and form.
-// open-finding goes straight to the owner.
+// open-finding is the owner's, with the manager's advice (Judge.Advise).
 func managed(kind string) bool {
 	switch kind {
 	case flowcore.KindSettle, flowcore.KindTriage, flowcore.KindPlanCheck, flowcore.KindForm:
@@ -275,7 +282,8 @@ func (e *engine) finish(t *flowcore.Track) error {
 // fixRound is the fix round, once: it saves the plan (the triage's entry
 // findings are fixed only when the round changed it), then the triage, the
 // fixers and the leftover, the join and check, the wave, the join and check
-// again, the risk re-check, and one question for each finding still open. The
+// again, the risk re-check, and one question for each finding still open but
+// the Minor ones the re-check raised, which go to a fixer with no card. The
 // phase is fixing.
 func (e *engine) fixRound(t *flowcore.Track) error {
 	e.st.Phase = PhaseFixing

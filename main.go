@@ -435,6 +435,7 @@ func init() {
 	rootCmd.AddCommand(cli.AccountCmd)
 	rootCmd.AddCommand(cli.SessionCmd)
 	rootCmd.AddCommand(cli.WebCmd)
+	rootCmd.AddCommand(cli.IntegrationCmd)
 	rootCmd.AddCommand(cli.SweepCmd)
 	rootCmd.AddCommand(cli.JobCmd)
 	rootCmd.AddCommand(cli.FeedbackCmd)
