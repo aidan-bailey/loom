@@ -287,19 +287,25 @@ func (m *Model) answerGate(id InstanceID, pipe, key, answer string, req ReqID) {
 	case wordSendBack:
 		m.gateSendBack(a, req)
 		return
+	case flowpipe.WordStart, flowpipe.WordCancel:
+		if !m.gateRunEnv(a, req) {
+			return
+		}
 	}
 	m.spawn(m.track(req, id, func() any { return gateJob(a) }))
 }
 
 // gateJob runs a's word. Each word's own job replaces its refusal.
 func gateJob(a *gateAction) *gateResult {
-	if a.word == flowpipe.WordApprove {
+	switch a.word {
+	case flowpipe.WordApprove:
 		return gateApproveJob(a)
+	case flowpipe.WordStart:
+		return gateStartJob(a)
+	case flowpipe.WordCancel:
+		return gateCancelJob(a)
 	}
 	r := a.result()
-	if _, err := gateFresh(a); err != nil {
-		return a.refused(r, err)
-	}
 	return a.refused(r, fmt.Errorf("%s is not wired yet", a.word))
 }
 
@@ -311,7 +317,9 @@ func (m *Model) deliverGate(r *gateResult) {
 	if r.note != "" {
 		m.deliverSendBack(r)
 	}
-	if m.flows[r.id] != nil {
+	// A successful cancel keeps its mark until its cancelled save has landed.
+	cancelled := r.word == flowpipe.WordCancel && !r.failed && r.err == nil
+	if !cancelled && m.flows[r.id] != nil {
 		m.unmarkPipeline(r.id, r.pipe)
 	}
 	if m.holding(r.inst) == nil {
@@ -340,6 +348,21 @@ func (m *Model) deliverGate(r *gateResult) {
 			}
 			rec.Failure = cause
 			return true
+		})
+		return
+	}
+	if cancelled {
+		id, pipe, at := r.id, r.pipe, r.at.UTC().Format(time.RFC3339)
+		m.savePipelineThen(r.inst, r.path, func(rec *flowpipe.Record) bool {
+			if !rec.Live() {
+				return false
+			}
+			rec.State, rec.Outcome, rec.EndedAt, rec.Failure = flowpipe.StateCancelled, "cancelled", at, ""
+			return true
+		}, func(error) {
+			if m.flows[id] != nil {
+				m.unmarkPipeline(id, pipe)
+			}
 		})
 		return
 	}
@@ -529,4 +552,62 @@ func (m *Model) deliverSendBack(r *gateResult) {
 		return
 	}
 	m.enqueue(inst, &modMessage{text: sendBackHeader + "\n" + r.note, origin: OriginCLI})
+}
+
+// gateRunEnv is start's and cancel's part of admission, after the mark: the
+// environment of the record, for a word that runs a command (a cancel at a
+// gate runs none). A refusal drops the mark. It reports false for one.
+func (m *Model) gateRunEnv(a *gateAction, req ReqID) bool {
+	runs := a.word == flowpipe.WordStart || a.rec.State == flowpipe.StateDrafting || a.rec.State == flowpipe.StateRunning
+	if !runs {
+		return true
+	}
+	env, err := m.pipelineEnv(a.inst, &a.rec)
+	if err != nil {
+		m.gateRefuse(req, a.id, a.inst, a.rec.ID, fmt.Errorf("the pipeline's environment: %w", err))
+		return false
+	}
+	a.env = env
+	return true
+}
+
+// gateStartJob is start's job: the record is read afresh and the run engine
+// started under the record's environment. A refusal leaves the record drafted
+// with its text; the look moves it to running.
+func gateStartJob(a *gateAction) *gateResult {
+	r := a.result()
+	rec, err := gateFresh(a)
+	if err != nil {
+		return a.refused(r, err)
+	}
+	r.from = rec.State
+	if err := runPipelineStart(a.dir, a.env, "run", "start", rec.Plan, "--pipeline", rec.ID); err != nil {
+		return a.failure(r, err.Error())
+	}
+	return r
+}
+
+// gateCancelJob is cancel's job: the record is read afresh, the live engine's
+// cancel runs under the record's environment (a submitted or drafted record
+// has none), and a failing cancel leaves the record as it was with the text.
+// deliverGate marks the record cancelled once the cancel succeeded.
+func gateCancelJob(a *gateAction) *gateResult {
+	r := a.result()
+	rec, err := gateFresh(a)
+	if err != nil {
+		return a.refused(r, err)
+	}
+	r.from = rec.State
+	switch {
+	case rec.State == flowpipe.StateDrafting && rec.Draft == "", rec.State == flowpipe.StateRunning && rec.Run == "":
+		err = errors.New("the pipeline's record names no engine to cancel")
+	case rec.State == flowpipe.StateDrafting:
+		err = runFlowAct(a.dir, a.env, "", "draft", "cancel", rec.Draft)
+	case rec.State == flowpipe.StateRunning:
+		err = runFlowAct(a.dir, a.env, "", "run", "cancel", rec.Run)
+	}
+	if err != nil {
+		return a.failure(r, err.Error())
+	}
+	return r
 }

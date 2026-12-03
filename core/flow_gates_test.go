@@ -13,6 +13,7 @@ import (
 	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/internal/flowview"
+	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,6 +41,7 @@ type gateFix struct {
 	*pipeFix
 	draft, run *flowpipe.Seen
 	frozen     bool
+	engine     int64 // the engine job the summary shows, 0 for none
 	starts     []startCall
 	startErr   error
 	pauses     int // pause jobs that ran
@@ -99,6 +101,7 @@ func gateFixture(t *testing.T, state string) *gateFix {
 			switch {
 			case err == nil:
 				f.sums = []flowview.Summary{f.pipeSummary(rec, f.draft, f.run)}
+				f.sums[0].Engine = f.engine
 			case errors.Is(err, os.ErrNotExist):
 				f.sums = []flowview.Summary{{Plan: "docs/p.md"}} // the record is gone: no pipeline
 			}
@@ -596,6 +599,12 @@ func TestApprove_AWordBeforeTheLookThatSeesItsStartIsRefused(t *testing.T) {
 	err := replyErr(t, f.pump(t), 20)
 	require.ErrorIs(t, err, ErrRefused)
 	assert.Contains(t, err.Error(), "p's gate is gate:p:drafting, not gate:p:submitted")
+
+	f.calls = nil
+	f.m.AnswerFlow(f.id, "p", "gate:p:drafting", "cancel", 21)
+	require.NoError(t, replyErr(t, f.pump(t), 21))
+	require.Len(t, f.calls, 1)
+	assert.Equal(t, []string{"draft", "cancel", "p-draft"}, f.calls[0].args)
 }
 
 func TestApprove_RefusesWhatItCannotStartFrom(t *testing.T) {
@@ -846,4 +855,154 @@ func TestSendBack_ASessionKilledAfterTheRemovalGetsTheRefusal(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "the skeleton was sent back but the session can't take the note now: ")
 	assert.Empty(t, f.outbox())
+}
+
+// word sends a word at the record's current key and pumps.
+func (f *gateFix) word(t *testing.T, req ReqID, word string) []Event {
+	t.Helper()
+	f.m.AnswerFlow(f.id, "p", gateKeyNow(f.load(t)), word, req)
+	return f.pump(t)
+}
+
+func TestStart_RunsTheRunUnderTheRecordsEnvironment(t *testing.T) {
+	f := gateFixture(t, flowpipe.StateDrafted)
+
+	events := f.word(t, 5, "start")
+
+	require.NoError(t, replyErr(t, events, 5))
+	require.Len(t, f.starts, 1)
+	c := f.starts[0]
+	assert.Equal(t, f.inst.GetWorktreePath(), c.dir)
+	assert.Equal(t, []string{"run", "start", "docs/p.md", "--pipeline", "p"}, c.args)
+	assert.Equal(t, []string{"LOOM_FLOW_ROOT=" + flowpipe.CopyDir(f.gitDir, "p"), "LOOM_LAUNCH=" + flowpipe.LaunchOf(uint64(f.id), "p")}, c.env)
+	assert.NotContains(t, c.env, "LOOM_LAUNCH=L1")
+	assert.NotContains(t, c.env, flow.EnvRoot+"="+f.root)
+	assert.Empty(t, f.calls, "no draft or run command besides the start")
+	assert.False(t, f.m.pipelineActing(f.id, "p"))
+	assert.Equal(t, flowpipe.StateRunning, f.load(t).State, "the look moved it")
+}
+
+func TestStart_ARefusedStartLeavesTheSecondGate(t *testing.T) {
+	f := gateFixture(t, flowpipe.StateDrafted)
+	text := "loom flow run start: pipeline p is drafting, not drafted; nothing was started"
+	f.startErr = errors.New(text)
+
+	err := replyErr(t, f.word(t, 5, "start"), 5)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), text)
+	rec := f.load(t)
+	assert.Equal(t, flowpipe.StateDrafted, rec.State)
+	assert.Equal(t, text, rec.Failure)
+	fs := f.m.flows[f.id]
+	require.NotEmpty(t, fs.sums)
+	card := fs.cardOf(fs.sums[0])
+	require.NotNil(t, card)
+	assert.Equal(t, FlowCardGateRun, card.Kind)
+	assert.True(t, strings.HasSuffix(card.Text, "the last action failed: "+text), card.Text)
+
+	f.startErr = nil
+	require.NoError(t, replyErr(t, f.word(t, 6, "start"), 6))
+	require.Len(t, f.starts, 2)
+}
+
+func TestCancel_StopsTheLiveEngineThenMarksTheRecordCancelled(t *testing.T) {
+	for _, tc := range []struct {
+		state string
+		args  []string
+	}{
+		{flowpipe.StateDrafting, []string{"draft", "cancel", "p-draft"}},
+		{flowpipe.StateRunning, []string{"run", "cancel", "r"}},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			f := gateFixture(t, tc.state)
+			f.engine = 7
+			f.job(7, sched.KindRun, 0, sched.Running) // the engine's job still runs
+			f.look(t)
+			file := f.copyOf(t, "marker")
+
+			require.NoError(t, replyErr(t, f.word(t, 5, "cancel"), 5))
+
+			require.Len(t, f.calls, 1)
+			assert.Equal(t, tc.args, f.calls[0].args)
+			assert.Equal(t, f.inst.GetWorktreePath(), f.calls[0].dir)
+			assert.Equal(t, []string{"LOOM_FLOW_ROOT=" + flowpipe.CopyDir(f.gitDir, "p"), "LOOM_LAUNCH=" + flowpipe.LaunchOf(uint64(f.id), "p")}, f.calls[0].env)
+			rec := f.load(t)
+			assert.Equal(t, flowpipe.StateCancelled, rec.State)
+			assert.Equal(t, "cancelled", rec.Outcome)
+			assert.Equal(t, f.now.UTC().Format(time.RFC3339), rec.EndedAt)
+			assert.Empty(t, rec.Failure)
+			assert.FileExists(t, file, "the copy is the sweep's, once the engine's job has ended")
+		})
+	}
+}
+
+func TestCancel_AtTheGatesRunsNoEngineCommand(t *testing.T) {
+	for _, state := range []string{flowpipe.StateSubmitted, flowpipe.StateDrafted} {
+		t.Run(state, func(t *testing.T) {
+			f := gateFixture(t, state)
+			require.NoError(t, replyErr(t, f.word(t, 5, "cancel"), 5))
+			assert.Empty(t, f.calls, "no cancel command with an empty id")
+			assert.Empty(t, f.starts)
+			assert.Equal(t, flowpipe.StateCancelled, f.load(t).State)
+		})
+	}
+}
+
+func TestCancel_AFailedEngineCancelLeavesTheRecordAsItWas(t *testing.T) {
+	f := gateFixture(t, flowpipe.StateDrafting)
+	f.err = errors.New("boom")
+
+	err := replyErr(t, f.word(t, 5, "cancel"), 5)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "boom")
+	rec := f.load(t)
+	assert.Equal(t, flowpipe.StateDrafting, rec.State)
+	assert.Equal(t, "boom", rec.Failure)
+	assert.Empty(t, rec.Outcome)
+	assert.False(t, f.m.pipelineActing(f.id, "p"))
+}
+
+func TestCancel_AnEngineThatEndedMeanwhileIsRefused(t *testing.T) {
+	f := gateFixture(t, flowpipe.StateDrafting)
+	s := f.summaryOf(t)
+	s.PipelineDraft = &flowpipe.Seen{ID: "p-draft", Status: flowcore.Done} // the look's snapshot, before any move
+	f.m.flows[f.id].sums = []flowview.Summary{s}
+	f.m.AnswerFlow(f.id, "p", "gate:p:drafting", "cancel", 5)
+	err := replyErr(t, f.pump(t), 5)
+	require.ErrorIs(t, err, ErrRefused)
+	assert.Contains(t, err.Error(), "p's gate is gate:p:drafted, not gate:p:drafting")
+	assert.Empty(t, f.calls)
+
+	g := gateFixture(t, flowpipe.StateDrafting)
+	s = g.summaryOf(t)
+	s.PipelineDraft = nil
+	g.m.flows[g.id].sums = []flowview.Summary{s}
+	g.m.AnswerFlow(g.id, "p", "gate:p:drafting", "cancel", 6)
+	err = replyErr(t, g.pump(t), 6)
+	require.ErrorIs(t, err, ErrRefused)
+	assert.Contains(t, err.Error(), "the pipeline's engine state is gone")
+	assert.Empty(t, g.calls)
+}
+
+func TestCancel_TheMarkHoldsUntilTheCancelledSaveLands(t *testing.T) {
+	f := gateFixture(t, flowpipe.StateDrafted)
+	f.m.AnswerFlow(f.id, "p", "gate:p:drafted", "cancel", 5)
+	out := f.m.Drain()
+	require.Len(t, out.Jobs, 1)
+	f.m.Deliver(out.Jobs[0]())
+	out = f.m.Drain()
+	require.Len(t, out.Jobs, 1, "the cancelled save, taken and not run")
+
+	assert.True(t, f.m.pipelineActing(f.id, "p"))
+	f.m.AnswerFlow(f.id, "p", "gate:p:drafted", "start", 6)
+	err := replyErr(t, f.m.Drain().Events, 6)
+	require.ErrorIs(t, err, ErrRefused)
+	assert.Contains(t, err.Error(), "p has a gate action in flight; nothing was done")
+	assert.Equal(t, flowpipe.StateDrafted, f.load(t).State)
+
+	f.m.Deliver(out.Jobs[0]())
+	f.pump(t)
+	assert.False(t, f.m.pipelineActing(f.id, "p"), "cleared by a look started after the save")
+	assert.Equal(t, flowpipe.StateCancelled, f.load(t).State)
+	assert.Empty(t, f.starts)
 }
