@@ -110,12 +110,11 @@ func gateKeyOf(rec *flowpipe.Record) string {
 	return flowpipe.GateKey(rec.ID, rec.State)
 }
 
-// sendGateWord asks the daemon for answer at target's gate, with the key of
-// the record's state as the summary shows it, and waits for the Reply; tests
-// replace it.
-var sendGateWord = func(d *client, t gateTarget, answer string) error {
-	rec := t.Sum.Pipeline
-	return d.request(func(req core.ReqID) { d.AnswerFlow(t.ID, rec.ID, gateKeyOf(rec), answer, req) })
+// sendGateWord asks the daemon for answer at target's gate under key, the
+// gate key of the record's state as the summary shows it (gateKeyOf), and
+// waits for the Reply; tests replace it.
+var sendGateWord = func(d *client, t gateTarget, key, answer string) error {
+	return d.request(func(req core.ReqID) { d.AnswerFlow(t.ID, t.Sum.Pipeline.ID, key, answer, req) })
 }
 
 // gateUsage is a gate command's refusal of its arguments or of where it runs
@@ -176,7 +175,7 @@ func gateCmd(name, use, short, long string, withNote bool, done func(plan, title
 					fmt.Fprintf(c.OutOrStdout(), "nothing to cancel: %s is %s\n", rec.ID, rec.State)
 					return nil
 				}
-				if err := sendGateWord(d, t, answer); err != nil {
+				if err := sendGateWord(d, t, gateKeyOf(rec), answer); err != nil {
 					return fmt.Errorf("loom flow %s: %w", name, err)
 				}
 				fmt.Fprintln(c.OutOrStdout(), done(plan, t.Title))

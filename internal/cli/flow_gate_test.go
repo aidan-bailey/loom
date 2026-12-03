@@ -32,6 +32,7 @@ func clearLaunchVars(t *testing.T) {
 // sentWord is one call of the swapped sendGateWord.
 type sentWord struct {
 	target gateTarget
+	key    string
 	answer string
 }
 
@@ -80,8 +81,8 @@ func gateFixture(t *testing.T, state string, daemon bool) *gateEnv {
 		env.finds++
 		return env.target, nil
 	}
-	sendGateWord = func(_ *client, t gateTarget, answer string) error {
-		env.sent = append(env.sent, sentWord{t, answer})
+	sendGateWord = func(_ *client, t gateTarget, key, answer string) error {
+		env.sent = append(env.sent, sentWord{t, key, answer})
 		return env.sendErr
 	}
 	t.Cleanup(func() { Join, findGateTarget, sendGateWord = origJoin, oldFind, oldSend })
@@ -184,7 +185,7 @@ func TestFlowGate_SendsTheRecordsCurrentKeyAndTheWord(t *testing.T) {
 			assert.Equal(t, tc.word, env.sent[0].answer)
 			assert.Equal(t, core.InstanceID(4), env.sent[0].target.ID)
 			assert.Equal(t, "p", env.sent[0].target.Sum.Pipeline.ID)
-			assert.Equal(t, tc.key, gateKeyOf(env.sent[0].target.Sum.Pipeline))
+			assert.Equal(t, tc.key, env.sent[0].key)
 		})
 	}
 
@@ -225,9 +226,26 @@ func TestSendGateWord_AsksTheDaemonAndReportsItsRefusal(t *testing.T) {
 	clearLaunchVars(t)
 	serveDaemon(t, "claude")
 	target := gateTarget{ID: 999, Title: "gone", Sum: core.FlowSummary{Summary: flowview.Summary{Pipeline: gateRecord(flowpipe.StateSubmitted)}}}
-	err := withDaemon(&cobra.Command{}, func(d *client) error { return sendGateWord(d, target, "approve") })
+	err := withDaemon(&cobra.Command{}, func(d *client) error { return sendGateWord(d, target, gateKeyOf(target.Sum.Pipeline), "approve") })
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no such session")
+}
+
+// The default findGateTarget reads the daemon's workspaces and views through
+// the real client: a worktree no session holds is refused by name. Its flow
+// read (ReadFlows, pickGateFlow's pick over a live flow) is not driven here:
+// that needs a started session with a pipeline record, and pickGateFlow is
+// tested on its own.
+func TestFindGateTarget_RefusesAWorktreeNoSessionHolds(t *testing.T) {
+	clearLaunchVars(t)
+	serveDaemon(t, "claude")
+	top := t.TempDir()
+	err := withDaemon(&cobra.Command{}, func(d *client) error {
+		_, err := findGateTarget(d, top, "docs/p.md")
+		return err
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no session of the daemon has "+top+" as its worktree")
 }
 
 func TestFlowSendBack_RefusesANoteThatTheDaemonWouldTakeForAWord(t *testing.T) {
