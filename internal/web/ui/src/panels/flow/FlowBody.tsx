@@ -3,7 +3,15 @@
 // board, the boxes the next tasks add. A value this build does not know draws its raw text.
 import { useId, useState, type ReactElement } from "react";
 
-import type { Flow, FlowCosts, FlowStage, FlowStory, Session } from "@/api/gen";
+import type {
+  Flow,
+  FlowCosts,
+  FlowPipelineState,
+  FlowQuestionKind,
+  FlowStage,
+  FlowStory,
+  Session,
+} from "@/api/gen";
 import { flowKey, useFlow } from "@/api/reads";
 import { CommandButton } from "@/app/CommandButton";
 import type { PanelProps } from "@/app/panels";
@@ -189,7 +197,7 @@ const FLOW_ANSWER_BYTES = 48 * 1024;
 
 // The pipeline's cards: the legend of each kind. Their body is the gate's own lines, with no
 // manager's ask, so it is drawn preformatted; the first gate's field takes the send-back note.
-const PIPELINE_LEGEND: Record<string, string> = {
+const PIPELINE_LEGEND: Partial<Record<FlowQuestionKind, string>> = {
   "gate-draft": "gate · the skeleton",
   "gate-run": "gate · the draft",
   "pipeline-ended": "pipeline · ended",
@@ -422,7 +430,7 @@ function Header({ flow, error }: { flow: Flow; error: string }): ReactElement {
 }
 
 // LIVE_PIPELINE is the states of a pipeline that has not ended: the phase line names them.
-const LIVE_PIPELINE = new Set<string>(["submitted", "drafting", "drafted", "running"]);
+const LIVE_PIPELINE = new Set<FlowPipelineState>(["submitted", "drafting", "drafted", "running"]);
 
 // Lines are the lost and phase lines, which sit below the stage strip.
 function Lines({ flow, now }: { flow: Flow; now: number }): ReactElement {
