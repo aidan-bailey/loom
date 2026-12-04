@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"testing"
 	"time"
@@ -217,4 +218,48 @@ func snapshotTree(t *testing.T, root string) map[string]treeEntry {
 		return nil
 	}))
 	return out
+}
+
+func TestImport_AResumedImportKeepsALaterEdit(t *testing.T) {
+	f := newFixture(t, withSettle(time.Hour))
+	writeFiles(t, claudeProjectsMemory(t, f), map[string]string{"a.md": "A", "sub/b.md": "B"})
+	f.tripper.setFail(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPut && r.URL.Query().Get("path") == "sub/b.md" {
+			return nil, errors.New("connection reset")
+		}
+		return nil, nil
+	})
+	require.NotEmpty(t, f.launch().Dir) // a.md imported, sub/b.md not
+	f.tripper.setFail(nil)
+	f.clock.advance(time.Second) // past the backoff
+	f.write("a.md", "A2")
+	require.NoError(t, f.s.Report(f.dir(), "a.md", memsync.Attribution{Agent: memsync.AgentClaude}))
+	f.eventually(func() bool { return f.stub.Files(repoID)["a.md"] == "A2" }, "the edit is pushed")
+
+	require.NotEmpty(t, f.relaunch().Dir) // the import resumes
+	assert.Equal(t, map[string]string{"a.md": "A2", "sub/b.md": "B"}, f.stub.Files(repoID), "only what was left out is imported")
+	assert.Equal(t, "A2", f.read("a.md"))
+	decided, _ := f.state()
+	assert.True(t, decided)
+}
+
+func TestImport_AnUnreadableSourceFileIsSkippedAndTheImportDecided(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a file this user can't read")
+	}
+	f := newFixture(t)
+	src := claudeProjectsMemory(t, f)
+	writeFiles(t, src, map[string]string{"a.md": "A", "locked.md": "L"})
+	require.NoError(t, os.Chmod(filepath.Join(src, "locked.md"), 0))
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(src, "locked.md"), 0o600) })
+
+	require.NotEmpty(t, f.launch().Dir)
+	assert.Equal(t, []string{"a.md"}, importPuts(f))
+	decided, _ := f.state()
+	assert.True(t, decided, "a file that can't be read never keeps the import open")
+	f.write("a.md", "A2")
+	f.eventually(func() bool { return f.stub.Files(repoID)["a.md"] == "A2" }, "a later edit is pushed")
+	require.NotEmpty(t, f.relaunch().Dir)
+	assert.Equal(t, "A2", f.stub.Files(repoID)["a.md"], "no later load imports over it")
+	assert.Equal(t, []string{"a.md"}, importPuts(f))
 }

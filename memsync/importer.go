@@ -37,11 +37,14 @@ func (w *worker) importDue(r *repo, set Set) bool {
 }
 
 // runImport pushes every topic file of the dir Claude used before for this
-// account and repository, attributed to the launching session. It only
-// reads the source. A file Weaver refuses, or whose name Weaver's rules
-// refuse, is logged and skipped. It returns false when Weaver failed part
-// way; the import is then retried by the next load.
-func (w *worker) runImport(r *repo, req LaunchRequest) bool {
+// account and repository, attributed to the launching session, except the
+// paths Weaver already holds (set, the fetch before it): a resumed import
+// sends only what the part that failed left out, never an old copy over a
+// later edit. It only reads the source. A file Weaver refuses, whose name
+// Weaver's rules refuse, or that can't be read, is logged and skipped. It
+// returns false when Weaver failed part way; the import is then resumed
+// by the next load.
+func (w *worker) runImport(r *repo, req LaunchRequest, set Set) bool {
 	if !r.st.ImportStarted {
 		r.st.ImportStarted = true
 		w.save(r)
@@ -49,7 +52,7 @@ func (w *worker) runImport(r *repo, req LaunchRequest) bool {
 	complete := true
 	if src := importSource(req); src != "" {
 		var stopped bool
-		if complete, stopped = w.importFrom(r, req, src); stopped {
+		if complete, stopped = w.importFrom(r, req, src, set); stopped {
 			return false
 		}
 	}
@@ -60,9 +63,9 @@ func (w *worker) runImport(r *repo, req LaunchRequest) bool {
 	return true
 }
 
-// importFrom pushes src's files. complete is false when a file (or the
-// source) could not be read; stopped is true when Weaver failed.
-func (w *worker) importFrom(r *repo, req LaunchRequest, src string) (complete, stopped bool) {
+// importFrom pushes src's files that set lacks. complete is false when the
+// source could not be walked; stopped is true when Weaver failed.
+func (w *worker) importFrom(r *repo, req LaunchRequest, src string, set Set) (complete, stopped bool) {
 	real, err := filepath.EvalSymlinks(src)
 	if err != nil {
 		logger().Warn("memory_sync.import_source_failed", "repo", r.id, "err", err)
@@ -80,12 +83,17 @@ func (w *worker) importFrom(r *repo, req LaunchRequest, src string) (complete, s
 		workspace = w.s.o.WorkspaceName(req.ConfigDir)
 	}
 	meta := Meta{Workspace: workspace, Session: req.Title, Agent: AgentImport}
-	complete = true
+	held := map[string]bool{}
+	for _, f := range set.Files {
+		held[f.Path] = true
+	}
 	for _, rel := range sortedKeys(files) {
+		if held[rel] {
+			continue
+		}
 		data, ok, err := readRegular(filepath.Join(real, filepath.FromSlash(rel)))
 		if err != nil || !ok {
-			logger().Warn("memory_sync.import_read_failed", "repo", r.id, "path", rel, "err", err)
-			complete = false
+			logger().Warn("memory_sync.import_skipped", "repo", r.id, "path", rel, "err", err)
 			continue
 		}
 		ctx, cancel := w.call()
@@ -99,7 +107,7 @@ func (w *worker) importFrom(r *repo, req LaunchRequest, src string) (complete, s
 		}
 		logger().Warn("memory_sync.import_refused", "repo", r.id, "path", rel, "err", err)
 	}
-	return complete, false
+	return true, false
 }
 
 // importSource is the dir Claude used for this account and repository

@@ -32,11 +32,12 @@ func (w *worker) poll() {
 // sha is not the agreed one, then deletes for agreed paths gone from disk.
 // With settle, a file changed less than Settle ago waits for a later pass.
 // It reports false when Weaver failed and the pass stopped. A dir that
-// does not exist, or can't be walked whole, pushes nothing: a file missing
-// from a partial walk is not a delete.
+// does not exist, or was replaced since the last look, forgets the agreed
+// set (checkDir), and one that can't be walked whole pushes nothing: a
+// file missing from a partial walk, or from a new dir, is not a delete.
 func (w *worker) pushLocal(r *repo, settle bool) bool {
 	dir, err := w.s.repoDir(r.id)
-	if err != nil {
+	if err != nil || !w.checkDir(r, dir) {
 		return true
 	}
 	files, err := scanDir(dir, nil)

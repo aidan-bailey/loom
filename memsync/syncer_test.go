@@ -557,3 +557,45 @@ func TestState_UnreadableAtLaunchNamesTheRemote(t *testing.T) {
 		return f.notices.count("memory sync: "+statePath+" can't be read; "+repoURL+" is not synced until it can") == 1
 	}, "warned with the remote")
 }
+
+func TestLaunch_NoWaitAfterTheDirWentDeletesNothing(t *testing.T) {
+	f := newFixture(t)
+	f.stub.SetFile(repoID, "a.md", "A")
+	f.stub.SetFile(repoID, "b.md", "B")
+	require.NotEmpty(t, f.launch().Dir)
+	want := f.dir()
+	f.s.Close()
+	require.NoError(t, os.RemoveAll(memsync.RepoDir(f.global, repoID)))
+	f.start()
+	f.clock.advance(11 * time.Second)
+
+	assert.Equal(t, want, f.s.Launch(f.req(0)).Dir)
+	f.eventually(func() bool {
+		data, err := os.ReadFile(filepath.Join(want, "b.md"))
+		return err == nil && string(data) == "B"
+	}, "the background load refills the dir")
+	time.Sleep(50 * time.Millisecond)
+	assert.Empty(t, f.requests("DELETE file"))
+	assert.Equal(t, map[string]string{"a.md": "A", "b.md": "B"}, f.stub.Files(repoID))
+}
+
+func TestLaunch_ATimedOutWaitAfterTheDirWentDeletesNothing(t *testing.T) {
+	f := newFixture(t)
+	f.stub.SetFile(repoID, "a.md", "A")
+	f.stub.SetFile(repoID, "b.md", "B")
+	require.NotEmpty(t, f.launch().Dir)
+	want := f.dir()
+	require.NoError(t, os.RemoveAll(want))
+	f.stub.SetHang(200 * time.Millisecond)
+	f.clock.advance(time.Hour)
+
+	assert.Equal(t, want, f.s.Launch(f.req(20*time.Millisecond)).Dir, "the persisted mapping")
+	f.eventually(func() bool {
+		data, err := os.ReadFile(filepath.Join(want, "b.md"))
+		return err == nil && string(data) == "B"
+	}, "the load finishes in the background and refills the dir")
+	f.stub.SetHang(0)
+	time.Sleep(50 * time.Millisecond)
+	assert.Empty(t, f.requests("DELETE file"))
+	assert.Equal(t, map[string]string{"a.md": "A", "b.md": "B"}, f.stub.Files(repoID))
+}

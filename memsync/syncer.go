@@ -300,17 +300,13 @@ func (s *Syncer) result(id string) LaunchResult {
 	if id == "" {
 		return LaunchResult{}
 	}
-	dir, err := s.ensureDir(id)
-	if err != nil {
-		logger().Warn("memory_sync.dir_failed", "repo", id, "err", err)
+	if !validRepoID(id) {
 		return LaunchResult{}
 	}
-	resolved, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		logger().Warn("memory_sync.dir_failed", "repo", id, "err", err)
-		return LaunchResult{}
-	}
-	return LaunchResult{Dir: resolved}
+	// The path, not the dir: only the worker creates a managed dir, after
+	// it has seen whether the old one went (checkDir). memReal is already
+	// resolved, and the worker makes the dir itself, never a link.
+	return LaunchResult{Dir: filepath.Join(s.memReal, id)}
 }
 
 // repoDir is a repository's managed dir. Every path built from a
@@ -405,6 +401,8 @@ type repo struct {
 	backoff  time.Duration
 	retryAt  time.Time
 	loadedAt time.Time
+	// dirInfo is the managed dir as the last look found it (checkDir).
+	dirInfo os.FileInfo
 }
 
 type seenFile struct {
@@ -546,7 +544,7 @@ func (w *worker) report(rj reportJob) {
 		return // the poll finds the change once Weaver can take it
 	}
 	dir, err := w.s.repoDir(r.id)
-	if err != nil {
+	if err != nil || !w.checkDir(r, dir) {
 		return
 	}
 	w.syncPath(r, dir, rj.rel, rj.a.meta())

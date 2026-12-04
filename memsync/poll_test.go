@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -115,4 +116,77 @@ func TestPoll_NothingWithoutAConnection(t *testing.T) {
 	assert.Empty(t, f.puts("a.md"))
 	f.s.SetConnection(f.conn())
 	f.eventually(func() bool { return len(f.puts("a.md")) == 1 }, "pushed once connected")
+}
+
+// syncedAB maps and loads a repository holding a.md and b.md.
+func syncedAB(t *testing.T, opts ...option) *fixture {
+	t.Helper()
+	f := newFixture(t, opts...)
+	f.stub.SetFile(repoID, "a.md", "A")
+	f.stub.SetFile(repoID, "b.md", "B")
+	require.NotEmpty(t, f.launch().Dir)
+	return f
+}
+
+func TestPoll_ADirRemovedThenRecreatedBySessionDeletesNothing(t *testing.T) {
+	f := syncedAB(t)
+	d := f.dir()
+	require.NoError(t, os.RemoveAll(d))
+	time.Sleep(50 * time.Millisecond) // polls see it missing
+	require.NoError(t, os.MkdirAll(d, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(d, "c.md"), []byte("C"), 0o600)) // the session's next memory
+
+	f.eventually(func() bool { return f.stub.Files(repoID)["c.md"] == "C" }, "the new memory is pushed")
+	time.Sleep(50 * time.Millisecond)
+	assert.Empty(t, f.requests("DELETE file"))
+	assert.Equal(t, map[string]string{"a.md": "A", "b.md": "B", "c.md": "C"}, f.stub.Files(repoID))
+}
+
+func TestPoll_ADirReplacedBetweenTwoPollsDeletesNothing(t *testing.T) {
+	f := syncedAB(t, withPoll(50*time.Millisecond))
+	d := f.dir()
+	// The new dir is made beside it and swapped in, so the dir is missing
+	// only between two renames; moved aside, the old one keeps its inode,
+	// so the new one is surely another directory.
+	next := d + ".new"
+	require.NoError(t, os.Mkdir(next, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(next, "c.md"), []byte("C"), 0o600))
+	require.NoError(t, os.Rename(d, d+".old"))
+	require.NoError(t, os.Rename(next, d))
+
+	f.eventually(func() bool { return f.stub.Files(repoID)["c.md"] == "C" }, "the new memory is pushed")
+	time.Sleep(150 * time.Millisecond)
+	assert.Empty(t, f.requests("DELETE file"))
+	assert.Len(t, f.stub.Files(repoID), 3)
+}
+
+func TestNew_ADirReplacedWhileNoDaemonRanDeletesNothing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no directory identity on Windows: only a replacement while the daemon runs is caught")
+	}
+	f := syncedAB(t)
+	f.s.Close()
+	d := f.dir()
+	require.NoError(t, os.Rename(d, d+".old"))
+	require.NoError(t, os.Mkdir(d, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(d, "c.md"), []byte("C"), 0o600))
+
+	f.start()
+	f.eventually(func() bool { return f.stub.Files(repoID)["c.md"] == "C" }, "the new memory is pushed")
+	time.Sleep(50 * time.Millisecond)
+	assert.Empty(t, f.requests("DELETE file"))
+	assert.Len(t, f.stub.Files(repoID), 3)
+}
+
+func TestReport_InARecreatedDirDeletesNothing(t *testing.T) {
+	f := syncedAB(t, withSettle(time.Hour)) // only the report pushes
+	d := f.dir()
+	require.NoError(t, os.Rename(d, d+".old"))
+	require.NoError(t, os.Mkdir(d, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(d, "a.md"), []byte("A2"), 0o600))
+	require.NoError(t, f.s.Report(d, "a.md", memsync.Attribution{Agent: memsync.AgentClaude}))
+	require.NoError(t, f.s.Report(d, "b.md", memsync.Attribution{Agent: memsync.AgentClaude}))
+	f.eventually(func() bool { return f.stub.Files(repoID)["a.md"] == "A2" }, "the write is pushed")
+	time.Sleep(50 * time.Millisecond)
+	assert.Empty(t, f.requests("DELETE file"), "b.md is absent from a new dir, not deleted")
 }

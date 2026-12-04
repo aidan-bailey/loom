@@ -3,7 +3,6 @@ package memsync
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -28,17 +27,15 @@ func (w *worker) load(r *repo, req LaunchRequest) {
 	if err != nil {
 		return
 	}
-	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) && len(r.st.Agreed) > 0 {
-		// The whole dir went: that is no local delete of every file.
-		// Weaver's copy refills it.
-		logger().Warn("memory_sync.dir_missing", "repo", r.id)
-		r.st.Agreed, r.seen = map[string]string{}, map[string]seenFile{}
-		w.save(r)
-	}
+	// A dir that went is no local delete of every file: checkDir forgets
+	// the agreed set before the dir is made again, and Weaver's copy
+	// refills it.
+	w.checkDir(r, dir)
 	if _, err := w.s.ensureDir(r.id); err != nil {
 		logger().Warn("memory_sync.dir_failed", "repo", r.id, "err", err)
 		return
 	}
+	w.checkDir(r, dir)
 
 	// 1. Push what's pending.
 	if !w.pushLocal(r, false) {
@@ -53,7 +50,7 @@ func (w *worker) load(r *repo, req LaunchRequest) {
 	}
 	// 3. Import, once.
 	if w.importDue(r, set) {
-		if !w.runImport(r, req) {
+		if !w.runImport(r, req, set) {
 			w.loadStopped(r, req)
 			return
 		}

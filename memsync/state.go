@@ -41,6 +41,10 @@ type repoState struct {
 	// ImportStarted is set while an import has begun and not finished, so
 	// the next load finishes it though the store is no longer empty.
 	ImportStarted bool `json:"import_started,omitempty"`
+	// DirID is the managed dir's identity (device and inode) when the
+	// agreed set was last true of it; a different one means the dir was
+	// replaced and holds none of the agreed files.
+	DirID string `json:"dir_id,omitempty"`
 	// Agreed maps a path to the content hash both sides last held.
 	Agreed map[string]string `json:"agreed"`
 }
