@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"time"
+	"unicode/utf8"
 )
 
 // sent is what came of one write to Weaver.
@@ -76,6 +77,13 @@ func (w *worker) syncPath(r *repo, dir, rel string, meta Meta) sent {
 // push sends a file; Weaver's 200 or 201 makes its sha the agreed one.
 // Root MEMORY.md never reaches here: every caller checks ValidPath.
 func (w *worker) push(r *repo, rel string, data []byte, sum string, meta Meta) sent {
+	if !utf8.Valid(data) {
+		// JSON would carry the invalid bytes as U+FFFD, Weaver would keep
+		// other content than the file holds, and the next load would write
+		// that copy back over it: refused here, as Weaver itself would.
+		return w.refuse(r, rel, sum, fmt.Sprintf(
+			"memory sync: %s is not valid UTF-8 and is not pushed; it will be pushed again when it changes", rel))
+	}
 	ctx, cancel := w.call()
 	defer cancel()
 	if err := w.client.PutFile(ctx, r.id, rel, string(data), meta); err != nil {
@@ -107,7 +115,6 @@ func (w *worker) writeFailed(r *repo, rel, sum string, err error) sent {
 	if w.failed(r, err) != Refused {
 		return sentStopped
 	}
-	r.refused[rel] = sum
 	why := "refused"
 	var ae *APIError
 	if errors.As(err, &ae) {
@@ -116,8 +123,15 @@ func (w *worker) writeFailed(r *repo, rel, sum string, err error) sent {
 			why = ae.Key
 		}
 	}
-	w.notifyOnce("refused\x00"+r.id+"\x00"+rel+"\x00"+sum,
-		fmt.Sprintf("memory sync: Weaver refused %s (%s); it will be pushed again when it changes", rel, why))
+	return w.refuse(r, rel, sum, fmt.Sprintf(
+		"memory sync: Weaver refused %s (%s); it will be pushed again when it changes", rel, why))
+}
+
+// refuse remembers that rel's content (sum) will not be pushed again until
+// it changes, and warns once per daemon run for that content.
+func (w *worker) refuse(r *repo, rel, sum, warning string) sent {
+	r.refused[rel] = sum
+	w.notifyOnce("refused\x00"+r.id+"\x00"+rel+"\x00"+sum, warning)
 	return sentRefused
 }
 

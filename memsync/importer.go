@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aidan-bailey/loom/session/claudetmp"
 )
@@ -92,7 +93,7 @@ func (w *worker) importFrom(r *repo, req LaunchRequest, src string, set Set) (co
 			continue
 		}
 		data, ok, err := readRegular(filepath.Join(real, filepath.FromSlash(rel)))
-		if err != nil || !ok {
+		if err != nil || !ok || !utf8.Valid(data) {
 			logger().Warn("memory_sync.import_skipped", "repo", r.id, "path", rel, "err", err)
 			continue
 		}

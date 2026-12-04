@@ -98,6 +98,7 @@ type Syncer struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	once   sync.Once
+	noConn sync.Once // the "no connection" log line, once per daemon run
 
 	jobs    chan any // *launchJob, hooklessJob
 	reports chan reportJob
@@ -212,6 +213,9 @@ func (s *Syncer) connected() bool {
 // and queues the map and load. With no connection it changes nothing.
 func (s *Syncer) Launch(req LaunchRequest) LaunchResult {
 	if !s.connected() {
+		s.noConn.Do(func() {
+			logger().Info("memory_sync.no_connection", "detail", "no Weaver connection: memory sync is off until Weaver connects")
+		})
 		return LaunchResult{}
 	}
 	if req.Wait <= 0 {

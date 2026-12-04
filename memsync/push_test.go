@@ -48,6 +48,22 @@ func TestPush_RefusedIsWarnedOnceAndNotRetriedUntilChanged(t *testing.T) {
 	assert.Len(t, f.puts("a.md"), 2)
 }
 
+func TestPush_InvalidUTF8IsRefusedLocallyAndWarnedOnce(t *testing.T) {
+	f := newFixture(t)
+	require.NotEmpty(t, f.launch().Dir)
+	warning := "memory sync: a.md is not valid UTF-8 and is not pushed; it will be pushed again when it changes"
+
+	f.write("a.md", "bad \xff bytes")
+	f.eventually(func() bool { return f.notices.count(warning) == 1 }, "warned")
+	time.Sleep(100 * time.Millisecond)
+	assert.Empty(t, f.puts("a.md"), "nothing mangled reaches Weaver")
+	assert.Empty(t, f.stub.Files(repoID)["a.md"])
+	assert.Equal(t, 1, f.notices.count(warning), "once per content")
+
+	f.write("a.md", "fixed")
+	f.eventually(func() bool { return f.stub.Files(repoID)["a.md"] == "fixed" }, "pushed again once valid")
+}
+
 func TestPush_RefusedWithoutAKeyNamesTheStatus(t *testing.T) {
 	f := newFixture(t)
 	require.NotEmpty(t, f.launch().Dir)
