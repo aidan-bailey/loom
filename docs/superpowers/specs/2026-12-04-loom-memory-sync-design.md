@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 item: ADEVT-86
 epic: ADEVT-18
 ---
@@ -317,7 +317,7 @@ log line. Cases:
 - A refused push, 401, lost mapping, unreadable state, or a file the load couldn't
   write, as above (once per cause per daemon run, not per tick).
 
-### Weaver side (a separate Weaver item, for the owner to approve before filing)
+### Weaver side (ADEVT-131)
 
 1. `GET /api/v1/repositories/{repoId}/memories` gains `"ever_written": bool` (my call on
    the name): true when any `memory_files` row exists for the repository, deleted ones
