@@ -1088,12 +1088,24 @@ A second listener for programs on this machine, such as Weaver. It takes a beare
 
 Set it up with `loom integration enable --listen 127.0.0.1:7421` and `loom integration token add weaver`, then send `Authorization: Bearer <token>` with each request.
 
-It serves nine routes, and every other path is a 404: `GET /api/v1/workspaces`, `POST /api/v1/sessions`, `GET /api/v1/sessions/{id}`, `GET /api/v1/sessions/{id}/turns`, `POST /api/v1/sessions/{id}/send`, `POST /api/v1/sessions/{id}/asks/{ask}/answer`, and `POST /api/v1/sessions/{id}/pause`, `/resume` and `/kill`. Their bodies are in [`docs/specs/web-api.md`](docs/specs/web-api.md).
+It serves thirteen routes, and every other path is a 404: `GET /api/v1/workspaces`, `POST /api/v1/sessions`, `GET /api/v1/sessions/{id}`, `GET /api/v1/sessions/{id}/turns`, `POST /api/v1/sessions/{id}/send`, `POST /api/v1/sessions/{id}/asks/{ask}/answer`, and `POST /api/v1/sessions/{id}/pause`, `/resume` and `/kill`, `GET /api/v1/sessions/{id}/chats` and `/chats/archive`, and `PUT` and `DELETE /api/v1/weaver`. Their bodies are in [`docs/specs/web-api.md`](docs/specs/web-api.md).
 
 - **Create.** `workspace` is an ID or a registered name. `mcp_servers` (`{<name>: {command, args, env}}`, at most 8, a Claude workspace only) is written 0600 to the workspace's config dir under `mcp/` and removed with the session.
+- **Weaver.** `PUT /api/v1/weaver` takes `{"url": "<Weaver's origin>", "api_key": "wvk_…"}`, which the daemon stores in `weaver.json` (mode 0600) and uses for memory sync: 204, or 400 with a text that quotes neither value. `DELETE /api/v1/weaver` forgets both and memory sync stops (204). The token that calls them needs no session of its own.
 - **Ownership.** A token reaches only the sessions it created; any other is a 404 `no such session`. Revoking a token and adding one under the same name reaches them again.
 - **Statuses.** 401 `this token is not valid`; 400 `an integration route takes no cookie`; 503 `the request did not finish in time`, where the phone gets a 202.
 - **Security.** A token is a credential for whatever the sessions it creates can do, and a non-loopback bind exposes it to that network.
+
+### Memory Sync with Weaver
+
+Weaver keeps each repository's Claude memory. Once Weaver has connected (it calls `PUT /api/v1/weaver` on the integration API, above), a session of a repository whose git remote matches a Weaver repository the Loom Agent user can see does this:
+
+- **At launch,** Claude's auto-memory directory is `~/.loom/memory/<repository id>/` (the global dir's `memory/`), which Loom fills from Weaver first: Weaver's generated MEMORY.md and every topic file. It replaces the `autoMemoryDirectory` of your own Claude settings for that session. A new session or a resume waits up to 5 s for the fill, and then goes ahead anyway.
+- **While it runs,** every file Claude writes in that directory reaches Weaver within seconds, with the workspace, session and agent it came from; a file you change or delete there yourself is found within a few seconds and pushed too (as `loom-watcher`). MEMORY.md is never pushed. Edits made in Weaver reach a session at the next launch, not while it runs.
+- **The first time,** an empty store that never held a memory takes the memories Claude used for that repository before, once.
+- **When Weaver can't be reached** the session starts on the local copy and a notice says so (`memory not synced with Weaver (unreachable); using the local copy`). A session that gets no Loom hooks (Windows, a program that passes its own `--settings`) starts as before, with a notice saying why.
+
+A repository Weaver doesn't have, and every session while Weaver isn't connected, behave as before. `loom integration status` shows a `Weaver:` line (`not connected`, or `connected to <url> since <time>`, or why `weaver.json` was left alone). How it works: [`docs/claude/memory-sync.md`](docs/claude/memory-sync.md).
 
 ### The Work Queue
 
@@ -1525,7 +1537,7 @@ Inside a session loom launched, each tool runs from the session's own copy (`$LO
 |---------|-------------|
 | `integration enable --listen <addr>` | Turn the integration API on, or move it: `--listen` is any IP address and port, such as `127.0.0.1:7421`. The daemon applies it at once and retries a failed bind every 30 s; the command waits up to 5 s and says whether it serves. It warns on stderr for a non-loopback address, and more strongly for `0.0.0.0` and `[::]`. The same values while it serves change nothing |
 | `integration disable` | Turn the integration API off; its tokens are kept |
-| `integration status` | The settings, whether it serves (its address, or why not) and each token's created and last-used times |
+| `integration status` | The settings, whether it serves (its address, or why not), whether Weaver has connected (its URL and when) and each token's created and last-used times |
 | `integration token add <name>` | Mint a token: it is the only thing printed on stdout, once, and stderr says it is not shown again. At most 16 tokens, names of 1 to 32 characters |
 | `integration token list [--json]` | Each token's name, when it was made and when it was last used (never the token) |
 | `integration token revoke <name>` | Revoke a token: its bearer is refused from then on |
