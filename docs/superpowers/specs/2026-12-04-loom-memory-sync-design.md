@@ -122,7 +122,10 @@ small files, so a stat poll is cheaper to get right).
 - **A seam into `session`**: the daemon registers the syncer process-wide (as it does
   the mod socket with `session.SetModSocket`), and `prepareHooks` asks it, per launch,
   for the memory dir to hand Claude, the hook to register and any warning. `session`
-  never imports the syncer's package.
+  reaches the syncer only through an interface it declares (`session.MemorySync`),
+  using the syncer package's plain request and result types; the syncer package
+  imports nothing from `session` or `core`. (Amended by the plan: three Core methods,
+  `ConnectWeaver`, `DisconnectWeaver` and `ReportMemoryWrite`.)
 - **`loom memory hook`**: the `PostToolUse` hook's command.
 - **Two new `core.Core` methods**: one the hook calls to report a memory write, one the
   integration route calls to store Weaver's URL and key (procedure:
