@@ -31,7 +31,9 @@ const (
 	// RosterStatusIdle means the session is waiting for the user's next
 	// instruction — Loom's Ready.
 	RosterStatusIdle
-	// RosterStatusBusy means the session is mid-turn — Loom's Running.
+	// RosterStatusBusy means the session is mid-turn — Loom's Running. A
+	// "busy" whose session file says "shell" (idle, a background shell
+	// still running) is read back as RosterStatusIdle by the query.
 	RosterStatusBusy
 	// RosterStatusWaiting means the session is blocked on a prompt or
 	// dialog — Loom's Prompting. WaitingFor carries Claude's reason.
@@ -50,7 +52,7 @@ type RosterEntry struct {
 	// <config dir>/sessions/<PID>.json: the ID in its
 	// https://claude.ai/code/<id> Remote Control link. Empty unless that
 	// file's sessionId equals SessionID (a reused pid names another
-	// session), and on any doubt (see readBridgeID).
+	// session), and on any doubt (see readSessionFile).
 	RemoteSession string
 }
 
@@ -126,6 +128,11 @@ func QueryClaudeRoster(program string, runner internalexec.Executor) (map[string
 // the CLI ran under (rosterConfigDir). Nothing there can fail the query: a
 // file that is missing, unreadable, oversized, malformed or another
 // session's gives the entry no bridge ID.
+//
+// The same file corrects one status: the CLI reports "busy" for a session
+// that ended its turn with a background shell still running, while the file
+// says "shell" (sessionFileStatusShell). Such an entry is idle. Only that
+// file's own "shell" turns a "busy" idle; any doubt leaves "busy".
 func QueryClaudeRosterEnv(program string, env []string, runner internalexec.Executor) (map[string]RosterEntry, error) {
 	if !IsClaudeProgram(program) {
 		return nil, nil
@@ -174,13 +181,22 @@ func QueryClaudeRosterEnv(program string, env []string, runner internalexec.Exec
 		}
 		e := group[0]
 		pid := parsePID(e.PID)
+		file := readSessionFile(configDir, pid, e.SessionID)
+		status := parseRosterStatus(e.Status)
+		if status == RosterStatusBusy && file.idleWithShell() {
+			status = RosterStatusIdle
+		}
+		bridge := ""
+		if validBridgeID(file.BridgeSessionID) {
+			bridge = file.BridgeSessionID
+		}
 		entries[cwd] = RosterEntry{
 			SessionID:     e.SessionID,
 			Name:          e.Name,
-			Status:        parseRosterStatus(e.Status),
+			Status:        status,
 			WaitingFor:    e.WaitingFor,
 			PID:           pid,
-			RemoteSession: readBridgeID(configDir, pid, e.SessionID),
+			RemoteSession: bridge,
 		}
 	}
 	return entries, nil
@@ -229,52 +245,70 @@ func rosterConfigDir(env []string) string {
 	return account.MainDir(account.Identity{})
 }
 
-// maxSessionFileBytes is the largest sessions/<pid>.json readBridgeID reads.
-// Claude's file is a few hundred bytes; the cap keeps a stray big file from
-// being read on every roster query.
+// maxSessionFileBytes is the largest sessions/<pid>.json readSessionFile
+// reads. Claude's file is a few hundred bytes; the cap keeps a stray big file
+// from being read on every roster query.
 const maxSessionFileBytes = 64 << 10
 
 // maxBridgeIDLen bounds a bridge ID, which becomes a path segment of the
 // session's https://claude.ai/code/<id> link.
 const maxBridgeIDLen = 128
 
+// sessionFileStatusShell is the status Claude writes to its session file
+// when the session is idle but a background shell it started still runs.
+// `claude agents --json` folds it into "busy" (Claude Code 2.1.334), which
+// would hold an idle session at Running for as long as the shell lives.
+const sessionFileStatusShell = "shell"
+
 // claudeSessionFile is the part of <config dir>/sessions/<pid>.json this
-// package reads. Claude writes the file for each interactive session and
-// adds bridgeSessionId while Remote Control is connected.
+// package reads. Claude writes the file for each interactive session, keeps
+// its status there, and adds bridgeSessionId while Remote Control is
+// connected. Status stays raw so a value this build cannot read costs only
+// the shell remap, never the bridge ID.
 type claudeSessionFile struct {
-	SessionID       string `json:"sessionId"`
-	BridgeSessionID string `json:"bridgeSessionId"`
+	SessionID       string          `json:"sessionId"`
+	BridgeSessionID string          `json:"bridgeSessionId"`
+	Status          json.RawMessage `json:"status"`
 }
 
-// readBridgeID returns the bridgeSessionId in dir/sessions/<pid>.json when
-// that file's sessionId is sessionID, else "". It fails closed on every
-// doubt: no config dir, pid or session ID; a file that is missing,
-// unreadable, not a regular file, over maxSessionFileBytes or malformed; a
-// file of another session (a reused pid); and an ID that could not be a
-// path segment of the link built from it.
-func readBridgeID(dir string, pid int, sessionID string) string {
+// idleWithShell reports whether the file says the session is idle with a
+// background shell running: a status that is exactly the string "shell".
+func (f claudeSessionFile) idleWithShell() bool {
+	var s string
+	_ = json.Unmarshal(f.Status, &s) // a missing or non-string status leaves s empty
+	return s == sessionFileStatusShell
+}
+
+// readSessionFile returns dir/sessions/<pid>.json when that file's sessionId
+// is sessionID, and the zero file on every doubt: no config dir, pid or
+// session ID; a file that is missing, unreadable, not a regular file, over
+// maxSessionFileBytes or malformed; and a file of another session (a reused
+// pid). The zero file has no bridge ID and no status, so it changes nothing.
+// What the caller takes from it (the bridge ID, the shell status) is checked
+// by the caller.
+func readSessionFile(dir string, pid int, sessionID string) claudeSessionFile {
 	if dir == "" || pid <= 0 || sessionID == "" {
-		return ""
+		return claudeSessionFile{}
 	}
 	path := filepath.Join(dir, "sessions", strconv.Itoa(pid)+".json")
 	// Lstat first: opening a FIFO a stranger left here would block the query.
 	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() || info.Size() > maxSessionFileBytes {
-		return ""
+		return claudeSessionFile{}
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return claudeSessionFile{}
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, maxSessionFileBytes+1))
 	if err != nil || len(data) > maxSessionFileBytes {
-		return ""
+		return claudeSessionFile{}
 	}
 	var sf claudeSessionFile
-	if err := json.Unmarshal(data, &sf); err != nil || sf.SessionID != sessionID || !validBridgeID(sf.BridgeSessionID) {
-		return ""
+	if err := json.Unmarshal(data, &sf); err != nil || sf.SessionID != sessionID {
+		return claudeSessionFile{}
 	}
-	return sf.BridgeSessionID
+	return sf
 }
 
 // validBridgeID reports whether id is 1 to maxBridgeIDLen letters, digits,

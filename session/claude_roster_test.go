@@ -322,6 +322,82 @@ func TestQueryClaudeRoster_BridgeIDRules(t *testing.T) {
 	}
 }
 
+// `claude agents --json` reports busy for a session that ended its turn with
+// a background shell still running; its own sessions/<pid>.json says "shell"
+// then. The query reads that one case back as idle, and only when the file is
+// the entry's own: any other status, file or doubt leaves the roster's answer.
+func TestQueryClaudeRoster_ABusyEntryWhoseFileSaysShellIsIdle(t *testing.T) {
+	const busyRoster = `[{"pid":41,"cwd":"/w/rc","kind":"interactive","sessionId":"s-rc","name":"rc-1","status":"busy"}]`
+	cases := []struct {
+		name   string
+		roster string // busyRoster when empty
+		file   string // the contents of sessions/41.json
+		noFile bool
+		want   RosterStatus
+	}{
+		{name: "idle with a background shell", file: `{"sessionId":"s-rc","status":"shell"}`, want: RosterStatusIdle},
+		{name: "really busy", file: `{"sessionId":"s-rc","status":"busy"}`, want: RosterStatusBusy},
+		{name: "the file is missing", noFile: true, want: RosterStatusBusy},
+		{name: "another session's file: the pid was reused", file: `{"sessionId":"s-other","status":"shell"}`, want: RosterStatusBusy},
+		{name: "the file names no session", file: `{"status":"shell"}`, want: RosterStatusBusy},
+		{name: "the file is not JSON", file: `{"sessionId":"s-rc","status":"shell"`, want: RosterStatusBusy},
+		{name: "the status is not a string", file: `{"sessionId":"s-rc","status":7}`, want: RosterStatusBusy},
+		{name: "the file has no status", file: `{"sessionId":"s-rc"}`, want: RosterStatusBusy},
+		{name: "a waiting entry stays waiting", roster: strings.Replace(busyRoster, `"busy"`, `"waiting"`, 1), file: `{"sessionId":"s-rc","status":"shell"}`, want: RosterStatusWaiting},
+		{name: "an unknown status stays unknown", roster: strings.Replace(busyRoster, `"busy"`, `"thinking"`, 1), file: `{"sessionId":"s-rc","status":"shell"}`, want: RosterStatusUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if !tc.noFile {
+				writeSessionFile(t, dir, 41, tc.file)
+			}
+			roster := tc.roster
+			if roster == "" {
+				roster = busyRoster
+			}
+
+			got := bridgeOf(t, dir, roster)
+
+			assert.Equal(t, tc.want, got.Status)
+		})
+	}
+}
+
+// The file's status and its bridge ID are read independently: a status this
+// build cannot read costs nothing but the remap, and a shell session keeps its
+// Remote Control link.
+func TestQueryClaudeRoster_TheShellRemapAndTheBridgeIDAreIndependent(t *testing.T) {
+	const busyRoster = `[{"pid":41,"cwd":"/w/rc","kind":"interactive","sessionId":"s-rc","name":"rc-1","status":"busy"}]`
+	t.Run("a shell session keeps its bridge ID", func(t *testing.T) {
+		dir := t.TempDir()
+		writeSessionFile(t, dir, 41, `{"sessionId":"s-rc","status":"shell","bridgeSessionId":"session_01AbC-9"}`)
+
+		got := bridgeOf(t, dir, busyRoster)
+
+		assert.Equal(t, RosterStatusIdle, got.Status)
+		assert.Equal(t, "session_01AbC-9", got.RemoteSession)
+	})
+	t.Run("an unreadable status keeps the bridge ID", func(t *testing.T) {
+		dir := t.TempDir()
+		writeSessionFile(t, dir, 41, `{"sessionId":"s-rc","status":{"x":1},"bridgeSessionId":"session_01AbC-9"}`)
+
+		got := bridgeOf(t, dir, busyRoster)
+
+		assert.Equal(t, RosterStatusBusy, got.Status)
+		assert.Equal(t, "session_01AbC-9", got.RemoteSession)
+	})
+	t.Run("an invalid bridge ID keeps the remap", func(t *testing.T) {
+		dir := t.TempDir()
+		writeSessionFile(t, dir, 41, `{"sessionId":"s-rc","status":"shell","bridgeSessionId":"../x"}`)
+
+		got := bridgeOf(t, dir, busyRoster)
+
+		assert.Equal(t, RosterStatusIdle, got.Status)
+		assert.Empty(t, got.RemoteSession)
+	})
+}
+
 // Only a regular file is read: anything else at the path, a FIFO included,
 // could block the query that the whole fleet's status waits on. A directory
 // fails the read on its own; a symlink to a valid session file is read happily
