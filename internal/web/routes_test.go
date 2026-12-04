@@ -964,6 +964,8 @@ func TestRoutes_TheTableHoldsExactlyTheRoutesOfTheAPI(t *testing.T) {
 		"GET /api/v1/workspaces workspaces",
 		"GET /api/v1/sessions/{id} session",
 		"GET /api/v1/sessions/{id}/chats chats",
+		"PUT /api/v1/weaver putWeaver",
+		"DELETE /api/v1/weaver deleteWeaver",
 		"GET /api/v1/sessions/{id}/chats/archive chatsArchive",
 		"GET /api/v1/launch-defaults launchDefaults",
 		"POST /api/v1/sessions/{id}/send send",
@@ -1184,6 +1186,8 @@ func TestRoutes_TheIntegrationFlagIsOnWeaversRoutesAndNothingMutatingElse(t *tes
 		"POST /api/v1/sessions/{id}/pause":             true,
 		"POST /api/v1/sessions/{id}/resume":            true,
 		"POST /api/v1/sessions/{id}/kill":              true,
+		"PUT /api/v1/weaver":                           true,
+		"DELETE /api/v1/weaver":                        true,
 	}
 	readOnly := map[string]bool{
 		"GET /api/v1/workspaces":                  true,

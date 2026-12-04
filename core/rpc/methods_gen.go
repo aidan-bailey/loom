@@ -855,6 +855,36 @@ type RevokeIntegrationTokenParams struct {
 type RevokeIntegrationTokenResult struct {
 }
 
+// ConnectWeaverParams are ConnectWeaver's parameters on the wire.
+type ConnectWeaverParams struct {
+	Url    string `json:"url"`
+	ApiKey string `json:"apiKey"`
+}
+
+// ConnectWeaverResult is ConnectWeaver's result on the wire; an error travels in the reply.
+type ConnectWeaverResult struct {
+}
+
+// DisconnectWeaverParams are DisconnectWeaver's parameters on the wire.
+type DisconnectWeaverParams struct {
+}
+
+// DisconnectWeaverResult is DisconnectWeaver's result on the wire; an error travels in the reply.
+type DisconnectWeaverResult struct {
+}
+
+// ReportMemoryWriteParams are ReportMemoryWrite's parameters on the wire.
+type ReportMemoryWriteParams struct {
+	Launch string `json:"launch"`
+	Dir    string `json:"dir"`
+	Path   string `json:"path"`
+	Agent  string `json:"agent"`
+}
+
+// ReportMemoryWriteResult is ReportMemoryWrite's result on the wire; an error travels in the reply.
+type ReportMemoryWriteResult struct {
+}
+
 // SetWebTerminalParams are SetWebTerminal's parameters on the wire.
 type SetWebTerminalParams struct {
 	On bool `json:"on"`
@@ -1202,6 +1232,9 @@ var methods = []methodInfo{
 	{Name: "ConfigureIntegration", Kind: kindRequest, Params: ConfigureIntegrationParams{}, Result: ConfigureIntegrationResult{}},
 	{Name: "AddIntegrationToken", Kind: kindRequest, Params: AddIntegrationTokenParams{}, Result: AddIntegrationTokenResult{}},
 	{Name: "RevokeIntegrationToken", Kind: kindRequest, Params: RevokeIntegrationTokenParams{}, Result: RevokeIntegrationTokenResult{}},
+	{Name: "ConnectWeaver", Kind: kindRequest, Params: ConnectWeaverParams{}, Result: ConnectWeaverResult{}},
+	{Name: "DisconnectWeaver", Kind: kindRequest, Params: DisconnectWeaverParams{}, Result: DisconnectWeaverResult{}},
+	{Name: "ReportMemoryWrite", Kind: kindCast, Params: ReportMemoryWriteParams{}, Result: ReportMemoryWriteResult{}},
 	{Name: "SetWebTerminal", Kind: kindRequest, Params: SetWebTerminalParams{}, Result: SetWebTerminalResult{}},
 	{Name: "EnrollWorker", Kind: kindRequest, Params: EnrollWorkerParams{}, Result: EnrollWorkerResult{}},
 	{Name: "SetWorkspaceRemote", Kind: kindRequest, Params: SetWorkspaceRemoteParams{}, Result: SetWorkspaceRemoteResult{}},
@@ -1896,6 +1929,27 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		}
 		err := b.RevokeIntegrationToken(p.Name)
 		return RevokeIntegrationTokenResult{}, err, true
+	case "ConnectWeaver":
+		var p ConnectWeaverParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		err := b.ConnectWeaver(p.Url, p.ApiKey)
+		return ConnectWeaverResult{}, err, true
+	case "DisconnectWeaver":
+		var p DisconnectWeaverParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		err := b.DisconnectWeaver()
+		return DisconnectWeaverResult{}, err, true
+	case "ReportMemoryWrite":
+		var p ReportMemoryWriteParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		b.ReportMemoryWrite(p.Launch, p.Dir, p.Path, p.Agent)
+		return ReportMemoryWriteResult{}, nil, true
 	case "SetWebTerminal":
 		var p SetWebTerminalParams
 		if err := decodeParams(params, &p); err != nil {
@@ -2672,6 +2726,23 @@ func (c *Client) AddIntegrationToken(name string) (string, error) {
 func (c *Client) RevokeIntegrationToken(name string) error {
 	var r RevokeIntegrationTokenResult
 	return c.request("RevokeIntegrationToken", RevokeIntegrationTokenParams{Name: name}, &r)
+}
+
+// ConnectWeaver is core.Core's ConnectWeaver (request).
+func (c *Client) ConnectWeaver(url string, apiKey string) error {
+	var r ConnectWeaverResult
+	return c.request("ConnectWeaver", ConnectWeaverParams{Url: url, ApiKey: apiKey}, &r)
+}
+
+// DisconnectWeaver is core.Core's DisconnectWeaver (request).
+func (c *Client) DisconnectWeaver() error {
+	var r DisconnectWeaverResult
+	return c.request("DisconnectWeaver", DisconnectWeaverParams{}, &r)
+}
+
+// ReportMemoryWrite is core.Core's ReportMemoryWrite (cast).
+func (c *Client) ReportMemoryWrite(launch string, dir string, path string, agent string) {
+	c.cast("ReportMemoryWrite", ReportMemoryWriteParams{Launch: launch, Dir: dir, Path: path, Agent: agent})
 }
 
 // SetWebTerminal is core.Core's SetWebTerminal (request).

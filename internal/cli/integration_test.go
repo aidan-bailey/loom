@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -262,6 +263,28 @@ func TestIntegrationStatus_ShowsTheSettingsAndTheTokens(t *testing.T) {
 	buf.Reset()
 	require.NoError(t, writeIntegrationStatus(&buf, core.IntegrationView{Error: "web.json is left alone: x"}))
 	assert.Regexp(t, `Error:\s+web\.json is left alone: x`, buf.String())
+}
+
+func TestIntegrationStatus_ShowsWeaver(t *testing.T) {
+	at := time.Date(2026, 12, 4, 9, 30, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		view core.IntegrationView
+		want string
+		not  string
+	}{
+		{"connected", core.IntegrationView{WeaverURL: "https://weaver.example.com", WeaverConnectedAt: at},
+			`Weaver:\s+connected to https://weaver\.example\.com since ` + regexp.QuoteMeta(at.Local().Format(webTimeFormat)), "not connected"},
+		{"not connected", core.IntegrationView{}, `Weaver:\s+not connected`, "connected to"},
+		{"an error", core.IntegrationView{WeaverError: "parse weaver.json: bad"}, `Weaver:\s+parse weaver\.json: bad`, "not connected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			require.NoError(t, writeIntegrationStatus(&buf, tc.view))
+			assert.Regexp(t, tc.want, buf.String())
+			assert.NotContains(t, buf.String(), tc.not)
+		})
+	}
 }
 
 // addTokens makes tokens through the daemon's loop, for tests not about add.

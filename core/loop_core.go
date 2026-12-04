@@ -259,6 +259,21 @@ func (l *Loop) AddIntegrationToken(name string) (string, error) {
 	return get2(l, func(m *Model) (string, error) { return m.AddIntegrationToken(name) })
 }
 
+// ConnectWeaver runs Model.ConnectWeaver on the loop.
+func (l *Loop) ConnectWeaver(url string, apiKey string) error {
+	return get(l, func(m *Model) error { return m.ConnectWeaver(url, apiKey) })
+}
+
+// DisconnectWeaver runs Model.DisconnectWeaver on the loop.
+func (l *Loop) DisconnectWeaver() error {
+	return get(l, func(m *Model) error { return m.DisconnectWeaver() })
+}
+
+// ReportMemoryWrite runs Model.ReportMemoryWrite on the loop.
+func (l *Loop) ReportMemoryWrite(launch string, dir string, path string, agent string) {
+	l.do(func(m *Model) { m.ReportMemoryWrite(launch, dir, path, agent) })
+}
+
 // RevokeIntegrationToken runs Model.RevokeIntegrationToken on the loop.
 func (l *Loop) RevokeIntegrationToken(name string) error {
 	return get(l, func(m *Model) error { return m.RevokeIntegrationToken(name) })

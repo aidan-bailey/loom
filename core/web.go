@@ -56,6 +56,13 @@ type IntegrationView struct {
 	Error   string             // why it is not serving, or why web.json was left alone
 	Tokens  []IntegrationToken // sorted by Name; no hashes
 	Rev     uint64             // bumped by every ConfigureIntegration; the layer rebinds when it changes
+
+	// The Weaver connection memory sync uses (weaver.json): the URL and when
+	// it was connected, both zero when none is, and why weaver.json was left
+	// alone. Never the API key.
+	WeaverURL         string
+	WeaverConnectedAt time.Time
+	WeaverError       string
 }
 
 // WebDevice is a paired device as a client sees it: its token hash and its

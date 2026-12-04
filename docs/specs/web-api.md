@@ -230,6 +230,23 @@ The `Session` object the stream's snapshot carries for that session, with its jo
 - Client: `session`
 - Response: `Session`
 
+### `PUT /api/v1/weaver`
+
+`{url, api_key}`: Weaver's origin (no path) and a `wvk_` Loom Agent key, which the daemon stores and uses for memory sync; 204, or 400 with a text that quotes neither value.
+
+- Auth: the device cookie
+- Success: 204
+- Client: `putWeaver`
+- Body: `WeaverBody`
+
+### `DELETE /api/v1/weaver`
+
+Forgets Weaver's URL and key; memory sync stops. 204.
+
+- Auth: the device cookie
+- Success: 204
+- Client: `deleteWeaver`
+
 ### `PUT /api/v1/device`
 
 `{waiting, finished, pause}`: this device's notification settings, each field optional and a missing one left as it is; `pause` is `"1h"` (until an hour from now) or `"none"` (ends a pause), any other value is 400. Answers the device as the model stored it.
@@ -999,6 +1016,11 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 
 - `reason`: `string`
 - `detail`: `string`
+
+### `WeaverBody`
+
+- `url?`: `string`
+- `api_key?`: `string`
 
 ### `Window`
 

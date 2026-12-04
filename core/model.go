@@ -229,6 +229,13 @@ type Model struct {
 	// Loop-goroutine only.
 	web webState
 
+	// weaver is the Weaver connection (weaver.json), loaded by Boot
+	// (initWeaver) and changed by ConnectWeaver and DisconnectWeaver; memsync
+	// is the daemon's syncer it tells (UseMemorySync), nil when there is
+	// none. Loop-goroutine only.
+	weaver  weaverState
+	memsync MemorySyncer
+
 	// remote is remote job workers' state (remote.json): the workspaces'
 	// opt-ins, the pending enrollments and the enrolled workers. Loaded by
 	// Boot (initRemote) and changed by the requests and WebHost calls of

@@ -562,7 +562,7 @@ Result: `{}`
 
 Params: `{}`
 
-Result: `{"value":{"Listen":"","Origin":"","Serving":false,"Addr":"","Error":"","Devices":null,"Rev":0,"QuickReplies":null,"Terminal":false,"Integration":{"Listen":"","Serving":false,"Addr":"","Error":"","Tokens":null,"Rev":0}}}`
+Result: `{"value":{"Listen":"","Origin":"","Serving":false,"Addr":"","Error":"","Devices":null,"Rev":0,"QuickReplies":null,"Terminal":false,"Integration":{"Listen":"","Serving":false,"Addr":"","Error":"","Tokens":null,"Rev":0,"WeaverURL":"","WeaverConnectedAt":"0001-01-01T00:00:00Z","WeaverError":""}}}`
 
 ### ConfigureWeb (request)
 
@@ -597,6 +597,24 @@ Result: `{"value":""}`
 ### RevokeIntegrationToken (request)
 
 Params: `{"name":""}`
+
+Result: `{}`
+
+### ConnectWeaver (request)
+
+Params: `{"url":"","apiKey":""}`
+
+Result: `{}`
+
+### DisconnectWeaver (request)
+
+Params: `{}`
+
+Result: `{}`
+
+### ReportMemoryWrite (cast)
+
+Params: `{"launch":"","dir":"","path":"","agent":""}`
 
 Result: `{}`
 
@@ -782,7 +800,7 @@ Result: `{}`
 
 ### ModelChanged
 
-`{"View":{"RCAuth":{"State":0,"Reason":"","Identity":{"loggedIn":false,"authMethod":"","email":"","orgName":"","subscriptionType":"","configDirectory":""}},"Registry":{"Workspaces":null,"Open":null,"LastUsed":""},"Web":{"Listen":"","Origin":"","Serving":false,"Addr":"","Error":"","Devices":null,"Rev":0,"QuickReplies":null,"Terminal":false,"Integration":{"Listen":"","Serving":false,"Addr":"","Error":"","Tokens":null,"Rev":0}},"BuildSweep":{"AfterHours":0},"Archive":{"Failing":0,"Dir":"","Err":"","Since":"0001-01-01T00:00:00Z"}}}`
+`{"View":{"RCAuth":{"State":0,"Reason":"","Identity":{"loggedIn":false,"authMethod":"","email":"","orgName":"","subscriptionType":"","configDirectory":""}},"Registry":{"Workspaces":null,"Open":null,"LastUsed":""},"Web":{"Listen":"","Origin":"","Serving":false,"Addr":"","Error":"","Devices":null,"Rev":0,"QuickReplies":null,"Terminal":false,"Integration":{"Listen":"","Serving":false,"Addr":"","Error":"","Tokens":null,"Rev":0,"WeaverURL":"","WeaverConnectedAt":"0001-01-01T00:00:00Z","WeaverError":""}},"BuildSweep":{"AfterHours":0},"Archive":{"Failing":0,"Dir":"","Err":"","Since":"0001-01-01T00:00:00Z"}}}`
 
 ### Notice
 

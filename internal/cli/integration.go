@@ -179,8 +179,8 @@ func newIntegrationStatusCmd() *cobra.Command {
 }
 
 // writeIntegrationStatus prints v in writeWebStatus's layout: whether the API
-// is on, where it listens, whether it serves or why not, and its tokens (shown
-// while it is off too).
+// is on, where it listens, whether it serves or why not, the Weaver connection
+// memory sync uses (never its key), and its tokens (shown while it is off too).
 func writeIntegrationStatus(out io.Writer, v core.IntegrationView) error {
 	row := func(label, value string) { fmt.Fprintf(out, "%-12s %s\n", label+":", value) }
 	if v.Listen == "" {
@@ -200,6 +200,14 @@ func writeIntegrationStatus(out io.Writer, v core.IntegrationView) error {
 		row("Serving", "no: "+v.Error)
 	default:
 		row("Serving", "no")
+	}
+	switch {
+	case v.WeaverError != "":
+		row("Weaver", v.WeaverError)
+	case v.WeaverURL != "":
+		row("Weaver", "connected to "+v.WeaverURL+" since "+v.WeaverConnectedAt.Local().Format(webTimeFormat))
+	default:
+		row("Weaver", "not connected")
 	}
 	row("Tokens", strconv.Itoa(len(v.Tokens)))
 	if len(v.Tokens) == 0 {

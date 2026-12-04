@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aidan-bailey/loom/core"
@@ -120,12 +121,31 @@ func Serve(o Options) error {
 	}
 	session.SetModSocket(modSocket)
 	defer session.SetModSocket("")
+	// The memory syncer notifies through the loop once it exists; before
+	// that (the boot's first sync) it can only log. Closed after the loop
+	// stops: its worker may be waiting on a notice, which a stopped loop
+	// drops.
+	var loopRef atomic.Pointer[core.Loop]
+	syncer := startMemorySync(o.GlobalDir, func(text string) {
+		if l := loopRef.Load(); l != nil {
+			l.NotifyInfo(text)
+			return
+		}
+		log.For("serve").Info("serve.memsync_notice_before_loop", "text", text)
+	})
+	if syncer != nil {
+		defer syncer.Close()
+	}
 	model, kept, err := o.NewModel()
 	if err != nil {
 		return fmt.Errorf("build the model: %w", err)
 	}
+	if syncer != nil { // never a typed nil: the model calls a non-nil interface
+		model.UseMemorySync(syncer)
+	}
 	notices := model.Boot()
 	loop := core.Start(model)
+	loopRef.Store(loop)
 	srv := rpc.NewServer(loop)
 	srv.SetTmux(o.Tmux)
 	srv.Keep(kept...)

@@ -585,3 +585,7 @@ Archive.since: string
 ArchiveEvent.archive: Archive | null
 Snapshot.archive: Archive | null
 event archive data=ArchiveEvent
+DELETE /api/v1/weaver ok=204
+PUT /api/v1/weaver body=WeaverBody ok=204
+WeaverBody.api_key?: string
+WeaverBody.url?: string

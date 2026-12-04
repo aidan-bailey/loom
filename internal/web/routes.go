@@ -380,6 +380,14 @@ func (l *Layer) routes() []route {
 			doc: "The `Session` object the stream's snapshot carries for that session, with its jobs. An unknown session or a workspace terminal is 404.",
 		}, l.getSession),
 		typed(l, spec{
+			method: http.MethodPut, path: "/api/v1/weaver", log: "weaver", client: "putWeaver", ok: http.StatusNoContent, integration: true,
+			doc: "`{url, api_key}`: Weaver's origin (no path) and a `wvk_` Loom Agent key, which the daemon stores and uses for memory sync; 204, or 400 with a text that quotes neither value.",
+		}, l.putWeaver),
+		typed(l, spec{
+			method: http.MethodDelete, path: "/api/v1/weaver", log: "weaver", client: "deleteWeaver", ok: http.StatusNoContent, integration: true,
+			doc: "Forgets Weaver's URL and key; memory sync stops. 204.",
+		}, l.deleteWeaver),
+		typed(l, spec{
 			method: http.MethodPut, path: "/api/v1/device", log: "notify", client: "putDevice", ok: http.StatusOK,
 			doc: "`{waiting, finished, pause}`: this device's notification settings, each field optional and a missing one left as it is; `pause` is `\"1h\"` (until an hour from now) or `\"none\"` (ends a pause), any other value is 400. Answers the device as the model stored it.",
 		}, l.putDevice),

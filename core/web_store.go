@@ -142,7 +142,11 @@ func (w *webState) view() WebView {
 }
 
 // Web is the web settings and devices as a client sees them (Core.Web).
-func (m *Model) Web() WebView { return m.web.view() }
+func (m *Model) Web() WebView {
+	v := m.web.view()
+	m.weaver.fill(&v.Integration)
+	return v
+}
 
 // webFile is web.json, version 1.
 type webFile struct {

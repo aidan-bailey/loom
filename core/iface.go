@@ -206,6 +206,17 @@ type Core interface {
 	// RevokeIntegrationToken drops the token called name, so its bearer is
 	// refused from then on.
 	RevokeIntegrationToken(name string) error
+	// ConnectWeaver stores Weaver's origin (no path) and a `wvk_` Loom Agent
+	// key in weaver.json and starts memory sync with them; a value that does
+	// not parse is refused (ErrRefused) with a text that quotes neither. The
+	// key is never published: IntegrationView carries only the URL.
+	ConnectWeaver(url string, apiKey string) error
+	// DisconnectWeaver forgets the Weaver connection and stops memory sync.
+	DisconnectWeaver() error
+	// ReportMemoryWrite says the session launched as launch wrote the memory
+	// file path in dir (agent "" is Claude's main thread); the syncer pushes
+	// it to Weaver. It changes no published state.
+	ReportMemoryWrite(launch string, dir string, path string, agent string) // rpc:cast
 	// SetWebTerminal turns the web terminal on or off and writes web.json.
 	// It never bumps WebView.Rev, so the layer neither rebinds nor ends its
 	// streams; the layer follows WebView.Terminal.
