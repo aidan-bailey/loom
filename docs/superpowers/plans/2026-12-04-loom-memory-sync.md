@@ -32,7 +32,7 @@
 
 ---
 
-### Package A: `memsync` foundations (remote URLs, path rules, Weaver client, state files, stub Weaver)
+### Task 1 (Package A): `memsync` foundations (remote URLs, path rules, Weaver client, state files, stub Weaver)
 
 **Files:**
 - Create: `memsync/doc.go`, `memsync/remote.go`, `memsync/paths.go`, `memsync/weaver.go`, `memsync/state.go`, `memsync/CLAUDE.md`, `memsync/README.md`
@@ -78,7 +78,7 @@
 
 ---
 
-### Package B: the syncer (mapping, launch load, import, poll, push, reports, notices)
+### Task 2 (Package B): the syncer (mapping, launch load, import, poll, push, reports, notices)
 
 **Files:**
 - Create: `memsync/syncer.go` (types, `New`, worker loop, public methods), `memsync/mapping.go`, `memsync/load.go`, `memsync/importer.go`, `memsync/poll.go`, `memsync/push.go`
@@ -131,7 +131,7 @@
 
 ---
 
-### Package C: daemon plumbing (weaver.json, Core methods, integration route, status line, boot wiring)
+### Task 3 (Package C): daemon plumbing (weaver.json, Core methods, integration route, status line, boot wiring)
 
 **Files:**
 - Create: `core/weaver.go`, `core/weaver_test.go`, `core/loop_notify.go`, `internal/web/weaver.go`, `internal/web/weaver_test.go`, `internal/daemon/memsync.go`
@@ -167,7 +167,7 @@
 
 ---
 
-### Package D: launch wiring and the hook (hooks settings, session seam, prepareHooks, wait opt-in, `loom memory hook`)
+### Task 4 (Package D): launch wiring and the hook (hooks settings, session seam, prepareHooks, wait opt-in, `loom memory hook`)
 
 **Files:**
 - Create: `session/memory_sync.go`, `session/memory_sync_test.go`, `internal/cli/memory.go`, `internal/cli/memory_test.go`
@@ -195,7 +195,7 @@
 
 ---
 
-### Package E: end to end, real Claude, docs
+### Task 5 (Package E): end to end, real Claude, docs
 
 **Files:**
 - Modify: `tools/fakeagent/agent.go` (new command), `tools/fakeagent/hooks.go` (matchers), `tools/fakeagent/agent_test.go`, `tools/fakeagent/hooks_test.go`
