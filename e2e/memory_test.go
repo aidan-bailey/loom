@@ -149,12 +149,6 @@ func TestE2E_MemorySyncWithWeaver(t *testing.T) {
 	assert.True(t, sawRequest(stub, "DELETE file", "seed.md", watcher))
 	assert.NotContains(t, stub.Files(memoryRepoID), "seed.md")
 
-	// Never pushed: the generated index, and the echo of what Weaver sent.
-	for _, r := range stub.Requests() {
-		assert.NotEqual(t, "MEMORY.md", r.Path, "MEMORY.md is never pushed: %+v", r)
-		assert.False(t, r.Route == "PUT file" && r.Path == "seed.md", "Weaver's own file is never pushed back: %+v", r)
-	}
-
 	// Weaver down: the launch goes ahead on the local copy and says so. The
 	// syncer reuses a load for 10 s, so the next one must start after that
 	// to ask Weaver at all.
@@ -164,11 +158,20 @@ func TestE2E_MemorySyncWithWeaver(t *testing.T) {
 	require.NoError(t, sb.WaitFor("memory not synced with Weaver (unreachable)", uiTimeout))
 
 	// A repository Weaver no longer shows launches as today: no managed dir,
-	// no hook.
+	// no hook. The launch's load meets a bare 404 (the repository is gone),
+	// and a fresh repository list that also lacks it drops the mapping; the
+	// cached list alone would still show it.
 	stub.SetDown(false)
 	stub.RemoveRepo(memoryRepoID)
 	createSession(t, sb, "plain")
 	plain := settingsOf(t, sb, "plain")
 	assert.Empty(t, plain.AutoMemoryDirectory)
 	assert.Empty(t, plain.Hooks["PostToolUse"], "an unmapped launch registers no memory hook")
+
+	// Never pushed, in any step above: the generated index, and the echo of
+	// what Weaver sent.
+	for _, r := range stub.Requests() {
+		assert.NotEqual(t, "MEMORY.md", r.Path, "MEMORY.md is never pushed: %+v", r)
+		assert.False(t, r.Route == "PUT file" && r.Path == "seed.md", "Weaver's own file is never pushed back: %+v", r)
+	}
 }

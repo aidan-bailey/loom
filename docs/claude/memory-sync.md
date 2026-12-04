@@ -9,7 +9,7 @@ For a Loom session whose repository is a Weaver repository, Claude's auto-memory
 | The syncer (one worker goroutine in the daemon: mapping, load, poll, push), the Weaver client, the state files | `memsync/` |
 | A stub Weaver with failure switches, for tests | `memsync/weavertest/` |
 | The Weaver connection (`weaver.json`), the model's `ConnectWeaver`, `DisconnectWeaver` and `ReportMemoryWrite` | `core/weaver.go` |
-| `PUT` and `DELETE /api/v1/weaver`, integration listener only | `internal/web/weaver.go` |
+| `PUT` and `DELETE /api/v1/weaver`, on the integration listener and, as every `integration: true` route, on the owner-paired phone listener | `internal/web/weaver.go` |
 | The seam: `session.MemorySync`, registered process-wide with `session.SetMemorySync`; `prepareHooks` asks it per launch (`memoryForLaunch`) | `session/memory_sync.go`, `session/subagent_hooks.go` |
 | The `PostToolUse` entry, registered only by `hooks.PrepareMemory` | `session/hooks/hooks.go` |
 | `loom memory hook`, the entry's hidden command | `internal/cli/memory.go` |

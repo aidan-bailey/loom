@@ -83,6 +83,12 @@ func TestLaunchProgram_MappedSessionGetsTheSyncedDirOverTheUsersOwn(t *testing.T
 
 func TestLaunchProgram_UnmappedSessionKeepsTodaysSettings(t *testing.T) {
 	f := newMemoryFixture(t)
+	// The user's own autoMemoryDirectory (the account's settings.json links
+	// to the main dir's): an unmapped session leaves it alone, so loom's
+	// flag settings must not set one over it. The mapped session's test
+	// above pins the other side: there the synced dir wins.
+	require.NoError(t, os.WriteFile(filepath.Join(f.mainDir, "settings.json"),
+		[]byte(`{"autoMemoryDirectory":"/home/me/own-memory"}`), 0o600))
 	plain := hooksInstance(t, "claude")
 	plain.Path = f.repo
 	cfg := plain.ConfigDir
@@ -98,6 +104,8 @@ func TestLaunchProgram_UnmappedSessionKeepsTodaysSettings(t *testing.T) {
 
 	assert.Len(t, fake.launches, 1, "it was asked")
 	assert.Equal(t, want, settingsBytes(t, inst))
+	assert.NotContains(t, hooksSettings(t, inst), "autoMemoryDirectory", "the user's own setting stays in force")
+	assert.NotContains(t, hooksSettings(t, inst)["hooks"], hooks.EventPostToolUse)
 	assert.Empty(t, fake.hookless)
 }
 
