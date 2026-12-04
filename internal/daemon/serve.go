@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/aidan-bailey/loom/core"
@@ -121,18 +120,12 @@ func Serve(o Options) error {
 	}
 	session.SetModSocket(modSocket)
 	defer session.SetModSocket("")
-	// The memory syncer notifies through the loop once it exists; before
-	// that (the boot's first sync) it can only log. Closed after the loop
-	// stops: its worker may be waiting on a notice, which a stopped loop
-	// drops.
-	var loopRef atomic.Pointer[core.Loop]
-	syncer := startMemorySync(o.GlobalDir, func(text string) {
-		if l := loopRef.Load(); l != nil {
-			l.NotifyInfo(text)
-			return
-		}
-		log.For("serve").Info("serve.memsync_notice_before_loop", "text", text)
-	})
+	// The memory syncer notifies through the loop once it exists; what it
+	// warns of before that (the boot's first sync) is held and shown then.
+	// Closed after the loop stops: its worker may be waiting on a notice,
+	// which a stopped loop drops.
+	relay := &noticeRelay{}
+	syncer := startMemorySync(o.GlobalDir, relay.notify)
 	if syncer != nil {
 		defer syncer.Close()
 		// Launches ask it for their memory dir; the boot relaunches agents.
@@ -149,7 +142,6 @@ func Serve(o Options) error {
 	}
 	notices := model.Boot()
 	loop := core.Start(model)
-	loopRef.Store(loop)
 	srv := rpc.NewServer(loop)
 	srv.SetTmux(o.Tmux)
 	srv.Keep(kept...)
@@ -157,6 +149,11 @@ func Serve(o Options) error {
 		if n, ok := ev.(core.Notice); ok {
 			srv.Keep(n)
 		}
+	}
+	// From here on the syncer's warnings go to the loop; those it raised
+	// before are kept for the first client, with the boot's.
+	for _, text := range relay.attach(loop) {
+		srv.Keep(core.Notice{Info: text})
 	}
 	loop.Begin()
 

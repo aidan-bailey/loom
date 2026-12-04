@@ -237,6 +237,27 @@ func TestServe_TheBootsNoticesReachTheFirstClient(t *testing.T) {
 	assert.Contains(t, infos, "the registry would not load", "what building the model raised")
 }
 
+// The memory syncer starts before the model boots, and warns of an unreadable
+// record while no loop exists; the warning is shown once per run, so it must
+// reach the first client.
+func TestServe_AMemorySyncWarningFromBeforeTheLoopReachesTheFirstClient(t *testing.T) {
+	dir := globalDir(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "memory"), 0o700))
+	record := filepath.Join(dir, "memory", "abc-123.json")
+	require.NoError(t, os.WriteFile(record, []byte("{not json"), 0o600))
+	r := serve(t, dir, Options{NewModel: func() (*core.Model, []core.Notice, error) {
+		return core.New(core.Options{CmdExec: deadExec()}), nil, nil
+	}})
+	want := "memory sync: " + record + " can't be read; repository abc-123 is not synced until it can"
+	var infos []string
+	for _, ev := range dial(t, r.socket).Sync() {
+		if n, ok := ev.(core.Notice); ok {
+			infos = append(infos, n.Info)
+		}
+	}
+	assert.Contains(t, infos, want)
+}
+
 // A model that panicked is as good as gone: the daemon exits, saving
 // nothing, since the model's state is unknown, and gives up its socket and
 // lock so the next loom starts a fresh one.

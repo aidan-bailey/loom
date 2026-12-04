@@ -39,7 +39,7 @@ The holder's `Record` (`pid`, `tty`, `started`, `socket` once it listens, `build
 1. takes the lock;
 2. finds the socket's place before the boot, so a host with none fails having swept and relaunched nothing, and names the mod socket for launches (`session.SetModSocket`), since the boot relaunches agents;
 3. builds the model (`Options.NewModel`: the root's loads the registry, serving the global workspace alone with a kept notice when it won't load, and the global config's program) and boots it;
-4. keeps the boot's notices for the first client (`Server.Keep`);
+4. keeps the boot's notices for the first client (`Server.Keep`), with the memory syncer's warnings from before the loop existed (held by `noticeRelay`, which sends later ones to the loop);
 5. starts the loop and `Begin`s it;
 6. listens, so a socket that answers is a daemon that is ready, and writes the socket into the record (a record it can't write stops it, since no client could find or stop it);
 7. serves the mod socket (`modserver.Listen`), or, when it can't, names none for later launches.

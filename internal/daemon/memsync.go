@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"path/filepath"
+	"sync"
 
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/log"
@@ -44,4 +45,48 @@ func workspaceNameFor(configDir string) string {
 		}
 	}
 	return ""
+}
+
+// noticeSink shows the owner an info notice: the daemon's loop.
+type noticeSink interface{ NotifyInfo(text string) }
+
+// noticeRelay carries the memory syncer's warnings to the owner. The syncer
+// starts before the model boots, and warns from then on (an unreadable
+// record at its start, a refused key during the boot's relaunches); the loop
+// that shows a warning exists only after the boot, and the syncer shows each
+// of its warnings once per run, so a warning dropped before the loop is gone
+// for good. The relay holds those until attach gives it the loop, and hands them back
+// for the server to keep for the first client, as the boot's notices are.
+type noticeRelay struct {
+	mu      sync.Mutex
+	sink    noticeSink
+	pending []string
+}
+
+// notify shows text at once when a sink is attached, and holds it until
+// attach otherwise. It never waits on the sink while holding its lock.
+func (n *noticeRelay) notify(text string) {
+	n.mu.Lock()
+	sink := n.sink
+	if sink == nil {
+		n.pending = append(n.pending, text)
+	}
+	n.mu.Unlock()
+	if sink != nil {
+		sink.NotifyInfo(text)
+	}
+}
+
+// attach makes sink the relay's, from now on, and returns the texts held
+// until now, for the caller to show through the boot's own notice path.
+// The sink is set and the held texts taken under one lock, so a text
+// arriving meanwhile either is among them or goes straight to the sink:
+// none is lost or shown twice. It never waits on the sink.
+func (n *noticeRelay) attach(sink noticeSink) []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.sink = sink
+	held := n.pending
+	n.pending = nil
+	return held
 }

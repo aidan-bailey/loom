@@ -3,6 +3,8 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/aidan-bailey/loom/config"
@@ -36,4 +38,63 @@ func TestStartMemorySync_StartsUnderTheGlobalDirAndCloses(t *testing.T) {
 
 	require.NotNil(t, s)
 	s.Close()
+}
+
+type recordingSink struct {
+	mu    sync.Mutex
+	texts []string
+}
+
+func (s *recordingSink) NotifyInfo(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.texts = append(s.texts, text)
+}
+
+func (s *recordingSink) got() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.texts...)
+}
+
+func TestNoticeRelay_HoldsWhatCameBeforeTheLoopAndSendsTheRestStraightOn(t *testing.T) {
+	r := &noticeRelay{}
+	r.notify("unreadable record")
+	r.notify("key refused")
+
+	sink := &recordingSink{}
+	held := r.attach(sink)
+
+	assert.Equal(t, []string{"unreadable record", "key refused"}, held, "the warnings of the boot window are handed back, in order")
+	assert.Empty(t, sink.got(), "attach itself shows nothing: the caller keeps them for the first client")
+	r.notify("later")
+	assert.Equal(t, []string{"later"}, sink.got(), "after attach a warning goes to the loop")
+	assert.Empty(t, r.attach(sink), "nothing is handed back twice")
+}
+
+// Notices racing the attach are shown exactly once, wherever they land.
+func TestNoticeRelay_ANoticeDuringAttachIsNeitherLostNorRepeated(t *testing.T) {
+	const n = 200
+	r := &noticeRelay{}
+	sink := &recordingSink{}
+	var held []string
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < n; i++ {
+			r.notify(strconv.Itoa(i))
+		}
+	}()
+	held = r.attach(sink)
+	wg.Wait()
+
+	seen := map[string]int{}
+	for _, s := range append(held, sink.got()...) {
+		seen[s]++
+	}
+	assert.Len(t, seen, n)
+	for s, c := range seen {
+		assert.Equal(t, 1, c, "notice %s", s)
+	}
 }
