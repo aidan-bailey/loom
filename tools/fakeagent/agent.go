@@ -18,7 +18,7 @@ import (
 const (
 	genericPendingPrompt = "Proceed? (y/n)"
 	genericTrustPrompt   = "Trust this folder? (y/n)"
-	usage                = "commands: work N | ask | trust | bell | title TEXT | edit | commit | crash | exit"
+	usage                = "commands: work N | ask | trust | bell | title TEXT | edit | write PATH TEXT | commit | crash | exit"
 	// clearScreen wipes the visible screen after a prompt is answered so
 	// the pattern stops matching loom's scan, the way a real agent redraws.
 	clearScreen = "\x1b[2J\x1b[H"
@@ -170,6 +170,8 @@ func (a *fakeAgent) runLine(line string) (code int, done bool) {
 		fmt.Fprintf(a.out, "\x1b]2;%s\x07", arg)
 	case "edit":
 		a.edit()
+	case "write":
+		a.write(arg)
 	case "commit":
 		a.commit()
 	case "crash":
@@ -223,6 +225,34 @@ func (a *fakeAgent) edit() {
 		return
 	}
 	fmt.Fprintf(a.out, "edited %s\n", path)
+}
+
+// write plays Claude's Write tool: it writes TEXT and a newline to PATH
+// (relative to the agent's directory unless absolute, creating parent
+// directories) and fires PostToolUse for it.
+func (a *fakeAgent) write(arg string) {
+	path, text, ok := strings.Cut(arg, " ")
+	if !ok || path == "" {
+		fmt.Fprintln(a.out, "write: want PATH TEXT")
+		return
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(a.dir, path)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		fmt.Fprintf(a.out, "write: %v\n", err)
+		return
+	}
+	if err := os.WriteFile(path, []byte(text+"\n"), 0o644); err != nil {
+		fmt.Fprintf(a.out, "write: %v\n", err)
+		return
+	}
+	a.hooks.emit("PostToolUse", map[string]any{
+		"tool_name":     "Write",
+		"tool_input":    map[string]any{"file_path": path, "content": text},
+		"tool_response": map[string]any{"type": "create", "filePath": path},
+	})
+	fmt.Fprintf(a.out, "fakeagent wrote %s\n", path)
 }
 
 func (a *fakeAgent) commit() {

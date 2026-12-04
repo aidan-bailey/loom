@@ -384,3 +384,52 @@ func TestMod_StopsWhenItsHelloIsSuperseded(t *testing.T) {
 	assert.Positive(t, loaded[0], "naming its load time")
 	assert.Zero(t, polls)
 }
+
+func TestWrite_WritesTheFileAndFiresPostToolUse(t *testing.T) {
+	var got []recordedHook
+	var out bytes.Buffer
+	dir := t.TempDir()
+	a := newFakeAgent(personaFor("claude"), strings.NewReader("write mem/sub/new.md hello there\nexit\n"), &out, dir)
+	a.sleep = func(time.Duration) {}
+	e := recordingEmitter(t, &got)
+	e.commands["PostToolUse"] = []hookCommand{{command: "hook-PostToolUse"}}
+	a.hooks = e
+
+	a.run()
+
+	path := filepath.Join(dir, "mem", "sub", "new.md")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "hello there\n", string(data))
+	assert.Contains(t, out.String(), "fakeagent wrote "+path)
+	var post *recordedHook
+	for i := range got {
+		if got[i].payload["hook_event_name"] == "PostToolUse" {
+			post = &got[i]
+		}
+	}
+	require.NotNil(t, post, "a write fires PostToolUse")
+	assert.Equal(t, "Write", post.payload["tool_name"])
+	assert.Equal(t, map[string]any{"file_path": path, "content": "hello there"}, post.payload["tool_input"])
+	assert.Equal(t, map[string]any{"type": "create", "filePath": path}, post.payload["tool_response"])
+}
+
+func TestWrite_AnAbsolutePathIsUsedAsGiven(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "abs.md")
+	out, _, _ := runScript(t, "claude", "write "+target+" x\n")
+
+	assert.FileExists(t, target)
+	assert.Contains(t, out, "fakeagent wrote "+target)
+	assert.Contains(t, out, "write PATH TEXT", "usage lists the command")
+}
+
+func TestWrite_NeedsAPathAndText(t *testing.T) {
+	dir := t.TempDir()
+	var out bytes.Buffer
+	a := newFakeAgent(personaFor("claude"), strings.NewReader("write onlypath\n"), &out, dir)
+	a.sleep = func(time.Duration) {}
+	a.run()
+
+	assert.Contains(t, out.String(), "write: want PATH TEXT")
+	assert.NoFileExists(t, filepath.Join(dir, "onlypath"))
+}

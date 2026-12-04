@@ -29,9 +29,9 @@ type recordedHook struct {
 
 func recordingEmitter(t *testing.T, got *[]recordedHook) *hookEmitter {
 	t.Helper()
-	cmds := map[string][]string{}
+	cmds := map[string][]hookCommand{}
 	for _, ev := range []string{"SessionStart", "UserPromptSubmit", "PermissionRequest", "Stop", "SessionEnd"} {
-		cmds[ev] = []string{"hook-" + ev}
+		cmds[ev] = []hookCommand{{command: "hook-" + ev}}
 	}
 	return &hookEmitter{
 		commands:   cmds,
@@ -112,4 +112,71 @@ func TestHookEmitter_ResumeKeepsTheID(t *testing.T) {
 
 	assert.Equal(t, id, e.sessionID)
 	assert.True(t, e.resumed)
+}
+
+// matcherEmitter registers one hook per matcher on PostToolUse and records
+// the matchers whose commands ran.
+func matcherEmitter(t *testing.T, ran *[]string, matchers ...string) *hookEmitter {
+	t.Helper()
+	var cmds []hookCommand
+	for _, m := range matchers {
+		cmds = append(cmds, hookCommand{matcher: m, command: m})
+	}
+	return &hookEmitter{
+		commands: map[string][]hookCommand{"PostToolUse": cmds},
+		run: func(command string, _ []byte) error {
+			*ran = append(*ran, command)
+			return nil
+		},
+	}
+}
+
+func TestHooks_MatcherSelectsByToolName(t *testing.T) {
+	var ran []string
+	e := matcherEmitter(t, &ran, "Write|Edit", "", "*", "Bash")
+
+	e.emit("PostToolUse", map[string]any{"tool_name": "Write"})
+	assert.Equal(t, []string{"Write|Edit", "", "*"}, ran, "an alternation matches a tool it names; empty and * match any")
+
+	ran = nil
+	e.emit("PostToolUse", map[string]any{"tool_name": "Bash"})
+	assert.Equal(t, []string{"", "*", "Bash"}, ran, "Write|Edit does not run for Bash")
+
+	ran = nil
+	e.emit("PostToolUse", map[string]any{"tool_name": "WriteFile"})
+	assert.Equal(t, []string{"", "*"}, ran, "a matcher names whole tools, not prefixes")
+}
+
+func TestHooks_RegexMatcherStillRuns(t *testing.T) {
+	var ran []string
+	e := matcherEmitter(t, &ran, "^(?!fork$)", "mcp__.*")
+
+	e.emit("PostToolUse", map[string]any{"tool_name": "Write"})
+	assert.Equal(t, []string{"^(?!fork$)", "mcp__.*"}, ran, "fakeagent cannot evaluate a regex, so it runs the hook")
+
+	ran = nil
+	e.emit("SubagentStart", nil)
+	assert.Empty(t, ran, "no hooks are registered for another event")
+}
+
+func TestHooks_AnEventWithoutAToolNameIgnoresMatchers(t *testing.T) {
+	var ran []string
+	e := matcherEmitter(t, &ran, "Write|Edit")
+
+	e.emit("PostToolUse", nil)
+
+	assert.Equal(t, []string{"Write|Edit"}, ran)
+}
+
+func TestHookEmitter_LoadsMatchersFromSettings(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	dir := filepath.Join(t.TempDir(), "hooks", "loom_x")
+	_, err := hooks.PrepareMemory(dir, t.TempDir(), "", "", &hooks.MemoryHook{Exe: "/bin/loom", Dir: t.TempDir()})
+	require.NoError(t, err)
+
+	e, err := newHookEmitter(launchOptions{settings: hooks.SettingsPath(dir)}, "/w")
+	require.NoError(t, err)
+
+	require.Len(t, e.commands["PostToolUse"], 1)
+	assert.Equal(t, "Write|Edit", e.commands["PostToolUse"][0].matcher)
 }

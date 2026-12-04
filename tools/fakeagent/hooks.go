@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 )
 
 // launchOptions are the Claude flags fakeagent honours. Every other flag
@@ -50,7 +52,7 @@ func parseArgs(args []string) launchOptions {
 // methods are safe on a nil emitter, which a launch without --settings
 // gets, and then do nothing.
 type hookEmitter struct {
-	commands   map[string][]string // event name → shell commands
+	commands   map[string][]hookCommand // event name → registered hooks
 	sessionID  string
 	transcript string
 	cwd        string
@@ -59,9 +61,17 @@ type hookEmitter struct {
 	run func(command string, payload []byte) error
 }
 
+// hookCommand is one registered hook: the shell command, and the matcher
+// of the settings entry that holds it.
+type hookCommand struct {
+	matcher string
+	command string
+}
+
 type settingsFile struct {
 	Hooks map[string][]struct {
-		Hooks []struct {
+		Matcher string `json:"matcher"`
+		Hooks   []struct {
 			Type    string `json:"type"`
 			Command string `json:"command"`
 		} `json:"hooks"`
@@ -84,12 +94,12 @@ func newHookEmitter(o launchOptions, cwd string) (*hookEmitter, error) {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("parse --settings: %w", err)
 	}
-	e := &hookEmitter{commands: map[string][]string{}, cwd: cwd, resumed: o.resume != "", run: runHookCommand}
+	e := &hookEmitter{commands: map[string][]hookCommand{}, cwd: cwd, resumed: o.resume != "", run: runHookCommand}
 	for event, matchers := range s.Hooks {
 		for _, m := range matchers {
 			for _, h := range m.Hooks {
 				if h.Type == "command" {
-					e.commands[event] = append(e.commands[event], h.Command)
+					e.commands[event] = append(e.commands[event], hookCommand{matcher: m.Matcher, command: h.Command})
 				}
 			}
 		}
@@ -162,7 +172,28 @@ func (e *hookEmitter) emit(event string, extra map[string]any) {
 	if err != nil {
 		return
 	}
+	tool, _ := extra["tool_name"].(string)
 	for _, c := range e.commands[event] {
-		_ = e.run(c, data)
+		if matches(c.matcher, tool) {
+			_ = e.run(c.command, data)
+		}
 	}
+}
+
+// matches reports whether a hook with matcher runs for a tool event on
+// tool, as Claude selects: an empty or "*" matcher runs for every tool, a
+// matcher of only letters, digits, underscores and "|" runs when the tool
+// is one of its "|" parts, and any other matcher is a JavaScript regex,
+// which fakeagent can't evaluate, so it runs. An event with no tool name
+// (tool is empty) runs every hook, as Claude ignores a matcher there.
+func matches(matcher, tool string) bool {
+	if matcher == "" || matcher == "*" || tool == "" {
+		return true
+	}
+	for _, r := range matcher {
+		if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '|') {
+			return true
+		}
+	}
+	return slices.Contains(strings.Split(matcher, "|"), tool)
 }
