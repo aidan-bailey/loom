@@ -27,7 +27,8 @@ func validRepoID(id string) bool { return repoIDPattern.MatchString(id) }
 
 // RepoDir is the managed memory directory of a Weaver repository, shared by
 // every session of it: <globalDir>/memory/<repoID>. The caller has checked
-// repoID with validRepoID.
+// repoID with validRepoID (the Syncer builds every such path through its
+// repoDir, which does).
 func RepoDir(globalDir, repoID string) string {
 	return filepath.Join(globalDir, stateDirName, repoID)
 }
@@ -37,6 +38,9 @@ type repoState struct {
 	RepoID        string `json:"repo_id"`
 	Remote        string `json:"remote"`
 	ImportDecided bool   `json:"import_decided"`
+	// ImportStarted is set while an import has begun and not finished, so
+	// the next load finishes it though the store is no longer empty.
+	ImportStarted bool `json:"import_started,omitempty"`
 	// Agreed maps a path to the content hash both sides last held.
 	Agreed map[string]string `json:"agreed"`
 }

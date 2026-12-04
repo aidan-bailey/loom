@@ -188,6 +188,18 @@ func TestClient_MetaIsCutTo200Bytes(t *testing.T) {
 	assert.Equal(t, "ok", m.Agent)
 }
 
+func TestClient_DeleteMetaIsCutTo200Bytes(t *testing.T) {
+	c, s := newClient(t)
+	s.AddRepo(memsync.Repository{ID: "abc"})
+	s.SetFile("abc", "a.md", "x")
+
+	require.NoError(t, c.DeleteFile(context.Background(), "abc", "a.md", memsync.Meta{Workspace: strings.Repeat("w", 300), Session: "s"}))
+	reqs := s.Requests()
+	m := reqs[len(reqs)-1].Meta
+	assert.Equal(t, strings.Repeat("w", 200), m.Workspace)
+	assert.Equal(t, "s", m.Session)
+}
+
 func TestClient_SendsTheBearerAndNeverEchoesIt(t *testing.T) {
 	_, s := newClient(t)
 	bad, err := memsync.ParseConnection(s.URL(), "wvk_wrong_secret")
@@ -232,11 +244,10 @@ func TestClient_DownAndHangAreTransient(t *testing.T) {
 }
 
 func TestClient_ABareNotFoundIsTheRepositoryGone(t *testing.T) {
-	c, s := newClient(t)
+	c, _ := newClient(t) // the stub lists no repository "abc"
 	_, err := c.Memories(context.Background(), "abc")
 	require.Error(t, err)
 	assert.Equal(t, memsync.RepoGone, memsync.Classify(err))
-	_ = s
 }
 
 func TestClassify(t *testing.T) {
