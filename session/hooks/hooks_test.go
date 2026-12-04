@@ -302,3 +302,60 @@ func TestPrepareGuarded_WritesTheGuardIntoTheSettings(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(want), string(got))
 }
+
+func TestMemoryHookCommand_Shape(t *testing.T) {
+	assert.Equal(t, `'/bin/loom' memory hook --launch abc123 --dir '/g/memory/r/memory'`,
+		MemoryHookCommand("/bin/loom", "abc123", "/g/memory/r/memory"))
+}
+
+func TestPrepareMemory_RegistersAsyncPostToolUseOnWriteAndEdit(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "loom_x")
+	memDir := "/g/memory/r/memory"
+	id, err := PrepareMemory(dir, memDir, "", "", &MemoryHook{Exe: "/bin/loom", Dir: memDir})
+	require.NoError(t, err)
+
+	raw, err := os.ReadFile(SettingsPath(dir))
+	require.NoError(t, err)
+	var doc struct {
+		Hooks               map[string][]hookMatcher `json:"hooks"`
+		AutoMemoryDirectory string                   `json:"autoMemoryDirectory"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	require.Len(t, doc.Hooks[EventPostToolUse], 1)
+	entry := doc.Hooks[EventPostToolUse][0]
+	assert.Equal(t, "Write|Edit", entry.Matcher)
+	written, err := os.ReadFile(launchIDPath(dir))
+	require.NoError(t, err)
+	assert.Equal(t, id, string(written))
+	assert.Equal(t, []hookCommand{{
+		Type: "command", Command: MemoryHookCommand("/bin/loom", string(written), memDir), Timeout: 10, Async: true,
+	}}, entry.Hooks)
+	assert.Equal(t, memDir, doc.AutoMemoryDirectory)
+	assert.NotContains(t, HookEvents, EventPostToolUse, "the recorder does not record tool calls")
+}
+
+func TestPrepareMemory_NilAddsNoPostToolUse(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "loom_x")
+	_, err := PrepareMemory(dir, "", "", "'/bin/loom' flow guard", nil)
+	require.NoError(t, err)
+	got, err := os.ReadFile(SettingsPath(dir))
+	require.NoError(t, err)
+	var doc settingsDoc
+	require.NoError(t, json.Unmarshal(got, &doc))
+	assert.NotContains(t, doc.Hooks, EventPostToolUse)
+	want, err := SettingsJSON(EventsDir(dir), "", "", "'/bin/loom' flow guard")
+	require.NoError(t, err)
+	assert.Equal(t, string(want), string(got), "the recorder's and guard's entries are PrepareGuarded's")
+}
+
+func TestPrepareMemory_RejectsAQuoteInExeOrDir(t *testing.T) {
+	for _, mem := range []*MemoryHook{
+		{Exe: "/bin/lo'om", Dir: "/m"},
+		{Exe: "/bin/loom", Dir: "/m'x"},
+	} {
+		dir := filepath.Join(t.TempDir(), "loom_x")
+		_, err := PrepareMemory(dir, "", "", "", mem)
+		assert.Error(t, err, "%+v", mem)
+		assert.NoFileExists(t, SettingsPath(dir))
+	}
+}

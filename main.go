@@ -426,6 +426,7 @@ func init() {
 	// The workspace and account commands are the daemon's clients (Join);
 	// migrate writes state.json itself, holding the lock.
 	cli.Join = joinCLI
+	cli.Dial = dialCLI
 	cli.OlderDaemon = olderDaemon
 	// A worker sends the build string the daemon's model holds (serve.go).
 	cli.Build = version + " " + rpc.Build()
@@ -442,6 +443,7 @@ func init() {
 	rootCmd.AddCommand(cli.FlowCmd)
 	rootCmd.AddCommand(cli.WatchCmd)
 	rootCmd.AddCommand(cli.WorkerCmd)
+	rootCmd.AddCommand(cli.MemoryCmd)
 }
 
 func main() {

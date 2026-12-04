@@ -289,6 +289,10 @@ type Instance struct {
 	// flowEnvVars is the current launch's flow environment (prepareFlow),
 	// nil when it got no flow. Guarded by mu.
 	flowEnvVars []string
+	// memoryLoadWait is how long the next launch may wait for its memory
+	// dir's load (SetMemoryLoadWait); prepareHooks consumes it. Guarded by
+	// mu.
+	memoryLoadWait time.Duration
 
 	// launches counts this instance's real launches (launchProgram with
 	// launching set), so a caller can tell a resume that relaunched the

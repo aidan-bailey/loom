@@ -69,6 +69,7 @@ type hookCommand struct {
 	Type    string `json:"type"`
 	Command string `json:"command"`
 	Timeout int    `json:"timeout,omitempty"`
+	Async   bool   `json:"async,omitempty"`
 }
 
 // The git guard's entry (flow in loom spec §5.3): a PreToolUse hook on
@@ -78,6 +79,29 @@ const (
 	guardMatcher    = "Bash|Write|Edit"
 	guardTimeout    = 10
 )
+
+// The memory hook's entry: an async PostToolUse hook on Write and Edit,
+// running `loom memory hook`, which reports a write inside the launch's
+// managed memory dir to the daemon. It is async so a slow daemon never
+// holds Claude's turn; the timeout bounds the process.
+const (
+	// EventPostToolUse is the event the memory hook registers under. It is
+	// not in HookEvents: the recorder doesn't record tool calls.
+	EventPostToolUse  = "PostToolUse"
+	memoryMatcher     = "Write|Edit"
+	memoryHookTimeout = 10
+)
+
+// MemoryHook asks for the memory hook: Exe is the loom binary it runs and
+// Dir the launch's managed memory dir. Both must satisfy SafePath.
+type MemoryHook struct{ Exe, Dir string }
+
+// MemoryHookCommand returns the shell command of the memory hook for a
+// launch: `'<exe>' memory hook --launch <launchID> --dir '<dir>'`. exe and
+// dir must satisfy SafePath; launchID is hex.
+func MemoryHookCommand(exe, launchID, dir string) string {
+	return "'" + exe + "' memory hook --launch " + launchID + " --dir '" + dir + "'"
+}
 
 type hookMatcher struct {
 	Matcher string        `json:"matcher,omitempty"`
@@ -127,6 +151,13 @@ type settingsDoc struct {
 // non-zero, to block a call. Every file allows loomAllow's commands, which
 // Claude adds to the user's own rules.
 func SettingsJSON(eventsDir, autoMemoryDir, briefPath, guardCommand string) ([]byte, error) {
+	return settingsJSON(eventsDir, autoMemoryDir, briefPath, guardCommand, "")
+}
+
+// settingsJSON is SettingsJSON with the memory hook's command: a non-empty
+// memoryCommand adds an async PostToolUse entry on Write and Edit running
+// it.
+func settingsJSON(eventsDir, autoMemoryDir, briefPath, guardCommand, memoryCommand string) ([]byte, error) {
 	cmd := HookCommand(eventsDir)
 	doc := settingsDoc{
 		Hooks:               make(map[string][]hookMatcher, len(HookEvents)),
@@ -146,6 +177,12 @@ func SettingsJSON(eventsDir, autoMemoryDir, briefPath, guardCommand string) ([]b
 		doc.Hooks[eventPreToolUse] = append(doc.Hooks[eventPreToolUse], hookMatcher{
 			Matcher: guardMatcher,
 			Hooks:   []hookCommand{{Type: "command", Command: guardCommand, Timeout: guardTimeout}},
+		})
+	}
+	if memoryCommand != "" {
+		doc.Hooks[EventPostToolUse] = append(doc.Hooks[EventPostToolUse], hookMatcher{
+			Matcher: memoryMatcher,
+			Hooks:   []hookCommand{{Type: "command", Command: memoryCommand, Timeout: memoryHookTimeout, Async: true}},
 		})
 	}
 	var buf bytes.Buffer
@@ -173,8 +210,25 @@ func Prepare(dir, autoMemoryDir, brief string) (string, error) {
 // PrepareGuarded is Prepare with flow's git guard: a non-empty guardCommand
 // is registered as SettingsJSON's PreToolUse entry.
 func PrepareGuarded(dir, autoMemoryDir, brief, guardCommand string) (string, error) {
+	return PrepareMemory(dir, autoMemoryDir, brief, guardCommand, nil)
+}
+
+// PrepareMemory is PrepareGuarded with the memory hook: a non-nil mem is
+// registered as an async PostToolUse entry on Write and Edit running
+// `loom memory hook` for this launch (MemoryHookCommand). The launch ID is
+// minted before the settings are written, since the command names it;
+// launch-id is still written last. An Exe or Dir of mem that fails SafePath
+// is an error.
+func PrepareMemory(dir, autoMemoryDir, brief, guardCommand string, mem *MemoryHook) (string, error) {
 	if !SafePath(dir) {
 		return "", fmt.Errorf("hooks: hooks folder %q contains a single quote", dir)
+	}
+	if mem != nil && (!SafePath(mem.Exe) || !SafePath(mem.Dir)) {
+		return "", fmt.Errorf("hooks: the memory hook's binary or folder contains a single quote")
+	}
+	id, err := newLaunchID()
+	if err != nil {
+		return "", err
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return "", fmt.Errorf("hooks: clear hooks folder: %w", err)
@@ -189,16 +243,16 @@ func PrepareGuarded(dir, autoMemoryDir, brief, guardCommand string) (string, err
 			return "", err
 		}
 	}
-	settings, err := SettingsJSON(EventsDir(dir), autoMemoryDir, briefPath, guardCommand)
+	memoryCommand := ""
+	if mem != nil {
+		memoryCommand = MemoryHookCommand(mem.Exe, id, mem.Dir)
+	}
+	settings, err := settingsJSON(EventsDir(dir), autoMemoryDir, briefPath, guardCommand, memoryCommand)
 	if err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(SettingsPath(dir), settings, 0o600); err != nil {
 		return "", fmt.Errorf("hooks: write settings: %w", err)
-	}
-	id, err := newLaunchID()
-	if err != nil {
-		return "", err
 	}
 	if err := os.WriteFile(launchIDPath(dir), []byte(id), 0o600); err != nil {
 		return "", fmt.Errorf("hooks: write launch-id: %w", err)

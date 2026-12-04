@@ -177,28 +177,57 @@ func (i *Instance) recoveryLaunch() (launch string, env []string, err error) {
 // superpowers plugin dir (which Claude loads in place of an installed
 // superpowers) and the guard hook (prepareFlow, flowGuardCommand). A
 // non-empty brief is what each of the launch's subagents but a fork is told
-// at its start (subagentBrief, hooks.Prepare).
+// at its start (subagentBrief, hooks.Prepare). When the daemon's memory
+// syncer manages the repository's memory, the settings point Claude at its
+// dir and register the hook that reports writes to it (memoryForLaunch); a
+// launch that gets no hooks tells the syncer so.
 func (i *Instance) prepareHooks(program, claudeConfigDir, brief string) string {
-	if i.ConfigDir == "" || runtime.GOOS == "windows" || !IsClaudeProgram(program) {
+	wait := i.takeMemoryLoadWait()
+	if i.ConfigDir == "" || !IsClaudeProgram(program) {
+		return program
+	}
+	ms := currentMemorySync()
+	req := i.memoryRequest(claudeConfigDir, wait)
+	hookless := func(reason string) {
+		if ms != nil {
+			ms.Hookless(req, reason)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		hookless("no Loom hooks on Windows")
 		return program
 	}
 	if agent.HasSettingsFlag(program) {
 		i.getLogger().Info("subagent_hooks.skipped", "reason", "program already passes --settings")
+		hookless("the program passes its own --settings")
 		return program
 	}
 	dir := SubagentHooksDir(i.ConfigDir, i.Title)
 	if !hooks.SafePath(dir) {
 		i.getLogger().Debug("subagent_hooks.skipped", "reason", "single quote in hooks folder path")
+		hookless("a single quote in the hooks folder path")
 		return program
 	}
 	memoryDir, why := accountMemoryDir(claudeConfigDir, i.Path)
 	if why != "" {
 		i.getLogger().Info("claude_memory.unresolved", "reason", why)
 	}
+	var memHook *hooks.MemoryHook
+	synced := false
+	if ms != nil {
+		// A synced repository's managed dir replaces the user's own and the
+		// account's resolved one.
+		if mdir, mem := i.memoryForLaunch(ms, req); mdir != "" {
+			memoryDir, memHook, synced = mdir, mem, true
+		}
+	}
 	guard := i.flowGuardCommand()
-	launchID, err := hooks.PrepareGuarded(dir, memoryDir, brief, guard)
+	launchID, err := hooks.PrepareMemory(dir, memoryDir, brief, guard, memHook)
 	if err != nil {
 		i.getLogger().Warn("subagent_hooks.prepare_failed", "err", err.Error())
+		if synced {
+			ms.Hookless(req, "preparing the hooks folder failed")
+		}
 		return program
 	}
 	modEnv := i.prepareMod(dir, launchID)

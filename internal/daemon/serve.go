@@ -135,6 +135,10 @@ func Serve(o Options) error {
 	})
 	if syncer != nil {
 		defer syncer.Close()
+		// Launches ask it for their memory dir; the boot relaunches agents.
+		// Never a typed nil: a launch calls the non-nil interface.
+		session.SetMemorySync(syncer)
+		defer session.SetMemorySync(nil)
 	}
 	model, kept, err := o.NewModel()
 	if err != nil {

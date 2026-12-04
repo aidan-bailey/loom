@@ -36,6 +36,12 @@ import (
 // process.
 var Join func() (*rpc.Client, error)
 
+// Dial connects to the loom daemon only when one runs (daemon.ErrNoDaemon
+// otherwise), never starting or replacing one: for the commands an agent's
+// hook runs, which must cost a missing daemon nothing. main sets it; tests
+// serve a model in process.
+var Dial func() (*rpc.Client, error)
+
 // OlderDaemon describes the daemon a client reached when its build is older
 // than this loom's, and is "" otherwise. Inside loom an older daemon is used
 // as it is (Join), so a method only this build knows fails with

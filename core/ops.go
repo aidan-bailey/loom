@@ -7,6 +7,7 @@ import (
 
 	cmd2 "github.com/aidan-bailey/loom/cmd"
 	"github.com/aidan-bailey/loom/log"
+	"github.com/aidan-bailey/loom/memsync"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/git"
 )
@@ -31,6 +32,8 @@ func (m *Model) startOwner(inst *session.Instance, fallback *Workspace) *Workspa
 func (m *Model) startInst(inst *session.Instance, fallback *Workspace) Job {
 	owner := m.startOwner(inst, fallback)
 	return func() any {
+		// A job, not the loop: the launch may wait for its memory load.
+		inst.SetMemoryLoadWait(memsync.LaunchWait)
 		return StartResult{Instance: inst, Owner: owner, Err: inst.Start(true)}
 	}
 }
@@ -244,6 +247,7 @@ func (m *Model) resumeIfLoadingInst(ws *Workspace, inst *session.Instance) Job {
 			return resumeSkipped{err: fmt.Errorf("resume skipped: %s is no longer loading (%s)", title, st)}
 		}
 		launches := inst.Launches()
+		inst.SetMemoryLoadWait(memsync.LaunchWait) // a job, not the loop
 		out := resumeOutcome(inst, title, owner, inst.Resume(saveFunc))
 		if r, ok := out.(ResumeResult); ok {
 			r.Relaunched = inst.Launches() != launches

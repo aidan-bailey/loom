@@ -397,6 +397,18 @@ func joinCLI() (*rpc.Client, error) {
 	return cliLink(globalDir).join(true)
 }
 
+// dialCLI is cli.Dial: it reaches the running daemon as a CLI client and
+// starts none (daemon.ErrNoDaemon when none runs). The daemon's tmux server
+// is not pinned: the caller touches no tmux. The caller closes the client.
+func dialCLI() (*rpc.Client, error) {
+	globalDir, err := config.GetGlobalConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	c, _, _, err := dialDaemon(globalDir, false, true, rpc.RoleCLI)
+	return c, err
+}
+
 // olderDaemon describes the daemon c reached when its build is older than
 // this loom's ("" otherwise): cli.OlderDaemon, which explains a method the
 // older daemon does not know.
