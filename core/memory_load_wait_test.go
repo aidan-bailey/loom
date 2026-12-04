@@ -78,3 +78,65 @@ func TestResume_WaitsForTheMemoryLoad(t *testing.T) {
 	require.Len(t, rec.reqs, 1)
 	assert.Equal(t, memsync.LaunchWait, rec.reqs[0].Wait)
 }
+
+// The wait is for the launch the job makes. A resume that reattaches to its
+// live session launches nothing, so it must not leave the wait for the
+// instance's next launch, which the loop may make (a crash restart, a
+// Restart) and which must never block it.
+func TestResume_AReattachLeavesNoWaitForTheNextLaunch(t *testing.T) {
+	isolateTmux(t)
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	m.SetWorkspacesForTest(ws)
+	inst := realClaudeInst(t, "reattaches", ws)
+	killSessionAtEnd(t, "reattaches")
+	require.NoError(t, m.startInst(inst, ws)().(StartResult).Err)
+	// The agent's session lives on while the record says Paused.
+	require.NoError(t, inst.TransitionTo(session.Paused))
+	require.NoError(t, inst.TransitionTo(session.Loading))
+	rec := &launchRecorder{}
+	session.SetMemorySync(rec)
+	t.Cleanup(func() { session.SetMemorySync(nil) })
+	launches := inst.Launches()
+
+	res := m.resumeIfLoadingInst(ws, inst)()
+
+	_, ok := res.(ResumeResult)
+	require.True(t, ok, "the resume succeeded: %#v", res)
+	require.Equal(t, launches, inst.Launches(), "fixture: the resume reattached, launching nothing")
+	require.Empty(t, rec.reqs)
+
+	// The loop's crash restart; it asks the syncer while composing its
+	// launch, whether or not tmux then takes it.
+	_ = inst.CrashRestart()
+
+	require.NotEmpty(t, rec.reqs, "the crash restart composed a launch")
+	for _, req := range rec.reqs {
+		assert.Zero(t, req.Wait, "a launch off the job must not wait")
+	}
+}
+
+// A start that launches nothing (the instance already runs) leaves no wait
+// either.
+func TestStartInst_ALaunchlessStartLeavesNoWaitForTheNextLaunch(t *testing.T) {
+	isolateTmux(t)
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	m.SetWorkspacesForTest(ws)
+	inst := realClaudeInst(t, "twice", ws)
+	killSessionAtEnd(t, "twice")
+	require.NoError(t, m.startInst(inst, ws)().(StartResult).Err)
+	rec := &launchRecorder{}
+	session.SetMemorySync(rec)
+	t.Cleanup(func() { session.SetMemorySync(nil) })
+	launches := inst.Launches()
+
+	_ = m.startInst(inst, ws)()
+	require.Equal(t, launches, inst.Launches(), "fixture: the second start launched nothing")
+	_ = inst.CrashRestart()
+
+	require.NotEmpty(t, rec.reqs)
+	for _, req := range rec.reqs {
+		assert.Zero(t, req.Wait)
+	}
+}

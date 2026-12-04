@@ -32,8 +32,11 @@ func (m *Model) startOwner(inst *session.Instance, fallback *Workspace) *Workspa
 func (m *Model) startInst(inst *session.Instance, fallback *Workspace) Job {
 	owner := m.startOwner(inst, fallback)
 	return func() any {
-		// A job, not the loop: the launch may wait for its memory load.
+		// A job, not the loop: the launch may wait for its memory load. A
+		// start that launches nothing must not leave the wait for the
+		// instance's next launch, which may run on the loop.
 		inst.SetMemoryLoadWait(memsync.LaunchWait)
+		defer inst.SetMemoryLoadWait(0)
 		return StartResult{Instance: inst, Owner: owner, Err: inst.Start(true)}
 	}
 }
@@ -247,7 +250,10 @@ func (m *Model) resumeIfLoadingInst(ws *Workspace, inst *session.Instance) Job {
 			return resumeSkipped{err: fmt.Errorf("resume skipped: %s is no longer loading (%s)", title, st)}
 		}
 		launches := inst.Launches()
-		inst.SetMemoryLoadWait(memsync.LaunchWait) // a job, not the loop
+		// A job, not the loop; a resume that reattaches or refuses launches
+		// nothing and must not leave the wait behind.
+		inst.SetMemoryLoadWait(memsync.LaunchWait)
+		defer inst.SetMemoryLoadWait(0)
 		out := resumeOutcome(inst, title, owner, inst.Resume(saveFunc))
 		if r, ok := out.(ResumeResult); ok {
 			r.Relaunched = inst.Launches() != launches
