@@ -190,3 +190,49 @@ func TestReport_InARecreatedDirDeletesNothing(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	assert.Empty(t, f.requests("DELETE file"), "b.md is absent from a new dir, not deleted")
 }
+
+func TestPoll_EveryAgreedFileGoneAtOnceDeletesNothing(t *testing.T) {
+	f := syncedAB(t)
+	warning := "memory sync: every memory file in " + memsync.RepoDir(f.global, repoID) +
+		" vanished at once; nothing was deleted in Weaver (delete them there instead)"
+	// The dir stays (same inode): as for a dir removed and made again with
+	// the number ext4 hands back, which checkDir can't tell apart.
+	require.NoError(t, os.Remove(filepath.Join(f.dir(), "a.md")))
+	require.NoError(t, os.Remove(filepath.Join(f.dir(), "b.md")))
+
+	f.eventually(func() bool { return f.notices.count(warning) == 1 }, "warned")
+	time.Sleep(50 * time.Millisecond)
+	assert.Empty(t, f.requests("DELETE file"))
+	assert.Equal(t, 1, f.notices.count(warning), "once per repository per daemon run")
+	assert.Equal(t, map[string]string{"a.md": "A", "b.md": "B"}, f.stub.Files(repoID))
+
+	require.NotEmpty(t, f.relaunch().Dir)
+	assert.Equal(t, "A", f.read("a.md"), "the next load refills the dir from Weaver")
+	assert.Equal(t, "B", f.read("b.md"))
+	assert.Empty(t, f.requests("DELETE file"))
+}
+
+func TestPoll_SomeAgreedFilesGoneStillDeletes(t *testing.T) {
+	f := newFixture(t)
+	for _, p := range []string{"a.md", "b.md", "c.md"} {
+		f.stub.SetFile(repoID, p, p)
+	}
+	require.NotEmpty(t, f.launch().Dir)
+	require.NoError(t, os.Remove(filepath.Join(f.dir(), "a.md")))
+	require.NoError(t, os.Remove(filepath.Join(f.dir(), "b.md")))
+
+	f.eventually(func() bool { return len(f.requests("DELETE file")) == 2 }, "both deletes sent")
+	assert.Equal(t, map[string]string{"c.md": "c.md"}, f.stub.Files(repoID))
+	assert.Empty(t, f.notices.all())
+}
+
+func TestPoll_TheOnlyAgreedFileGoneStillDeletes(t *testing.T) {
+	f := newFixture(t)
+	f.stub.SetFile(repoID, "a.md", "A")
+	require.NotEmpty(t, f.launch().Dir)
+	require.NoError(t, os.Remove(filepath.Join(f.dir(), "a.md")))
+
+	f.eventually(func() bool { return len(f.requests("DELETE file")) == 1 }, "the delete is sent")
+	assert.Empty(t, f.stub.Files(repoID))
+	assert.Empty(t, f.notices.all())
+}

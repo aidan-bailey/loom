@@ -27,6 +27,8 @@ func (w *worker) checkDir(r *repo, dir string) bool {
 	}
 	id := dirIdentity(fi)
 	if (r.dirInfo != nil && !os.SameFile(r.dirInfo, fi)) || (id != "" && r.st.DirID != "" && id != r.st.DirID) {
+		// A dir swapped for an older copy pushes that copy: its files have
+		// no agreed sha left, so they win over Weaver's.
 		w.forget(r, "replaced")
 	}
 	r.dirInfo = fi

@@ -2,6 +2,7 @@ package memsync
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -71,6 +72,9 @@ func (w *worker) pushLocal(r *repo, settle bool) bool {
 			return false
 		}
 	}
+	if w.allAgreedVanished(r, dir, files) {
+		return true
+	}
 	for _, rel := range sortedKeys(r.st.Agreed) {
 		if _, ok := files[rel]; ok || r.refused[rel] == refusedDelete {
 			continue
@@ -85,6 +89,32 @@ func (w *worker) pushLocal(r *repo, settle bool) bool {
 		}
 	}
 	w.pruneEmpty(dir, now)
+	return true
+}
+
+// minMassDelete is how many agreed files must vanish in one walk, every
+// one of them, for the dir to count as replaced rather than edited.
+const minMassDelete = 2
+
+// allAgreedVanished guards against a dir replaced by one with the same
+// inode (removed and made again between two walks; ext4 hands the freed
+// number back), which checkDir can't tell from the old one: when a walk
+// finds every agreed file gone and there were at least two, the agreed set
+// is forgotten as for a replaced dir, nothing is deleted in Weaver, and
+// the owner is told once per daemon run. One agreed file gone, or only
+// some, is an edit and deleted as usual.
+func (w *worker) allAgreedVanished(r *repo, dir string, files map[string]fs.FileInfo) bool {
+	if len(r.st.Agreed) < minMassDelete {
+		return false
+	}
+	for rel := range r.st.Agreed {
+		if _, ok := files[rel]; ok {
+			return false
+		}
+	}
+	w.forget(r, "emptied")
+	w.notifyOnce("vanished\x00"+r.id, fmt.Sprintf(
+		"memory sync: every memory file in %s vanished at once; nothing was deleted in Weaver (delete them there instead)", dir))
 	return true
 }
 
