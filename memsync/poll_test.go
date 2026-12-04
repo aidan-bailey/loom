@@ -178,6 +178,37 @@ func TestNew_ADirReplacedWhileNoDaemonRanDeletesNothing(t *testing.T) {
 	assert.Len(t, f.stub.Files(repoID), 3)
 }
 
+// A device number that changed under an untouched dir (a reboot on btrfs or
+// NFS) reads as a replaced dir: the files the agreed set still names, with
+// the content it names, must stay agreed, or the next poll pushes every
+// local file over what Weaver holds now.
+func TestNew_ADirIdentityThatChangedUnderUnchangedFilesPushesAndDeletesNothing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no directory identity on Windows")
+	}
+	f := syncedAB(t)
+	f.s.Close()
+	path := filepath.Join(f.global, "memory", repoID+".json")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var rec map[string]any
+	require.NoError(t, json.Unmarshal(data, &rec))
+	require.NotEmpty(t, rec["dir_id"], "the record names the dir's identity")
+	rec["dir_id"] = "999999:999999"
+	data, err = json.Marshal(rec)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	f.stub.SetFile(repoID, "a.md", "A from another host") // Weaver moved on meanwhile
+
+	f.start()
+	require.NotEmpty(t, f.launch().Dir)
+	time.Sleep(100 * time.Millisecond) // polls run
+	assert.Empty(t, f.requests("PUT file"), "no local copy is pushed over Weaver's")
+	assert.Empty(t, f.requests("DELETE file"))
+	assert.Equal(t, "A from another host", f.read("a.md"), "the unchanged local copy yields to Weaver's newer one")
+	assert.Equal(t, "B", f.read("b.md"))
+}
+
 func TestReport_InARecreatedDirDeletesNothing(t *testing.T) {
 	f := syncedAB(t, withSettle(time.Hour)) // only the report pushes
 	d := f.dir()
