@@ -109,14 +109,51 @@ func TestAPI_TurnsIsAPageOfTheConversation(t *testing.T) {
 				{"kind": "steps", "at": "2026-10-23T12:20:05Z", "total": 1,
 				 "steps": [{"tool": "Bash", "summary": "gh pr create", "at": "2026-10-23T12:20:05Z", "state": "pending", "finished": false}]},
 				{"kind": "text", "at": "2026-10-23T12:20:09Z",
-				 "blocks": [{"t": "p", "c": [{"t": "text", "v": "Opened "}, {"t": "strong", "c": [{"t": "text", "v": "#318"}]}, {"t": "text", "v": "."}]}]}
+				 "blocks": [{"t": "p", "c": [{"t": "text", "v": "Opened "}, {"t": "strong", "c": [{"t": "text", "v": "#318"}]}, {"t": "text", "v": "."}]}],
+				 "text": "Opened **#318**."}
 			]
 		}],
 		"earlier": null, "reset": false, "skipped": 0
-	}`, string(got.body), "a text item crosses as its tree, never as its text")
+	}`, string(got.body), "a text item crosses as its tree, with its Markdown beside it")
 	assert.Contains(t, env.logged(), loggedAction{device: "phone", name: "turns", session: env.ids["talk"], result: "200 ok"},
 		"logged without its content")
 	assert.False(t, env.tracked(env.lastReq()), "an answered read holds no Reply")
+}
+
+func TestAPI_TurnsSendATextItemsMarkdownAsWritten(t *testing.T) {
+	// An image, a relative link and raw HTML: what the tree loses.
+	const said = "See ![the graph](docs/graph.png) and [the spec](docs/spec.md).\n\n<details>open</details>\n"
+	inst := apiWithTranscript(t, "talk",
+		`{"type":"user","timestamp":"2026-12-06T09:00:00.000Z","promptSource":"typed","message":{"role":"user","content":"report"}}`,
+		`{"type":"assistant","timestamp":"2026-12-06T09:00:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"See ![the graph](docs/graph.png) and [the spec](docs/spec.md).\n\n<details>open</details>\n"}]}}`,
+	)
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst}})
+
+	got := env.readAnswer(fmt.Sprintf("/api/v1/sessions/%d/turns", env.ids["talk"]))
+	require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
+	var page turnsJSON
+	require.NoError(t, json.Unmarshal(got.body, &page))
+	require.Len(t, page.Turns, 1)
+	require.Len(t, page.Turns[0].Items, 1)
+	item := page.Turns[0].Items[0]
+	assert.Equal(t, itemKind(transcript.KindText), item.Kind)
+	assert.Equal(t, said, item.Text, "the Markdown exactly as Claude wrote it")
+	assert.NotEmpty(t, item.Blocks, "the tree still crosses beside it")
+	assert.False(t, item.Truncated)
+}
+
+func TestTurnsOf_ACutTextItemSendsItsKeptTextAndSaysItIsTruncated(t *testing.T) {
+	at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	out := turnsOf(transcript.Page{Turns: []transcript.Turn{{
+		At: at, From: transcript.FromYou, Text: "report",
+		Items: []transcript.Item{{Kind: transcript.KindText, At: at, Text: "The first 64 KiB", Cut: true}},
+	}}})
+
+	require.Len(t, out.Turns, 1)
+	require.Len(t, out.Turns[0].Items, 1)
+	item := out.Turns[0].Items[0]
+	assert.Equal(t, "The first 64 KiB", item.Text)
+	assert.True(t, item.Truncated, "a cut text says so, so a client never takes it for the whole reply")
 }
 
 func TestAPI_TurnsTakesItsCursorsAndRefusesBadOnes(t *testing.T) {
@@ -694,6 +731,8 @@ func TestAPI_TurnsOfReadsAnotherConversation(t *testing.T) {
 	assert.Equal(t, webOther, page.Conversation)
 	require.Len(t, page.Turns, 1)
 	assert.Equal(t, "judge the plan", page.Turns[0].Text)
+	require.Len(t, page.Turns[0].Items, 1)
+	assert.Equal(t, "Approved.", page.Turns[0].Items[0].Text, "another conversation's text item carries its Markdown too")
 	assert.Nil(t, page.Earlier, "the whole conversation: no earlier page")
 
 	sub := env.readAnswer(base + "&agent=c3")

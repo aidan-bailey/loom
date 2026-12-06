@@ -19,7 +19,8 @@ import (
 // the data; none of the data is logged.
 
 // turnsJSON is a page of a session's conversation (transcript.Page) as the
-// app reads it. A text item crosses as its tree, never as its text.
+// app reads it. A text item crosses as its tree, with its Markdown beside
+// it for a client that keeps it; the app draws only the tree.
 type turnsJSON struct {
 	Conversation string     `json:"conversation"`
 	Turns        []turnJSON `json:"turns"`
@@ -59,9 +60,10 @@ type turnJSON struct {
 }
 
 // itemJSON is one item of a turn. Its fields follow its kind: a text item
-// has blocks and truncated, a thinking item text and truncated (plain text,
-// never a tree), a steps item total, failed and steps, a note text and
-// error; each has at.
+// has blocks, text and truncated (the tree the app draws, and the Markdown
+// as Claude wrote it for a client that keeps it, which the app never
+// draws), a thinking item text and truncated (plain text, never a tree), a
+// steps item total, failed and steps, a note text and error; each has at.
 type itemJSON struct {
 	Kind      itemKind   `json:"kind"`
 	At        string     `json:"at"`
@@ -117,7 +119,7 @@ func stamp(t time.Time) string {
 }
 
 // turnsOf is a page as the app reads it, each text item parsed into its
-// tree (buildTree).
+// tree (buildTree) and its Markdown kept beside it.
 func turnsOf(p transcript.Page) turnsJSON {
 	out := turnsJSON{Conversation: p.Conversation, Turns: make([]turnJSON, 0, len(p.Turns)), Reset: p.Reset, Skipped: p.Skipped}
 	if p.Earlier > 0 {
@@ -142,6 +144,7 @@ func turnsOf(p transcript.Page) turnsJSON {
 				var cut bool
 				ij.Blocks, cut = buildTree(it.Text)
 				ij.Truncated = cut || it.Cut
+				ij.Text = it.Text
 			case transcript.KindSteps:
 				ij.Total, ij.Failed = it.Total, it.Failed
 				ij.Steps = make([]stepJSON, 0, len(it.Steps))

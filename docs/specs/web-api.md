@@ -71,7 +71,7 @@ The session's last message as a tree of plain nodes (`markdown.go`) with the tex
 
 ### `GET /api/v1/sessions/{id}/turns`
 
-A page of the session's conversation: `{conversation, turns, earlier, reset, skipped}` and, on a subagent's page, `agent`. `before` (the page before, from a page's `earlier`) and `after` (the turns from a turn's `id` on) are byte offsets, at most one set, else 400; `agent` reads that subagent's own transcript in place of the conversation, and an id Claude could not have written is 400. `of` reads another conversation of the session, an `id` from its chats index (a lowercase UUID, else 400), with `agent` reading that conversation's subagent. A text item crosses as its tree, never as its text; a page holds at most 10 turns and, past its newest, 256 KiB of text.
+A page of the session's conversation: `{conversation, turns, earlier, reset, skipped}` and, on a subagent's page, `agent`. `before` (the page before, from a page's `earlier`) and `after` (the turns from a turn's `id` on) are byte offsets, at most one set, else 400; `agent` reads that subagent's own transcript in place of the conversation, and an id Claude could not have written is 400. `of` reads another conversation of the session, an `id` from its chats index (a lowercase UUID, else 400), with `agent` reading that conversation's subagent. A text item has its tree (`blocks`) and its Markdown as written (`text`); a page holds at most 10 turns and, past its newest, 256 KiB of text.
 
 - Auth: the device cookie
 - Success: 200
