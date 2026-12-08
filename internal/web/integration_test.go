@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -791,6 +792,34 @@ func TestIntegrationListener_AnActionStillRunningAfterTheWaitIs503ForATokenAnd20
 	status, body = env.do(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/pause", env.ids["phones"]), nil)
 	assert.Equal(t, http.StatusAccepted, status, string(body))
 	assert.JSONEq(t, `{"pending":true}`, string(body))
+}
+
+// TestIntegrationListener_LaunchDefaultsTakeATokenAndAWorkspaceName: Weaver
+// reads the accounts, the defaults and the usage for its Start agent dialog
+// by the workspace name it knows, with its token and nothing else.
+func TestIntegrationListener_LaunchDefaultsTakeATokenAndAWorkspaceName(t *testing.T) {
+	env, addr, tokens := integrationEnv(t, nil, "weaver")
+
+	status, body := answerOf(t, integrationDo(t, addr, tokens["weaver"], http.MethodGet, "/api/v1/launch-defaults?workspace=toy", ""))
+	require.Equal(t, http.StatusOK, status, string(body))
+	var got apiDefaults
+	require.NoError(t, json.Unmarshal(body, &got))
+	assert.Equal(t, env.defaults(), got, "what the phone reads by ID")
+	assert.NotNil(t, got.Usage, "a list, even an empty one")
+	assert.Equal(t, int(core.UsageStaleAfter/time.Second), got.UsageStaleAfterS)
+
+	status, body = answerOf(t, integrationDo(t, addr, tokens["weaver"], http.MethodGet, fmt.Sprintf("/api/v1/launch-defaults?workspace=%d", env.ws), ""))
+	assert.Equal(t, http.StatusOK, status, "by ID too: %s", body)
+
+	status, body = answerOf(t, integrationDo(t, addr, tokens["weaver"], http.MethodGet, "/api/v1/launch-defaults?workspace=nope", ""))
+	assert.Equal(t, http.StatusBadRequest, status, string(body))
+	assert.Equal(t, "workspace: no such workspace", apiErrorOf(t, body))
+
+	for _, token := range []string{"", deviceToken(9)} {
+		status, body = answerOf(t, integrationDo(t, addr, token, http.MethodGet, "/api/v1/launch-defaults?workspace=toy", ""))
+		assert.Equal(t, http.StatusUnauthorized, status, "token %q: %s", token, body)
+		assert.Equal(t, msgIntegrationToken, apiErrorOf(t, body))
+	}
 }
 
 func TestIntegrationListener_ThePhoneListenerStillRefusesABearer(t *testing.T) {

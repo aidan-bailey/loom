@@ -204,7 +204,7 @@ A control of one of the session's jobs (the job controls spec): `action` is `sta
 
 ### `GET /api/v1/launch-defaults`
 
-`?workspace=<id>`: what the new-session sheet pre-fills (`account`, `model`, `permission_mode`, `effort`) and the choices it offers (`accounts`, `models`, `permission_modes`, `efforts`), from the account registry, `config.ClaudeModelAliases()`, `config.ClaudePermissionModes` and `config.ClaudeEfforts`, so the app hard-codes none. An unknown workspace is 400.
+`?workspace=<id or name>` (all digits is an ID, anything else a registered name): what the new-session sheet pre-fills (`account`, `model`, `permission_mode`, `effort`) and the choices it offers (`accounts`, `models`, `permission_modes`, `efforts`), from the account registry, `config.ClaudeModelAliases()`, `config.ClaudePermissionModes` and `config.ClaudeEfforts`, so the app hard-codes none; and every account's plan usage as the stream's snapshot carries it (`usage`, `usage_stale_after_s`). An unknown workspace is 400.
 
 - Auth: the device cookie
 - Success: 200
@@ -774,6 +774,8 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `permission_modes`: `string[] | null`
 - `effort`: `string`
 - `efforts`: `string[] | null`
+- `usage`: `Usage[] | null`
+- `usage_stale_after_s`: `number`
 
 ### `LaunchDefaultsParams`
 

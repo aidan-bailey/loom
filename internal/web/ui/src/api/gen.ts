@@ -443,6 +443,8 @@ export interface LaunchDefaults {
   permission_modes: string[] | null;
   effort: string;
   efforts: string[] | null;
+  usage: Usage[] | null;
+  usage_stale_after_s: number;
 }
 
 export interface LaunchDefaultsParams {

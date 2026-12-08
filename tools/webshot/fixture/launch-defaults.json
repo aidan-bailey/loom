@@ -21,5 +21,31 @@
     "low",
     "medium",
     "high"
-  ]
+  ],
+  "usage": [
+    {
+      "account": "default",
+      "plan": "max",
+      "five_hour": {
+        "pct": 62,
+        "resets_at": "now+1h40m"
+      },
+      "seven_day": {
+        "pct": 31,
+        "resets_at": "now+70h"
+      },
+      "at": "now-1m"
+    },
+    {
+      "account": "work",
+      "plan": "pro",
+      "five_hour": {
+        "pct": 18,
+        "resets_at": "now+3h5m"
+      },
+      "seven_day": null,
+      "at": "now-1m"
+    }
+  ],
+  "usage_stale_after_s": 900
 }

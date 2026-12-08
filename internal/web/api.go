@@ -445,6 +445,11 @@ type launchDefaultsJSON struct {
 	PermissionModes []string `json:"permission_modes"`
 	Effort          string   `json:"effort"`
 	Efforts         []string `json:"efforts"`
+	// Usage is every account's plan usage as the stream's snapshot carries
+	// it (usageOf), and UsageStaleAfterS the age in seconds past which a
+	// sample is old (core.UsageStaleAfter).
+	Usage            []usageJSON `json:"usage"`
+	UsageStaleAfterS int         `json:"usage_stale_after_s"`
 }
 
 // launchDefaultsParams is GET /api/v1/launch-defaults's query.
@@ -452,32 +457,59 @@ type launchDefaultsParams struct {
 	Workspace string `query:"workspace"`
 }
 
-// launchDefaults answers GET /api/v1/launch-defaults?workspace=<id> as the
-// modal would pre-fill a new session in that workspace. The accounts are the
-// registry's, for a Claude program only: any other takes no account.
+// queryWorkspace is a query's `workspace` as workspaceOf reads a create's
+// JSON: all digits is an ID, as a JSON number, and anything else a registered
+// name, as a JSON string. A query has no types to tell the two apart, so a
+// name made of digits alone reads as an ID here.
+func queryWorkspace(s string) json.RawMessage {
+	if s != "" && strings.Trim(s, "0123456789") == "" {
+		return json.RawMessage(s)
+	}
+	b, _ := json.Marshal(s) // a string always encodes
+	return b
+}
+
+// launchDefaults answers GET /api/v1/launch-defaults?workspace=<id or name>
+// as the modal would pre-fill a new session in that workspace. The accounts
+// are the registry's, for a Claude program only: any other takes no account.
+// The usage is every account's, whatever the program, from the client's
+// replica as the stream's snapshot has it.
 func (l *Layer) launchDefaults(_ *call, p launchDefaultsParams) (launchDefaultsJSON, error) {
-	n, err := strconv.ParseUint(p.Workspace, 10, 64)
-	ws, ok := l.client.Workspace(core.WorkspaceID(n))
-	if err != nil || !ok {
+	ws, ok := l.workspaceOf(queryWorkspace(p.Workspace))
+	if !ok {
 		return launchDefaultsJSON{}, &statusError{http.StatusBadRequest, "workspace: no such workspace"}
 	}
 	program := ws.Settings.GetProgram()
 	l.client.ReloadAccounts()
 	opts, _ := core.ChooseLaunchAccount(l.client, launch.FromSettings(ws.Settings), program)
 	out := launchDefaultsJSON{
-		Account:         opts.Account,
-		Accounts:        []string{},
-		Model:           opts.Model,
-		Models:          config.ClaudeModelAliases(),
-		PermissionMode:  opts.PermissionMode,
-		PermissionModes: slices.Clone(config.ClaudePermissionModes),
-		Effort:          opts.Effort,
-		Efforts:         slices.Clone(config.ClaudeEfforts),
+		Account:          opts.Account,
+		Accounts:         []string{},
+		Model:            opts.Model,
+		Models:           config.ClaudeModelAliases(),
+		PermissionMode:   opts.PermissionMode,
+		PermissionModes:  slices.Clone(config.ClaudePermissionModes),
+		Effort:           opts.Effort,
+		Efforts:          slices.Clone(config.ClaudeEfforts),
+		UsageStaleAfterS: int(core.UsageStaleAfter / time.Second),
 	}
-	if names := l.client.AccountNames(); names.Present && session.IsClaudeProgram(program) {
+	names := l.client.AccountNames()
+	if names.Present && session.IsClaudeProgram(program) {
 		out.Accounts = append(out.Accounts, names.Names...)
 	}
+	out.Usage = l.usageNow(names)
 	return out, nil
+}
+
+// usageNow is the plan usage of the accounts names lists, from the client's
+// replica, in the stream's shape (usageOf). A probe's last failure is left
+// out, as the stream leaves it: the sample before it still stands.
+func (l *Layer) usageNow(names core.AccountNames) []usageJSON {
+	v := core.AccountsView{Names: names, Usage: make(map[string]account.Usage, len(names.Names))}
+	for _, name := range names.Names {
+		v.Usage[name], _ = l.client.AccountUsage(name)
+	}
+	return usageOf(v)
 }
 
 // deviceBody is PUT /api/v1/device: the notification settings to change; one

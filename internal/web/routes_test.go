@@ -1191,6 +1191,7 @@ func TestRoutes_TheIntegrationFlagIsOnWeaversRoutesAndNothingMutatingElse(t *tes
 	}
 	readOnly := map[string]bool{
 		"GET /api/v1/workspaces":                  true,
+		"GET /api/v1/launch-defaults":             true,
 		"GET /api/v1/sessions/{id}":               true,
 		"GET /api/v1/sessions/{id}/chats":         true,
 		"GET /api/v1/sessions/{id}/chats/archive": true,

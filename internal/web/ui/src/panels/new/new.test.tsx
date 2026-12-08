@@ -32,6 +32,8 @@ const DEFAULTS: Record<number, LaunchDefaults> = {
     permission_modes: ["default", "acceptEdits"],
     effort: "high",
     efforts: ["low", "high"],
+    usage: [],
+    usage_stale_after_s: 900,
   },
   2: {
     account: "",
@@ -42,6 +44,8 @@ const DEFAULTS: Record<number, LaunchDefaults> = {
     permission_modes: ["plan", "default"],
     effort: "",
     efforts: ["low"],
+    usage: [],
+    usage_stale_after_s: 900,
   },
 };
 

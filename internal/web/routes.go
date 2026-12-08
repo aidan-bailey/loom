@@ -368,8 +368,8 @@ func (l *Layer) routes() []route {
 			doc: "`{workspace, title, prompt}` (`workspace` is an ID as a JSON number or a registered name as a JSON string) and the optional `account`, `model`, `permission_mode`, `effort` and `mcp_servers` (`{<name>: {command, args, env}}`, at most 8 servers, a Claude workspace only; the limits are `session.ValidateMCPServers`'s): creates and starts a session as `loom session new` does, owned by the integration token that asks; 201 `{id, notices}`. The prompt is at most 64 KiB; a bad override or `mcp_servers` is 400 with a text that quotes no value, and a full or read-only workspace, a taken title or remote control the login can't use is 409.",
 		}, l.createSession),
 		typed(l, spec{
-			method: http.MethodGet, path: "/api/v1/launch-defaults", log: "launch-defaults", client: "launchDefaults", ok: http.StatusOK,
-			doc: "`?workspace=<id>`: what the new-session sheet pre-fills (`account`, `model`, `permission_mode`, `effort`) and the choices it offers (`accounts`, `models`, `permission_modes`, `efforts`), from the account registry, `config.ClaudeModelAliases()`, `config.ClaudePermissionModes` and `config.ClaudeEfforts`, so the app hard-codes none. An unknown workspace is 400.",
+			method: http.MethodGet, path: "/api/v1/launch-defaults", integration: true, log: "launch-defaults", client: "launchDefaults", ok: http.StatusOK,
+			doc: "`?workspace=<id or name>` (all digits is an ID, anything else a registered name): what the new-session sheet pre-fills (`account`, `model`, `permission_mode`, `effort`) and the choices it offers (`accounts`, `models`, `permission_modes`, `efforts`), from the account registry, `config.ClaudeModelAliases()`, `config.ClaudePermissionModes` and `config.ClaudeEfforts`, so the app hard-codes none; and every account's plan usage as the stream's snapshot carries it (`usage`, `usage_stale_after_s`). An unknown workspace is 400.",
 		}, l.launchDefaults),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/workspaces", log: "workspaces", client: "workspaces", ok: http.StatusOK, integration: true,

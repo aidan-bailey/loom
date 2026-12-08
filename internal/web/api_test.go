@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aidan-bailey/loom/account"
 	"github.com/aidan-bailey/loom/cmd/cmd_test"
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/core"
@@ -47,6 +49,9 @@ type apiFixture struct {
 	// webJSON, when set, is the global dir's web.json at boot, so its devices
 	// are loaded as a restart finds them.
 	webJSON string
+	// usage is each account's usage sample, as a probe would have recorded
+	// it before the loop starts.
+	usage map[string]account.Usage
 }
 
 // recordingBackend is the loop as the server serves it, keeping what the web
@@ -191,6 +196,9 @@ func newAPIEnv(t *testing.T, f apiFixture) *apiEnv {
 	m.Boot()
 	if f.auth != nil {
 		m.SetRCAuth(*f.auth)
+	}
+	for name, u := range f.usage {
+		m.SetAccountUsageForTest(name, u, nil)
 	}
 	var ws core.WorkspaceView
 	for _, v := range m.Workspaces() {
@@ -571,20 +579,28 @@ func TestAPI_CreateRefusesAFullWorkspace(t *testing.T) {
 
 // apiDefaults is the body of GET /api/v1/launch-defaults.
 type apiDefaults struct {
-	Account         string   `json:"account"`
-	Accounts        []string `json:"accounts"`
-	Model           string   `json:"model"`
-	Models          []string `json:"models"`
-	PermissionMode  string   `json:"permission_mode"`
-	PermissionModes []string `json:"permission_modes"`
-	Effort          string   `json:"effort"`
-	Efforts         []string `json:"efforts"`
+	Account          string      `json:"account"`
+	Accounts         []string    `json:"accounts"`
+	Model            string      `json:"model"`
+	Models           []string    `json:"models"`
+	PermissionMode   string      `json:"permission_mode"`
+	PermissionModes  []string    `json:"permission_modes"`
+	Effort           string      `json:"effort"`
+	Efforts          []string    `json:"efforts"`
+	Usage            []usageJSON `json:"usage"`
+	UsageStaleAfterS int         `json:"usage_stale_after_s"`
 }
 
 // defaults reads the launch defaults of the fixture's workspace.
 func (e *apiEnv) defaults() apiDefaults {
 	e.t.Helper()
-	status, out := e.do(http.MethodGet, fmt.Sprintf("/api/v1/launch-defaults?workspace=%d", e.ws), nil)
+	return e.defaultsOf(strconv.FormatUint(uint64(e.ws), 10))
+}
+
+// defaultsOf reads the launch defaults of the workspace the query names.
+func (e *apiEnv) defaultsOf(workspace string) apiDefaults {
+	e.t.Helper()
+	status, out := e.do(http.MethodGet, "/api/v1/launch-defaults?workspace="+url.QueryEscape(workspace), nil)
 	require.Equal(e.t, http.StatusOK, status, string(out))
 	var got apiDefaults
 	require.NoError(e.t, json.Unmarshal(out, &got))
@@ -628,11 +644,84 @@ func TestAPI_LaunchDefaultsOfAProgramThatIsNotClaudeOfferNoAccounts(t *testing.T
 func TestAPI_LaunchDefaultsNeedAWorkspace(t *testing.T) {
 	env := newAPIEnv(t, apiFixture{})
 
-	for _, query := range []string{"", "?workspace=abc", "?workspace=0", "?workspace=424242"} {
+	for _, query := range []string{
+		"", "?workspace=", "?workspace=abc", "?workspace=0", "?workspace=424242", "?workspace=-1",
+		"?workspace=to", "?workspace=Toy", "?workspace=%20toy",
+	} {
 		status, out := env.do(http.MethodGet, "/api/v1/launch-defaults"+query, nil)
 		assert.Equal(t, http.StatusBadRequest, status, query)
 		assert.Equal(t, "workspace: no such workspace", apiErrorOf(t, out), query)
 	}
+}
+
+func TestAPI_LaunchDefaultsTakeTheWorkspaceAsAnIDOrAName(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{workspaceConfig: `{"default_program":"claude","claude_model":"sonnet"}`})
+
+	assert.Equal(t, "sonnet", env.defaults().Model, "by ID")
+	assert.Equal(t, "sonnet", env.defaultsOf("toy").Model, "by name")
+	env.writeRegistry(env.def, config.Workspace{Name: "alias", Path: env.def.Path})
+	assert.Equal(t, "sonnet", env.defaultsOf("alias").Model, "by a name the registry gained since the boot")
+}
+
+func TestAPI_LaunchDefaultsReadDigitsAsAnIDAndAnythingElseAsAName(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{workspaceConfig: `{"default_program":"claude","claude_model":"sonnet"}`})
+	digits := strconv.FormatUint(uint64(env.ws), 10)
+	named := newWorkspaceDef(t, digits) // its model is the default
+	env.writeRegistry(env.def, named)
+
+	assert.Equal(t, "sonnet", env.defaultsOf(digits).Model, "all digits is the ID, never the workspace of that name")
+	assert.Equal(t, "sonnet", env.defaultsOf("0"+digits).Model, "leading zeros are the same ID")
+
+	alpha := newWorkspaceDef(t, "alpha")
+	env.writeRegistry(env.def, alpha)
+	assert.Equal(t, "default", env.defaultsOf("alpha").Model, "a name is the workspace of that name")
+}
+
+func TestAPI_LaunchDefaultsByANameNeedAReadableRegistryAndByAnIDDoNot(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv(config.EnvGlobalDir), "workspaces.json"), []byte("not json"), 0o644))
+
+	status, out := env.do(http.MethodGet, "/api/v1/launch-defaults?workspace=toy", nil)
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Equal(t, "workspace: no such workspace", apiErrorOf(t, out))
+	env.defaults()
+}
+
+func TestAPI_LaunchDefaultsCarryTheAccountsUsage(t *testing.T) {
+	at := time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC)
+	env := newAPIEnv(t, apiFixture{usage: map[string]account.Usage{"default": {
+		Available: true, Plan: "max",
+		FiveHour: &account.Window{Pct: 62, ResetsAt: at.Add(2 * time.Hour)},
+		SevenDay: &account.Window{Pct: 38},
+		At:       at,
+	}}})
+	require.True(t, env.layer.client.AccountNames().Present, "fixture: the boot loaded a registry naming default")
+	require.Eventually(t, func() bool {
+		u, _ := env.layer.client.AccountUsage("default")
+		return u.Available
+	}, 5*time.Second, 10*time.Millisecond, "fixture: the sample reached the layer's replica")
+
+	status, out := env.do(http.MethodGet, fmt.Sprintf("/api/v1/launch-defaults?workspace=%d", env.ws), nil)
+	require.Equal(t, http.StatusOK, status, string(out))
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(out, &raw))
+	assert.JSONEq(t, `[{"account": "default", "plan": "max", "five_hour": {"pct": 62, "resets_at": "2026-12-08T11:30:00Z"}, "seven_day": {"pct": 38, "resets_at": ""}, "at": "2026-12-08T09:30:00Z"}]`,
+		string(raw["usage"]), "the stream's usageJSON shape")
+	assert.JSONEq(t, strconv.Itoa(int(core.UsageStaleAfter/time.Second)), string(raw["usage_stale_after_s"]))
+	for _, field := range []string{"account", "accounts", "model", "models", "permission_mode", "permission_modes", "effort", "efforts"} {
+		assert.Contains(t, raw, field, "the fields from before are all still sent")
+	}
+}
+
+func TestAPI_LaunchDefaultsWithoutASampleSendAnEmptyUsageList(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{usage: map[string]account.Usage{"default": {Available: false, Plan: "api", At: time.Now()}}})
+
+	status, out := env.do(http.MethodGet, fmt.Sprintf("/api/v1/launch-defaults?workspace=%d", env.ws), nil)
+	require.Equal(t, http.StatusOK, status, string(out))
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(out, &raw))
+	assert.JSONEq(t, `[]`, string(raw["usage"]), "a list, never null; an account without plan limits is left out")
+	assert.Equal(t, int(core.UsageStaleAfter/time.Second), env.defaults().UsageStaleAfterS)
 }
 
 // notify is the paired device's notification settings in the model.

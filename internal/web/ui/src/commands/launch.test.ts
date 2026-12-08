@@ -31,6 +31,8 @@ const DEFAULTS: LaunchDefaults = {
   permission_modes: ["auto", "plan"],
   effort: "high",
   efforts: ["high", "low"],
+  usage: [],
+  usage_stale_after_s: 900,
 };
 
 function form(over: Partial<LaunchForm> = {}): LaunchForm {

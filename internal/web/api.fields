@@ -589,3 +589,5 @@ DELETE /api/v1/weaver ok=204
 PUT /api/v1/weaver body=WeaverBody ok=204
 WeaverBody.api_key?: string
 WeaverBody.url?: string
+LaunchDefaults.usage: Usage[] | null
+LaunchDefaults.usage_stale_after_s: number
