@@ -73,7 +73,7 @@ The terminal route (`internal/web/terminal.go`, `internal/web/terminal_conn.go`)
 
 ## Changing the JSON the app reads
 
-The API is `/api/v1` and an installed app may be older than the daemon for a while. Add fields; never rename, retype or drop one: `internal/web/api.fields` pins every shipped field, route, event and union value and `TestContract_FieldsOnlyGrow` fails on a change, so a removal is a hand-deleted line in the same commit. The service worker updates the phone when the build ID differs from the snapshot's `build`, so a daemon upgrade upgrades the phone, but only after it has loaded the old shell once.
+The API is `/api/v1` and an installed app may be older than the daemon for a while. Add fields; never rename, retype or drop one: `internal/web/api.fields` pins every shipped field, route, event and union value and `TestContract_FieldsOnlyGrow` fails on a change, so a removal is a hand-deleted line in the same commit. The service worker updates the phone when the build ID differs from the snapshot's `build`, so a daemon upgrade upgrades the phone, but only after it has loaded the old shell once. A field added to a response is a required property of its `gen.ts` type, so every object typed with it fails `pnpm run typecheck` until it gains the field: the route's webshot fixture (`tools/webshot/fixture/`, held by `satisfies` in `internal/web/ui/src/fixtures.test.ts`) and the hand-built values in the app's tests (`LaunchDefaults` in `internal/web/ui/src/commands/launch.test.ts` and `internal/web/ui/src/panels/new/new.test.tsx`). The Go tests pass without it.
 
 ## Adding a panel
 
