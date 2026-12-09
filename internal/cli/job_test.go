@@ -1021,12 +1021,13 @@ func TestJobRun_AnInterruptAsksForAMessageWhenTheJobHasAnOwner(t *testing.T) {
 	}
 }
 
-// The paragraph both context files give an agent (in the tail they share)
+// The bullet both context files give an agent (in the tail they share), with
+// the bullets nested under it, up to the next bullet of its own depth,
 // tells it how to submit work and which flags claim resources. A flag renamed
 // on the commands but not there would send agents to a command that refuses
-// it, so every flag the paragraph names must exist on both `submit` and
+// it, so every flag the bullet names must exist on both `submit` and
 // `run`. Neither file promises that builds and tests run directly, which the
-// paragraph contradicts (spec §8). The paragraph also tells the agent that a
+// bullet contradicts (spec §8). The bullet also tells the agent that a
 // job's message goes back to the subagent that submitted it, even after it
 // has finished (subagent job results spec §9).
 func TestJobContext_NamesOnlyFlagsTheCommandsHave(t *testing.T) {
@@ -1040,7 +1041,7 @@ func TestJobContext_NamesOnlyFlagsTheCommandsHave(t *testing.T) {
 		text := string(b)
 		start := strings.Index(text, "**Heavy work goes through loom's work queue.**")
 		require.GreaterOrEqual(t, start, 0, "%s carries the paragraph", name)
-		para, _, _ := strings.Cut(text[start:], "\n")
+		para, _, _ := strings.Cut(text[start:], "\n- ")
 		assert.NotContains(t, text, "running builds and tests", name)
 
 		assert.Contains(t, para, `loom job submit -d "<what>" -- <cmd>`, name)
