@@ -24,6 +24,10 @@ type File struct {
 	messages []*message
 	byKey    map[string]*message
 	last     *message // the request the next tool results belong to
+	// figures is the last Figures result, for the prices whose id is
+	// figuresFor; nil once a line is consumed or the state reset.
+	figures    *FileFigures
+	figuresFor uint64
 }
 
 // message is one assistant message ID's state.
@@ -71,6 +75,11 @@ func (f *File) Update(path string) error {
 		*f = File{}
 	}
 	f.info = info
+	defer func(start int64) {
+		if f.offset != start {
+			f.figures = nil
+		}
+	}(f.offset)
 	if f.byKey == nil {
 		f.byKey = map[string]*message{}
 	}

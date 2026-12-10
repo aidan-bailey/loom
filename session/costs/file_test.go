@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -256,4 +257,47 @@ func TestFile_RepeatedIDKeepsEachIntegerAtItsLargest(t *testing.T) {
 func TestFile_AMissingFileIsAnError(t *testing.T) {
 	var f File
 	assert.Error(t, f.Update(filepath.Join(t.TempDir(), "gone.jsonl")))
+}
+
+// sameFigures reports whether a and b are one cached value: the same map
+// and the same spend backing array.
+func sameFigures(a, b FileFigures) bool {
+	return reflect.ValueOf(a.ByModel).Pointer() == reflect.ValueOf(b.ByModel).Pointer() &&
+		len(a.Spend) > 0 && len(b.Spend) > 0 && &a.Spend[0] == &b.Spend[0]
+}
+
+func TestFile_FiguresAreKeptWhileNothingChanges(t *testing.T) {
+	p := loadPrices(t)
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	writeFile(t, path, line("a", "2026-12-10T10:00:00Z", 10)+"\n")
+	var f File
+	require.NoError(t, f.Update(path))
+	first := f.Figures(p)
+	assert.True(t, sameFigures(first, f.Figures(p)), "an unchanged file returns the kept value")
+
+	require.NoError(t, f.Update(path))
+	assert.True(t, sameFigures(first, f.Figures(p)), "an Update that read nothing keeps it")
+
+	appendFile(t, path, line("b", "2026-12-10T10:00:01Z", 20)[:30])
+	require.NoError(t, f.Update(path))
+	assert.True(t, sameFigures(first, f.Figures(p)), "half a record consumes nothing: still kept")
+
+	appendFile(t, path, line("b", "2026-12-10T10:00:01Z", 20)[30:]+"\n")
+	require.NoError(t, f.Update(path))
+	grown := f.Figures(p)
+	assert.False(t, sameFigures(first, grown), "an append recomputes")
+	assert.Equal(t, int64(2), grown.Total.Requests)
+	assert.Equal(t, figuresOf(t, path, p), grown)
+
+	writeFile(t, path, line("c", "2026-12-10T10:00:02Z", 5)+"\n") // shorter: a reset
+	require.NoError(t, f.Update(path))
+	reset := f.Figures(p)
+	assert.False(t, sameFigures(grown, reset), "a reset recomputes")
+	assert.Equal(t, int64(1), reset.Total.Requests)
+	assert.Equal(t, int64(5), reset.Total.Output)
+
+	other := loadPrices(t)
+	again := f.Figures(other)
+	assert.False(t, sameFigures(reset, again), "other prices recompute")
+	assert.Equal(t, reset, again)
 }

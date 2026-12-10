@@ -63,8 +63,19 @@ type step struct {
 
 // Figures prices the file's messages as transcript_usage's second half
 // does. The thinking ratio is the whole file's, so a request's estimate can
-// change as the file grows.
+// change as the file grows. The result is kept and handed out again, maps
+// and slices shared, until Update consumes a line or resets, or other
+// prices are given: callers must not change it.
 func (f *File) Figures(p Prices) FileFigures {
+	if f.figures != nil && f.figuresFor == p.id {
+		return *f.figures
+	}
+	out := f.figuresOf(p)
+	f.figures, f.figuresFor = &out, p.id
+	return out
+}
+
+func (f *File) figuresOf(p Prices) FileFigures {
 	out := FileFigures{ByModel: map[string]Usage{}}
 	requests := make([]Usage, len(f.messages))
 	hidden := make([]int64, len(f.messages))

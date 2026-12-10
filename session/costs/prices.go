@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/aidan-bailey/loom/flow"
 )
@@ -15,6 +16,7 @@ import (
 // multiplier. Prices are USD per million tokens: input, 5-minute cache
 // write, 1-hour cache write, cache read, output.
 type Prices struct {
+	id     uint64 // this parse's, never 0: File.Figures' cache key
 	rows   []priceRow
 	tiers  map[string]tier
 	usOnly float64
@@ -39,12 +41,15 @@ var (
 	tierHeader = regexp.MustCompile(`^\[long_prompt\.([A-Za-z0-9_-]+)\]$`)
 )
 
+// pricesSeq numbers the parses (Prices.id).
+var pricesSeq atomic.Uint64
+
 // ParsePrices parses the TOML subset prices.toml uses: comments, bare keys,
 // `key = number|date|[numbers]`, and the [models], [long_prompt] and
 // [long_prompt.<model>] tables. Anything else is an error, as is any check
 // agent_costs.py's load_prices makes: a price is never guessed.
 func ParsePrices(data []byte) (Prices, error) {
-	p := Prices{tiers: map[string]tier{}}
+	p := Prices{id: pricesSeq.Add(1), tiers: map[string]tier{}}
 	section := ""             // "", "models", "long_prompt" or "long_prompt.<model>"
 	seen := map[string]bool{} // "[table]" headers and "table\x00key" keys
 	var tierNames []string

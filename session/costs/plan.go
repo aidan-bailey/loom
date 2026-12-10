@@ -28,8 +28,12 @@ const resetSlack = time.Minute
 // credited to no one. A window no sample has is nil for every session; one
 // some sample has is at least 0.
 func SplitPlan[K comparable](samples []Sample, sessions map[K][]Spend, ended []Spend) map[K]Plan {
-	sorted := append([]Sample(nil), samples...)
-	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].At.Before(sorted[j].At) })
+	byTime := func(s []Sample) func(i, j int) bool { return func(i, j int) bool { return s[i].At.Before(s[j].At) } }
+	sorted := samples // the daemon's are sorted already: no copy then
+	if !sort.SliceIsSorted(sorted, byTime(sorted)) {
+		sorted = append([]Sample(nil), samples...)
+		sort.SliceStable(sorted, byTime(sorted))
+	}
 	live := make([]keyed[K], 0, len(sessions))
 	for k, s := range sessions {
 		live = append(live, keyed[K]{k, newSpendLine(s)})
@@ -58,23 +62,54 @@ func SplitPlan[K comparable](samples []Sample, sessions map[K][]Spend, ended []S
 }
 
 // splitWindow is one window's shares, nil when no sample has the window.
+// samples are sorted by time. The walk starts at the last sample with the
+// window before the earliest live spend: an interval ending before it holds
+// no live spend and credits no one, so skipping it changes no share, and
+// the walk is bounded by the live sessions' lifetimes, not by how many
+// samples the daemon has kept.
 func splitWindow[K comparable](samples []Sample, window func(Sample) *account.Window, live []keyed[K], gone spendLine) map[K]float64 {
 	type point struct {
 		at time.Time
 		w  account.Window
 	}
-	var points []point
+	has := false
 	for _, s := range samples {
-		if w := window(s); w != nil {
-			points = append(points, point{s.At, *w})
+		if window(s) != nil {
+			has = true
+			break
 		}
 	}
-	if len(points) == 0 {
+	if !has {
 		return nil
 	}
 	shares := make(map[K]float64, len(live))
 	for _, s := range live {
 		shares[s.key] = 0
+	}
+	var earliest time.Time
+	for _, s := range live {
+		if len(s.line.at) > 0 && (earliest.IsZero() || s.line.at[0].Before(earliest)) {
+			earliest = s.line.at[0]
+		}
+	}
+	if earliest.IsZero() {
+		return shares // no live spend: nothing to credit
+	}
+	// The first sample at or after the earliest spend, then back to the
+	// last one before it that has the window: the interval (a, b] holding
+	// the earliest spend starts there.
+	start := sort.Search(len(samples), func(i int) bool { return !samples[i].At.Before(earliest) })
+	for start > 0 {
+		start--
+		if window(samples[start]) != nil {
+			break
+		}
+	}
+	var points []point
+	for _, s := range samples[start:] {
+		if w := window(s); w != nil {
+			points = append(points, point{s.At, *w})
+		}
 	}
 	spent := make([]float64, len(live))
 	for i := 1; i < len(points); i++ {

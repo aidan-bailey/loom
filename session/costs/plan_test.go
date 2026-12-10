@@ -127,3 +127,79 @@ func TestSplitPlan_IsBitEqualAcrossCalls(t *testing.T) {
 		}
 	}
 }
+
+// TestSplitPlan_LeadingSamplesChangeNothing: samples before any live spend
+// (with resets, falls and a missing window just before the spend) leave
+// every share bit-equal, so the walk may start where the spend does.
+func TestSplitPlan_LeadingSamplesChangeNothing(t *testing.T) {
+	base := []Sample{
+		{At: minute(0), Available: true, FiveHour: win(10, resets), SevenDay: win(3, time.Time{})},
+		{At: minute(8), Available: true, SevenDay: win(4, time.Time{})}, // no 5-hour: the walk steps back past it
+		{At: minute(10), Available: true, FiveHour: win(18, resets), SevenDay: win(5, time.Time{})},
+		{At: minute(20), Available: true, FiveHour: win(30, resets)},
+		{At: minute(30), Available: true, FiveHour: win(31, resets), SevenDay: win(9, time.Time{})},
+	}
+	live := map[string][]Spend{
+		"a": {sp(minute(9), 0.3), sp(minute(10), 1), sp(minute(25), 0.7)},
+		"b": {sp(minute(15), 2), sp(minute(29), 0.1)},
+	}
+	ended := []Spend{sp(minute(-500), 4), sp(minute(12), 0.5)}
+	var leading []Sample
+	for i := 0; i < 2000; i++ {
+		at := minute(-2000 + i)
+		s := Sample{At: at, Available: true, FiveHour: win(float64(i%97), minute(-2000+i-i%300+300))}
+		if i%7 == 0 {
+			s.SevenDay = win(float64(i%50), time.Time{})
+		}
+		if i%11 == 0 {
+			s.FiveHour = nil
+		}
+		leading = append(leading, s)
+	}
+
+	want := SplitPlan(base, live, ended)
+	got := SplitPlan(append(leading, base...), live, ended)
+	for _, k := range []string{"a", "b"} {
+		require.NotNil(t, want[k].FiveHour)
+		require.NotNil(t, want[k].SevenDay)
+		assert.Equal(t, *want[k].FiveHour, *got[k].FiveHour, k)
+		assert.Equal(t, *want[k].SevenDay, *got[k].SevenDay, k)
+	}
+	assert.Positive(t, *got["a"].FiveHour, "the interval holding the earliest spend is still credited")
+}
+
+// A sample exactly at the earliest spend: the interval ending there holds it.
+func TestSplitPlan_ASampleAtTheEarliestSpendKeepsItsInterval(t *testing.T) {
+	samples := []Sample{five(minute(-50), 2, resets), five(minute(0), 10, resets), five(minute(10), 18, resets), five(minute(20), 30, resets)}
+	got := SplitPlan(samples, map[string][]Spend{"a": {sp(minute(10), 1)}, "b": {sp(minute(15), 1)}}, nil)
+	assert.Equal(t, 8.0, fiveOf(t, got, "a"))
+	assert.Equal(t, 12.0, fiveOf(t, got, "b"))
+}
+
+func TestSplitPlan_NoLiveSpendIsZeroWhereAWindowHasSamples(t *testing.T) {
+	got := SplitPlan([]Sample{five(minute(0), 1, resets), five(minute(10), 9, resets)}, map[string][]Spend{"a": nil}, []Spend{sp(minute(5), 1)})
+	assert.Equal(t, 0.0, fiveOf(t, got, "a"))
+	assert.Nil(t, got["a"].SevenDay)
+}
+
+// BenchmarkSplitPlan_NinetyDaysOfSamples is a steady daemon's pass for one
+// account: 90 days of 2-minute samples and 50 sessions spending over the
+// last day.
+func BenchmarkSplitPlan_NinetyDaysOfSamples(b *testing.B) {
+	end := t0
+	var samples []Sample
+	for i := 0; i < 90*720; i++ {
+		at := end.Add(-time.Duration(90*720-i) * 2 * time.Minute)
+		samples = append(samples, Sample{At: at, Available: true, FiveHour: win(float64(i%100), at.Truncate(5*time.Hour).Add(5*time.Hour)), SevenDay: win(float64(i%100)/7, time.Time{})})
+	}
+	sessions := map[int][]Spend{}
+	for k := 0; k < 50; k++ {
+		for j := 0; j < 500; j++ {
+			sessions[k] = append(sessions[k], sp(end.Add(-time.Duration(j*170+k)*time.Second), 0.01))
+		}
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		SplitPlan(samples, sessions, nil)
+	}
+}
