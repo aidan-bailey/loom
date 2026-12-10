@@ -569,6 +569,34 @@ func TestViewForTest_HasNoUsage(t *testing.T) {
 	assert.Nil(t, (&Model{}).usageOf(5), "a bare model has no cost state")
 }
 
+// A reset's sessions go to the ledger, as killed ones do.
+func TestSessionCosts_AResetsSessionsReachTheLedger(t *testing.T) {
+	global := t.TempDir()
+	samples := costSamples()
+	seedSamples(t, global, samples)
+	m, a, b := twoSessions(t, global, "")
+	costPass(t, m)
+	_, spendA := expectedUsage(t, account.DefaultName, filepath.Dir(transcriptOf(a)))
+	_, spendB := expectedUsage(t, account.DefaultName, filepath.Dir(transcriptOf(b)))
+
+	require.NoError(t, m.Reset(m.wsIDOf(m.workspaces[0]), 0))
+	require.Len(t, m.bgJobs, 1, "the reset asks for a pass (its own job is a request's, out.Jobs)")
+	pass := m.bgJobs[0]
+	m.bgJobs = nil
+	m.Deliver(pass())
+
+	ended, err := m.costs.store.LoadEnded()
+	require.NoError(t, err)
+	require.Len(t, ended, 2)
+	byTitle := map[string][]costs.Spend{}
+	for _, e := range ended {
+		byTitle[e.Title] = e.Spend
+	}
+	assert.Equal(t, costs.Bucket(spendA, sampleTimes(samples)), byTitle["a"])
+	assert.Equal(t, costs.Bucket(spendB, sampleTimes(samples)), byTitle["b"])
+	assert.Empty(t, m.costs.results)
+}
+
 func TestSessionCosts_TheEstimateSurvivesARestart(t *testing.T) {
 	global, wsDir := t.TempDir(), t.TempDir()
 	seedSamples(t, global, costSamples())
@@ -705,6 +733,24 @@ func TestBootSessionCosts_CompactsOnlyWhenEveryWorkspaceLoaded(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, before, after, "left as it is: the broken workspace's sessions' ages are unknown")
 		assert.Len(t, m.costs.samples[account.DefaultName], 3)
+	})
+
+	t.Run("the registry failed to load", func(t *testing.T) {
+		regErr := errors.New("workspaces.json: bad")
+		require.Equal(t, regErr, NewForTest(Options{RegistryErr: regErr}).registryErr, "carried from Options")
+		m := bootModel(t, workspaceDef(t, "fine", `[]`, "true"))
+		m.registryErr = regErr
+		global := os.Getenv(config.EnvGlobalDir)
+		seedSamples(t, global, samples)
+		before, err := os.ReadFile(filepath.Join(global, usageDirName, "samples.jsonl"))
+		require.NoError(t, err)
+		m.boot()
+		m.bootSessionCosts()
+		after, err := os.ReadFile(filepath.Join(m.costs.store.Dir, "samples.jsonl"))
+		require.NoError(t, err)
+		assert.Equal(t, before, after, "left as it is: the registered workspaces' sessions' ages are unknown")
+		assert.Len(t, m.costs.samples[account.DefaultName], 3)
+		assert.NotNil(t, m.costs.tracker, "the pass still runs")
 	})
 
 	t.Run("every workspace loaded", func(t *testing.T) {

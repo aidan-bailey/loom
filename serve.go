@@ -108,6 +108,7 @@ global config dir.`,
 			NewModel: func() (*core.Model, []core.Notice, error) {
 				var notices []core.Notice
 				registry, err := config.LoadWorkspaceRegistry()
+				registryErr := err
 				if err != nil {
 					// Served without it: the global workspace alone, until the
 					// daemon restarts. The first client is told.
@@ -117,7 +118,7 @@ global config dir.`,
 					registry = nil
 				}
 				program := config.LoadConfigFrom(globalDir).GetProgram()
-				return core.New(core.Options{Registry: registry, Program: program, Build: version + " " + rpc.Build()}), notices, nil
+				return core.New(core.Options{Registry: registry, RegistryErr: registryErr, Program: program, Build: version + " " + rpc.Build()}), notices, nil
 			},
 		})
 		if errors.Is(err, daemon.ErrRunning) {

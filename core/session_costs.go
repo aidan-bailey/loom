@@ -195,9 +195,14 @@ func (m *Model) costLoadFailed(name string, err error) {
 
 // costsCutoff is the compaction's cutoff: costsKeep before now, or the
 // oldest CreatedAt of every instance the model holds when that is earlier.
-// It reports false while a served workspace failed to load, since its
-// sessions' ages are unknown.
+// It reports false while a served workspace failed to load, or the
+// registry did (Options.RegistryErr), since those sessions' ages are
+// unknown.
 func (m *Model) costsCutoff(now time.Time) (time.Time, bool) {
+	if m.registryErr != nil {
+		log.For("core").Warn("costs.compact_skipped", "why", "the workspace registry did not load", "err", m.registryErr)
+		return time.Time{}, false
+	}
 	cutoff := now.Add(-costsKeep)
 	for _, ws := range m.workspaces {
 		if ws.loadErr != nil {

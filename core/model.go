@@ -50,15 +50,22 @@ type Options struct {
 	// Build names the daemon's binary (main's version and rpc.Build(), as
 	// loom serve sets it); each feedback note records it.
 	Build string
+	// RegistryErr is why the workspace registry did not load, when loom
+	// serve serves without it (Registry nil): the registered workspaces'
+	// sessions are unknown, so boot compacts no cost samples
+	// (bootSessionCosts).
+	RegistryErr error
 }
 
 // Model is the session model (see the package doc). Methods must be
 // called on one goroutine: its loop's (Loop), or a core test's.
 type Model struct {
 	registry *config.WorkspaceRegistry
-	program  string
-	cmdExec  cmd2.Executor
-	ghExec   cmd2.Executor
+	// registryErr is Options.RegistryErr.
+	registryErr error
+	program     string
+	cmdExec     cmd2.Executor
+	ghExec      cmd2.Executor
 
 	// workspaces are every workspace the model serves, loaded once (Boot):
 	// the global one and each registered one, in that order, plus any
@@ -338,18 +345,19 @@ func New(o Options) *Model { return newModel(o) }
 // newModel builds a model with no workspace and no side effects.
 func newModel(o Options) *Model {
 	return &Model{
-		registry:  o.Registry,
-		program:   o.Program,
-		cmdExec:   o.CmdExec,
-		ghExec:    o.GHExec,
-		ids:       make(map[*session.Instance]InstanceID),
-		published: make(map[*Workspace][]InstanceView),
-		wsIDs:     make(map[*Workspace]WorkspaceID),
-		queue:     newQueueState(),
-		feedback:  &feedbackState{inbox: feedback.Empty()},
-		attention: newAttentionState(),
-		costs:     newCostState(),
-		build:     o.Build,
+		registry:    o.Registry,
+		registryErr: o.RegistryErr,
+		program:     o.Program,
+		cmdExec:     o.CmdExec,
+		ghExec:      o.GHExec,
+		ids:         make(map[*session.Instance]InstanceID),
+		published:   make(map[*Workspace][]InstanceView),
+		wsIDs:       make(map[*Workspace]WorkspaceID),
+		queue:       newQueueState(),
+		feedback:    &feedbackState{inbox: feedback.Empty()},
+		attention:   newAttentionState(),
+		costs:       newCostState(),
+		build:       o.Build,
 	}
 }
 

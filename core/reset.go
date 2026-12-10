@@ -131,6 +131,14 @@ func (m *Model) Reset(id WorkspaceID, req ReqID) error {
 		owners[m.idOf(inst)] = true
 	}
 	m.cancelOwnerJobs(owners, "because the session was reset", false)
+	// Their spend goes to the cost ledger, as a kill's does: their share of
+	// the plan windows stays out of the other sessions'.
+	ended := false
+	for _, inst := range ws.insts {
+		if m.endCosts(inst) {
+			ended = true
+		}
+	}
 	ws.insts = nil
 	ws.resetting, ws.terminalUnsettled = true, false
 	ctx, storage, registry, exec, label := *ws.ctx, ws.storage, m.registryCopy(), m.executor(), ws.Label()
@@ -141,6 +149,10 @@ func (m *Model) Reset(id WorkspaceID, req ReqID) error {
 		}
 		return resetResult{ws: ws, report: rep, err: err}
 	}))
+	if ended {
+		// After the removal, so the pass prices the other sessions alone.
+		m.maybeSessionCosts()
+	}
 	m.emit(InstancesChanged{})
 	m.emit(ClientsStale{})
 	return nil
