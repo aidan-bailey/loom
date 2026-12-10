@@ -498,6 +498,17 @@ export interface Mockup {
   fresh: boolean;
 }
 
+export interface ModelUsage {
+  model: string;
+  usd: number | null;
+  usd_thinking: number | null;
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  thinking: number;
+}
+
 export interface Notice {
   text: string;
   error: boolean;
@@ -537,6 +548,11 @@ export interface PastRun {
 export interface Patch {
   base: string;
   files: File[] | null;
+}
+
+export interface Plan {
+  five_hour: number | null;
+  seven_day: number | null;
 }
 
 export interface Pr {
@@ -598,6 +614,18 @@ export interface Session {
   verdict?: StopVerdict;
   gist?: string;
   flows: FlowSummary[] | null;
+  usage: SessionUsage | null;
+}
+
+export interface SessionUsage {
+  account: string;
+  usd: number;
+  usd_thinking: number;
+  unpriced: string[] | null;
+  tokens: Tokens;
+  by_model: ModelUsage[] | null;
+  plan: Plan | null;
+  at: string;
 }
 
 export interface Sessions {
@@ -648,6 +676,14 @@ export interface Suggestion {
 
 export interface TerminalState {
   enabled: boolean;
+}
+
+export interface Tokens {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  thinking: number;
 }
 
 export interface Turn {

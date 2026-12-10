@@ -381,7 +381,7 @@ func (l *Layer) routes() []route {
 		}, l.listWorkspaces),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/sessions/{id}", log: "session", client: "session", ok: http.StatusOK, integration: true,
-			doc: "The `Session` object the stream's snapshot carries for that session, with its jobs. An unknown session or a workspace terminal is 404.",
+			doc: "The `Session` object the stream's snapshot carries for that session, with its jobs. Its `usage` is the session's spend, `{account, usd, usd_thinking, unpriced, tokens, by_model, plan, at}`: `usd` and `usd_thinking` are at API list prices, not a bill; `plan` is an estimate, in percentage points over the session's whole life, of its share of `five_hour` and `seven_day` (it can pass 100); `usage` is null for a session that is not Claude, has no transcript yet, or has one loom could not read. An unknown session or a workspace terminal is 404.",
 		}, l.getSession),
 		typed(l, spec{
 			method: http.MethodPut, path: "/api/v1/weaver", log: "weaver", client: "putWeaver", ok: http.StatusNoContent, integration: true,

@@ -596,3 +596,27 @@ Landed.base: string
 Landed.head: string
 Landed.notices: Notice[] | null
 POST /api/v1/sessions/{id}/land resp=Landed ok=200
+ModelUsage.cache_read: number
+ModelUsage.cache_write: number
+ModelUsage.input: number
+ModelUsage.model: string
+ModelUsage.output: number
+ModelUsage.thinking: number
+ModelUsage.usd: number | null
+ModelUsage.usd_thinking: number | null
+Plan.five_hour: number | null
+Plan.seven_day: number | null
+Session.usage: SessionUsage | null
+SessionUsage.account: string
+SessionUsage.at: string
+SessionUsage.by_model: ModelUsage[] | null
+SessionUsage.plan: Plan | null
+SessionUsage.tokens: Tokens
+SessionUsage.unpriced: string[] | null
+SessionUsage.usd: number
+SessionUsage.usd_thinking: number
+Tokens.cache_read: number
+Tokens.cache_write: number
+Tokens.input: number
+Tokens.output: number
+Tokens.thinking: number

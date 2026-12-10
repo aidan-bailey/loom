@@ -8,6 +8,7 @@ import (
 	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
+	"github.com/aidan-bailey/loom/session/costs"
 	"github.com/aidan-bailey/loom/session/github"
 )
 
@@ -80,6 +81,13 @@ func (m *Model) SetAccountSyncForTest(name string, rep account.SyncReport) {
 func (m *Model) SetAccountUsageForTest(name string, u account.Usage, err error) {
 	m.ensureAccountMaps()
 	m.usage[name] = accountUsage{last: u, err: err}
+}
+
+// SetSessionUsageForTest gives session id the usage block u, as a finished
+// cost pass would: for tests that read it from a view, set before the loop
+// starts.
+func (m *Model) SetSessionUsageForTest(id InstanceID, u costs.SessionUsage) {
+	m.costs.results[id] = u
 }
 
 // IDOfForTest returns inst's ID (assigning one): for tests that build

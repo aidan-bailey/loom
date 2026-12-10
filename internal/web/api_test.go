@@ -28,6 +28,7 @@ import (
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/core/rpc"
 	"github.com/aidan-bailey/loom/session"
+	"github.com/aidan-bailey/loom/session/costs"
 	"github.com/aidan-bailey/loom/session/hooks"
 	"github.com/aidan-bailey/loom/session/launch"
 	"github.com/stretchr/testify/assert"
@@ -52,6 +53,9 @@ type apiFixture struct {
 	// usage is each account's usage sample, as a probe would have recorded
 	// it before the loop starts.
 	usage map[string]account.Usage
+	// sessionUsage is the usage block of each session, by title, as a cost
+	// pass would have left it before the loop starts.
+	sessionUsage map[string]costs.SessionUsage
 }
 
 // recordingBackend is the loop as the server serves it, keeping what the web
@@ -211,6 +215,9 @@ func newAPIEnv(t *testing.T, f apiFixture) *apiEnv {
 	for _, inst := range f.insts {
 		m.WorkspaceForTest(ws.ID).AddForTest(inst)
 		ids[inst.Title] = m.IDOfForTest(inst)
+	}
+	for title, u := range f.sessionUsage {
+		m.SetSessionUsageForTest(ids[title], u)
 	}
 
 	// newWebStack's stack, but on a loop that holds its jobs and has not

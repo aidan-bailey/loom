@@ -232,7 +232,7 @@ A control of one of the session's jobs (the job controls spec): `action` is `sta
 
 ### `GET /api/v1/sessions/{id}`
 
-The `Session` object the stream's snapshot carries for that session, with its jobs. An unknown session or a workspace terminal is 404.
+The `Session` object the stream's snapshot carries for that session, with its jobs. Its `usage` is the session's spend, `{account, usd, usd_thinking, unpriced, tokens, by_model, plan, at}`: `usd` and `usd_thinking` are at API list prices, not a bill; `plan` is an estimate, in percentage points over the session's whole life, of its share of `five_hour` and `seven_day` (it can pass 100); `usage` is null for a session that is not Claude, has no transcript yet, or has one loom could not read. An unknown session or a workspace terminal is 404.
 
 - Auth: the device cookie
 - Success: 200
@@ -837,6 +837,17 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `changed`: `string`
 - `fresh`: `boolean`
 
+### `ModelUsage`
+
+- `model`: `string`
+- `usd`: `number | null`
+- `usd_thinking`: `number | null`
+- `input`: `number`
+- `output`: `number`
+- `cache_read`: `number`
+- `cache_write`: `number`
+- `thinking`: `number`
+
 ### `Notice`
 
 - `text`: `string`
@@ -877,6 +888,11 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 
 - `base`: `string`
 - `files`: `File[] | null`
+
+### `Plan`
+
+- `five_hour`: `number | null`
+- `seven_day`: `number | null`
 
 ### `Pr`
 
@@ -938,6 +954,18 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `verdict?`: `StopVerdict`
 - `gist?`: `string`
 - `flows`: `FlowSummary[] | null`
+- `usage`: `SessionUsage | null`
+
+### `SessionUsage`
+
+- `account`: `string`
+- `usd`: `number`
+- `usd_thinking`: `number`
+- `unpriced`: `string[] | null`
+- `tokens`: `Tokens`
+- `by_model`: `ModelUsage[] | null`
+- `plan`: `Plan | null`
+- `at`: `string`
 
 ### `Sessions`
 
@@ -988,6 +1016,14 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 ### `TerminalState`
 
 - `enabled`: `boolean`
+
+### `Tokens`
+
+- `input`: `number`
+- `output`: `number`
+- `cache_read`: `number`
+- `cache_write`: `number`
+- `thinking`: `number`
 
 ### `Turn`
 

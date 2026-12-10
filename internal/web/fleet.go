@@ -12,6 +12,7 @@ import (
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
+	"github.com/aidan-bailey/loom/session/costs"
 	"github.com/aidan-bailey/loom/session/github"
 )
 
@@ -137,6 +138,56 @@ type sessionJSON struct {
 	// first: the fleet chip and the flow tab read them, GET …/flow the
 	// board of one; an empty list for none.
 	Flows []flowSummaryJSON `json:"flows"`
+	// Usage is the session's spend and its estimated share of its account's
+	// plan windows (costs.SessionUsage); null when the session is not Claude,
+	// has no transcript yet, or loom could not read one.
+	Usage *sessionUsageJSON `json:"usage"`
+}
+
+// sessionUsageJSON is a Claude session's usage block. USD and USDThinking are
+// at API list prices, not a bill; Plan is an estimate in percentage points over
+// the session's whole life, so it can pass 100, and null for an account with no
+// plan limits. Unpriced names the models seen with no price, [] for none; ByModel
+// is most expensive first. At is an RFC 3339 time.
+type sessionUsageJSON struct {
+	Account     string           `json:"account"`
+	USD         float64          `json:"usd"`
+	USDThinking float64          `json:"usd_thinking"`
+	Unpriced    []string         `json:"unpriced"`
+	Tokens      tokensJSON       `json:"tokens"`
+	ByModel     []modelUsageJSON `json:"by_model"`
+	Plan        *planJSON        `json:"plan"`
+	At          string           `json:"at"`
+}
+
+// tokensJSON are a usage block's token counts, as agent_costs.py counts them;
+// Thinking is an estimate.
+type tokensJSON struct {
+	Input      int64 `json:"input"`
+	Output     int64 `json:"output"`
+	CacheRead  int64 `json:"cache_read"`
+	CacheWrite int64 `json:"cache_write"`
+	Thinking   int64 `json:"thinking"`
+}
+
+// modelUsageJSON is one model's part of a usage block, its token counts flat.
+// USD and USDThinking are null for a model with no price.
+type modelUsageJSON struct {
+	Model       string   `json:"model"`
+	USD         *float64 `json:"usd"`
+	USDThinking *float64 `json:"usd_thinking"`
+	Input       int64    `json:"input"`
+	Output      int64    `json:"output"`
+	CacheRead   int64    `json:"cache_read"`
+	CacheWrite  int64    `json:"cache_write"`
+	Thinking    int64    `json:"thinking"`
+}
+
+// planJSON is a session's estimated share, in percentage points, of each plan
+// window; null for a window no sample covers.
+type planJSON struct {
+	FiveHour *float64 `json:"five_hour"`
+	SevenDay *float64 `json:"seven_day"`
 }
 
 // mockupJSON is a session's brainstorm companion's screen: its file name,
@@ -319,6 +370,7 @@ func sessionOf(ws core.WorkspaceID, v core.InstanceView) sessionJSON {
 		ParityKnown: v.ParityKnown,
 		Claude:      session.IsClaudeProgram(v.Program),
 		Flows:       flowsOfView(v),
+		Usage:       sessionUsageOf(v.Usage),
 	}
 	if !v.StatusSince.IsZero() {
 		s.Since = v.StatusSince.UTC().Format(time.RFC3339)
@@ -350,6 +402,46 @@ func sessionOf(ws core.WorkspaceID, v core.InstanceView) sessionJSON {
 		s.RemoteURL = remoteBase + url.PathEscape(v.RemoteSession)
 	}
 	return s
+}
+
+// sessionUsageOf is a session's usage block as the app reads it, nil for none.
+// The model's values are copied, so the block shares nothing with the view.
+func sessionUsageOf(u *costs.SessionUsage) *sessionUsageJSON {
+	if u == nil {
+		return nil
+	}
+	out := &sessionUsageJSON{
+		Account:     u.Account,
+		USD:         u.USD,
+		USDThinking: u.USDThinking,
+		Unpriced:    append([]string{}, u.Unpriced...),
+		Tokens: tokensJSON{
+			Input: u.Tokens.Input, Output: u.Tokens.Output, CacheRead: u.Tokens.CacheRead,
+			CacheWrite: u.Tokens.CacheWrite, Thinking: u.Tokens.Thinking,
+		},
+		ByModel: make([]modelUsageJSON, 0, len(u.ByModel)),
+		At:      u.At.UTC().Format(time.RFC3339),
+	}
+	for _, m := range u.ByModel {
+		out.ByModel = append(out.ByModel, modelUsageJSON{
+			Model: m.Model, USD: copyFloat(m.USD), USDThinking: copyFloat(m.USDThinking),
+			Input: m.Tokens.Input, Output: m.Tokens.Output, CacheRead: m.Tokens.CacheRead,
+			CacheWrite: m.Tokens.CacheWrite, Thinking: m.Tokens.Thinking,
+		})
+	}
+	if u.Plan != nil {
+		out.Plan = &planJSON{FiveHour: copyFloat(u.Plan.FiveHour), SevenDay: copyFloat(u.Plan.SevenDay)}
+	}
+	return out
+}
+
+// copyFloat is a pointer to a copy of *f, nil for nil.
+func copyFloat(f *float64) *float64 {
+	if f == nil {
+		return nil
+	}
+	v := *f
+	return &v
 }
 
 // prOf is the session's pull request, nil unless GitHub's answer for its

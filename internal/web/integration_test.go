@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/session"
+	"github.com/aidan-bailey/loom/session/costs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -891,4 +893,62 @@ func TestIntegration_TheChatsRoutesReachOnlyTheCreatorsSession(t *testing.T) {
 			assert.Equal(t, http.StatusConflict, w.Code, "the creator's session is reached: it has no chats")
 		}
 	}
+}
+
+// TestIntegration_SessionCarriesUsage: Weaver reads a session's usage block
+// from GET /api/v1/sessions/{id}, with exactly the contract's keys; a session
+// with no figures answers "usage": null.
+func TestIntegration_SessionCarriesUsage(t *testing.T) {
+	mine := ownedInstance(t, "mine", "weaver")
+	bare := ownedInstance(t, "bare", "weaver")
+	tokens := costs.Tokens{Input: 1, Output: 2, CacheRead: 3, CacheWrite: 4, Thinking: 5}
+	env := newAPIEnv(t, apiFixture{
+		insts: []*session.Instance{mine, bare},
+		sessionUsage: map[string]costs.SessionUsage{"mine": {
+			Account: "default", USD: 3.5, USDThinking: 0.5, Unpriced: []string{},
+			Tokens:  tokens,
+			ByModel: []costs.ModelUsage{{Model: "claude-opus", USD: ptr(3.5), USDThinking: ptr(0.5), Tokens: tokens}},
+			Plan:    &costs.Plan{FiveHour: ptr(12.0), SevenDay: ptr(1.5)},
+			At:      time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC),
+		}},
+	})
+	env.layer.reqs.timeout = 100 * time.Millisecond
+	token, err := env.connect(t).AddIntegrationToken("weaver")
+	require.NoError(t, err)
+	addr := freeLoopbackAddr(t)
+	require.NoError(t, env.connect(t).ConfigureIntegration(addr))
+	env.waitIntegration(t, func(v core.IntegrationView) bool { return v.Serving && v.Addr == addr })
+
+	get := func(title string) map[string]any {
+		resp := integrationDo(t, addr, token, http.MethodGet, fmt.Sprintf("/api/v1/sessions/%d", env.ids[title]), "")
+		status, body := answerOf(t, resp)
+		require.Equal(t, http.StatusOK, status, "%s", body)
+		var out map[string]any
+		require.NoError(t, json.Unmarshal(body, &out))
+		return out
+	}
+	keys := func(m map[string]any) []string {
+		out := make([]string, 0, len(m))
+		for k := range m {
+			out = append(out, k)
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	usage, ok := get("mine")["usage"].(map[string]any)
+	require.True(t, ok, "usage is an object")
+	assert.Equal(t, []string{"account", "at", "by_model", "plan", "tokens", "unpriced", "usd", "usd_thinking"}, keys(usage))
+	assert.Equal(t, []string{"cache_read", "cache_write", "input", "output", "thinking"}, keys(usage["tokens"].(map[string]any)))
+	models := usage["by_model"].([]any)
+	require.Len(t, models, 1)
+	assert.Equal(t, []string{"cache_read", "cache_write", "input", "model", "output", "thinking", "usd", "usd_thinking"}, keys(models[0].(map[string]any)))
+	assert.Equal(t, []string{"five_hour", "seven_day"}, keys(usage["plan"].(map[string]any)))
+	assert.Equal(t, "default", usage["account"])
+	assert.Equal(t, 3.5, usage["usd"])
+	assert.Equal(t, "2026-12-10T12:00:00Z", usage["at"])
+
+	other := get("bare")
+	assert.Contains(t, other, "usage", "the key is always there")
+	assert.Nil(t, other["usage"], "a session with no figures answers null")
 }

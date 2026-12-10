@@ -11,6 +11,7 @@ import (
 	"github.com/aidan-bailey/loom/attention"
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/session"
+	"github.com/aidan-bailey/loom/session/costs"
 	"github.com/aidan-bailey/loom/session/git"
 	"github.com/aidan-bailey/loom/session/github"
 	"github.com/aidan-bailey/loom/session/subagent"
@@ -180,7 +181,7 @@ func TestSessionOf_ProjectsEveryFactTheAppShows(t *testing.T) {
 		"remote_url": "https://claude.ai/code/session_01AbC",
 		"claude": true,
 		"mockup": {"screen": "layout.html", "changed": "2026-10-21T09:29:00Z", "fresh": true},
-		"jobs": [], "jobs_label": "", "jobs_focus": 0, "flows": []
+		"jobs": [], "jobs_label": "", "jobs_focus": 0, "flows": [], "usage": null
 	}`, string(got))
 }
 
@@ -644,4 +645,68 @@ func TestSessionOf_AnUnknownStatusIsSentAsItsString(t *testing.T) {
 	got := sessionOf(1, core.InstanceView{Status: session.Status(99)})
 	assert.Equal(t, sessionStatus("Status(99)"), got.Status)
 	assert.Equal(t, groupPaused, got.Group)
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestSessionOf_CarriesTheUsageBlock(t *testing.T) {
+	at := time.Date(2026, 12, 10, 21, 15, 0, 0, time.FixedZone("EET", 2*3600))
+	in := &costs.SessionUsage{
+		Account: "work", USD: 12.5, USDThinking: 1.25,
+		Unpriced: []string{"claude-future"},
+		Tokens:   costs.Tokens{Input: 1, Output: 2, CacheRead: 3, CacheWrite: 4, Thinking: 5},
+		ByModel: []costs.ModelUsage{
+			{Model: "claude-opus", USD: ptr(12.5), USDThinking: ptr(1.25), Tokens: costs.Tokens{Input: 1, Output: 2, CacheRead: 3, CacheWrite: 4, Thinking: 5}},
+			{Model: "claude-future", Tokens: costs.Tokens{Input: 6, Output: 7, CacheRead: 8, CacheWrite: 9, Thinking: 10}},
+		},
+		Plan: &costs.Plan{FiveHour: ptr(130.5)},
+		At:   at,
+	}
+	got := sessionOf(1, core.InstanceView{Usage: in}).Usage
+	require.NotNil(t, got)
+	assert.Equal(t, &sessionUsageJSON{
+		Account: "work", USD: 12.5, USDThinking: 1.25,
+		Unpriced: []string{"claude-future"},
+		Tokens:   tokensJSON{Input: 1, Output: 2, CacheRead: 3, CacheWrite: 4, Thinking: 5},
+		ByModel: []modelUsageJSON{
+			{Model: "claude-opus", USD: ptr(12.5), USDThinking: ptr(1.25), Input: 1, Output: 2, CacheRead: 3, CacheWrite: 4, Thinking: 5},
+			{Model: "claude-future", Input: 6, Output: 7, CacheRead: 8, CacheWrite: 9, Thinking: 10},
+		},
+		Plan: &planJSON{FiveHour: ptr(130.5)},
+		At:   "2026-12-10T19:15:00Z",
+	}, got, "field for field, the time in UTC, order kept")
+
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	var wire map[string]any
+	require.NoError(t, json.Unmarshal(raw, &wire))
+	models := wire["by_model"].([]any)
+	unpriced := models[1].(map[string]any)
+	assert.Contains(t, unpriced, "usd")
+	assert.Nil(t, unpriced["usd"], "an unpriced model's usd is null, not 0")
+	assert.Contains(t, unpriced, "usd_thinking")
+	assert.Nil(t, unpriced["usd_thinking"])
+	assert.Equal(t, map[string]any{"five_hour": 130.5, "seven_day": nil}, wire["plan"], "a window with no sample is null")
+
+	// The block is a copy: changing the view's afterwards changes nothing.
+	*in.ByModel[0].USD = 99
+	assert.Equal(t, 12.5, *got.ByModel[0].USD)
+}
+
+func TestSessionOf_NoUsageOrNoPlanIsNull(t *testing.T) {
+	raw, err := json.Marshal(sessionOf(1, core.InstanceView{}))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"usage":null`, "always present, null for none")
+	assert.Nil(t, sessionOf(1, core.InstanceView{}).Usage)
+
+	got := sessionOf(1, core.InstanceView{Usage: &costs.SessionUsage{Account: "default"}}).Usage
+	require.NotNil(t, got)
+	assert.Nil(t, got.Plan)
+	assert.NotNil(t, got.Unpriced, "unpriced is [] for none")
+	assert.NotNil(t, got.ByModel)
+	raw, err = json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"plan":null`)
+	assert.Contains(t, string(raw), `"unpriced":[]`)
+	assert.Contains(t, string(raw), `"by_model":[]`)
 }
