@@ -56,8 +56,9 @@ func (l *Layer) integrationGuard(next http.Handler) http.Handler {
 }
 
 // integrationMux is the integration listener's routes: each route of the table
-// flagged spec.integration at its method and path, behind integrationAuthed,
-// and nothing else, so any other path is the mux's 404. It needs no bound
+// flagged spec.integration at its method and path and the integration stream
+// (integration_stream.go), behind integrationAuthed, and nothing else, so any
+// other path is the mux's 404. It needs no bound
 // listener.
 func (l *Layer) integrationMux() *http.ServeMux {
 	m := http.NewServeMux()
@@ -66,6 +67,7 @@ func (l *Layer) integrationMux() *http.ServeMux {
 			m.Handle(rt.spec.method+" "+rt.spec.path, l.integrationAuthed(rt.serve))
 		}
 	}
+	m.Handle(http.MethodGet+" "+integrationStreamPath, l.integrationAuthed(l.serveIntegrationStream))
 	return m
 }
 
