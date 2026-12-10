@@ -57,7 +57,7 @@ The owner picked 1.
 | `bye` | `{}` | the layer is stopping |
 
 - `session` (inside `snapshot` and `session`) is the same `sessionJSON` the session route answers, so status, group, wait and asks arrive together and a client has one shape to parse.
-- `turns` inside `snapshot` and `session` is the cursor `{conversation, end}`, or null for a session with no transcript; `end` is the transcript's size in bytes up to its last complete line.
+- `turns` inside `snapshot` and `session` is the cursor `{conversation, end}`, or null for a session with no transcript; `end` is the transcript file's size in bytes.
 - An ask opening or closing is a `session` event: the asks are in the session's state.
 
 **Reconnect.** Nothing is replayed and no `Last-Event-ID` is read. The snapshot holds every owned session's state and cursor; a client compares them with what it holds, reads `turns?after=` for each session whose cursor moved, and drops sessions the snapshot no longer lists. Because each event carries whole state or an absolute offset, a missed event is repaired by the next one or by the snapshot.
