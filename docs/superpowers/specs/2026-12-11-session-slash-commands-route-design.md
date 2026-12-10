@@ -160,9 +160,10 @@ reporting Claude's four as they are.
   an unknown launch, `ErrModSuperseded` for a poller other than the
   recorded hello's (checked before anything changes, as `ModInbox` does);
   otherwise it records the list as the hello does. A post before any hello
-  (`poller` not yet recorded) is refused as superseded, so nothing but a
-  hello starts a list (my call). It changes nothing about the link's
-  liveness.
+  (no poller recorded yet) is recorded, as `askLink` accepts a call then
+  (amended at planning: after a daemon restart the new link has no hello
+  until the mod's next failed call, and a 409 there would stop the mod's
+  pump for good). It changes nothing about the link's liveness.
 - The link keeps, beside `commands` (the run rules' name map, unchanged in
   meaning), the listed entries in Claude's order (`listed`, bounded at
   `maxModCommands` entries) and when they were recorded (`listedAt`). The
@@ -197,8 +198,10 @@ reporting Claude's four as they are.
   - `admit` with a new `opReadCommands` ("list the commands of"), whose
     precondition is `opSend`'s plus `send`'s own: not a workspace terminal,
     Claude the program, started, not Paused or Recoverable, not Loading.
-  - The link (`linkFor`) must have a list: the texts `commandRefusal` gives
-    today for no hello yet and for a mod that predates slash commands; a
+  - The link (`linkFor`) must have a list: for a mod that predates slash
+    commands `commandRefusal`'s text, for no hello yet "this session's loom
+    mod has not said hello yet: try again in a moment" (`commandRefusal`'s
+    says to send the command again, which a list has no command for); a
     launch with no mod at all is refused as `send` refuses it. An empty
     recorded list is refused too, "this session's Claude has not listed
     its commands yet: try again in a moment": a Claude always lists its
@@ -207,11 +210,13 @@ reporting Claude's four as they are.
   - The precondition's wording for a session that isn't Claude is
     `opReadTurns`' ("the session does not run Claude").
   - It captures, on the loop, the listed entries, `listedAt`, the
-    worktree's path, the main checkout's (`Instance.Path`) and the launch's
-    Claude config dir: the `CLAUDE_CONFIG_DIR` the running launch was given
-    (`~/.claude` when it was given none), never the account re-resolved now.
-    It spawns a job (`track`) that labels each entry and answers with the
-    `Reply`'s new `Commands` field.
+    worktree's path and the main checkout's (`Instance.Path`), and spawns a
+    job (`track`) that resolves the session's Claude config dir as
+    `Instance.ChatDir` does (its account's dir, the default account's
+    `account.MainDir` for none; amended at planning: loom keeps no record
+    of the launch's own `CLAUDE_CONFIG_DIR` but tmux's, and the account
+    path is the one the chats routes already trust), labels each entry and
+    answers with the `Reply`'s new `Commands` field.
 - The job's labels: `source` is Claude's, except that a `user` entry is
   `project` when its file is in the project and not the person's:
   - the person's: `<config dir>/skills/<name>/SKILL.md` or
