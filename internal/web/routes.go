@@ -304,7 +304,7 @@ func (l *Layer) routes() []route {
 			doc: lifecycleDoc("kill"),
 		}, l.sessionOp(core.Core.Kill)),
 		typed(l, spec{
-			method: http.MethodPost, path: "/api/v1/sessions/{id}/push", log: "push", client: "push", ok: http.StatusOK,
+			method: http.MethodPost, path: "/api/v1/sessions/{id}/push", integration: true, log: "push", client: "push", ok: http.StatusOK,
 			doc: lifecycleDoc("push"),
 		}, l.sessionOp(core.Core.Push)),
 		typed(l, spec{
@@ -324,19 +324,19 @@ func (l *Layer) routes() []route {
 			doc: "A download, not a page: the session's chat archive, every file of its Claude project dir as loom snapshots it (entries Claude's cleanup deleted kept), refreshed first, as `application/zip` with a `Content-Disposition` file name and the zip's `ETag`; a `Range` request resumes it (206) only with `If-Range` set to that `ETag`, and a replaced zip is sent whole (200). `Loom-Chat-Archive: fallback` marks a fallback export, written beside the workspace while loom's archive dir is unwritable. Refused as JSON: 404 no such session, 409 with the model's words for a session with no chats or a snapshot that failed, 504 when the snapshot is still being written after " + strconv.Itoa(int(replyWait/time.Second)) + " s (it finishes on its own: retry).",
 		}, l.readChatsArchive),
 		typed(l, spec{
-			method: http.MethodGet, path: "/api/v1/sessions/{id}/diff", log: "diff", client: "diff", ok: http.StatusOK,
+			method: http.MethodGet, path: "/api/v1/sessions/{id}/diff", integration: true, log: "diff", client: "diff", ok: http.StatusOK,
 			doc: "The session's worktree diff against its base commit: `{base, files}`, a file `{path, old_path, status, binary, added, removed, hunks, omitted}`. A diff keeps at most 1 MiB of lines, 5,000 lines a file and 2,000 bytes a line; `omitted` is `lines` or `budget` when a file's hunks were dropped.",
 		}, l.readDiff),
 		typed(l, spec{
-			method: http.MethodGet, path: "/api/v1/sessions/{id}/jobs/{job}/log", log: "job_log", client: "jobLog", ok: http.StatusOK,
+			method: http.MethodGet, path: "/api/v1/sessions/{id}/jobs/{job}/log", integration: true, log: "job_log", client: "jobLog", ok: http.StatusOK,
 			doc: "A job of the session's output, from the byte offset `after` or, when `after` is absent, its tail: `{text, start, end, cut, reset}`, at most 64 KiB, cleaned for display. An `after` past the file's end answers a fresh tail with `reset`. A malformed `job` or `after` is 400; a job that is not the session's, or that the queue no longer holds, is the model's 409.",
 		}, l.readJobLog),
 		typed(l, spec{
-			method: http.MethodGet, path: "/api/v1/sessions/{id}/flow", log: "flow", client: "flow", ok: http.StatusOK,
+			method: http.MethodGet, path: "/api/v1/sessions/{id}/flow", integration: true, log: "flow", client: "flow", ok: http.StatusOK,
 			doc: "The board of the flow whose plan (or spec, in design) is `plan` in the session's worktree: `{summary, stages, base, start, end, premise, stories, final, question, kept, others, costs}`. No `plan` is 400, and a session with no worktree the model's 409.",
 		}, l.readFlow),
 		typed(l, spec{
-			method: http.MethodGet, path: "/api/v1/sessions/{id}/flow/doc", log: "flow-doc", client: "flowDoc", ok: http.StatusOK,
+			method: http.MethodGet, path: "/api/v1/sessions/{id}/flow/doc", integration: true, log: "flow-doc", client: "flowDoc", ok: http.StatusOK,
 			doc: "One of the flow's documents as its tree, `{path, blocks, cut}`, each heading with its source `line`; at most 1 MiB and 40,000 nodes. `doc` is `spec`, `skeleton`, `plan`, `record`, `drafts-state` or `report:<agent run>`, and the model refuses any other with 409; a missing `plan` or `doc` is 400.",
 		}, l.readFlowDoc),
 		typed(l, spec{
@@ -344,7 +344,7 @@ func (l *Layer) routes() []route {
 			doc: "Every session's flows and the host's past runs: `{live, past}`, a live one `{session, title, flow}`, a past one `{key, file, stem, plan, stories, ended, end, usd, unreadable}`, newest first.",
 		}, l.readFlows),
 		typed(l, spec{
-			method: http.MethodPost, path: "/api/v1/sessions/{id}/flow/answer", log: "flow-answer", client: "flowAnswer", ok: http.StatusOK,
+			method: http.MethodPost, path: "/api/v1/sessions/{id}/flow/answer", integration: true, log: "flow-answer", client: "flowAnswer", ok: http.StatusOK,
 			doc: "`{run, key, answer}`: the owner's answer to the open question `key` of the flow run `run`, as `loom flow run answer` takes it for a run and `loom flow draft answer` for a draft, by the engine the flow shows. A missing or empty field is 400, and the model's refusal (a run that is not the session's, a question that is no longer open, a command that failed) is the model's 409 with its words.",
 		}, l.answerFlow),
 		typed(l, spec{

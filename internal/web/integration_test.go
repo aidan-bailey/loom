@@ -208,7 +208,8 @@ func TestIntegrationMux_MountsOnlyTheFlaggedRoutesBehindTheBearer(t *testing.T) 
 
 	for _, c := range []struct{ method, path string }{
 		{http.MethodPost, "/api/v1/sessions/1/merge"},
-		{http.MethodGet, "/api/v1/sessions/1/diff"},
+		{http.MethodPost, "/api/v1/sessions/1/flow/resume"},
+		{http.MethodGet, "/api/v1/flows"},
 		{http.MethodPost, "/api/v1/pair"},
 		{http.MethodGet, "/api/v1/stream"},
 		{http.MethodGet, "/api/v1/sessions/1/terminal"},
@@ -223,7 +224,7 @@ func TestIntegrationMux_MountsOnlyTheFlaggedRoutesBehindTheBearer(t *testing.T) 
 			continue
 		}
 		flagged++
-		path := strings.NewReplacer("{id}", "1", "{ask}", "x").Replace(rt.spec.path)
+		path := strings.NewReplacer("{id}", "1", "{ask}", "x", "{job}", "1").Replace(rt.spec.path)
 		w := serve(rt.spec.method, path, "")
 		assert.Equal(t, http.StatusUnauthorized, w.Code, rt.spec.method+" "+path)
 		assert.Equal(t, msgIntegrationToken, apiErrorOf(t, w.Body.Bytes()), "not the phone's refusal")
@@ -729,6 +730,12 @@ func TestIntegrationListener_ASessionAnotherCallerCreatedIs404OnEveryIDRoute(t *
 		{http.MethodPost, "pause", ""},
 		{http.MethodPost, "resume", ""},
 		{http.MethodPost, "kill", ""},
+		{http.MethodGet, "diff", ""},
+		{http.MethodGet, "flow?plan=p.md", ""},
+		{http.MethodGet, "flow/doc?plan=p.md&doc=spec", ""},
+		{http.MethodPost, "flow/answer", `{"run":"r","key":"k","answer":"a"}`},
+		{http.MethodGet, "jobs/1/log", ""},
+		{http.MethodPost, "push", ""},
 	}
 	do := func(title, suffix, method, body string) (int, []byte) {
 		return answerOf(t, integrationDo(t, addr, tokens["weaver"], method, fmt.Sprintf("/api/v1/sessions/%d/%s", env.ids[title], suffix), body))

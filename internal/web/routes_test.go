@@ -1177,7 +1177,7 @@ func TestRoutes_TheWorkerConnectIsAWorkerPageEntryForAWebSocket(t *testing.T) {
 	assert.Nil(t, rt.body)
 }
 
-func TestRoutes_TheIntegrationFlagIsOnWeaversRoutesAndNothingMutatingElse(t *testing.T) {
+func TestRoutes_TheIntegrationFlagIsOnWeaversRoutesAndNothingElse(t *testing.T) {
 	want := map[string]bool{
 		"POST /api/v1/sessions":                        true,
 		"GET /api/v1/sessions/{id}/turns":              true,
@@ -1188,13 +1188,19 @@ func TestRoutes_TheIntegrationFlagIsOnWeaversRoutesAndNothingMutatingElse(t *tes
 		"POST /api/v1/sessions/{id}/kill":              true,
 		"PUT /api/v1/weaver":                           true,
 		"DELETE /api/v1/weaver":                        true,
+		"POST /api/v1/sessions/{id}/flow/answer":       true,
+		"POST /api/v1/sessions/{id}/push":              true,
 	}
 	readOnly := map[string]bool{
-		"GET /api/v1/workspaces":                  true,
-		"GET /api/v1/launch-defaults":             true,
-		"GET /api/v1/sessions/{id}":               true,
-		"GET /api/v1/sessions/{id}/chats":         true,
-		"GET /api/v1/sessions/{id}/chats/archive": true,
+		"GET /api/v1/workspaces":                   true,
+		"GET /api/v1/launch-defaults":              true,
+		"GET /api/v1/sessions/{id}":                true,
+		"GET /api/v1/sessions/{id}/chats":          true,
+		"GET /api/v1/sessions/{id}/chats/archive":  true,
+		"GET /api/v1/sessions/{id}/diff":           true,
+		"GET /api/v1/sessions/{id}/flow":           true,
+		"GET /api/v1/sessions/{id}/flow/doc":       true,
+		"GET /api/v1/sessions/{id}/jobs/{job}/log": true,
 	}
 	// A download, not an HTML page: the one page entry a server may fetch.
 	download := "GET /api/v1/sessions/{id}/chats/archive"

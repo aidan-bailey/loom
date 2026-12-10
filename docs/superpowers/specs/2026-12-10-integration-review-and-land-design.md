@@ -156,7 +156,7 @@ copy), per the procedure's trap for requests that answer with data.
 - `docs/claude/web-layer.md`, "Flagging a route": the rule now names what stays off (merge, terminal, device,
   job control, `GET /api/v1/flows`, flow resume and discuss) instead of forbidding diff, flow and job routes,
   and says a mutating route goes on the listener only by the owner's decision.
-  `TestRoutes_TheIntegrationFlagIsOnWeaversRoutesAndNothingMutatingElse` lists the new set (six plus land).
+  `TestRoutes_TheIntegrationFlagIsOnWeaversRoutesAndNothingElse` lists the new set (six plus land).
 - `USAGE.md`, Integration API: the route count and list, and a bullet each for push (what it commits and that it
   opens a browser tab on the host) and land (what it refuses, local only).
 - `internal/web/README.md`, `docs/ARCHITECTURE.md` where they enumerate the integration listener's routes.
