@@ -465,6 +465,17 @@ class ThinkingCostTest(unittest.TestCase):
         self.assertEqual(total["requests"], 1)  # a2 is after the window, and so is the result
         self.assertEqual(total["thinking"], 0)  # the only request left is the last step
 
+    def test_raw_line_separator_inside_text_is_counted(self):
+        # Claude writes U+2028 unescaped inside a JSON string; str.splitlines would split the record there.
+        sys.path.insert(0, str(SCRIPT.parent))
+        import agent_costs
+        line = json.loads(reply("r1", "claude-opus-5-5", "2026-10-14T10:00:00Z",
+                                {"type": "text", "text": "before after"}, input_tokens=10, output_tokens=5))
+        self.path.write_text(user_string("2026-10-14T09:59:59Z", "hi") + "\n"
+                             + json.dumps(line, ensure_ascii=False) + "\n", encoding="utf-8")
+        self.assertIn(" ", self.path.read_text(encoding="utf-8"))
+        self.assertEqual(agent_costs.transcript_usage(self.path, None, None)[0].requests, 1)
+
 
 class ThinkingReportTest(unittest.TestCase):
     def setUp(self):

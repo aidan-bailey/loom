@@ -313,7 +313,7 @@ def transcript_usage(path: Path, since: datetime | None, until: datetime | None)
     results: dict[str, int] = {}  # tool-result characters that followed each message id
     thinking: set[str] = set()
     last: str | None = None  # the request the next tool results belong to
-    for line in path.read_text(errors="replace").splitlines():
+    for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
         try:
             record = json.loads(line)
         except ValueError:
@@ -379,7 +379,7 @@ def transcript_effort(path: Path, since: datetime | None, until: datetime | None
     or several in the order they first appear; "" when the transcript logs none. A retro reads it beside the
     agent's pin: `--agent` once ran headless agents at the account's effort, whatever their definition said."""
     seen: list[str] = []
-    for line in path.read_text(errors="replace").splitlines():
+    for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
         try:
             record = json.loads(line)
         except ValueError:
