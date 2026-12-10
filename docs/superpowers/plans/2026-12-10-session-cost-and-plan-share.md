@@ -44,7 +44,7 @@
 
 ---
 
-## Package A: `session/costs`, the port, the prices, the plan split (pure)
+## Task 1 (Package A): `session/costs`, the port, the prices, the plan split (pure)
 
 One implementer, one review, one commit, plus the Python fix commit.
 
@@ -260,7 +260,7 @@ Every session gets a non-nil 0 for a window with at least one sample, and nil fo
 
 ---
 
-## Package B: core: the cost pass, the samples, the ledger, the probe
+## Task 2 (Package B): core: the cost pass, the samples, the ledger, the probe
 
 **Files:**
 - Create: `core/session_costs.go` (+ `core/session_costs_test.go`).
@@ -345,7 +345,7 @@ Build models with `NewForTest` and `SetWorkspacesForTest`, a booted one with `bo
 
 ---
 
-## Package C: web: `Session.usage` and the route docs
+## Task 3 (Package C): web: `Session.usage` and the route docs
 
 **Files:**
 - Modify: `internal/web/fleet.go`: `sessionJSON` gains `Usage *sessionUsageJSON \`json:"usage"\`` (always present, `null` for nil), with `sessionUsageJSON`, `tokensJSON`, `modelUsageJSON` and `planJSON` laid out exactly as the contract. `by_model` entries carry the token fields flat, not nested. Add `sessionUsageOf(*costs.SessionUsage) *sessionUsageJSON`, with `at` in UTC RFC 3339 and `unpriced` never null.
