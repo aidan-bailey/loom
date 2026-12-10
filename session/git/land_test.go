@@ -2,6 +2,7 @@ package git
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -100,9 +101,11 @@ func TestLand_TheMergeOutlastsTheTickBudget(t *testing.T) {
 	}
 	g, repo, _ := landFixture(t)
 	hook := filepath.Join(repo, ".git", "hooks", "post-merge")
-	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nsleep 1\n"), 0755))
+	// The budget is wide enough for the sandbox's slow git calls yet shorter
+	// than the hook, so only the merge's own deadline lets it finish.
+	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nsleep 3\n"), 0755))
 	old := gitTimeout
-	gitTimeout = 300 * time.Millisecond
+	gitTimeout = 2 * time.Second
 	t.Cleanup(func() { gitTimeout = old })
 
 	got, err := g.Land()
@@ -208,4 +211,226 @@ func TestLand_RefusesABaseOnlyOnOrigin(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "has no local base branch to land on")
 	assert.False(t, localBranchExists(t, repo, "release"))
+}
+
+// rebaseMainInTheCheckout leaves the repo's checkout mid-rebase of main with a
+// conflict, and returns a session on a branch cut from main's tip.
+func rebaseMainInTheCheckout(t *testing.T) (g *GitWorktree, repo string) {
+	t.Helper()
+	repo = newRepo(t, "main")
+	base0 := revParse(t, repo, "HEAD")
+	commitFile(t, repo, "c.txt", "one")
+	base := revParse(t, repo, "HEAD")
+	tree := filepath.Join(t.TempDir(), "tree")
+	runGit(t, repo, "worktree", "add", "-b", "s", tree)
+	commitFile(t, tree, "a.txt", "a")
+	g = NewGitWorktreeFromStorage(repo, tree, "s", "s", base, false, t.TempDir())
+
+	runGit(t, repo, "branch", "up", base0)
+	other := filepath.Join(t.TempDir(), "up")
+	runGit(t, repo, "worktree", "add", other, "up")
+	commitFile(t, other, "c.txt", "two")
+	rebase := exec.Command("git", "-C", repo, "rebase", "up")
+	require.Error(t, rebase.Run(), "the rebase must stop on its conflict")
+	require.Equal(t, base, revParse(t, repo, "refs/heads/main"))
+	return g, repo
+}
+
+func TestLand_RefusesABaseBeingRebasedInTheOwnersCheckout(t *testing.T) {
+	g, repo := rebaseMainInTheCheckout(t)
+	before := revParse(t, repo, "refs/heads/main")
+	headBefore := revParse(t, repo, "HEAD")
+
+	_, err := g.Land()
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "main is being rebased or bisected at ")
+	unchanged(t, repo, before)
+	assert.Equal(t, headBefore, revParse(t, repo, "HEAD"))
+	assert.NoFileExists(t, filepath.Join(repo, "a.txt"))
+}
+
+func TestLand_RefusesABaseBeingBisectedOnADetachedHead(t *testing.T) {
+	g, repo, _ := landFixture(t)
+	before := revParse(t, repo, "refs/heads/main")
+	runGit(t, repo, "checkout", "-q", "--detach")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "BISECT_START"), []byte("main\n"), 0644))
+
+	_, err := g.Land()
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "main is being rebased or bisected at ")
+	unchanged(t, repo, before)
+	assert.NoFileExists(t, filepath.Join(repo, "a.txt"))
+}
+
+func TestLand_ADetachedCheckoutThatIsNotRebasingDoesNotBlock(t *testing.T) {
+	g, repo, _ := landFixture(t)
+	runGit(t, repo, "checkout", "-q", "--detach")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "BISECT_START"), []byte("other\n"), 0644))
+
+	_, err := g.Land()
+	require.NoError(t, err)
+}
+
+func TestLand_RefusesASessionNotCutFromTheBase(t *testing.T) {
+	repo := newRepo(t, "main")
+	tree := filepath.Join(t.TempDir(), "tree")
+	runGit(t, repo, "checkout", "-q", "-b", "elsewhere")
+	commitFile(t, repo, "e.txt", "e")
+	cutFrom := revParse(t, repo, "HEAD")
+	runGit(t, repo, "worktree", "add", "-b", "s", tree, "elsewhere")
+	commitFile(t, tree, "a.txt", "a")
+	runGit(t, repo, "checkout", "-q", "main")
+	before := revParse(t, repo, "refs/heads/main")
+	g := NewGitWorktreeFromStorage(repo, tree, "s", "s", cutFrom, false, t.TempDir())
+
+	_, err := g.Land()
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "the session was not cut from main")
+	unchanged(t, repo, before)
+	assert.NoFileExists(t, filepath.Join(repo, "a.txt"))
+}
+
+func TestLand_RefusesAnOriginHeadBaseThatExistsOnlyOnOrigin(t *testing.T) {
+	repo := newClone(t, "main", "release")
+	runGit(t, repo, "remote", "set-head", "origin", "release")
+	base := revParse(t, repo, "refs/remotes/origin/release")
+	tree := filepath.Join(t.TempDir(), "tree")
+	runGit(t, repo, "worktree", "add", "-b", "s", tree, "origin/release")
+	commitFile(t, tree, "a.txt", "a")
+	mainBefore := revParse(t, repo, "refs/heads/main")
+	g := NewGitWorktreeFromStorage(repo, tree, "s", "s", base, false, t.TempDir())
+
+	_, err := g.Land()
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "has no local base branch to land on")
+	assert.False(t, localBranchExists(t, repo, "release"))
+	unchanged(t, repo, mainBefore)
+}
+
+// movingRunner advances main in the owner's checkout just before the merge
+// runs, as an owner commit in the window would.
+type movingRunner struct {
+	CommandRunner
+	t    *testing.T
+	repo string
+	tip  string
+	done bool
+}
+
+func (r *movingRunner) CombinedOutput(c *exec.Cmd) ([]byte, error) {
+	if !r.done && hasArgs(c, "merge", "--ff-only") {
+		r.done = true
+		runGit(r.t, r.repo, "merge", "--ff-only", r.tip)
+		commitFile(r.t, r.repo, "later.txt", "later")
+	}
+	return r.CommandRunner.CombinedOutput(c)
+}
+
+func TestLand_ReportsWhereTheBaseIsWhenItMovedPastTheTipMeanwhile(t *testing.T) {
+	g, repo, tree := landFixture(t)
+	g.runner = &movingRunner{CommandRunner: g.runner, t: t, repo: repo, tip: revParse(t, tree, "HEAD")}
+
+	got, err := g.Land()
+	require.NoError(t, err)
+	assert.Equal(t, revParse(t, repo, "refs/heads/main"), got.Head)
+	assert.NotEqual(t, revParse(t, tree, "HEAD"), got.Head)
+}
+
+func TestLand_RefusesWhenTheBaseIsNoLongerCheckedOut(t *testing.T) {
+	g, repo, _ := landFixture(t)
+	before := revParse(t, repo, "refs/heads/main")
+	runGit(t, repo, "branch", "other")
+	g.runner = &switchingRunner{CommandRunner: g.runner, t: t, repo: repo}
+
+	_, err := g.Land()
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "main is no longer checked out at ")
+	unchanged(t, repo, before)
+	assert.NoFileExists(t, filepath.Join(repo, "a.txt"))
+	assert.Equal(t, "refs/heads/other", gitOut(t, repo, "symbolic-ref", "HEAD"))
+}
+
+// switchingRunner has the owner switch the checkout to "other" just before
+// Land re-reads which branch is checked out.
+type switchingRunner struct {
+	CommandRunner
+	t    *testing.T
+	repo string
+}
+
+func (r *switchingRunner) Output(c *exec.Cmd) ([]byte, error) {
+	if hasArgs(c, "symbolic-ref", "-q", "HEAD") {
+		runGit(r.t, r.repo, "checkout", "-q", "other")
+	}
+	return r.CommandRunner.Output(c)
+}
+
+func hasArgs(c *exec.Cmd, args ...string) bool {
+	for _, want := range args {
+		found := false
+		for _, a := range c.Args {
+			if a == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// envRecorder notes the environment of every status command Land runs.
+type envRecorder struct {
+	CommandRunner
+	statusEnvs [][]string
+}
+
+func (r *envRecorder) Output(c *exec.Cmd) ([]byte, error) {
+	if hasArgs(c, "status") {
+		r.statusEnvs = append(r.statusEnvs, c.Env)
+	}
+	return r.CommandRunner.Output(c)
+}
+
+func TestLand_StatusReadsTakeNoOptionalLocks(t *testing.T) {
+	g, _, _ := landFixture(t)
+	rec := &envRecorder{CommandRunner: g.runner}
+	g.runner = rec
+
+	_, err := g.Land()
+	require.NoError(t, err)
+	require.Len(t, rec.statusEnvs, 2, "the session's status and the base checkout's")
+	for _, env := range rec.statusEnvs {
+		assert.Contains(t, env, "GIT_OPTIONAL_LOCKS=0")
+	}
+}
+
+// mergeRecorder notes the arguments of the merge Land runs.
+type mergeRecorder struct {
+	CommandRunner
+	merges [][]string
+}
+
+func (r *mergeRecorder) CombinedOutput(c *exec.Cmd) ([]byte, error) {
+	if hasArgs(c, "merge") {
+		r.merges = append(r.merges, c.Args)
+	}
+	return r.CommandRunner.CombinedOutput(c)
+}
+
+// TestLand_TheMergeNeverAutostashes: with merge.autoStash set, a change made
+// in the owner's checkout after the dirty check would be stashed by the merge
+// and could fail to pop.
+func TestLand_TheMergeNeverAutostashes(t *testing.T) {
+	g, repo, _ := landFixture(t)
+	runGit(t, repo, "config", "merge.autoStash", "true")
+	rec := &mergeRecorder{CommandRunner: g.runner}
+	g.runner = rec
+
+	_, err := g.Land()
+	require.NoError(t, err)
+	require.Len(t, rec.merges, 1)
+	assert.Contains(t, rec.merges[0], "--no-autostash")
 }

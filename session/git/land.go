@@ -3,7 +3,9 @@ package git
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/aidan-bailey/loom/config"
@@ -32,7 +34,20 @@ func (g *GitWorktree) Land() (Landing, error) {
 		return Landing{}, fmt.Errorf("%s has no local base branch to land on", g.GetRepoName())
 	}
 
-	status, err := g.runGitStdout(g.worktreePath, "status", "--porcelain", "--untracked-files=normal")
+	// A base the session was not cut from (origin/HEAD timed out and fell
+	// through to local main, or base_branch changed since): landing there
+	// would put the branch's history on a branch it never came from.
+	if start := g.GetBaseCommitSHA(); start != "" {
+		cut, err := g.isAncestor(start, baseTip)
+		if err != nil {
+			return Landing{}, err
+		}
+		if !cut {
+			return Landing{}, fmt.Errorf("the session was not cut from %s", name)
+		}
+	}
+
+	status, err := g.runGitCore([]string{noOptionalLocks}, gitTimeout, true, g.worktreePath, "status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		return Landing{}, fmt.Errorf("read the worktree's status: %w", err)
 	}
@@ -71,25 +86,37 @@ func (g *GitWorktree) Land() (Landing, error) {
 		return Landing{}, fmt.Errorf("the branch is behind %s: merge %s into the session first", name, name)
 	}
 
-	path, err := g.checkoutOf("refs/heads/" + name)
+	path, err := g.checkoutOf(name)
 	if err != nil {
 		return Landing{}, err
 	}
 	if path != "" {
-		dirty, err := g.runGitStdout(path, "status", "--porcelain", "--untracked-files=no")
+		dirty, err := g.runGitCore([]string{noOptionalLocks}, gitTimeout, true, path, "status", "--porcelain", "--untracked-files=no")
 		if err != nil {
 			return Landing{}, fmt.Errorf("read the status of %s: %w", path, err)
 		}
 		if countLines(dirty) > 0 {
 			return Landing{}, fmt.Errorf("%s is checked out at %s with uncommitted changes", name, path)
 		}
-		if _, err := g.runGitCommandTimeout(gitLandTimeout, path, "merge", "--ff-only", tip); err != nil {
+		// The owner may have switched branches since the listing: a
+		// fast-forward would move whichever branch is checked out now.
+		head, err := g.runGitStdout(path, "symbolic-ref", "-q", "HEAD")
+		if err != nil || strings.TrimSpace(head) != "refs/heads/"+name {
+			return Landing{}, fmt.Errorf("%s is no longer checked out at %s", name, path)
+		}
+		if _, err := g.runGitCommandTimeout(gitLandTimeout, path, "merge", "--ff-only", "--no-autostash", tip); err != nil {
 			return Landing{}, fmt.Errorf("fast-forward %s at %s: %w", name, path, err)
 		}
 	} else if _, err := g.runGitCommand(g.repoPath, "update-ref", "refs/heads/"+name, tip, baseTip); err != nil {
 		return Landing{}, fmt.Errorf("move %s: %w", name, err)
 	}
-	return Landing{Base: name, Head: tip}, nil
+	// Report where the base is now, not where the branch was: a base that
+	// moved past the tip meanwhile makes the merge a no-op.
+	head, err := g.runGitStdout(g.repoPath, "rev-parse", "--verify", "refs/heads/"+name+"^{commit}")
+	if err != nil {
+		return Landing{}, fmt.Errorf("read %s after landing: %w", name, err)
+	}
+	return Landing{Base: name, Head: strings.TrimSpace(head)}, nil
 }
 
 // isAncestor reports whether ancestor is reachable from descendant. Exit
@@ -106,23 +133,82 @@ func (g *GitWorktree) isAncestor(ancestor, descendant string) (bool, error) {
 	return false, fmt.Errorf("compare %s with %s: %w", ancestor, descendant, err)
 }
 
-// checkoutOf returns the path of the worktree that has ref checked out, or ""
-// when none does.
-func (g *GitWorktree) checkoutOf(ref string) (string, error) {
+// checkoutOf returns the path of the worktree that has the local branch name
+// checked out, or "" when none does. It refuses when a worktree on a detached
+// HEAD is rebasing or bisecting that branch: git shows such a worktree as
+// detached, yet the branch is spoken for there, and git itself refuses to move
+// it.
+func (g *GitWorktree) checkoutOf(name string) (string, error) {
 	out, err := g.runGitStdout(g.repoPath, "worktree", "list", "--porcelain")
 	if err != nil {
 		return "", fmt.Errorf("list worktrees: %w", err)
 	}
-	var path string
-	for _, line := range strings.Split(out, "\n") {
-		switch {
-		case strings.HasPrefix(line, "worktree "):
-			path = strings.TrimPrefix(line, "worktree ")
-		case line == "branch "+ref:
-			return path, nil
+	var found string
+	var detached []string
+	for _, block := range strings.Split(out, "\n\n") {
+		var p string
+		var isDetached, prunable bool
+		for _, line := range strings.Split(block, "\n") {
+			switch {
+			case strings.HasPrefix(line, "worktree "):
+				p = strings.TrimPrefix(line, "worktree ")
+			case line == "branch refs/heads/"+name:
+				found = p
+			case line == "detached":
+				isDetached = true
+			case line == "prunable" || strings.HasPrefix(line, "prunable "):
+				prunable = true
+			}
+		}
+		if isDetached && !prunable && p != "" {
+			detached = append(detached, p)
 		}
 	}
-	return "", nil
+	for _, p := range detached {
+		busy, err := g.rebasingOrBisecting(p, name)
+		if err != nil {
+			return "", err
+		}
+		if busy {
+			return "", fmt.Errorf("%s is being rebased or bisected at %s", name, p)
+		}
+	}
+	return found, nil
+}
+
+// rebasingOrBisecting reports whether the worktree at path is in the middle of
+// a rebase of branch name or a bisect started on it.
+func (g *GitWorktree) rebasingOrBisecting(path, name string) (bool, error) {
+	files := []string{"rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"}
+	args := []string{"rev-parse"}
+	for _, f := range files {
+		args = append(args, "--git-path", f)
+	}
+	out, err := g.runGitStdout(path, args...)
+	if err != nil {
+		return false, fmt.Errorf("inspect the worktree at %s: %w", path, err)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != len(files) {
+		return false, fmt.Errorf("inspect the worktree at %s: unexpected git output", path)
+	}
+	for i, line := range lines {
+		if !filepath.IsAbs(line) {
+			line = filepath.Join(path, line)
+		}
+		b, err := os.ReadFile(line)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("inspect the worktree at %s: %w", path, err)
+		}
+		got := strings.TrimSpace(string(b))
+		if got == "refs/heads/"+name || (files[i] == "BISECT_START" && got == name) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // countLines counts the non-empty lines of s.
