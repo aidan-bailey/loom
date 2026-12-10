@@ -246,31 +246,43 @@ func (m *Model) maybeSessionCosts() bool {
 			return nil
 		}
 		insts := m.costInputs()
-		if len(insts) == 0 && len(c.ended) == 0 {
+		// A killed session's spend is bucketed by its account's sample
+		// times, so it waits while a probe is out: that probe's sample may
+		// be stamped before the kill and must be a boundary.
+		ended, held := c.ended, []endedSession(nil)
+		if m.gate(gateUsage).inFlight {
+			ended, held = nil, c.ended
+		}
+		if len(insts) == 0 && len(ended) == 0 {
 			return nil
 		}
-		// deliverUsage only appends, and never changes a sample: a slice
-		// capped at its length is the job's own without a copy.
+		keep := make(map[InstanceID]bool, len(held))
+		for _, e := range held {
+			keep[e.id] = true
+		}
+		// deliverUsage never changes a sample in place (appendSample): a
+		// slice capped at its length is the job's own without a copy.
 		samples := make(map[string][]costs.Sample, len(c.samples))
 		for acct, list := range c.samples {
 			samples[acct] = list[:len(list):len(list)]
 		}
-		ended := c.ended
-		c.ended = nil
+		c.ended = held
 		tracker := c.tracker
 		c.tracker = nil
-		return costPassJob(c.store, tracker, insts, samples, ended, maps.Clone(c.results), time.Now)
+		return costPassJob(c.store, tracker, insts, samples, ended, keep, maps.Clone(c.results), time.Now)
 	})
 }
 
 // costPassJob settles the killed sessions into the ledger, prices every
 // session, splits each account's plan windows across its sessions, and
-// hands the tracker back. prev is a copy of the last pass's results.
-func costPassJob(store costs.Store, t *costTracker, insts []costInput, samples map[string][]costs.Sample, ended []endedSession, prev map[InstanceID]costs.SessionUsage, now func() time.Time) Job {
+// hands the tracker back. keep is the killed sessions still waiting to be
+// settled, whose files the tracker keeps; prev is a copy of the last pass's
+// results.
+func costPassJob(store costs.Store, t *costTracker, insts []costInput, samples map[string][]costs.Sample, ended []endedSession, keep map[InstanceID]bool, prev map[InstanceID]costs.SessionUsage, now func() time.Time) Job {
 	return func() any {
 		at := now()
 		for _, e := range ended {
-			t.settle(store, e, at)
+			t.settle(store, e, sampleTimes(samples[e.account]), at)
 		}
 
 		usage := make(map[InstanceID]costs.SessionUsage, len(insts))
@@ -289,7 +301,7 @@ func costPassJob(store costs.Store, t *costTracker, insts []costInput, samples m
 			spend[in.acct][in.id] = s
 		}
 		for id := range t.insts {
-			if !seen[id] {
+			if !seen[id] && !keep[id] {
 				t.forget(id)
 			}
 		}
@@ -315,6 +327,27 @@ func costPassJob(store costs.Store, t *costTracker, insts []costInput, samples m
 		}
 		return costResult{tracker: t, results: usage}
 	}
+}
+
+// sampleTimes is samples' times, in their order.
+func sampleTimes(samples []costs.Sample) []time.Time {
+	out := make([]time.Time, len(samples))
+	for i, s := range samples {
+		out[i] = s.At
+	}
+	return out
+}
+
+// appendSample adds s to list, kept sorted by time. A sample that is not the
+// latest gets a new slice, so a pass's capped view of list never sees an
+// element change.
+func appendSample(list []costs.Sample, s costs.Sample) []costs.Sample {
+	if n := len(list); n == 0 || s.At.After(list[n-1].At) {
+		return append(list, s)
+	}
+	out := append(slices.Clone(list), s)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	return out
 }
 
 // sameFigures reports whether a and b differ in nothing but At.
@@ -386,10 +419,11 @@ func (t *costTracker) price(in costInput) (costs.SessionUsage, []costs.Spend, bo
 }
 
 // settle records killed session e's spend: its files read once more (a
-// file that fails keeps what was read before), bucketed per minute,
-// appended to ended.jsonl and added to the account's ledger. A session the
-// tracker never priced has nothing to settle.
-func (t *costTracker) settle(store costs.Store, e endedSession, at time.Time) {
+// file that fails keeps what was read before), bucketed by boundaries (its
+// account's sample times, costs.Bucket), appended to ended.jsonl and added
+// to the account's ledger. A session the tracker never priced has nothing
+// to settle.
+func (t *costTracker) settle(store costs.Store, e endedSession, boundaries []time.Time, at time.Time) {
 	ts := t.insts[e.id]
 	if ts == nil {
 		return
@@ -407,7 +441,7 @@ func (t *costTracker) settle(store costs.Store, e endedSession, at time.Time) {
 	}
 	t.forget(e.id)
 	_, spend := costs.Summarize(e.account, figures)
-	points := costs.Bucket(spend)
+	points := costs.Bucket(spend, boundaries)
 	if len(points) == 0 {
 		return
 	}

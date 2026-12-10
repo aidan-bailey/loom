@@ -29,13 +29,14 @@ var ErrUnreadLines = errors.New("costs: lines left unread")
 // Dir (<global dir>/usage), as JSON lines.
 type Store struct{ Dir string }
 
-// Ended is a killed session's spend, bucketed per minute.
+// Ended is a killed session's spend, bucketed by its account's sample
+// intervals (Bucket).
 type Ended struct {
 	Account string
 	Session int64 // the InstanceID it had
 	Title   string
 	At      time.Time // when it was recorded
-	Spend   []Spend   // one point per minute that had spend, stamped with that minute's last request
+	Spend   []Spend   // one point per sample interval that had spend, stamped with its last request
 }
 
 type windowLine struct {
@@ -228,19 +229,32 @@ func (s Store) Compact(cutoff time.Time) error {
 	return nil
 }
 
-// Bucket sums spend per minute: one point per minute that had spend,
-// stamped with that minute's last request, in time order.
-func Bucket(spend []Spend) []Spend {
+// Bucket sums spend by the intervals between boundaries (the account's
+// sample times, sorted ascending): one point per interval that had spend,
+// stamped with its last request and holding its spend summed, in time
+// order. An interval is (a, b], so spend at a sample's time belongs to the
+// interval ending there; spend at or before the first boundary is one
+// point, and spend after the last another. Every window's samples are a
+// subset of the account's, and later samples come after the spend, so a
+// point stays in the interval its requests were in for every window and
+// SplitPlan credits it as it did the requests.
+func Bucket(spend []Spend, boundaries []time.Time) []Spend {
 	s := append([]Spend(nil), spend...)
 	sort.SliceStable(s, func(i, j int) bool { return s[i].At.Before(s[j].At) })
+	interval := func(at time.Time) int { // the count of boundaries before at
+		return sort.Search(len(boundaries), func(i int) bool { return !boundaries[i].Before(at) })
+	}
 	var out []Spend
+	last := -1
 	for _, p := range s {
-		if n := len(out); n > 0 && out[n-1].At.Truncate(time.Minute).Equal(p.At.Truncate(time.Minute)) {
+		k := interval(p.At)
+		if n := len(out); n > 0 && k == last {
 			out[n-1].At = p.At
 			out[n-1].USD += p.USD
 			continue
 		}
 		out = append(out, p)
+		last = k
 	}
 	return out
 }

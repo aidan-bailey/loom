@@ -364,9 +364,20 @@ func TestSessionCosts_ALatestSampleNotAvailableGivesNoPlan(t *testing.T) {
 	assert.Nil(t, ua.Plan)
 }
 
+// splitSamples are costSamples with one more inside the minute of a's last
+// requests (10:01:01 and 10:01:40 on): a per-minute bucket of a's spend
+// would move its 10:01:01 request past it.
+func splitSamples() []costs.Sample {
+	s := costSamples()
+	mid := costs.Sample{At: time.Date(2026, 12, 10, 10, 1, 30, 0, time.UTC), Available: true,
+		FiveHour: &account.Window{Pct: 18, ResetsAt: s[0].FiveHour.ResetsAt}}
+	return []costs.Sample{s[0], mid, s[1]}
+}
+
 func TestSessionCosts_AKilledSiblingKeepsItsShareOutOfTheSurvivors(t *testing.T) {
 	global, wsDir := t.TempDir(), t.TempDir()
-	seedSamples(t, global, costSamples())
+	samples := splitSamples()
+	seedSamples(t, global, samples)
 	m, a, b := twoSessions(t, global, wsDir)
 	costPass(t, m)
 	before := usageOfInst(t, m, b)
@@ -374,6 +385,13 @@ func TestSessionCosts_AKilledSiblingKeepsItsShareOutOfTheSurvivors(t *testing.T)
 	require.NotNil(t, before.Plan)
 	killedID := m.idOf(a)
 	_, spendA := expectedUsage(t, account.DefaultName, filepath.Dir(transcriptOf(a)))
+	mid := samples[1].At
+	var inMinuteBefore, pastMid bool
+	for _, p := range spendA {
+		inMinuteBefore = inMinuteBefore || (!p.At.Before(mid.Truncate(time.Minute)) && !p.At.After(mid))
+		pastMid = pastMid || p.At.After(mid)
+	}
+	require.True(t, inMinuteBefore && pastMid, "fixture precondition: a's spend straddles the middle sample inside one minute")
 
 	m.Deliver(KillResult{Instance: a, Title: a.Title})
 	out := m.Drain()
@@ -384,7 +402,7 @@ func TestSessionCosts_AKilledSiblingKeepsItsShareOutOfTheSurvivors(t *testing.T)
 	after := usageOfInst(t, m, b)
 	require.NotNil(t, after)
 	require.NotNil(t, after.Plan)
-	assert.InDelta(t, *before.Plan.FiveHour, *after.Plan.FiveHour, 1e-12, "the killed sibling's share is credited to no one")
+	assert.InDelta(t, *before.Plan.FiveHour, *after.Plan.FiveHour, 1e-9, "the killed sibling's share is credited to no one")
 
 	ended, err := m.costs.store.LoadEnded()
 	require.NoError(t, err)
@@ -392,7 +410,8 @@ func TestSessionCosts_AKilledSiblingKeepsItsShareOutOfTheSurvivors(t *testing.T)
 	assert.Equal(t, account.DefaultName, ended[0].Account)
 	assert.Equal(t, int64(killedID), ended[0].Session)
 	assert.Equal(t, "a", ended[0].Title)
-	assert.Equal(t, costs.Bucket(spendA), ended[0].Spend)
+	assert.Equal(t, costs.Bucket(spendA, sampleTimes(samples)), ended[0].Spend)
+	assert.Len(t, ended[0].Spend, 2, "one point either side of the middle sample")
 
 	// A restart over the same files: the survivor's estimate is unchanged.
 	b2 := transcriptInst(t, "b", transcriptOf(b))
@@ -426,13 +445,56 @@ func TestSessionCosts_AKillDuringThePassIsSettledByTheNext(t *testing.T) {
 	ended, err := m.costs.store.LoadEnded()
 	require.NoError(t, err)
 	require.Len(t, ended, 1)
-	assert.Equal(t, costs.Bucket(spendA), ended[0].Spend)
+	assert.Equal(t, costs.Bucket(spendA, sampleTimes(costSamples())), ended[0].Spend)
 	ub := usageOfInst(t, m, b)
 	require.NotNil(t, ub)
 	require.NotNil(t, ub.Plan)
 	sa, sb := sumSpend(spendA), sumSpend(spendB)
 	assert.InDelta(t, 20*sb/(sa+sb), *ub.Plan.FiveHour, 1e-9, "the killed session's spend stays in the total")
 	assert.NotContains(t, m.costs.results, m.idOf(a))
+}
+
+// A session killed while a usage probe is out waits for its sample, which
+// may be stamped before the kill: its spend is bucketed with it as a
+// boundary.
+func TestSessionCosts_AKillDuringAProbeWaitsForItsSample(t *testing.T) {
+	global := t.TempDir()
+	samples := costSamples()
+	seedSamples(t, global, samples)
+	m, a, b := twoSessions(t, global, "")
+	costPass(t, m)
+	_, spendA := expectedUsage(t, account.DefaultName, filepath.Dir(transcriptOf(a)))
+	m.gate(gateUsage).inFlight = true
+
+	m.Deliver(KillResult{Instance: a, Title: a.Title})
+	out := m.Drain()
+	require.Len(t, out.Jobs, 1, "the survivors are priced at once")
+	m.Deliver(out.Jobs[0]())
+	m.Drain()
+	ended, err := m.costs.store.LoadEnded()
+	require.NoError(t, err)
+	assert.Empty(t, ended, "held while the probe is out")
+	require.Len(t, m.costs.ended, 1)
+
+	// The probe lands with a sample stamped inside a's spend.
+	mid := splitSamples()[1]
+	m.Deliver(gatedResult{kind: gateUsage, result: usageResult{
+		results: map[string]account.Usage{account.DefaultName: {At: mid.At, Available: true, FiveHour: mid.FiveHour}},
+	}})
+	out = m.Drain()
+	require.Len(t, out.Jobs, 1, "the round settles the held session")
+	m.Deliver(out.Jobs[0]())
+	m.Drain()
+
+	ended, err = m.costs.store.LoadEnded()
+	require.NoError(t, err)
+	require.Len(t, ended, 1)
+	assert.Equal(t, costs.Bucket(spendA, sampleTimes(splitSamples())), ended[0].Spend, "the probe's sample is a boundary")
+	assert.Equal(t, sampleTimes(splitSamples()), sampleTimes(m.costs.samples[account.DefaultName]), "kept in time order")
+	assert.Empty(t, m.costs.ended)
+	ub := usageOfInst(t, m, b)
+	require.NotNil(t, ub)
+	require.NotNil(t, ub.Plan)
 }
 
 func TestSessionCosts_TheEstimateSurvivesARestart(t *testing.T) {

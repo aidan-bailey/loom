@@ -126,8 +126,9 @@ func (m *Model) RequestUsageProbe() {
 // the same as API-key auth, and only `claude auth status` can tell the
 // strip to say "logged out" rather than "n/a".
 //
-// Each answer is also appended to the cost pass's samples, which the
-// probe job has already written to samples.jsonl.
+// Each answer is also added to the cost pass's samples, which the probe job
+// has already written to samples.jsonl, and a killed session the cost pass
+// held back for the round is settled.
 //
 // Every round bumps usageGen, which republishes AccountsChanged even when
 // the round changed nothing the account view holds (publishState).
@@ -141,7 +142,13 @@ func (m *Model) deliverUsage(msg usageResult) {
 			rereadDefault = rereadDefault || name == account.DefaultName
 		}
 		m.usage[name] = accountUsage{last: u}
-		m.costs.samples[name] = append(m.costs.samples[name], sampleOf(u))
+		m.costs.samples[name] = appendSample(m.costs.samples[name], sampleOf(u))
+	}
+	// A killed session's spend waits for the probe out at its kill
+	// (maybeSessionCosts): settle it now.
+	if len(m.costs.ended) > 0 {
+		m.gate(gateCosts).request()
+		m.maybeSessionCosts()
 	}
 	for name, err := range msg.errs {
 		cur := m.usage[name]

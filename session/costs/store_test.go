@@ -209,12 +209,46 @@ func TestStore_CompactLeavesTheEstimateUnchanged(t *testing.T) {
 }
 
 func TestBucket(t *testing.T) {
+	samples := []time.Time{minute(10), minute(20), minute(30)}
 	got := Bucket([]Spend{
-		sp(minute(1).Add(40*time.Second), 0.25),
-		sp(minute(1).Add(10*time.Second), 0.5),
-		sp(minute(2).Add(5*time.Second), 1),
-		sp(minute(1).Add(59*time.Second), 0.25),
-	})
-	assert.Equal(t, []Spend{sp(minute(1).Add(59*time.Second), 1), sp(minute(2).Add(5*time.Second), 1)}, got)
-	assert.Empty(t, Bucket(nil))
+		sp(minute(15), 0.25),
+		sp(minute(12), 0.5),
+		sp(minute(20), 1), // at a sample: the interval ending there
+		sp(minute(25), 2),
+		sp(minute(5), 4),  // before the first sample
+		sp(minute(10), 8), // at the first sample: before it too
+		sp(minute(31), 16),
+		sp(minute(40), 32), // after the last sample: one point
+	}, samples)
+	assert.Equal(t, []Spend{
+		sp(minute(10), 12),
+		sp(minute(20), 1.75),
+		sp(minute(25), 2),
+		sp(minute(40), 48),
+	}, got)
+	assert.Empty(t, Bucket(nil, samples))
+	assert.Equal(t, []Spend{sp(minute(40), 63)}, Bucket([]Spend{sp(minute(15), 31), sp(minute(40), 32)}, nil), "no sample: one point")
+}
+
+// TestBucket_KeepsTheSplitExact: the ended spend bucketed by the samples
+// gives every live session the share the unbucketed spend gave, whichever
+// window, after compaction too.
+func TestBucket_KeepsTheSplitExact(t *testing.T) {
+	samples := []Sample{
+		{At: minute(0), Available: true, FiveHour: win(10, time.Time{}), SevenDay: win(1, time.Time{})},
+		{At: minute(10), Available: true, FiveHour: win(14, time.Time{})},
+		{At: minute(20), Available: true, FiveHour: win(20, time.Time{}), SevenDay: win(5, time.Time{})},
+	}
+	live := map[string][]Spend{"live": {sp(minute(5), 1), sp(minute(15), 3)}}
+	ended := []Spend{sp(minute(9), 1), sp(minute(10), 2), sp(minute(11), 1), sp(minute(19), 1), sp(minute(25), 7)}
+	var times []time.Time
+	for _, s := range samples {
+		times = append(times, s.At)
+	}
+
+	want := SplitPlan(samples, live, ended)
+	got := SplitPlan(samples, live, Bucket(ended, times))
+	assert.InDelta(t, *want["live"].FiveHour, *got["live"].FiveHour, 1e-12)
+	assert.InDelta(t, *want["live"].SevenDay, *got["live"].SevenDay, 1e-12)
+	assert.Len(t, Bucket(ended, times), 3)
 }
