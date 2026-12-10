@@ -60,6 +60,15 @@ The push request of the session: 200 with its notices, 409 with the model's own 
 - Client: `push`
 - Response: `Notices`
 
+### `POST /api/v1/sessions/{id}/land`
+
+Fast-forwards the workspace's base branch (the one sessions are cut from) to the session branch's tip in the local repository, pushing nothing: `{base, head, already, notices}`, `already` when the branch was on it before. Every refusal is the model's 409 with its words: uncommitted or untracked files in the session's worktree, a branch with no commits, a base that moved since the session branched (merge it into the session first), a base checked out with uncommitted changes, or no local base branch. Past 30 s it is 202 `{"pending": true}` for a phone and 503 for a token.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `land`
+- Response: `Landed`
+
 ### `GET /api/v1/sessions/{id}/message`
 
 The session's last message as a tree of plain nodes (`markdown.go`) with the text it was built from: `{text, blocks, truncated}`. No screen draws it now, and the route stays. A workspace terminal is no session of the app's: 404.
@@ -763,6 +772,13 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 
 - `worker`: `string`
 - `credential`: `string`
+
+### `Landed`
+
+- `base`: `string`
+- `head`: `string`
+- `already`: `boolean`
+- `notices`: `Notice[] | null`
 
 ### `LaunchDefaults`
 

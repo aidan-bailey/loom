@@ -11,12 +11,15 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aidan-bailey/loom/internal/devsandbox"
+	internalexec "github.com/aidan-bailey/loom/internal/exec"
 	"github.com/aidan-bailey/loom/session/tmux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -308,8 +311,36 @@ func TestE2E_Web_SessionLifecycleOverHTTP(t *testing.T) {
 		return strings.Contains(paneText(t, sb, tmux.ToLoomTmuxName("webkeeper")), "commands: work N")
 	}, uiTimeout, 100*time.Millisecond, "the fake agent came up")
 
-	// Pause, resume, kill: each answered when the model has done it.
+	// Land: the session commits a file in its worktree, and the local base
+	// branch fast-forwards to the branch's tip, nothing pushed.
 	path := fmt.Sprintf("/api/v1/sessions/%d/", created.ID)
+	status, body = web.call(http.MethodGet, strings.TrimSuffix(path, "/"), nil)
+	require.Equal(t, http.StatusOK, status, string(body))
+	var detail struct {
+		Worktree string `json:"worktree"`
+	}
+	require.NoError(t, json.Unmarshal(body, &detail))
+	require.NotEmpty(t, detail.Worktree, "the session's worktree: %s", body)
+	require.NoError(t, os.WriteFile(filepath.Join(detail.Worktree, "landed.txt"), []byte("landed\n"), 0o644))
+	for _, args := range [][]string{{"add", "-A"}, {"commit", "-q", "--no-verify", "-m", "landed"}} {
+		c := internalexec.GitCommand(context.Background(), detail.Worktree, args...)
+		c.Env = append(c.Env, "GIT_AUTHOR_NAME=e2e", "GIT_AUTHOR_EMAIL=e2e@example.invalid", "GIT_COMMITTER_NAME=e2e", "GIT_COMMITTER_EMAIL=e2e@example.invalid")
+		out, err := c.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+	}
+	status, body = web.call(http.MethodPost, path+"land", nil)
+	require.Equal(t, http.StatusOK, status, string(body))
+	var landed struct {
+		Base    string `json:"base"`
+		Head    string `json:"head"`
+		Already bool   `json:"already"`
+	}
+	require.NoError(t, json.Unmarshal(body, &landed))
+	assert.Equal(t, "main", landed.Base)
+	assert.False(t, landed.Already)
+	assert.Equal(t, strings.TrimSpace(gitOut(t, sb.RepoDir(), "rev-parse", "refs/heads/main")), landed.Head, "main is at the tip the answer names")
+
+	// Pause, resume, kill: each answered when the model has done it.
 	status, body = web.call(http.MethodPost, path+"pause", nil)
 	require.Equal(t, http.StatusOK, status, string(body))
 	assert.False(t, hasSession(sb, "webkeeper"), "pausing ended the agent's tmux session")

@@ -1757,3 +1757,80 @@ func TestIntegration_ACreateRecordsItsTokenAndTheTokenReachesTheSession(t *testi
 	require.Equal(t, http.StatusOK, status, string(out))
 	assert.JSONEq(t, `[{"name":"toy","label":"toy"}]`, string(out))
 }
+
+// apiOnBranch is a Running session whose worktree, a separate directory, is on
+// the new branch b-<title> with one commit of its own, branched from main of
+// repo at its init commit. It returns the instance, the repo and the branch's
+// tip.
+func apiOnBranch(t *testing.T, title string) (inst *session.Instance, repo, tip string) {
+	t.Helper()
+	repo = t.TempDir()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		out, err := c.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+		return strings.TrimSpace(string(out))
+	}
+	git(repo, "init", "-q", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "notes.md"), []byte("one\n"), 0o644))
+	git(repo, "add", ".")
+	git(repo, "commit", "-qm", "init")
+	base := git(repo, "rev-parse", "HEAD")
+	tree := filepath.Join(t.TempDir(), title)
+	git(repo, "worktree", "add", "-q", "-b", "b-"+title, tree)
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "landed.txt"), []byte("landed\n"), 0o644))
+	git(tree, "add", "landed.txt")
+	git(tree, "commit", "-qm", "land me")
+	tip = git(tree, "rev-parse", "HEAD")
+	inst, err := session.FromInstanceData(session.InstanceData{
+		Title: title, Path: repo, Status: session.Paused, Program: "claude",
+		Worktree: session.GitWorktreeData{RepoPath: repo, WorktreePath: tree, SessionName: title, BranchName: "b-" + title, BaseCommitSHA: base},
+	}, t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, inst.TransitionTo(session.Running))
+	return inst, repo, tip
+}
+
+func TestAPI_LandFastForwardsTheBaseAndAnswersItsTip(t *testing.T) {
+	inst, repo, tip := apiOnBranch(t, "live")
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst}})
+	id := env.ids["live"]
+	path := fmt.Sprintf("/api/v1/sessions/%d/land", id)
+
+	ch := env.async(http.MethodPost, path, nil)
+	job := env.heldJob()
+	env.finish(job())
+	got := env.answer(ch)
+
+	require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
+	var landed landedJSON
+	require.NoError(t, json.Unmarshal(got.body, &landed))
+	assert.Equal(t, landedJSON{Base: "main", Head: tip, Already: false, Notices: []noticeJSON{}}, landed)
+	out, err := exec.Command("git", "-C", repo, "rev-parse", "refs/heads/main").Output()
+	require.NoError(t, err)
+	assert.Equal(t, tip, strings.TrimSpace(string(out)), "main moved to the branch's tip")
+	assert.Equal(t, []loggedAction{{device: "phone", name: "land", session: id, result: "200 ok"}}, env.logged())
+
+	ch = env.async(http.MethodPost, path, nil)
+	job = env.heldJob()
+	env.finish(job())
+	got = env.answer(ch)
+	require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
+	assert.Contains(t, string(got.body), `"already":true`, "a repeat finds the branch already on the base")
+}
+
+func TestAPI_ALandTheModelRefusesIs409WithItsText(t *testing.T) {
+	inst, _, _ := apiOnBranch(t, "live")
+	require.NoError(t, os.WriteFile(filepath.Join(inst.GetWorktreePath(), "stray.txt"), []byte("x\n"), 0o644))
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst}})
+
+	ch := env.async(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/land", env.ids["live"]), nil)
+	job := env.heldJob()
+	env.finish(job())
+	got := env.answer(ch)
+
+	require.Equal(t, http.StatusConflict, got.status, "body: %s", got.body)
+	assert.Equal(t, "land live: the worktree has 1 uncommitted file: commit or push them first", apiErrorOf(t, got.body))
+}

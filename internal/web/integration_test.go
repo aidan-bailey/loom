@@ -736,6 +736,7 @@ func TestIntegrationListener_ASessionAnotherCallerCreatedIs404OnEveryIDRoute(t *
 		{http.MethodPost, "flow/answer", `{"run":"r","key":"k","answer":"a"}`},
 		{http.MethodGet, "jobs/1/log", ""},
 		{http.MethodPost, "push", ""},
+		{http.MethodPost, "land", ""},
 	}
 	do := func(title, suffix, method, body string) (int, []byte) {
 		return answerOf(t, integrationDo(t, addr, tokens["weaver"], method, fmt.Sprintf("/api/v1/sessions/%d/%s", env.ids[title], suffix), body))

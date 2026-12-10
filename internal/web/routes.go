@@ -308,6 +308,10 @@ func (l *Layer) routes() []route {
 			doc: lifecycleDoc("push"),
 		}, l.sessionOp(core.Core.Push)),
 		typed(l, spec{
+			method: http.MethodPost, path: "/api/v1/sessions/{id}/land", integration: true, log: "land", client: "land", ok: http.StatusOK,
+			doc: "Fast-forwards the workspace's base branch (the one sessions are cut from) to the session branch's tip in the local repository, pushing nothing: `{base, head, already, notices}`, `already` when the branch was on it before. Every refusal is the model's 409 with its words: uncommitted or untracked files in the session's worktree, a branch with no commits, a base that moved since the session branched (merge it into the session first), a base checked out with uncommitted changes, or no local base branch. Past " + strconv.Itoa(int(replyWait/time.Second)) + " s it is 202 `{\"pending\": true}` for a phone and 503 for a token.",
+		}, l.landSession),
+		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/sessions/{id}/message", log: "message", client: "message", ok: http.StatusOK,
 			doc: "The session's last message as a tree of plain nodes (`markdown.go`) with the text it was built from: `{text, blocks, truncated}`. No screen draws it now, and the route stays. A workspace terminal is no session of the app's: 404.",
 		}, l.message),

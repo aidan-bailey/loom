@@ -591,3 +591,8 @@ WeaverBody.api_key?: string
 WeaverBody.url?: string
 LaunchDefaults.usage: Usage[] | null
 LaunchDefaults.usage_stale_after_s: number
+Landed.already: boolean
+Landed.base: string
+Landed.head: string
+Landed.notices: Notice[] | null
+POST /api/v1/sessions/{id}/land resp=Landed ok=200

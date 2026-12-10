@@ -173,6 +173,28 @@ func (l *Layer) sessionOp(op func(core.Core, core.InstanceID, core.ReqID)) func(
 	}
 }
 
+// landedJSON is a land's answer: the base branch, its tip after landing and
+// whether the branch was already on it, with the request's notices.
+type landedJSON struct {
+	Base    string       `json:"base"`
+	Head    string       `json:"head"`
+	Already bool         `json:"already"`
+	Notices []noticeJSON `json:"notices"`
+}
+
+// landSession lands the session's branch on its local base branch.
+func (l *Layer) landSession(c *call, _ struct{}) (landedJSON, error) {
+	id, err := c.session()
+	if err != nil {
+		return landedJSON{}, err
+	}
+	notes, reply, err := c.request(func(req core.ReqID) { l.client.Land(id, req) })
+	if err != nil {
+		return landedJSON{}, err
+	}
+	return landedJSON{Base: reply.Landing.Base, Head: reply.Landing.Head, Already: reply.Landing.Already, Notices: notes}, nil
+}
+
 // sendBody is POST /api/v1/sessions/{id}/send.
 type sendBody struct {
 	Text string `json:"text"`
