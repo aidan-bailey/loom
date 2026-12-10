@@ -199,6 +199,23 @@ func TestFeed_AStateChangeIsASessionEventForItsOwnerOnly(t *testing.T) {
 	feedNone(t, theirs, 100*time.Millisecond)
 }
 
+func TestFeed_AnOpenedAskIsASessionEventWithinASecond(t *testing.T) {
+	e := newFeedEnv(t, "weaver")
+	e.f.mu.Lock()
+	e.f.every = publishEvery // the flusher's real interval
+	e.f.mu.Unlock()
+	v := owned(1, "mine", "weaver")
+	e.put(v)
+	sub, _ := e.open("weaver")
+
+	at := time.Now()
+	v.Asks = []core.AskView{{ID: "ask-1", Kind: "question", Opened: at}}
+	e.put(v)
+	got := feedExpect[feedSessionJSON](t, sub, "session")
+	assert.Less(t, time.Since(at), time.Second)
+	require.Len(t, got.Session.Asks, 1)
+}
+
 func TestFeed_ANewSessionIsASessionEventAndARemovedOneIsGone(t *testing.T) {
 	e := newFeedEnv(t, "weaver", "other")
 	e.put(owned(2, "theirs", "other"))
@@ -358,7 +375,7 @@ func TestIntegrationStream_NeedsABearerAndTakesGetOnly(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, w.Code)
 }
 
-func TestIntegrationStream_AStatusChangeAndAnAskArriveWithinASecond(t *testing.T) {
+func TestIntegrationStream_AStatusChangeArrivesWithinASecond(t *testing.T) {
 	mine, theirs := ownedInstance(t, "mine", "weaver"), ownedInstance(t, "theirs", "other")
 	env, addr, tokens := integrationEnv(t, []*session.Instance{mine, theirs, ownedInstance(t, "phones", "")}, "weaver", "other")
 
