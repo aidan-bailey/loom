@@ -309,7 +309,7 @@ func (l *Layer) routes() []route {
 		}, l.sessionOp(core.Core.Push)),
 		typed(l, spec{
 			method: http.MethodPost, path: "/api/v1/sessions/{id}/land", integration: true, log: "land", client: "land", ok: http.StatusOK,
-			doc: "Fast-forwards the workspace's base branch (the one sessions are cut from) to the session branch's tip in the local repository, pushing nothing: `{base, head, already, notices}`, `already` when the branch was on it before. Every refusal is the model's 409 with its words: uncommitted or untracked files in the session's worktree, a branch with no commits, a base that moved since the session branched (merge it into the session first), a base checked out with uncommitted changes, or no local base branch. Past " + strconv.Itoa(int(replyWait/time.Second)) + " s it is 202 `{\"pending\": true}` for a phone and 503 for a token.",
+			doc: "Fast-forwards the workspace's base branch (the one sessions are cut from) to the session branch's tip in the local repository, pushing nothing; the repository's post-merge hook runs in a checked-out base. `{base, head, already, notices}`, `already` when the branch was on it before. Refused with the model's 409 and its words, changing nothing: a paused, unstarted or busy session, uncommitted files in the session or the base checkout, a branch with no commits or not cut from the base, a base that moved or is being rebased or bisected, no local base branch. Past " + strconv.Itoa(int(replyWait/time.Second)) + " s it is 202 `{\"pending\": true}` for a phone and 503 for a token.",
 		}, l.landSession),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/sessions/{id}/message", log: "message", client: "message", ok: http.StatusOK,
