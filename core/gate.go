@@ -42,6 +42,9 @@ const (
 	// gateArchiveProbe throttles the probe of failing archive bases
 	// (maybeArchiveProbe).
 	gateArchiveProbe
+	// gateCosts throttles the cost pass over Claude sessions' transcripts
+	// (maybeSessionCosts).
+	gateCosts
 
 	numGateKinds
 )
@@ -73,6 +76,8 @@ func (k gateKind) String() string {
 		return "feedback_issues"
 	case gateArchiveProbe:
 		return "archive_probe"
+	case gateCosts:
+		return "costs"
 	}
 	return "unknown"
 }
@@ -93,6 +98,8 @@ var gateIntervals = [numGateKinds]time.Duration{
 	gateFeedbackIssues: feedbackIssuesInterval,
 	// gateArchiveProbe probes a failing archive base every ten minutes.
 	gateArchiveProbe: archiveProbeInterval,
+	// gateCosts prices the Claude sessions every 30 seconds.
+	gateCosts: costsInterval,
 	// gateAccountsRefresh stays 0: refreshes run on events (an account
 	// appeared, a login, a probe losing access), never on a cadence.
 	// gateClaudeTmp stays 0 too: sweeps run when a workspace loads.
@@ -229,5 +236,7 @@ func (m *Model) redispatch(kind gateKind) {
 		m.maybeQueue()
 	case gateFeedback:
 		m.maybeGroupFeedback()
+	case gateCosts:
+		m.maybeSessionCosts()
 	}
 }

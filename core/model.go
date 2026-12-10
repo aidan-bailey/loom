@@ -293,6 +293,9 @@ type Model struct {
 	// attention is the stop classifier (attention.go).
 	attention *attentionState
 
+	// costs is the cost pass's state (session_costs.go).
+	costs *costState
+
 	// flows is each session's flows as the last look found them, and their
 	// pricings (flows.go); made on first use.
 	flows map[InstanceID]*flowState
@@ -345,6 +348,7 @@ func newModel(o Options) *Model {
 		queue:     newQueueState(),
 		feedback:  &feedbackState{inbox: feedback.Empty()},
 		attention: newAttentionState(),
+		costs:     newCostState(),
 		build:     o.Build,
 	}
 }
@@ -576,6 +580,8 @@ func (m *Model) Deliver(msg any) {
 		m.deliverAccountsRefreshed(msg)
 	case usageResult:
 		m.deliverUsage(msg)
+	case costResult:
+		m.deliverSessionCosts(msg)
 	case buildSweepResult:
 		m.deliverBuildSweep(msg)
 	case jobNoticeBuilt:

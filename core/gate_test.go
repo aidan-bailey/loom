@@ -31,6 +31,9 @@ func TestGateIntervalsUseEachJobsInterval(t *testing.T) {
 	assert.Equal(t, 60*time.Second, watchInterval)
 	assert.Equal(t, "watch", gateWatch.String())
 	assert.Equal(t, feedbackIssuesInterval, gateIntervals[gateFeedbackIssues])
+	assert.Equal(t, costsInterval, gateIntervals[gateCosts])
+	assert.Equal(t, 30*time.Second, costsInterval)
+	assert.Equal(t, "costs", gateCosts.String())
 	assert.Zero(t, gateIntervals[gateAccountsRefresh], "account refreshes run on events, not a cadence")
 }
 
@@ -146,7 +149,7 @@ func TestDispatchGatedSkipsBuildWhenNotDue(t *testing.T) {
 
 func TestGatedDeliveryDisarmsFirst(t *testing.T) {
 	m := NewForTest(Options{})
-	for _, kind := range []gateKind{gateRoster, gateHookScan, gateGH, gateUsage, gateAccountsRefresh, gateBuildSweep, gateQueue, gateFeedback, gateFeedbackIssues, gateArchiveProbe} {
+	for _, kind := range []gateKind{gateRoster, gateHookScan, gateGH, gateUsage, gateAccountsRefresh, gateBuildSweep, gateQueue, gateFeedback, gateFeedbackIssues, gateArchiveProbe, gateCosts} {
 		m.gate(kind).inFlight = true
 		// A result no case handles, and a nil one, disarm all the
 		// same: disarming belongs to the wrapper, not the handler.
@@ -294,6 +297,12 @@ func TestProductionGatedJobsYieldOneResult(t *testing.T) {
 		require.True(t, ok, "a gated job must deliver a gatedResult")
 		require.Equal(t, gateFeedback, gr.kind)
 		assert.IsType(t, groupResult{}, gr.result)
+	})
+
+	t.Run("costs", func(t *testing.T) {
+		m := costModel(t, "", "", transcriptInst(t, "priced", costProject(t, costConvB)))
+		result := inner(t, m, m.maybeSessionCosts(), gateCosts)
+		assert.IsType(t, costResult{}, result)
 	})
 
 	t.Run("feedback_issues", func(t *testing.T) {

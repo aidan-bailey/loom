@@ -1,12 +1,14 @@
 package core
 
 import (
+	"sort"
 	"sync"
 	"time"
 
 	"github.com/aidan-bailey/loom/account"
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
 	"github.com/aidan-bailey/loom/log"
+	"github.com/aidan-bailey/loom/session/costs"
 )
 
 // usageInterval is the usage probes' cadence. Plan usage moves slowly and
@@ -19,6 +21,12 @@ const usageInterval = 2 * time.Minute
 // and show its age: two probe intervals, so one late probe dims nothing. The
 // TUI and the phone both read it.
 const UsageStaleAfter = 2 * usageInterval
+
+// probeForSessions says a running Claude session alone is reason to probe
+// (claudeRunning). core's tests turn it off, as they do the flow looks: in
+// a loop test it would run the session's real claude binary, and it adds a
+// background job to every count they make; the usage tests turn it back on.
+var probeForSessions = true
 
 // usageTarget is one account to probe. dir is its config dir, "" for the
 // default account.
@@ -33,8 +41,11 @@ type usageResult struct {
 
 // usageProbeJob probes every target in parallel and returns one result.
 // Each probe runs in its account's config dir (the main dir for default)
-// so no project entry is recorded for an arbitrary directory.
-func usageProbeJob(program, mainDir string, targets []usageTarget, r internalexec.Executor) Job {
+// so no project entry is recorded for an arbitrary directory. Before it
+// returns, it appends each answer to store's samples.jsonl (store's Dir ""
+// persists nothing), which the cost pass's plan split reads; a failed
+// append is logged.
+func usageProbeJob(program, mainDir string, targets []usageTarget, r internalexec.Executor, store costs.Store) Job {
 	return func() any {
 		msg := usageResult{results: map[string]account.Usage{}, errs: map[string]error{}}
 		var mu sync.Mutex
@@ -58,18 +69,31 @@ func usageProbeJob(program, mainDir string, targets []usageTarget, r internalexe
 			}(t)
 		}
 		wg.Wait()
+		if store.Dir != "" {
+			names := make([]string, 0, len(msg.results))
+			for name := range msg.results {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				if err := store.AppendSamples(name, []costs.Sample{sampleOf(msg.results[name])}); err != nil {
+					log.For("core").Error("costs.sample_append_failed", "account", name, "err", err)
+				}
+			}
+		}
 		return msg
 	}
 }
 
 // maybeUsageProbe dispatches a probe round when gateUsage is due, an extra
-// account exists, and a Claude CLI is configured. It reads the registry as
+// account exists or a Claude session runs (claudeRunning: the cost pass
+// splits its plan windows by the samples), and a Claude CLI is configured. It reads the registry as
 // the health tick last reloaded it (maybeReloadAccounts): a builder that
 // returns nil leaves the gate due, so it runs again on the very next tick.
 // Loop goroutine only.
 func (m *Model) maybeUsageProbe() bool {
 	return m.dispatchGated(gateUsage, time.Now(), func() Job {
-		if !m.HasExtraAccounts() {
+		if !m.HasExtraAccounts() && !(probeForSessions && m.claudeRunning()) {
 			return nil
 		}
 		program := m.ClaudeProgram()
@@ -77,10 +101,12 @@ func (m *Model) maybeUsageProbe() bool {
 			return nil
 		}
 		targets := []usageTarget{{name: account.DefaultName}}
-		for _, a := range m.accounts.Accounts {
-			targets = append(targets, usageTarget{name: a.Name, dir: a.Dir})
+		if m.accounts != nil {
+			for _, a := range m.accounts.Accounts {
+				targets = append(targets, usageTarget{name: a.Name, dir: a.Dir})
+			}
 		}
-		return usageProbeJob(program, m.MainConfigDir(), targets, internalexec.Default{})
+		return usageProbeJob(program, m.MainConfigDir(), targets, internalexec.Default{}, m.costs.store)
 	})
 }
 
@@ -100,6 +126,9 @@ func (m *Model) RequestUsageProbe() {
 // the same as API-key auth, and only `claude auth status` can tell the
 // strip to say "logged out" rather than "n/a".
 //
+// Each answer is also appended to the cost pass's samples, which the
+// probe job has already written to samples.jsonl.
+//
 // Every round bumps usageGen, which republishes AccountsChanged even when
 // the round changed nothing the account view holds (publishState).
 func (m *Model) deliverUsage(msg usageResult) {
@@ -112,6 +141,7 @@ func (m *Model) deliverUsage(msg usageResult) {
 			rereadDefault = rereadDefault || name == account.DefaultName
 		}
 		m.usage[name] = accountUsage{last: u}
+		m.costs.samples[name] = append(m.costs.samples[name], sampleOf(u))
 	}
 	for name, err := range msg.errs {
 		cur := m.usage[name]

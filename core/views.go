@@ -112,6 +112,7 @@ func (m *Model) viewOf(inst *session.Instance) InstanceView {
 		v.Verdict, v.VerdictGist, v.VerdictStop, v.VerdictPending = m.verdictOf(inst)
 	}
 	v.Flows = m.flowSummaries(v.ID)
+	v.Usage = m.usageOf(v.ID)
 	if screen, changed := inst.Mockup(); screen != "" {
 		start := inst.TurnStart()
 		v.Mockup = MockupView{Screen: screen, Changed: changed, Fresh: !start.IsZero() && !changed.Before(start)}
@@ -182,8 +183,8 @@ func (m *Model) publishViews() []Event {
 	return events
 }
 
-// cloneViews deep-copies views: the slice and each view's Subagents, Asks
-// and Flows, the fields that refer to shared memory. Its other reference fields
+// cloneViews deep-copies views: the slice and each view's Subagents, Asks,
+// Flows and Usage, the fields that refer to shared memory. Its other reference fields
 // (strings, Diff.Error, StatusSince's location) are immutable.
 func cloneViews(views []InstanceView) []InstanceView {
 	out := slices.Clone(views)
@@ -191,6 +192,7 @@ func cloneViews(views []InstanceView) []InstanceView {
 		out[i].Subagents = slices.Clone(out[i].Subagents)
 		out[i].Asks = cloneAsks(out[i].Asks)
 		out[i].Flows = cloneFlows(out[i].Flows)
+		out[i].Usage = cloneUsage(out[i].Usage)
 	}
 	return out
 }

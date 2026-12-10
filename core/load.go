@@ -230,6 +230,7 @@ func (m *Model) Boot() []Event {
 	m.bootQueue()
 	m.bootFeedback()
 	m.bootAttention()
+	m.bootSessionCosts()
 	events := m.out.Events
 	m.out.Events = nil
 	return events

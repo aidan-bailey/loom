@@ -32,6 +32,9 @@ func TestMain(m *testing.M) {
 	// a background job to every count the tests make; the flow tests turn
 	// them on (newFlowFixture).
 	flowLooksOn = false
+	// No usage probe for a running Claude session alone: in a loop test it
+	// would run the real claude binary; the usage tests turn it on.
+	probeForSessions = false
 	os.Exit(runTests(m))
 }
 

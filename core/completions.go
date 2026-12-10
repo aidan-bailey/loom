@@ -265,7 +265,12 @@ func (m *Model) deliverRecover(r RecoverResult) {
 // pane's shell was already ended inside the kill's job (Instance.Kill closes
 // it by name), and the TUI's prune after ClientsStale releases its client.
 func (m *Model) deliverKill(r KillResult) {
+	ended := m.endCosts(r.Instance)
 	m.removeEverywhere(r.Instance)
+	if ended {
+		// After the removal, so the pass prices the survivors alone.
+		m.maybeSessionCosts()
+	}
 	m.notifyErr(r.Notice)
 	if r.Trash != "" {
 		m.spawnBackground(removeTrash(r.Trash))

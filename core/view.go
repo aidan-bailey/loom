@@ -7,6 +7,7 @@ import (
 	"github.com/aidan-bailey/loom/internal/flowview"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
+	"github.com/aidan-bailey/loom/session/costs"
 	"github.com/aidan-bailey/loom/session/git"
 	"github.com/aidan-bailey/loom/session/github"
 	"github.com/aidan-bailey/loom/session/subagent"
@@ -68,6 +69,12 @@ type InstanceView struct {
 	// Flows are the flows of the session's worktree as the model last
 	// found them (core/flows.go), newest first; nil for none.
 	Flows []FlowSummary
+	// Usage is the session's cost at API list prices, its tokens and its
+	// estimated share of its account's plan windows, as the last cost pass
+	// found them (core/session_costs.go). nil for a session that is not
+	// Claude or is a workspace terminal, has no chat dir or transcript yet,
+	// had a file fail to read in the last pass, or before the first pass.
+	Usage *costs.SessionUsage
 	// RemoteSession is the ID in the session's Remote Control link,
 	// https://claude.ai/code/<RemoteSession>. The model takes it from the
 	// roster's entry for the worktree (session.RosterEntry.RemoteSession),

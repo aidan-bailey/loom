@@ -116,9 +116,14 @@ func (m *Model) tickInst(selected []*session.Instance) {
 	m.maybeReloadAccounts()
 
 	// Account plan usage, on its own 2-minute cadence (see
-	// maybeUsageProbe). nil when not due, in flight, or no extra
-	// account is registered.
+	// maybeUsageProbe). nil when not due, in flight, or neither an extra
+	// account is registered nor a Claude session runs.
 	m.maybeUsageProbe()
+
+	// Every Claude session's cost and plan share, on its own 30-second
+	// cadence (see maybeSessionCosts). Nothing when none is served and no
+	// killed one waits, or a pass is in flight.
+	m.maybeSessionCosts()
 
 	// Claude temp-dir sweeps queued by workspace loads (see
 	// requestClaudeTmpSweep). Nothing when none is queued or one runs.
