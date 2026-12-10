@@ -78,26 +78,28 @@ func TestFile_MatchesTheScript(t *testing.T) {
 		assert.InDelta(t, want.USDThinking, got.USDThinking, 1e-9, id)
 	}
 
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 not installed: the golden file is not checked against the script")
-	}
-	for _, main := range conversations {
-		id := strings.TrimSuffix(filepath.Base(main), ".jsonl")
-		abs, err := filepath.Abs(main)
-		require.NoError(t, err)
-		cmd := exec.Command("python3", "flow/lib/agent_costs.py", "session", abs)
-		cmd.Dir = filepath.Join("..", "..")
-		cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1")
-		out, err := cmd.Output()
-		require.NoError(t, err, id)
-		m := commentRE.FindSubmatch(out)
-		require.NotNil(t, m, "the script's agent-costs comment: %s", out)
-		var comment struct {
-			Total scriptTotal `json:"total"`
+	t.Run("the golden file equals the script", func(t *testing.T) {
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed: the golden file is not checked against the script")
 		}
-		require.NoError(t, json.Unmarshal(m[1], &comment))
-		assert.Equal(t, golden[id], comment.Total, "%s: testdata/script_figures.json has drifted from agent_costs.py", id)
-	}
+		for _, main := range conversations {
+			id := strings.TrimSuffix(filepath.Base(main), ".jsonl")
+			abs, err := filepath.Abs(main)
+			require.NoError(t, err)
+			cmd := exec.Command("python3", "flow/lib/agent_costs.py", "session", abs)
+			cmd.Dir = filepath.Join("..", "..")
+			cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1")
+			out, err := cmd.Output()
+			require.NoError(t, err, id)
+			m := commentRE.FindSubmatch(out)
+			require.NotNil(t, m, "the script's agent-costs comment: %s", out)
+			var comment struct {
+				Total scriptTotal `json:"total"`
+			}
+			require.NoError(t, json.Unmarshal(m[1], &comment))
+			assert.Equal(t, golden[id], comment.Total, "%s: testdata/script_figures.json has drifted from agent_costs.py", id)
+		}
+	})
 }
 
 func TestFile_ThePartsOfTheFixture(t *testing.T) {

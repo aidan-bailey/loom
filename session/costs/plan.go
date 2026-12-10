@@ -1,6 +1,7 @@
 package costs
 
 import (
+	"fmt"
 	"sort"
 	"time"
 
@@ -33,6 +34,9 @@ func SplitPlan[K comparable](samples []Sample, sessions map[K][]Spend, ended []S
 	for k, s := range sessions {
 		live = append(live, keyed[K]{k, newSpendLine(s)})
 	}
+	// A fixed order, not the map's: float sums in another order can differ
+	// by an ulp, and a restart must give the same figures.
+	sort.SliceStable(live, func(i, j int) bool { return fmt.Sprint(live[i].key) < fmt.Sprint(live[j].key) })
 	gone := newSpendLine(ended)
 
 	fiveHour := splitWindow(sorted, func(s Sample) *account.Window { return s.FiveHour }, live, gone)

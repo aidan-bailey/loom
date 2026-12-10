@@ -85,6 +85,13 @@ func (f *File) Update(path string) error {
 		if !errors.Is(err, io.EOF) {
 			return fmt.Errorf("costs: read %s: %w", path, err)
 		}
+		// A whole object without its newline is read at once, so a record
+		// whose newline is late is counted now, as the script, reading to
+		// the end of the file, would count it. Where the two differ: if the
+		// line later continues (more bytes before its newline), the script
+		// reads the joined line, which no longer parses, and counts nothing,
+		// while this has already counted the object. Claude writes each
+		// record with its newline, so a line never continues.
 		if len(line) > 0 && wholeObject(line) {
 			f.record(line)
 			f.offset += int64(len(line))

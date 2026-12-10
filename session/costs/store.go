@@ -123,7 +123,9 @@ func (s Store) LoadEnded() ([]Ended, error) {
 // with none. Then a sample equal to both its neighbours (Available, and each
 // window's presence, Pct and ResetsAt) goes: both intervals it bounds rise
 // by 0. A file is rewritten, atomically, only when something changed, and
-// never while either file has lines Load couldn't read.
+// never while either file has lines Load couldn't read. It reads, then
+// renames over, the files, so it must not run concurrently with
+// AppendSamples or AppendEnded: an append in between would be lost.
 func (s Store) Compact(cutoff time.Time) error {
 	samples, err := s.readSamples()
 	if err != nil {

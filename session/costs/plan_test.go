@@ -1,6 +1,7 @@
 package costs
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -109,4 +110,20 @@ func TestSplitPlan_NoSampleOfAWindowIsNil(t *testing.T) {
 		assert.Equal(t, 0.0, *got[k].SevenDay, "%s: one sample is a window with nothing to split yet", k)
 	}
 	assert.Empty(t, SplitPlan(nil, map[string][]Spend{}, nil))
+}
+
+func TestSplitPlan_IsBitEqualAcrossCalls(t *testing.T) {
+	samples := []Sample{five(minute(0), 1.3, resets), five(minute(10), 7.9, resets), five(minute(20), 13.7, resets)}
+	sessions := map[int][]Spend{}
+	for k := 0; k < 40; k++ {
+		sessions[k] = []Spend{sp(minute(1+k%9), 0.1*float64(k+1)), sp(minute(11+k%7), 1.0/3+0.7*float64(k))}
+	}
+	ended := []Spend{sp(minute(4), 0.7), sp(minute(15), 1.0/3)}
+	want := SplitPlan(samples, sessions, ended)
+	for i := 0; i < 50; i++ {
+		got := SplitPlan(samples, sessions, ended)
+		for k, p := range want {
+			require.Equal(t, math.Float64bits(*p.FiveHour), math.Float64bits(*got[k].FiveHour), "call %d, session %d", i, k)
+		}
+	}
 }
