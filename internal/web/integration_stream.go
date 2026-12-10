@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"reflect"
 	"sync"
 	"time"
@@ -25,6 +26,10 @@ const (
 	// The integration stream's bounds, counted apart from the device stream's.
 	maxFeedsPerToken = 4
 	maxFeeds         = 16
+
+	// feedWatchEvery is how often the watcher looks at the transcripts of the
+	// sessions an open stream owns.
+	feedWatchEvery = 250 * time.Millisecond
 )
 
 // errTokenUnknown refuses a stream whose token the feed has not read yet: the
@@ -100,9 +105,18 @@ type feedSub struct {
 func (s *feedSub) end() { s.once.Do(func() { close(s.done) }) }
 
 // feedOwner is what the feed keeps of an owned session beside its state: the
-// token that created it.
+// token that created it, and the conversation and transcript its launch
+// named, "" before one. The path never leaves the daemon.
 type feedOwner struct {
-	token string
+	token        string
+	conversation string
+	path         string
+}
+
+// feedWatch is one transcript the watcher looks at.
+type feedWatch struct {
+	id core.InstanceID
+	feedOwner
 }
 
 // feedSent is a session as the streams were last told of it.
@@ -134,13 +148,20 @@ type feed struct {
 	// published list has been read.
 	tokens map[string]time.Time
 	known  bool
-	// ping and every are the knobs the tests turn, read under mu.
-	ping  time.Duration
-	every time.Duration
+	// ends is the cursor the streams were last told for each session the
+	// watcher looks at, which is each one a token with an open stream owns.
+	ends map[core.InstanceID]feedCursorJSON
+	// ping, every, watchEvery and stat are the knobs the tests turn, read
+	// under mu. stat is a transcript's size.
+	ping       time.Duration
+	every      time.Duration
+	watchEvery time.Duration
+	stat       func(path string) (int64, error)
 
 	wake     chan struct{}
 	stop     chan struct{}
-	exited   chan struct{}
+	exited   chan struct{} // the flusher returned
+	idle     chan struct{} // the watcher returned
 	handlers sync.WaitGroup
 }
 
@@ -154,14 +175,29 @@ func newFeed(l *Layer) *feed {
 		owners: map[core.WorkspaceID]map[core.InstanceID]feedOwner{},
 		sent:   map[core.InstanceID]feedSent{},
 		tokens: map[string]time.Time{},
+		ends:   map[core.InstanceID]feedCursorJSON{},
 		ping:   pingEvery,
 		every:  publishEvery,
 		wake:   make(chan struct{}, 1),
 		stop:   make(chan struct{}),
 		exited: make(chan struct{}),
+		idle:   make(chan struct{}),
+
+		watchEvery: feedWatchEvery,
+		stat:       transcriptSize,
 	}
 	go f.run()
+	go f.watch()
 	return f
+}
+
+// transcriptSize is the size of the file at path.
+func transcriptSize(path string) (int64, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	return fi.Size(), nil
 }
 
 // apply takes the events one Sync returned: the workspaces, their sessions
@@ -191,7 +227,7 @@ func (f *feed) apply(evs []core.Event) {
 			owners := map[core.InstanceID]feedOwner{}
 			for _, v := range ev.Views {
 				if v.CreatedBy != "" && !v.IsWorkspaceTerminal {
-					owners[v.ID] = feedOwner{token: v.CreatedBy}
+					owners[v.ID] = feedOwner{token: v.CreatedBy, conversation: v.Conversation, path: v.TranscriptPath}
 				}
 			}
 			f.owners[ev.WS] = owners
@@ -242,9 +278,141 @@ func (f *feed) ownedLocked() map[core.InstanceID]feedSent {
 	return out
 }
 
-// sessionLocked is a session as the stream carries it.
+// sessionLocked is a session as the stream carries it: its state, and the
+// cursor the streams were last told, null for none.
 func (f *feed) sessionLocked(s sessionJSON) feedSessionJSON {
-	return feedSessionJSON{Session: s}
+	out := feedSessionJSON{Session: s}
+	if end, ok := f.ends[s.ID]; ok {
+		out.Turns = &end
+	}
+	return out
+}
+
+// watchedLocked is the transcripts to look at: those of the sessions owned by
+// only (every token with an open stream when only is ""), which have a path.
+// unseen keeps only the ones with no cursor yet.
+func (f *feed) watchedLocked(only string, unseen bool) []feedWatch {
+	open := map[string]bool{}
+	for sub := range f.subs {
+		open[sub.token] = true
+	}
+	var out []feedWatch
+	for _, owners := range f.owners {
+		for id, o := range owners {
+			if o.path == "" || (only == "" && !open[o.token]) || (only != "" && o.token != only) {
+				continue
+			}
+			if _, seen := f.ends[id]; seen && unseen {
+				continue
+			}
+			out = append(out, feedWatch{id: id, feedOwner: o})
+		}
+	}
+	return out
+}
+
+// sizes stats each transcript, outside the lock: a failed stat (a transcript
+// not written yet, or gone) has no entry.
+func sizes(stat func(string) (int64, error), list []feedWatch) map[core.InstanceID]int64 {
+	out := make(map[core.InstanceID]int64, len(list))
+	for _, w := range list {
+		if size, err := stat(w.path); err == nil {
+			out[w.id] = size
+		}
+	}
+	return out
+}
+
+// ownerLocked is the owner of the session id, as the feed holds it now.
+func (f *feed) ownerLocked(id core.InstanceID) (feedOwner, bool) {
+	for _, owners := range f.owners {
+		if o, ok := owners[id]; ok {
+			return o, true
+		}
+	}
+	return feedOwner{}, false
+}
+
+// look is one pass of the watcher: it stats the transcript of every session a
+// token with an open stream owns and sends turns for each whose size or
+// conversation differs from the cursor the streams were last told. The
+// cursors of sessions no stream watches are forgotten, so the next stream
+// starts from a fresh stat (subscribe). A failed stat changes nothing.
+func (f *feed) look() {
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return
+	}
+	list := f.watchedLocked("", false)
+	watched := make(map[core.InstanceID]bool, len(list))
+	for _, w := range list {
+		watched[w.id] = true
+	}
+	for id := range f.ends {
+		if !watched[id] {
+			delete(f.ends, id)
+		}
+	}
+	stat := f.stat
+	f.mu.Unlock()
+	if len(list) == 0 {
+		return
+	}
+	got := sizes(stat, list)
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed {
+		return
+	}
+	for _, w := range list {
+		size, ok := got[w.id]
+		// The session may have gone, or begun another conversation, while
+		// the stat ran: the next pass looks at what it is now.
+		if now, still := f.ownerLocked(w.id); !ok || !still || now != w.feedOwner {
+			continue
+		}
+		cur := feedCursorJSON{Conversation: w.conversation, End: size}
+		if f.ends[w.id] == cur {
+			continue
+		}
+		if _, had := f.ends[w.id]; !had && !f.hasSubLocked(w.token) {
+			continue // its streams closed meanwhile: a cursor nobody was told
+		}
+		f.ends[w.id] = cur
+		f.sendLocked(w.token, "turns", feedTurnsJSON{Session: w.id, Conversation: cur.Conversation, End: cur.End})
+	}
+}
+
+func (f *feed) hasSubLocked(token string) bool {
+	for sub := range f.subs {
+		if sub.token == token {
+			return true
+		}
+	}
+	return false
+}
+
+// watch is the watcher: a look every watchEvery, which costs nothing while
+// no stream is open. It does the feed's only file I/O, on its own goroutine,
+// never on the drain.
+func (f *feed) watch() {
+	defer f.l.recoverPanic("integration stream")
+	defer close(f.idle)
+	for {
+		f.mu.Lock()
+		every := f.watchEvery
+		f.mu.Unlock()
+		t := time.NewTimer(every)
+		select {
+		case <-t.C:
+		case <-f.stop:
+			t.Stop()
+			return
+		}
+		f.look()
+	}
 }
 
 // flush tells each token's streams of its sessions that differ from what they
@@ -341,6 +509,16 @@ func (f *feed) run() {
 // errStreamsFull when maxFeeds streams are open. On success the caller must
 // call release.
 func (f *feed) subscribe(token string) (*feedSub, error) {
+	// The token's transcripts with no cursor yet are statted first, outside
+	// the lock, and a stat is kept only where a cursor is still missing: the
+	// snapshot is then built from the very cursors every later turns event
+	// is compared with, in one critical section with the stream joining, so
+	// no growth falls between the two.
+	f.mu.Lock()
+	unseen, stat := f.watchedLocked(token, true), f.stat
+	f.mu.Unlock()
+	seeds := sizes(stat, unseen)
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed {
@@ -349,6 +527,15 @@ func (f *feed) subscribe(token string) (*feedSub, error) {
 	created, ok := f.tokens[token]
 	if !ok {
 		return nil, errTokenUnknown
+	}
+	for _, w := range unseen {
+		size, ok := seeds[w.id]
+		if _, seen := f.ends[w.id]; seen || !ok {
+			continue
+		}
+		if now, still := f.ownerLocked(w.id); still && now == w.feedOwner {
+			f.ends[w.id] = feedCursorJSON{Conversation: w.conversation, End: size}
+		}
 	}
 	mine := 0
 	var oldest *feedSub
@@ -415,7 +602,7 @@ func (f *feed) release(sub *feedSub) {
 }
 
 // close sends bye on every stream and ends them, refuses new ones, stops the
-// flusher, and waits up to byeGrace for the handlers to write the bye. A nil
+// flusher and the watcher, and waits up to byeGrace for the handlers to write the bye. A nil
 // feed, and one already closed, do nothing.
 func (f *feed) close() {
 	if f == nil {
@@ -439,6 +626,7 @@ func (f *feed) close() {
 		defer f.l.recoverPanic("integration stream")
 		defer close(finished)
 		<-f.exited
+		<-f.idle
 		f.handlers.Wait()
 	}()
 	select {

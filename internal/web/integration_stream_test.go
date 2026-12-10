@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -403,4 +406,247 @@ func TestIntegrationStreamEvents_NameThePayloadOfEveryEvent(t *testing.T) {
 	assert.Equal(t, reflect.TypeFor[feedGoneJSON](), types["gone"])
 	assert.Equal(t, reflect.TypeFor[struct{}](), types["ping"])
 	assert.Equal(t, reflect.TypeFor[struct{}](), types["bye"])
+}
+
+const feedConv = "6f1e0c2a-2a4b-4c55-9d1e-0b6c2f3a4d5e"
+
+// transcriptOf writes a transcript of size bytes and returns its path.
+func transcriptOf(t *testing.T, conversation string, size int) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), conversation+".jsonl")
+	require.NoError(t, os.WriteFile(path, []byte(strings.Repeat("x", size)), 0o600))
+	return path
+}
+
+// grow appends size bytes to the file at path.
+func grow(t *testing.T, path string, size int) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	require.NoError(t, err)
+	_, err = f.WriteString(strings.Repeat("y", size))
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+}
+
+// talking is owned with a conversation whose transcript is at path.
+func talking(id core.InstanceID, title, by, conversation, path string) core.InstanceView {
+	v := owned(id, title, by)
+	v.Conversation, v.TranscriptPath = conversation, path
+	return v
+}
+
+// watchFast makes the feed's watcher look every 10 ms.
+func (e *feedEnv) watchFast() {
+	e.f.mu.Lock()
+	e.f.watchEvery = 10 * time.Millisecond
+	e.f.mu.Unlock()
+}
+
+func TestFeed_TheSnapshotCarriesEachSessionsCursor(t *testing.T) {
+	e := newFeedEnv(t, "weaver")
+	path := transcriptOf(t, feedConv, 120)
+	e.put(talking(1, "talking", "weaver", feedConv, path))
+	e.put(owned(2, "silent", "weaver"))
+	e.put(talking(3, "unwritten", "weaver", feedConv, filepath.Join(t.TempDir(), "none.jsonl")))
+
+	_, snap := e.open("weaver")
+	require.Len(t, snap.Sessions, 3)
+	assert.Equal(t, &feedCursorJSON{Conversation: feedConv, End: 120}, snap.Sessions[0].Turns)
+	assert.Nil(t, snap.Sessions[1].Turns, "a session with no transcript has no cursor")
+	assert.Nil(t, snap.Sessions[2].Turns, "nor one whose transcript is not written yet")
+	assert.NotContains(t, string(mustJSON(t, snap)), path, "the path never leaves the daemon")
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	require.NoError(t, err)
+	return b
+}
+
+func TestFeed_AnAppendedRecordIsATurnsEventWithinASecond(t *testing.T) {
+	e := newFeedEnv(t, "weaver", "other") // the watcher's real interval
+	path := transcriptOf(t, feedConv, 120)
+	e.put(talking(1, "talking", "weaver", feedConv, path))
+	sub, _ := e.open("weaver")
+	other, _ := e.open("other")
+
+	at := time.Now()
+	grow(t, path, 30)
+	got := feedExpect[feedTurnsJSON](t, sub, "turns")
+	assert.Less(t, time.Since(at), time.Second, "a new record reaches the stream within a second")
+	assert.Equal(t, feedTurnsJSON{Session: 1, Conversation: feedConv, End: 150}, got)
+	feedNone(t, other, 300*time.Millisecond)
+	feedNone(t, sub, 300*time.Millisecond)
+}
+
+func TestFeed_ANewConversationIsATurnsEvent(t *testing.T) {
+	e := newFeedEnv(t, "weaver")
+	e.watchFast()
+	e.put(talking(1, "talking", "weaver", feedConv, transcriptOf(t, feedConv, 120)))
+	sub, _ := e.open("weaver")
+
+	const next = "11111111-2222-4333-8444-555555555555"
+	e.put(talking(1, "talking", "weaver", next, transcriptOf(t, next, 40)))
+	assert.Equal(t, feedTurnsJSON{Session: 1, Conversation: next, End: 40}, feedExpect[feedTurnsJSON](t, sub, "turns"))
+}
+
+func TestFeed_AMissingTranscriptSendsNothingAndDoesNotEndTheStream(t *testing.T) {
+	e := newFeedEnv(t, "weaver")
+	e.watchFast()
+	path := transcriptOf(t, feedConv, 120)
+	e.put(talking(1, "talking", "weaver", feedConv, path))
+	sub, _ := e.open("weaver")
+
+	require.NoError(t, os.Remove(path))
+	feedNone(t, sub, 150*time.Millisecond)
+
+	require.NoError(t, os.WriteFile(path, []byte("back"), 0o600))
+	assert.Equal(t, int64(4), feedExpect[feedTurnsJSON](t, sub, "turns").End, "a transcript that is back, shorter, is told as it is")
+}
+
+func TestFeed_NothingIsStattedWhileNoStreamIsOpen(t *testing.T) {
+	e := newFeedEnv(t, "weaver", "other")
+	mine, theirs := transcriptOf(t, feedConv, 10), transcriptOf(t, feedConv, 20)
+	var mu sync.Mutex
+	seen := map[string]int{}
+	e.f.mu.Lock()
+	e.f.watchEvery = 5 * time.Millisecond
+	e.f.stat = func(path string) (int64, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen[path]++
+		return 10, nil
+	}
+	e.f.mu.Unlock()
+	e.put(talking(1, "mine", "weaver", feedConv, mine))
+	e.put(talking(2, "theirs", "other", feedConv, theirs))
+
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	assert.Empty(t, seen, "no stream is open")
+	mu.Unlock()
+
+	e.open("weaver")
+	waitUntil(t, "the watcher never looked at the open stream's session", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return seen[mine] > 2
+	})
+	mu.Lock()
+	assert.Zero(t, seen[theirs], "another token's session is not watched")
+	mu.Unlock()
+}
+
+func TestFeed_AReconnectsSnapshotShowsWhatChangedMeanwhile(t *testing.T) {
+	e := newFeedEnv(t, "weaver")
+	e.watchFast()
+	path := transcriptOf(t, feedConv, 120)
+	v := talking(1, "talking", "weaver", feedConv, path)
+	e.put(v)
+	sub, err := e.f.subscribe("weaver")
+	require.NoError(t, err)
+	first := feedExpect[feedSnapshotJSON](t, sub, "snapshot")
+	require.Equal(t, int64(120), first.Sessions[0].Turns.End)
+	e.f.release(sub)
+
+	v.Status = session.Ready
+	e.put(v)
+	grow(t, path, 80)
+	time.Sleep(50 * time.Millisecond)
+
+	_, snap := e.open("weaver")
+	require.Len(t, snap.Sessions, 1)
+	assert.Equal(t, sessionStatus("Ready"), snap.Sessions[0].Session.Status)
+	assert.Equal(t, &feedCursorJSON{Conversation: feedConv, End: 200}, snap.Sessions[0].Turns)
+}
+
+func TestFeed_AStreamOpenedDuringATickMissesNoGrowth(t *testing.T) {
+	e := newFeedEnv(t, "weaver")
+	path := transcriptOf(t, feedConv, 100)
+	e.put(talking(1, "talking", "weaver", feedConv, path))
+	first, _ := e.open("weaver")
+
+	// The watcher's next look reads the size, then is held before it reports.
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	e.f.mu.Lock()
+	e.f.watchEvery = 5 * time.Millisecond
+	e.f.stat = func(p string) (int64, error) {
+		fi, err := os.Stat(p)
+		once.Do(func() {
+			close(held)
+			<-release
+		})
+		if err != nil {
+			return 0, err
+		}
+		return fi.Size(), nil
+	}
+	e.f.mu.Unlock()
+	<-held
+	grow(t, path, 100)
+	second, snap := e.open("weaver")
+	close(release)
+
+	end := snap.Sessions[0].Turns.End
+	for end != 200 {
+		end = feedExpect[feedTurnsJSON](t, second, "turns").End
+	}
+	for end = 0; end != 200; {
+		end = feedExpect[feedTurnsJSON](t, first, "turns").End
+	}
+}
+
+func TestIntegrationStreamEvents_EveryFrameTheFeedSendsIsInTheTable(t *testing.T) {
+	e := newFeedEnv(t, "weaver")
+	e.watchFast()
+	e.f.mu.Lock()
+	e.f.ping = 30 * time.Millisecond
+	e.f.mu.Unlock()
+	path := transcriptOf(t, feedConv, 10)
+	e.put(talking(1, "talking", "weaver", feedConv, path))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { e.f.serve(w, r, "weaver") }))
+	t.Cleanup(srv.Close)
+	resp, err := http.Get(srv.URL)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	s := readFrames(t, resp)
+
+	table := map[string]reflect.Type{}
+	for _, ev := range integrationStreamEvents() {
+		table[ev.name] = ev.data
+	}
+	seen := map[string]bool{}
+	check := func(f streamFrame) {
+		t.Helper()
+		typ, ok := table[f.Event]
+		if !assert.True(t, ok, "the feed sent %q, which integrationStreamEvents() does not name", f.Event) {
+			return
+		}
+		dec := json.NewDecoder(strings.NewReader(string(f.Data)))
+		dec.DisallowUnknownFields()
+		assert.NoError(t, dec.Decode(reflect.New(typ).Interface()), "%s: its data does not fit %s: %s", f.Event, typ, f.Data)
+		seen[f.Event] = true
+	}
+	check(s.next())
+	v := talking(1, "talking", "weaver", feedConv, path)
+	v.Status = session.Ready
+	e.put(v)
+	grow(t, path, 5)
+	e.put(owned(2, "brief", "weaver"))
+	time.Sleep(60 * time.Millisecond) // a flush tells of it before it goes
+	e.drop(2)
+	for _, ev := range integrationStreamEvents() {
+		for ev.name != "bye" && !seen[ev.name] {
+			check(s.next())
+		}
+	}
+	e.f.close()
+	for _, f := range s.ended() {
+		check(f)
+	}
+	for _, ev := range integrationStreamEvents() {
+		assert.True(t, seen[ev.name], "the table names %q, which the feed never sent", ev.name)
+	}
 }
