@@ -1,5 +1,6 @@
 // Package modserver serves the loom mod's HTTP API (session/claudemod) on the
-// daemon's mod socket: POST /v<n>/hello, GET /v<n>/inbox (a long poll) and
+// daemon's mod socket: POST /v<n>/hello, GET /v<n>/inbox (a long poll, which
+// carries the mod's turn state) and
 // POST /v<n>/events, and for the dialogs the phone can answer POST
 // /v<n>/asks, GET /v<n>/answer (a long poll) and POST /v<n>/asks/close, n
 // being claudemod.Version, each naming the launch the mod runs in. It holds no state: every request goes to the model through
@@ -14,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -235,9 +237,23 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 
 // inbox answers the messages waiting for the launch at once, or holds the
 // poll until something may have changed (204), the hold ends (204) or the
-// daemon stops (503).
+// daemon stops (503). A poll from a mod that reports turns carries its main
+// loop's turn state (busy=1 or 0, and its sequence number turn), which the
+// model takes first (ModTurn), so a turn's end it reports releases what was
+// held into this answer; a turn that is no number is 400.
 func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	if q.Has("turn") {
+		turn, err := strconv.ParseInt(q.Get("turn"), 10, 64)
+		if err != nil {
+			http.Error(w, "bad request: turn: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := s.host.ModTurn(q.Get("launch"), q.Get("poller"), q.Get("busy") == "1", turn); err != nil {
+			answer(w, err)
+			return
+		}
+	}
 	msgs, wake, err := s.host.ModInbox(q.Get("launch"), q.Get("poller"))
 	switch {
 	case err != nil:

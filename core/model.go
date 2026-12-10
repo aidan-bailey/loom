@@ -336,6 +336,10 @@ type Model struct {
 	// (core/asks.go): modCall then wakes the client, as it does for an
 	// event.
 	asksMoved bool
+	// sendsMoved is set when what a link holds for its mod changed in a way
+	// a client sees with no event to carry it (a busy flip holds or releases
+	// messages): modCall then wakes the client, as for asksMoved.
+	sendsMoved bool
 }
 
 // New builds the model, serving no workspace yet: Boot loads them, before

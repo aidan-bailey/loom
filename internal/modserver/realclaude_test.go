@@ -184,6 +184,15 @@ func (h *queueHost) listed(name, source string) bool {
 	return false
 }
 
+// ModTurn takes the mod's turn state and keeps none: the real-Claude runs
+// read what the mod queues, not when.
+func (h *queueHost) ModTurn(launch, _ string, _ bool, _ int64) error {
+	if launch != "L1" {
+		return core.ErrModUnknownLaunch
+	}
+	return nil
+}
+
 func (h *queueHost) ModInbox(launch, _ string) ([]core.ModMessage, <-chan struct{}, error) {
 	if launch != "L1" {
 		return nil, nil, core.ErrModUnknownLaunch
