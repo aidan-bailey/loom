@@ -447,6 +447,13 @@ func TestRequests_RefuseWhatTheTUIRefuses(t *testing.T) {
 		{"read the diff of a paused session", func(f fixture) { f.m.ReadDiff(f.id["paused"], 1) }, "read the diff of paused: the session is not running (Paused)"},
 		{"read the diff of a recoverable session", func(f fixture) { f.m.ReadDiff(f.id["orphan"], 1) }, "read the diff of orphan: the session is not running (Recoverable)"},
 		{"read the diff of an unstarted session", func(f fixture) { f.m.ReadDiff(f.id["new"], 1) }, "read the diff of new: the session has not started"},
+		// Landing has no TUI key: its gate is the diff read's.
+		{"land a terminal", func(f fixture) { f.m.Land(f.id["term"], 1) }, "land term: not allowed on a workspace terminal"},
+		{"land a loading session", func(f fixture) { f.m.Land(f.id["loading"], 1) }, "land loading: the session is busy (Loading)"},
+		{"land a deleting session", func(f fixture) { f.m.Land(f.id["deleting"], 1) }, "land deleting: the session is busy (Deleting)"},
+		{"land a paused session", func(f fixture) { f.m.Land(f.id["paused"], 1) }, "land paused: the session is not running (Paused)"},
+		{"land a recoverable session", func(f fixture) { f.m.Land(f.id["orphan"], 1) }, "land orphan: the session is not running (Recoverable)"},
+		{"land an unstarted session", func(f fixture) { f.m.Land(f.id["new"], 1) }, "land new: the session has not started"},
 		// A terminal has no key of its own in the TUI: its gate is
 		// ensureSessionLocked's, a started, active row with a worktree.
 		{"open a terminal of a workspace terminal", func(f fixture) { f.m.EnsureTerminal(f.id["term"], 1) }, "open a terminal of term: not allowed on a workspace terminal"},

@@ -273,6 +273,10 @@ type Reply struct {
 	// ChatArchive is ExportChats' answer: the session's chat archive zip as
 	// the export left it; zero on every other reply and on a refusal.
 	ChatArchive session.ChatArchive
+	// Landing is Land's answer: the base branch, its tip after landing and
+	// whether the branch was already on it; zero on every other reply and on a
+	// refusal.
+	Landing git.Landing
 }
 
 // FlowDocView is one of a flow's documents (flowview.ReadDoc): its path,

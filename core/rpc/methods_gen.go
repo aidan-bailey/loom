@@ -276,6 +276,16 @@ type PushParams struct {
 type PushResult struct {
 }
 
+// LandParams are Land's parameters on the wire.
+type LandParams struct {
+	ID  core.InstanceID `json:"id"`
+	Req core.ReqID      `json:"req"`
+}
+
+// LandResult is Land's result on the wire; an error travels in the reply.
+type LandResult struct {
+}
+
 // SendPromptParams are SendPrompt's parameters on the wire.
 type SendPromptParams struct {
 	ID   core.InstanceID `json:"id"`
@@ -1173,6 +1183,7 @@ var methods = []methodInfo{
 	{Name: "Recover", Kind: kindRequest, Params: RecoverParams{}, Result: RecoverResult{}},
 	{Name: "Merge", Kind: kindRequest, Params: MergeParams{}, Result: MergeResult{}},
 	{Name: "Push", Kind: kindRequest, Params: PushParams{}, Result: PushResult{}},
+	{Name: "Land", Kind: kindRequest, Params: LandParams{}, Result: LandResult{}},
 	{Name: "SendPrompt", Kind: kindRequest, Params: SendPromptParams{}, Result: SendPromptResult{}},
 	{Name: "Send", Kind: kindRequest, Params: SendParams{}, Result: SendResult{}},
 	{Name: "Answer", Kind: kindRequest, Params: AnswerParams{}, Result: AnswerResult{}},
@@ -1473,6 +1484,16 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		}
 		b.Push(p.ID, p.Req)
 		return PushResult{}, nil, true
+	case "Land":
+		var p LandParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.Land(p.ID, p.Req)
+		return LandResult{}, nil, true
 	case "SendPrompt":
 		var p SendPromptParams
 		if err := decodeParams(params, &p); err != nil {
@@ -2353,6 +2374,12 @@ func (c *Client) Merge(target core.InstanceID, source core.InstanceID, req core.
 func (c *Client) Push(id core.InstanceID, req core.ReqID) {
 	var r PushResult
 	c.noteRefused(c.requestNoErr("Push", PushParams{ID: id, Req: req}, &r), req)
+}
+
+// Land is core.Core's Land (request).
+func (c *Client) Land(id core.InstanceID, req core.ReqID) {
+	var r LandResult
+	c.noteRefused(c.requestNoErr("Land", LandParams{ID: id, Req: req}, &r), req)
 }
 
 // SendPrompt is core.Core's SendPrompt (request).

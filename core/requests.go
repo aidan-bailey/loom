@@ -95,6 +95,8 @@ func (m *Model) deliverTracked(t tracked) {
 		r.ChatArchive = res.archive
 	case diffResult:
 		r.Diff = res.patch
+	case landResult:
+		r.Landing = res.landing
 	case mockupResult:
 		r.Mockup = res.page
 	case jobLogResult:
@@ -129,6 +131,8 @@ func outcome(result any) (err, notice error) {
 	case MergeResult:
 		return r.Err, nil
 	case pushResult:
+		return r.err, nil
+	case landResult:
 		return r.err, nil
 	case promptFailed:
 		return r.err, nil
@@ -192,6 +196,7 @@ const (
 	opKill        requestOp = "kill"
 	opPause       requestOp = "pause"
 	opPush        requestOp = "push"
+	opLand        requestOp = "land"
 	opResume      requestOp = "resume"
 	opRestart     requestOp = "restart"
 	opRecover     requestOp = "recover"
@@ -247,7 +252,7 @@ const (
 //     needs and the session lacks (flowCommand).
 //   - read the conversation and read the diff: no key reads them, so their
 //     gates are the model's own. A conversation is read for a Claude session
-//     that is not a workspace terminal; a diff for a started worktree session
+//     that is not a workspace terminal; a diff or a land for a started worktree session
 //     neither busy nor Paused or Recoverable, whose tree may be gutted (an
 //     older loom's pause removed it), where git answers for the enclosing
 //     repository.
@@ -300,7 +305,7 @@ func precondition(op requestOp, inst *session.Instance) error {
 		if inst.IsWorkspaceTerminal {
 			why = "not allowed on a workspace terminal"
 		}
-	case opReadDiff:
+	case opReadDiff, opLand:
 		switch {
 		case inst.IsWorkspaceTerminal:
 			why = "not allowed on a workspace terminal"
@@ -491,6 +496,17 @@ func (m *Model) Push(id InstanceID, req ReqID) {
 		return
 	}
 	m.spawn(m.track(req, id, m.pushInst(inst)))
+}
+
+// Land lands the session id's branch on its local base branch (landInst),
+// answering with the Reply's Landing. Refused as the diff read is
+// (precondition): a gutted tree would answer for the enclosing repository.
+func (m *Model) Land(id InstanceID, req ReqID) {
+	inst, _, ok := m.admit(opLand, id, req)
+	if !ok {
+		return
+	}
+	m.spawn(m.track(req, id, m.landInst(inst)))
 }
 
 // SendPrompt types text into the session id's pane and presses Enter

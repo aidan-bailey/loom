@@ -570,6 +570,8 @@ func (m *Model) Deliver(msg any) {
 		m.deliverWatch(msg)
 	case pushResult:
 		m.deliverPush(msg)
+	case landResult:
+		m.deliverLand(msg)
 	case accountsRefreshed:
 		m.deliverAccountsRefreshed(msg)
 	case usageResult:

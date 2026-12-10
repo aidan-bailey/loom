@@ -80,6 +80,7 @@ type Core interface {
 	Recover(id InstanceID, req ReqID)
 	Merge(target, source InstanceID, req ReqID)
 	Push(id InstanceID, req ReqID)
+	Land(id InstanceID, req ReqID)
 	SendPrompt(id InstanceID, text string, req ReqID)
 	Send(id InstanceID, msg Message, req ReqID)
 	// Answer answers a dialog the session's Claude holds open (an

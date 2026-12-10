@@ -85,6 +85,7 @@ func (l *Loop) Merge(target, source InstanceID, req ReqID) {
 	l.do(func(m *Model) { m.Merge(target, source, req) })
 }
 func (l *Loop) Push(id InstanceID, req ReqID) { l.do(func(m *Model) { m.Push(id, req) }) }
+func (l *Loop) Land(id InstanceID, req ReqID) { l.do(func(m *Model) { m.Land(id, req) }) }
 func (l *Loop) SendPrompt(id InstanceID, text string, req ReqID) {
 	l.do(func(m *Model) { m.SendPrompt(id, text, req) })
 }

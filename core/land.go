@@ -1,0 +1,44 @@
+package core
+
+import (
+	"fmt"
+
+	"github.com/aidan-bailey/loom/session"
+	"github.com/aidan-bailey/loom/session/git"
+)
+
+// landResult is a land job's result (Land): the landing on success, else the
+// refusal or failure, already prefixed with the session's title.
+type landResult struct {
+	landing git.Landing
+	err     error
+}
+
+// landInst returns the job landing inst's branch on its local base branch,
+// reporting a landResult. It reads no model state: the instance's own
+// worktree does the git work.
+func (m *Model) landInst(inst *session.Instance) Job {
+	selected := inst
+	return func() any {
+		worktree, err := selected.GetGitWorktree()
+		if err != nil {
+			return landResult{err: fmt.Errorf("land %s: %w", selected.Title, err)}
+		}
+		if worktree == nil {
+			// A started workspace terminal has none; a job must never
+			// panic.
+			return landResult{err: fmt.Errorf("land: %s has no worktree", selected.Title)}
+		}
+		landing, err := worktree.Land()
+		if err != nil {
+			return landResult{err: fmt.Errorf("land %s: %w", selected.Title, err)}
+		}
+		return landResult{landing: landing}
+	}
+}
+
+// deliverLand reports a failed landing as a notice; a success needs none
+// (the requester has the Reply).
+func (m *Model) deliverLand(r landResult) {
+	m.notifyErr(r.err)
+}
