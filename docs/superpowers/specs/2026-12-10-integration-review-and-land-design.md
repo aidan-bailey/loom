@@ -109,7 +109,9 @@ In order, as a job off the loop, every git call through `internalexec.GitCommand
 2. **Session worktree clean.** `git status --porcelain` in the session's worktree, untracked files included
    (the diff route shows untracked files, so what lands must be what the caller reviewed). Refuse when it lists
    anything: `<title> has N uncommitted files: commit or push them first`.
-3. **Tips.** Read the session branch's tip and the base's tip (`git rev-parse` of the full refs).
+3. **Tips.** Read the session branch's tip and the base's tip (`git rev-parse` of the full refs). If the
+   session's tip is still its recorded base commit, refuse: `the branch has no commits to land` (added while
+   planning: without it, a session that never committed would answer `already: true` as if it had landed).
 4. **Already landed.** If the session's tip is the base's tip or an ancestor of it, answer success with the
    base's tip and `already: true`, changing nothing. This makes a retry after a 503 safe.
 5. **Fast-forward check.** If the base's tip is not an ancestor of the session's tip (`git merge-base
