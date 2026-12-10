@@ -100,3 +100,37 @@ func TestList_AnUnreadableDirIsAnError(t *testing.T) {
 	_, err := List(filepath.Join(t.TempDir(), "gone"), "")
 	assert.Error(t, err)
 }
+
+func TestPaths_ListsWhatListIndexesWithoutReadingIt(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, conv+".jsonl"), "")
+	writeFile(t, filepath.Join(dir, otherConv+".jsonl"), "not read\n")
+	writeFile(t, filepath.Join(dir, conv, "subagents", "agent-b2.jsonl"), "")
+	writeFile(t, filepath.Join(dir, conv, "subagents", "agent-a1.jsonl"), "")
+	writeFile(t, filepath.Join(dir, conv, "subagents", "agent-a1.meta.json"), "{}")
+	writeFile(t, filepath.Join(dir, conv, "subagents", "notes.jsonl"), "")
+	require.NoError(t, os.Mkdir(filepath.Join(dir, conv, "subagents", "agent-dir.jsonl"), 0o700))
+	writeFile(t, filepath.Join(dir, "notes.jsonl"), "{}\n")
+	writeFile(t, filepath.Join(dir, strings.ToUpper(otherConv)+".jsonl"), "")
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "0a1b2c3d-2a4b-4c55-9d1e-0b6c2f3a4d5e.jsonl"), 0o700))
+
+	conversations, agents, err := Paths(dir)
+	require.NoError(t, err)
+
+	main, other := filepath.Join(dir, conv+".jsonl"), filepath.Join(dir, otherConv+".jsonl")
+	assert.Equal(t, []string{main, other}, conversations, "sorted by name")
+	assert.Equal(t, map[string][]string{main: {
+		filepath.Join(dir, conv, "subagents", "agent-a1.jsonl"),
+		filepath.Join(dir, conv, "subagents", "agent-b2.jsonl"),
+	}}, agents)
+
+	idx, err := List(dir, "")
+	require.NoError(t, err)
+	assert.Len(t, idx.Conversations, len(conversations), "the same conversations List indexes")
+	assert.Len(t, idx.Agents, len(agents[main]), "the same agents List indexes")
+}
+
+func TestPaths_AnUnreadableDirIsAnError(t *testing.T) {
+	_, _, err := Paths(filepath.Join(t.TempDir(), "gone"))
+	assert.Error(t, err)
+}

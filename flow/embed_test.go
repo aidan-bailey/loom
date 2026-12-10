@@ -225,3 +225,9 @@ func TestGuardedMode_MatchesTheAgentTypeTheProbeSaw(t *testing.T) {
 	}
 	assert.True(t, strings.HasSuffix(probedPrefix, ":") || probedPrefix == "")
 }
+
+func TestPrices_IsTheShippedTable(t *testing.T) {
+	want, err := os.ReadFile(filepath.Join("lib", "prices.toml"))
+	require.NoError(t, err)
+	assert.Equal(t, string(want), string(Prices()))
+}

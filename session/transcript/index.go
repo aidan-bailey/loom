@@ -75,8 +75,8 @@ func List(dir, current string) (Index, error) {
 	}
 	idx := Index{Conversations: []ConversationFile{}, Agents: []AgentFile{}}
 	for _, e := range entries {
-		id, ok := strings.CutSuffix(e.Name(), ".jsonl")
-		if !ok || !e.Type().IsRegular() || !ValidConversationID(id) {
+		id, ok := conversationName(e)
+		if !ok {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
@@ -103,6 +103,68 @@ func List(dir, current string) (Index, error) {
 		return a.ID < b.ID
 	})
 	return idx, nil
+}
+
+// Paths lists the transcripts List indexes in dir, by the same names and
+// without reading them: conversations are the paths of the regular
+// <conversation id>.jsonl files, sorted, and agents maps each conversation's
+// path to the paths of the regular agent-<agent id>.jsonl files in its
+// subagents folder, sorted (a conversation with none has no entry). An
+// unreadable dir is an error; an unreadable subagents folder lists none.
+func Paths(dir string) (conversations []string, agents map[string][]string, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("transcript: list %s: %w", dir, err)
+	}
+	conversations, agents = []string{}, map[string][]string{}
+	for _, e := range entries {
+		if _, ok := conversationName(e); !ok {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		conversations = append(conversations, path)
+		sub := subagent.SubagentsDir(path)
+		subEntries, err := os.ReadDir(sub)
+		if err != nil {
+			continue
+		}
+		for _, se := range subEntries {
+			if _, ok := agentName(se); ok {
+				agents[path] = append(agents[path], filepath.Join(sub, se.Name()))
+			}
+		}
+	}
+	// os.ReadDir returns entries sorted by name already; sort anyway so the
+	// contract doesn't rest on it.
+	sort.Strings(conversations)
+	for _, paths := range agents {
+		sort.Strings(paths)
+	}
+	return conversations, agents, nil
+}
+
+// conversationName is the conversation ID e names, and whether e is a
+// conversation's transcript: a regular <conversation id>.jsonl.
+func conversationName(e os.DirEntry) (string, bool) {
+	id, ok := strings.CutSuffix(e.Name(), ".jsonl")
+	if !ok || !e.Type().IsRegular() || !ValidConversationID(id) {
+		return "", false
+	}
+	return id, true
+}
+
+// agentName is the agent ID e names, and whether e is a subagent's
+// transcript: a regular agent-<agent id>.jsonl.
+func agentName(e os.DirEntry) (string, bool) {
+	name := e.Name()
+	if !e.Type().IsRegular() || !strings.HasPrefix(name, "agent-") || !strings.HasSuffix(name, ".jsonl") {
+		return "", false
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(name, "agent-"), ".jsonl")
+	if !subagent.ValidAgentID(id) {
+		return "", false
+	}
+	return id, true
 }
 
 // conversationFile describes the conversation id whose transcript is at
@@ -188,15 +250,11 @@ func agentFiles(path, conversation string) []AgentFile {
 	}
 	var out []AgentFile
 	for _, e := range entries {
-		name := e.Name()
-		if !e.Type().IsRegular() || !strings.HasPrefix(name, "agent-") || !strings.HasSuffix(name, ".jsonl") {
+		id, ok := agentName(e)
+		if !ok {
 			continue
 		}
-		id := strings.TrimSuffix(strings.TrimPrefix(name, "agent-"), ".jsonl")
-		if !subagent.ValidAgentID(id) {
-			continue
-		}
-		f, size, err := openFile(filepath.Join(dir, name))
+		f, size, err := openFile(filepath.Join(dir, e.Name()))
 		if err != nil {
 			continue
 		}

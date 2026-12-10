@@ -1,0 +1,30 @@
+{
+  "0a5e7c1d-3b2f-4e6a-9c8d-1f2e3d4c5b6a": {
+    "cache_read": 704716,
+    "input": 111,
+    "output": 2809,
+    "output_estimated": 5,
+    "over_100k": 3,
+    "requests": 20,
+    "thinking": 1413,
+    "unpriced": 1,
+    "usd": 0.17185385000000003,
+    "usd_thinking": 0.020857499999999998,
+    "write_1h": 2000,
+    "write_5m": 3105
+  },
+  "7f3c2b1a-9e8d-4c7b-8a6f-5e4d3c2b1a09": {
+    "cache_read": 34040,
+    "input": 39,
+    "output": 281,
+    "output_estimated": 4,
+    "over_100k": 0,
+    "requests": 7,
+    "thinking": 1734,
+    "unpriced": 0,
+    "usd": 0.0067388,
+    "usd_thinking": 0.01734,
+    "write_1h": 0,
+    "write_5m": 160
+  }
+}

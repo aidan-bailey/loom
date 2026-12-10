@@ -50,6 +50,8 @@ part's last commit to its plan, and the sessions earlier parts' Design stage lin
 out; its `builder_check` prices those sessions' builder check subagents apart from the total. `epic` prints a row per part of SPEC's epic (design, draft and run cost, plan lines, $ per 1,000
 lines) and the total, from the plans' Part and Design stage lines and the run records' Part lines.
 
+The daemon ports the `session` counting to Go in session/costs, kept equal by TestFile_MatchesTheScript.
+
 Prices are Anthropic API list prices, read from prices.toml beside this script;
 on a subscription read them as relative weights for comparing agents, not as a bill.
 """

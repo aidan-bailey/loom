@@ -170,6 +170,16 @@ func (m Mode) Guards(tool string) bool {
 	return false
 }
 
+// Prices is lib/prices.toml, the API price table agent_costs.py reads and
+// session/costs ports: the one place prices live.
+func Prices() []byte {
+	b, err := files.ReadFile("lib/prices.toml")
+	if err != nil {
+		panic("flow: lib/prices.toml is not embedded: " + err.Error())
+	}
+	return b
+}
+
 // Guarded is lib/guarded-agents.txt: each agent loom's git guard checks,
 // by its name in the plugin, and its mode.
 func Guarded() (map[string]Mode, error) { return guarded() }
