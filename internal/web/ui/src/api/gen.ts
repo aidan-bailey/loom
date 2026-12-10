@@ -179,6 +179,31 @@ export interface Exit {
   signal?: string;
 }
 
+export interface FeedCursor {
+  conversation: string;
+  end: number;
+}
+
+export interface FeedGone {
+  session: number;
+}
+
+export interface FeedSession {
+  session: Session;
+  turns: FeedCursor | null;
+}
+
+export interface FeedSnapshot {
+  build: string;
+  sessions: FeedSession[] | null;
+}
+
+export interface FeedTurns {
+  session: number;
+  conversation: string;
+  end: number;
+}
+
 export interface File {
   path: string;
   old_path: string;
@@ -789,6 +814,15 @@ export interface StreamEvents {
   archive: ArchiveEvent;
   device: Device;
   notice: Notice;
+  ping: Record<string, never>;
+  bye: Record<string, never>;
+}
+
+export interface IntegrationStreamEvents {
+  snapshot: FeedSnapshot;
+  session: FeedSession;
+  turns: FeedTurns;
+  gone: FeedGone;
   ping: Record<string, never>;
   bye: Record<string, never>;
 }

@@ -620,3 +620,19 @@ Tokens.cache_write: number
 Tokens.input: number
 Tokens.output: number
 Tokens.thinking: number
+FeedCursor.conversation: string
+FeedCursor.end: number
+FeedGone.session: number
+FeedSession.session: Session
+FeedSession.turns: FeedCursor | null
+FeedSnapshot.build: string
+FeedSnapshot.sessions: FeedSession[] | null
+FeedTurns.conversation: string
+FeedTurns.end: number
+FeedTurns.session: number
+event integration.bye data=Record<string, never>
+event integration.gone data=FeedGone
+event integration.ping data=Record<string, never>
+event integration.session data=FeedSession
+event integration.snapshot data=FeedSnapshot
+event integration.turns data=FeedTurns
