@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -466,6 +467,10 @@ func TestSessionCosts_AKillDuringAProbeWaitsForItsSample(t *testing.T) {
 	_, spendA := expectedUsage(t, account.DefaultName, filepath.Dir(transcriptOf(a)))
 	m.gate(gateUsage).inFlight = true
 
+	before := usageOfInst(t, m, b)
+	require.NotNil(t, before)
+	require.NotNil(t, before.Plan)
+
 	m.Deliver(KillResult{Instance: a, Title: a.Title})
 	out := m.Drain()
 	require.Len(t, out.Jobs, 1, "the survivors are priced at once")
@@ -475,6 +480,10 @@ func TestSessionCosts_AKillDuringAProbeWaitsForItsSample(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, ended, "held while the probe is out")
 	require.Len(t, m.costs.ended, 1)
+	held := usageOfInst(t, m, b)
+	require.NotNil(t, held)
+	require.NotNil(t, held.Plan)
+	assert.InDelta(t, *before.Plan.FiveHour, *held.Plan.FiveHour, 1e-9, "the held session's spend still counts for no one")
 
 	// The probe lands with a sample stamped inside a's spend.
 	mid := splitSamples()[1]
@@ -495,6 +504,69 @@ func TestSessionCosts_AKillDuringAProbeWaitsForItsSample(t *testing.T) {
 	ub := usageOfInst(t, m, b)
 	require.NotNil(t, ub)
 	require.NotNil(t, ub.Plan)
+}
+
+// A session killed before any pass read it is read at its settling: its
+// spend reaches the ledger all the same.
+func TestSessionCosts_AKillBeforeTheFirstPassStillReachesTheLedger(t *testing.T) {
+	global := t.TempDir()
+	samples := costSamples()
+	seedSamples(t, global, samples)
+	m, a, b := twoSessions(t, global, "")
+	_, spendA := expectedUsage(t, account.DefaultName, filepath.Dir(transcriptOf(a)))
+	_, spendB := expectedUsage(t, account.DefaultName, filepath.Dir(transcriptOf(b)))
+
+	m.Deliver(KillResult{Instance: a, Title: a.Title})
+	out := m.Drain()
+	require.Len(t, out.Jobs, 1, "the kill asks for a pass")
+	m.Deliver(out.Jobs[0]())
+	m.Drain()
+
+	ended, err := m.costs.store.LoadEnded()
+	require.NoError(t, err)
+	require.Len(t, ended, 1)
+	assert.Equal(t, costs.Bucket(spendA, sampleTimes(samples)), ended[0].Spend)
+	ub := usageOfInst(t, m, b)
+	require.NotNil(t, ub)
+	require.NotNil(t, ub.Plan)
+	sa, sb := sumSpend(spendA), sumSpend(spendB)
+	assert.InDelta(t, 20*sb/(sa+sb), *ub.Plan.FiveHour, 1e-9)
+}
+
+// A model that never booted its cost pass queues no kill: nothing would
+// ever settle it.
+func TestSessionCosts_AnUnbootedModelQueuesNoKill(t *testing.T) {
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	a := transcriptInst(t, "a", costProject(t, costConvA))
+	ws.add(a)
+	m.SetWorkspacesForTest(ws)
+
+	m.Deliver(KillResult{Instance: a, Title: a.Title})
+
+	assert.Empty(t, m.costs.ended)
+	assert.Empty(t, m.Drain().Jobs)
+}
+
+func TestBootSessionCosts_ABrokenPriceTableStillPersistsSamples(t *testing.T) {
+	swap(t, &loadPrices, func() (costs.Prices, error) { return costs.Prices{}, errors.New("broken") })
+	m := bootModel(t)
+	m.bootSessionCosts()
+
+	assert.Nil(t, m.costs.tracker, "no session is priced")
+	assert.Equal(t, filepath.Join(os.Getenv(config.EnvGlobalDir), usageDirName), m.costs.store.Dir, "the probes still persist")
+	var noticed bool
+	for _, ev := range m.Drain().Events {
+		if n, ok := ev.(Notice); ok && n.Err != nil {
+			noticed = true
+		}
+	}
+	assert.True(t, noticed)
+}
+
+func TestViewForTest_HasNoUsage(t *testing.T) {
+	assert.Nil(t, ViewForTest(newInst(t, "v"), 5).Usage)
+	assert.Nil(t, (&Model{}).usageOf(5), "a bare model has no cost state")
 }
 
 func TestSessionCosts_TheEstimateSurvivesARestart(t *testing.T) {

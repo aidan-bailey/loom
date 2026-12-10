@@ -34,6 +34,9 @@ const costsInterval = 30 * time.Second
 // ledger at least, whatever the sessions' ages.
 const costsKeep = 90 * 24 * time.Hour
 
+// loadPrices reads the price table; a test swaps it.
+var loadPrices = costs.LoadPrices
+
 // usageDirName is the store's folder under the global dir.
 const usageDirName = "usage"
 
@@ -60,6 +63,7 @@ type endedSession struct {
 	id      InstanceID
 	account string
 	title   string
+	inst    *session.Instance // for ChatDir alone, when no pass read it
 }
 
 // costTracker is what the pass keeps between runs. Only the job holding it
@@ -128,22 +132,26 @@ func sampleOf(u account.Usage) costs.Sample {
 // with lines it can't read keeps what loaded, is left as it is (no
 // compaction) and a Notice says so. Boot calls it after bootAttention, once
 // every workspace has loaded and before anything can append. A price table
-// that fails to parse leaves no tracker: no session gets figures.
+// that fails to parse leaves no tracker: no session gets figures, though the
+// probes still persist their samples.
 func (m *Model) bootSessionCosts() {
 	c := m.costs
-	prices, err := costs.LoadPrices()
+	dir, dirErr := config.GetGlobalConfigDir()
+	if dirErr != nil {
+		log.For("core").Error("costs.no_global_dir", "err", dirErr)
+	} else {
+		c.store = costs.Store{Dir: filepath.Join(dir, usageDirName)}
+	}
+	prices, err := loadPrices()
 	if err != nil {
 		log.For("core").Error("costs.prices_failed", "err", err)
 		m.notifyErr(fmt.Errorf("session costs: the price table could not be read: %w; no session is priced", err))
 		return
 	}
-	dir, err := config.GetGlobalConfigDir()
-	if err != nil {
-		log.For("core").Error("costs.no_global_dir", "err", err)
+	if dirErr != nil {
 		c.tracker = newCostTracker(prices, nil)
 		return
 	}
-	c.store = costs.Store{Dir: filepath.Join(dir, usageDirName)}
 
 	samples, ended, ok := m.loadCostStore()
 	if ok {
@@ -256,10 +264,6 @@ func (m *Model) maybeSessionCosts() bool {
 		if len(insts) == 0 && len(ended) == 0 {
 			return nil
 		}
-		keep := make(map[InstanceID]bool, len(held))
-		for _, e := range held {
-			keep[e.id] = true
-		}
 		// deliverUsage never changes a sample in place (appendSample): a
 		// slice capped at its length is the job's own without a copy.
 		samples := make(map[string][]costs.Sample, len(c.samples))
@@ -269,20 +273,32 @@ func (m *Model) maybeSessionCosts() bool {
 		c.ended = held
 		tracker := c.tracker
 		c.tracker = nil
-		return costPassJob(c.store, tracker, insts, samples, ended, keep, maps.Clone(c.results), time.Now)
+		return costPassJob(c.store, tracker, insts, samples, ended, slices.Clone(held), maps.Clone(c.results), time.Now)
 	})
 }
 
 // costPassJob settles the killed sessions into the ledger, prices every
 // session, splits each account's plan windows across its sessions, and
-// hands the tracker back. keep is the killed sessions still waiting to be
-// settled, whose files the tracker keeps; prev is a copy of the last pass's
-// results.
-func costPassJob(store costs.Store, t *costTracker, insts []costInput, samples map[string][]costs.Sample, ended []endedSession, keep map[InstanceID]bool, prev map[InstanceID]costs.SessionUsage, now func() time.Time) Job {
+// hands the tracker back. held is the killed sessions still waiting to be
+// settled (a probe is out): the tracker keeps their files, and their spend
+// counts in this pass's totals for no one, as the ledger's will; prev is a
+// copy of the last pass's results.
+func costPassJob(store costs.Store, t *costTracker, insts []costInput, samples map[string][]costs.Sample, ended, held []endedSession, prev map[InstanceID]costs.SessionUsage, now func() time.Time) Job {
 	return func() any {
 		at := now()
 		for _, e := range ended {
 			t.settle(store, e, sampleTimes(samples[e.account]), at)
+		}
+		gone := make(map[string][]costs.Spend, len(t.ledger))
+		for acct, ledger := range t.ledger {
+			gone[acct] = ledger
+		}
+		keep := make(map[InstanceID]bool, len(held))
+		for _, e := range held {
+			keep[e.id] = true
+			if spend := t.spendOf(e); len(spend) > 0 {
+				gone[e.account] = append(slices.Clone(gone[e.account]), spend...)
+			}
 		}
 
 		usage := make(map[InstanceID]costs.SessionUsage, len(insts))
@@ -311,7 +327,7 @@ func costPassJob(store costs.Store, t *costTracker, insts []costInput, samples m
 			if len(list) == 0 || !list[len(list)-1].Available {
 				continue
 			}
-			for id, p := range costs.SplitPlan(list, sessions, t.ledger[acct]) {
+			for id, p := range costs.SplitPlan(list, sessions, gone[acct]) {
 				u := usage[id]
 				u.Plan = &p
 				usage[id] = u
@@ -418,29 +434,43 @@ func (t *costTracker) price(in costInput) (costs.SessionUsage, []costs.Spend, bo
 	return u, spend, true
 }
 
-// settle records killed session e's spend: its files read once more (a
-// file that fails keeps what was read before), bucketed by boundaries (its
-// account's sample times, costs.Bucket), appended to ended.jsonl and added
-// to the account's ledger. A session the tracker never priced has nothing
-// to settle.
-func (t *costTracker) settle(store costs.Store, e endedSession, boundaries []time.Time, at time.Time) {
+// spendOf is held killed session e's spend as its readers have it, read up
+// to date; none when the tracker never priced it.
+func (t *costTracker) spendOf(e endedSession) []costs.Spend {
 	ts := t.insts[e.id]
 	if ts == nil {
-		return
+		return nil
 	}
 	figures := make([]costs.FileFigures, 0, len(ts.files))
 	for _, p := range ts.files {
-		f := t.files[p]
-		if f == nil {
-			continue
+		if f := t.files[p]; f != nil {
+			if err := f.Update(p); err != nil {
+				log.For("core").Debug("costs.ended_read_failed", "instance", e.title, "path", p, "err", err)
+			}
+			figures = append(figures, f.Figures(t.prices))
 		}
-		if err := f.Update(p); err != nil {
-			log.For("core").Debug("costs.ended_read_failed", "instance", e.title, "path", p, "err", err)
-		}
-		figures = append(figures, f.Figures(t.prices))
 	}
-	t.forget(e.id)
 	_, spend := costs.Summarize(e.account, figures)
+	return spend
+}
+
+// settle records killed session e's spend: its files read once more (a
+// file that fails keeps what was read before; a session no pass read yet is
+// read from its chat dir, if that still answers), bucketed by boundaries (its
+// account's sample times, costs.Bucket), appended to ended.jsonl and added
+// to the account's ledger. A session whose chat dir no longer answers has
+// nothing to settle.
+func (t *costTracker) settle(store costs.Store, e endedSession, boundaries []time.Time, at time.Time) {
+	if t.insts[e.id] == nil && e.inst != nil {
+		// Killed before any pass read it: read it now, as far as its files
+		// still can be.
+		t.price(costInput{id: e.id, inst: e.inst, acct: e.account})
+	}
+	if t.insts[e.id] == nil {
+		return
+	}
+	spend := t.spendOf(e)
+	t.forget(e.id)
 	points := costs.Bucket(spend, boundaries)
 	if len(points) == 0 {
 		return
@@ -505,21 +535,24 @@ func (m *Model) deliverSessionCosts(r costResult) {
 	}
 }
 
-// endCosts queues killed session inst's spend for the ledger when a pass
-// priced it or one in flight may have (its share must stay out of the
-// survivors'), asks for a pass, and reports whether it queued it. Called by
-// deliverKill before the instance leaves the model, which then dispatches
-// the pass.
+// endCosts queues killed session inst's spend for the ledger when it is a
+// Claude session and no workspace terminal, so its share stays out of the
+// survivors' (settle records nothing for one the tracker never read), asks
+// for a pass, and reports whether it queued it. Nothing is queued before
+// the cost pass booted, or when it never can run (no tracker, none in
+// flight). Called by deliverKill before the instance leaves the model, which
+// then dispatches the pass.
 func (m *Model) endCosts(inst *session.Instance) bool {
 	c := m.costs
-	id := m.idOf(inst)
-	_, priced := c.results[id]
-	inFlight := m.gate(gateCosts).inFlight && !inst.IsWorkspaceTerminal && session.IsClaudeProgram(inst.Program())
-	if !priced && !inFlight {
+	if inst.IsWorkspaceTerminal || !session.IsClaudeProgram(inst.Program()) {
 		return false
 	}
+	if c.tracker == nil && !m.gate(gateCosts).inFlight {
+		return false
+	}
+	id := m.idOf(inst)
 	delete(c.results, id)
-	c.ended = append(c.ended, endedSession{id: id, account: accountName(inst), title: inst.Title})
+	c.ended = append(c.ended, endedSession{id: id, account: accountName(inst), title: inst.Title, inst: inst})
 	m.gate(gateCosts).request()
 	return true
 }
@@ -527,6 +560,9 @@ func (m *Model) endCosts(inst *session.Instance) bool {
 // usageOf is session id's figures for its view, a copy; nil when it has
 // none.
 func (m *Model) usageOf(id InstanceID) *costs.SessionUsage {
+	if m.costs == nil {
+		return nil
+	}
 	u, ok := m.costs.results[id]
 	if !ok {
 		return nil
