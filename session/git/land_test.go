@@ -3,7 +3,9 @@ package git
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -75,6 +77,37 @@ func TestLand_RefusesUncommittedWorkInTheSessionAndChangesNothing(t *testing.T) 
 	unchanged(t, repo, before)
 	assert.Equal(t, "b", readFile(t, filepath.Join(tree, "b.txt")))
 	assert.Equal(t, "a2", readFile(t, filepath.Join(tree, "a.txt")))
+}
+
+func TestLand_CountsUntrackedFilesWhateverTheUsersStatusConfigSays(t *testing.T) {
+	g, repo, tree := landFixture(t)
+	before := revParse(t, repo, "refs/heads/main")
+	runGit(t, repo, "config", "status.showUntrackedFiles", "no")
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "u.txt"), []byte("u"), 0644))
+
+	_, err := g.Land()
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "the worktree has 1 uncommitted file: commit or push them first")
+	unchanged(t, repo, before)
+}
+
+// TestLand_TheMergeOutlastsTheTickBudget: the merge runs the post-merge hook,
+// which may take longer than the metadata tick's budget; killing it there
+// would report a refusal after main already moved.
+func TestLand_TheMergeOutlastsTheTickBudget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell hook")
+	}
+	g, repo, _ := landFixture(t)
+	hook := filepath.Join(repo, ".git", "hooks", "post-merge")
+	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nsleep 1\n"), 0755))
+	old := gitTimeout
+	gitTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { gitTimeout = old })
+
+	got, err := g.Land()
+	require.NoError(t, err)
+	assert.Equal(t, got.Head, revParse(t, repo, "refs/heads/main"))
 }
 
 func TestLand_IgnoredFilesInTheSessionDoNotBlock(t *testing.T) {

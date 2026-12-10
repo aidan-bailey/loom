@@ -50,6 +50,16 @@ func WorktreeRemoveTimeout() time.Duration { return gitWorktreeRemoveTimeout }
 // in a tea.Cmd goroutine, never on the tick.
 var gitWorktreeAddTimeout = 5 * time.Minute
 
+// gitLandTimeout bounds the `git merge --ff-only` that lands a session in
+// the owner's checkout. It must NOT share gitTimeout: the merge checks out
+// every changed file and runs the repository's post-merge hook, which can
+// install dependencies or build. Killed mid-checkout it leaves the owner's
+// checkout half-updated (possibly with a stale index.lock); killed in the
+// hook it reports a refusal after the branch already moved. Land runs as a
+// job off the model's loop, never on the tick, so a generous bound costs
+// nothing.
+var gitLandTimeout = 5 * time.Minute
+
 // gitNetworkTimeout applies to commands that talk to a remote (push/sync/fetch).
 const gitNetworkTimeout = 30 * time.Second
 

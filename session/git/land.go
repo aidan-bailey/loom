@@ -32,7 +32,7 @@ func (g *GitWorktree) Land() (Landing, error) {
 		return Landing{}, fmt.Errorf("%s has no local base branch to land on", g.GetRepoName())
 	}
 
-	status, err := g.runGitStdout(g.worktreePath, "status", "--porcelain")
+	status, err := g.runGitStdout(g.worktreePath, "status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		return Landing{}, fmt.Errorf("read the worktree's status: %w", err)
 	}
@@ -83,7 +83,7 @@ func (g *GitWorktree) Land() (Landing, error) {
 		if countLines(dirty) > 0 {
 			return Landing{}, fmt.Errorf("%s is checked out at %s with uncommitted changes", name, path)
 		}
-		if _, err := g.runGitCommand(path, "merge", "--ff-only", tip); err != nil {
+		if _, err := g.runGitCommandTimeout(gitLandTimeout, path, "merge", "--ff-only", tip); err != nil {
 			return Landing{}, fmt.Errorf("fast-forward %s at %s: %w", name, path, err)
 		}
 	} else if _, err := g.runGitCommand(g.repoPath, "update-ref", "refs/heads/"+name, tip, baseTip); err != nil {
