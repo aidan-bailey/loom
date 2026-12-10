@@ -570,7 +570,13 @@ func TestFeed_AReconnectsSnapshotShowsWhatChangedMeanwhile(t *testing.T) {
 	v.Status = session.Ready
 	e.put(v)
 	grow(t, path, 80)
-	time.Sleep(50 * time.Millisecond)
+	// With no stream open, the watcher's next look forgets the old cursor.
+	waitUntil(t, "the watcher never forgot the closed stream's cursor", func() bool {
+		e.f.mu.Lock()
+		defer e.f.mu.Unlock()
+		_, held := e.f.ends[1]
+		return !held
+	})
 
 	_, snap := e.open("weaver")
 	require.Len(t, snap.Sessions, 1)
@@ -613,6 +619,46 @@ func TestFeed_AStreamOpenedDuringATickMissesNoGrowth(t *testing.T) {
 	for end = 0; end != 200; {
 		end = feedExpect[feedTurnsJSON](t, first, "turns").End
 	}
+}
+
+// watchNever parks the feed's watcher for the test's life.
+func (e *feedEnv) watchNever() {
+	e.f.mu.Lock()
+	e.f.watchEvery = time.Hour
+	e.f.mu.Unlock()
+}
+
+func TestFeed_ACursorASecondStreamSeedsIsToldToTheFirst(t *testing.T) {
+	e := newFeedEnv(t, "weaver")
+	e.watchNever()
+	first, _ := e.open("weaver")
+	// The session names a transcript that is already written (a resume), and
+	// a second stream opens before the watcher has looked at it.
+	e.put(talking(1, "resumed", "weaver", feedConv, transcriptOf(t, feedConv, 120)))
+	require.Nil(t, feedExpect[feedSessionJSON](t, first, "session").Turns)
+
+	second, snap := e.open("weaver")
+	require.Equal(t, &feedCursorJSON{Conversation: feedConv, End: 120}, snap.Sessions[0].Turns)
+	assert.Equal(t, feedTurnsJSON{Session: 1, Conversation: feedConv, End: 120}, feedExpect[feedTurnsJSON](t, first, "turns"),
+		"the stream already open hears the cursor the new one starts from")
+	feedNone(t, second, 50*time.Millisecond)
+}
+
+func TestFeed_ASecondStreamStartsFromTheCursorTheFirstWasTold(t *testing.T) {
+	e := newFeedEnv(t, "weaver")
+	e.watchNever()
+	path := transcriptOf(t, feedConv, 100)
+	e.put(talking(1, "talking", "weaver", feedConv, path))
+	first, _ := e.open("weaver")
+
+	grow(t, path, 100)
+	second, snap := e.open("weaver")
+	assert.Equal(t, int64(100), snap.Sessions[0].Turns.End, "not a fresh stat the first stream would never hear of")
+	feedNone(t, first, 50*time.Millisecond)
+
+	e.f.look()
+	assert.Equal(t, int64(200), feedExpect[feedTurnsJSON](t, first, "turns").End)
+	assert.Equal(t, int64(200), feedExpect[feedTurnsJSON](t, second, "turns").End)
 }
 
 func TestIntegrationStreamEvents_EveryFrameTheFeedSendsIsInTheTable(t *testing.T) {

@@ -534,7 +534,12 @@ func (f *feed) subscribe(token string) (*feedSub, error) {
 			continue
 		}
 		if now, still := f.ownerLocked(w.id); still && now == w.feedOwner {
-			f.ends[w.id] = feedCursorJSON{Conversation: w.conversation, End: size}
+			cur := feedCursorJSON{Conversation: w.conversation, End: size}
+			f.ends[w.id] = cur
+			// The token's streams already open were told no cursor for this
+			// session, and the watcher, finding this one, would say nothing:
+			// they hear it now, before the new stream joins.
+			f.sendLocked(token, "turns", feedTurnsJSON{Session: w.id, Conversation: cur.Conversation, End: cur.End})
 		}
 	}
 	mine := 0
