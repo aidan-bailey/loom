@@ -6,7 +6,8 @@
 // module only carries it and reports when each message is queued, when its
 // turn starts and how the turn ended. A message the daemon marks as a slash
 // command runs through Claude's command queue instead ($.command.run), and
-// the hello lists this Claude's commands for the daemon to judge one by.
+// the hello lists this Claude's commands for the daemon to judge one by, and
+// one it marks as an interrupt aborts the running turn ($.turn.abort).
 // It also holds Claude's questions and permission prompts while Claude's own
 // dialog stays up, so the daemon can answer them from the phone; the first
 // answer wins.
@@ -33,7 +34,7 @@ const JOB_CALL = /\bloom\s+(job\s+(submit|run)|feedback\s+add)\b/
 // CALL_REPORT_MS bounds the wait for a call's report before its command runs.
 const CALL_REPORT_MS = 2000
 
-type Message = { id: string; text: string; asUser: boolean; command?: string; args?: string; agent?: string }
+type Message = { id: string; text: string; asUser: boolean; command?: string; args?: string; agent?: string; interrupt?: boolean }
 type ModEvent = {
   kind: 'queued' | 'started' | 'complete' | 'failed'
   id: string
@@ -110,6 +111,7 @@ async function hello($: EngineInterface): Promise<number> {
     poller: POLLER,
     loaded: LOADED,
     agents: true,
+    interrupt: true,
     commands: await commandList($),
   })
   return r.status
@@ -239,6 +241,33 @@ async function sendToAgent($: EngineInterface, m: Message) {
   await reportInOrder($, [{ kind: 'queued', id: m.id }])
 }
 
+// interrupted keeps each interrupt's outcome by ID, oldest first, so one the
+// daemon offers again (its report was lost) is reported again, never run
+// twice: a second abort would cut the turn of the message that runs next.
+const interrupted = new Map<string, ModEvent>()
+
+// interrupt aborts the running main-loop turn ($.turn.abort) as the daemon
+// asks: complete 'aborted' with the turn, complete 'idle' when none runs, or
+// failed with Claude's words. It judges nothing: the daemon words each.
+async function interrupt($: EngineInterface, m: Message) {
+  let outcome = interrupted.get(m.id)
+  if (outcome === undefined) {
+    const t = mainTurn
+    if (t === undefined) outcome = { kind: 'complete', id: m.id, reason: 'idle' }
+    else {
+      try {
+        await $.turn.abort({ turnId: t })
+        outcome = { kind: 'complete', id: m.id, turnId: t, reason: 'aborted' }
+      } catch (err) {
+        outcome = { kind: 'failed', id: m.id, turnId: t, error: String(err) }
+      }
+    }
+    interrupted.set(m.id, outcome)
+    if (interrupted.size > KEEP_SUBMITTED) interrupted.delete(interrupted.keys().next().value as string)
+  }
+  await report($, [{ kind: 'queued', id: m.id }, outcome])
+}
+
 // reportCall posts a Bash call's start or end (/calls), giving up after
 // CALL_REPORT_MS: a slow or absent daemon must not hold the command. A
 // failure goes to the debug log, and the job then reports to the session.
@@ -296,7 +325,7 @@ async function pump($: EngineInterface) {
       }
       if (r.status === 200) {
         const { messages } = JSON.parse(r.text) as { messages: Message[] }
-        for (const m of messages) await (m.command ? run($, m) : m.agent ? sendToAgent($, m) : submit($, m))
+        for (const m of messages) await (m.interrupt ? interrupt($, m) : m.command ? run($, m) : m.agent ? sendToAgent($, m) : submit($, m))
         delay = 0
       } else if (r.status === 204) {
         delay = 0

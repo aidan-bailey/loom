@@ -18,7 +18,7 @@ import (
 // (docs/superpowers/specs/2026-10-22-slash-commands-design.md).
 var allowedCalls = map[string]bool{
 	"$.clock.sleep": true, "$.env.get": true, "$.http.fetch": true, "$.prompt.submit": true,
-	"$.command.list": true, "$.command.run": true,
+	"$.command.list": true, "$.command.run": true, "$.turn.abort": true,
 	"$.session.id": true, "$.session.model": true, "$.session.send": true, "$.session.version": true, "$.ui.log": true,
 }
 

@@ -42,6 +42,7 @@ func TestModule_SpeaksThisProtocol(t *testing.T) {
 	}
 	assert.Contains(t, src, "/"+JobCallPattern+"/", "the module reports the calls the daemon counts (core, attribution)")
 	assert.Contains(t, src, "agents: true", "the hello says the module can send to subagents")
+	assert.Contains(t, src, "interrupt: true", "the hello says the module can interrupt a turn")
 }
 
 // testenv.IsolateLoomDirs clears the mod's variables by name: the names must

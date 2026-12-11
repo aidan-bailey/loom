@@ -27,13 +27,14 @@ var claudeConfigDir = os.Getenv("CLAUDE_CONFIG_DIR")
 
 // queueHost is a ModHost for launch L1 whose messages the test queues.
 type queueHost struct {
-	mu       sync.Mutex
-	hello    bool
-	commands []core.ModCommand // the hello's list
-	msgs     []core.ModMessage
-	wake     chan struct{}
-	events   []core.ModEvent
-	session  string // the hello's Claude session ID
+	mu        sync.Mutex
+	hello     bool
+	commands  []core.ModCommand // the hello's list
+	msgs      []core.ModMessage
+	wake      chan struct{}
+	events    []core.ModEvent
+	session   string // the hello's Claude session ID
+	interrupt bool   // the hello's interrupt flag
 	// asks are the asks posted, answers what the test hands each by ask ID,
 	// askWake ends the held answer polls when an answer arrives, and closes
 	// the closes reported, "<ask> <how>".
@@ -169,6 +170,7 @@ func (h *queueHost) ModHello(launch string, hello core.ModHello) error {
 	h.hello = true
 	h.commands = hello.Commands
 	h.session = hello.Session
+	h.interrupt = hello.Interrupt
 	return nil
 }
 
@@ -245,6 +247,12 @@ func (h *queueHost) sessionID() string {
 // one to the mod.
 func (h *queueHost) queueCommand(id, name, args string) {
 	h.add(core.ModMessage{ID: id, Text: "/" + name + " " + args, Command: name, Args: args})
+}
+
+// queueInterrupt queues an interrupt of the running turn, as the model hands
+// one to the mod.
+func (h *queueHost) queueInterrupt(id string) {
+	h.add(core.ModMessage{ID: id, Interrupt: true})
 }
 
 func (h *queueHost) add(m core.ModMessage) {
@@ -625,6 +633,51 @@ func TestRealClaude_ASubagentGetsItsJobsResult(t *testing.T) {
 	require.False(t, started, "a subagent's message starts no main-loop turn")
 	_, reported := host.callWith("probe-ack")
 	t.Logf("the resumed run's call was reported to the mod: %v (Claude 2.1.318 skips the plugin's hooks for a run it resumed)", reported)
+}
+
+// TestRealClaude_InterruptsATurn drives an interrupt as the daemon hands it
+// over: a turn held in a foreground command is aborted ($.turn.abort), a
+// message queued behind it runs next, and an interrupt with no turn running
+// completes idle. It spends a few cents, so it runs only with
+// LOOM_TEST_REAL_CLAUDE=1.
+func TestRealClaude_InterruptsATurn(t *testing.T) {
+	host := &queueHost{}
+	p := startClaudeWith(t, host, func(dir string) {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, ".claude"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".claude", "settings.local.json"),
+			[]byte(`{"permissions":{"allow":["Bash"]}}`), 0o600))
+	})
+	host.mu.Lock()
+	said := host.interrupt
+	host.mu.Unlock()
+	require.True(t, said, "the hello says the module can interrupt a turn")
+
+	host.queueAsUser("m1", "Run this exact bash command in the foreground, without a timeout parameter: timeout 40 tail -f /dev/null; echo WAITA")
+	p.waitFor("m1's command to run", 90*time.Second, func() bool {
+		_, started := host.event("started", "m1")
+		_, done := host.event("complete", "m1")
+		return started && !done && strings.Contains(p.screen(), "tail -f /dev/null")
+	})
+	host.queue("m2", "Reply with exactly the word QUEUED.")
+	p.waitFor("m2 queued", 30*time.Second, func() bool { _, ok := host.event("queued", "m2"); return ok })
+
+	host.queueInterrupt("a1")
+	p.waitFor("a1's abort", 30*time.Second, func() bool { _, ok := host.event("complete", "a1"); return ok })
+	a1, _ := host.event("complete", "a1")
+	require.Equal(t, "aborted", a1.Reason)
+	require.NotEmpty(t, a1.TurnID, "the abort names the turn it cut")
+
+	p.waitFor("m2's answer behind the aborted turn", 90*time.Second, func() bool {
+		ev, ok := host.event("complete", "m2")
+		return ok && strings.Contains(ev.Text, "QUEUED")
+	})
+
+	host.queueInterrupt("a2")
+	p.waitFor("a2 idle", 30*time.Second, func() bool { _, ok := host.event("complete", "a2"); return ok })
+	a2, _ := host.event("complete", "a2")
+	require.Equal(t, "idle", a2.Reason, "no turn ran to abort")
+
+	t.Log(host.said())
 }
 
 // debugLines are the lines of Claude's debug log at path that tell what the
