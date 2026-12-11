@@ -297,7 +297,38 @@ func TestInterrupt_QueuesBehindASend(t *testing.T) {
 	assert.True(t, msgs[1].Interrupt, "the interrupt goes behind it")
 
 	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "queued", ID: msgs[0].ID}, {Kind: "queued", ID: msgs[1].ID}}))
-	assert.Equal(t, []Reply{{Req: 4, ID: id}}, replies(m.Drain()), "the send replies at once; the interrupt waits for its outcome")
+	assert.Equal(t, []Reply{{Req: 4, ID: id, Message: msgs[0].ID}}, replies(m.Drain()), "the send replies at once; the interrupt waits for its outcome")
+}
+
+// An interrupt goes to the mod while the main turn runs, past a when_finished
+// message the turn holds: the interrupt is what ends that turn, and the idle
+// report after it releases the held message.
+func TestInterrupt_IsNeverHeldBehindARunningTurn(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := modInst(t, m, "x")
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Interrupt: true, Turns: true, Busy: true, Turn: 1}))
+	id := m.idOf(inst)
+	m.Send(id, Message{Text: "hi", Origin: OriginWeb}, 4)
+	m.Interrupt(id, 5)
+	m.Drain()
+
+	msgs, _, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+	require.Len(t, msgs, 1, "the turn holds the message, not the interrupt")
+	assert.True(t, msgs[0].Interrupt)
+
+	require.NoError(t, m.ModEvents("L1", []ModEvent{
+		{Kind: "queued", ID: msgs[0].ID},
+		{Kind: "complete", ID: msgs[0].ID, TurnID: "t1", Reason: "aborted"},
+		{Kind: "turn", Busy: false, Turn: 2},
+	}))
+	assert.Equal(t, []Reply{{Req: 5, ID: id, Interrupted: true}}, replies(m.Drain()))
+	msgs, _, err = m.ModInbox("L1", "")
+	require.NoError(t, err)
+	require.Len(t, msgs, 1, "the turn's end releases the held message")
+	assert.Equal(t, "hi", msgs[0].Text)
+	assert.False(t, msgs[0].Interrupt)
 }
 
 func TestInterrupt_AnOutcomeWhoseQueuedReportWasLostStillSettles(t *testing.T) {
