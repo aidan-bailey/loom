@@ -4,7 +4,10 @@
 // never answers an open dialog or joins a running turn. Everything else stays
 // in loom: the daemon composes the text and decides what to send, and this
 // module only carries it and reports when each message is queued, when its
-// turn starts and how the turn ended. A message the daemon marks as a slash
+// turn starts and how the turn ended. It also reports the main turn's state
+// (busy or idle) so the daemon can hold a message until the turn is over, and
+// delivers a message the daemon marks next_step into the running turn: with
+// the next main-loop tool result, else when the turn ends. A message the daemon marks as a slash
 // command runs through Claude's command queue instead ($.command.run), and
 // the hello lists this Claude's commands for the daemon to judge one by.
 // It also holds Claude's questions and permission prompts while Claude's own
@@ -33,10 +36,21 @@ const JOB_CALL = /\bloom\s+(job\s+(submit|run)|feedback\s+add)\b/
 // CALL_REPORT_MS bounds the wait for a call's report before its command runs.
 const CALL_REPORT_MS = 2000
 
-type Message = { id: string; text: string; asUser: boolean; command?: string; args?: string; agent?: string }
-type ModEvent = {
-  kind: 'queued' | 'started' | 'complete' | 'failed'
+type Message = {
   id: string
+  text: string
+  asUser: boolean
+  command?: string
+  args?: string
+  agent?: string
+  mode?: string
+  context?: string
+}
+type ModEvent = {
+  kind: 'queued' | 'started' | 'complete' | 'failed' | 'turn'
+  id: string
+  busy?: boolean
+  turn?: number
   turnId?: string
   text?: string
   reason?: string
@@ -71,6 +85,14 @@ const entered: Message[] = []
 // has its turn ID back from next, cleared as its turn.complete or the next
 // main-loop turn.start begins.
 let mainTurn: string | undefined
+// turnSeq counts the main loop's busy/idle transitions in this module
+// instance, and goes with every report of the state: the daemon keeps the
+// report with the highest one, so a late one never undoes a newer.
+let turnSeq = 0
+// steps are next_step messages kept (and reported queued) while a main turn
+// runs: the turn's next tool result carries each, else flushSteps submits
+// them as the turn ends.
+const steps: Message[] = []
 // turns maps a started turn to the messages it carries: Claude runs every
 // prompt queued while it was busy in one turn.
 const turns = new Map<string, string[]>()
@@ -110,6 +132,9 @@ async function hello($: EngineInterface): Promise<number> {
     poller: POLLER,
     loaded: LOADED,
     agents: true,
+    turns: true,
+    busy: mainTurn !== undefined,
+    turn: turnSeq,
     commands: await commandList($),
   })
   return r.status
@@ -162,17 +187,32 @@ async function submit($: EngineInterface, m: Message) {
     await report($, [{ kind: 'queued', id: m.id }])
     return
   }
+  const err = handOver($, m)
+  if (err !== undefined) {
+    // Nothing entered Claude's queue, so no queued: the daemon falls back.
+    await report($, [{ kind: 'failed', id: m.id, error: err }])
+    return
+  }
+  await markSubmitted($, m)
+}
+
+// markSubmitted records m as handed to Claude and reports it queued.
+function markSubmitted($: EngineInterface, m: Message): Promise<void> {
+  submitted.push(m.id)
+  if (submitted.length > KEEP_SUBMITTED) submitted.shift()
+  return reportInOrder($, [{ kind: 'queued', id: m.id }])
+}
+
+// handOver gives m to Claude's prompt queue and arranges its claim as the
+// submit resolves (or its failed report). It returns the error text when
+// nothing entered the queue.
+function handOver($: EngineInterface, m: Message): string | undefined {
   let done: Promise<PromptSubmitResult>
   try {
     done = $.prompt.submit(m.asUser ? { text: m.text, asUser: true } : { text: m.text })
   } catch (err) {
-    // Nothing entered Claude's queue, so no queued: the daemon falls back.
-    await report($, [{ kind: 'failed', id: m.id, error: String(err) }])
-    return
+    return String(err)
   }
-  submitted.push(m.id)
-  if (submitted.length > KEEP_SUBMITTED) submitted.shift()
-  const queued = reportInOrder($, [{ kind: 'queued', id: m.id }])
   done.then(
     r => {
       if (r.drop !== undefined) void reportInOrder($, [{ kind: 'failed', id: m.id, error: `dropped: ${r.drop}` }])
@@ -183,7 +223,38 @@ async function submit($: EngineInterface, m: Message) {
       void reportInOrder($, [{ kind: 'failed', id: m.id, error: String(err) }])
     },
   )
-  await queued
+  return undefined
+}
+
+// keep holds a next_step message that arrives while a main turn runs, reported
+// queued now: the turn's next tool result carries it, else flushSteps submits
+// it as the turn ends. A message offered again is only reported queued again.
+async function keep($: EngineInterface, m: Message) {
+  if (submitted.includes(m.id)) {
+    await report($, [{ kind: 'queued', id: m.id }])
+    return
+  }
+  steps.push(m)
+  await markSubmitted($, m)
+}
+
+// flushSteps submits the next_step messages still kept as the main turn ends,
+// each to claim the turn that carries it; its queued report is already sent.
+function flushSteps($: EngineInterface) {
+  for (const m of steps.splice(0)) {
+    const err = handOver($, m)
+    if (err !== undefined) void reportInOrder($, [{ kind: 'failed', id: m.id, error: err }])
+  }
+}
+
+// withSteps hands the kept next_step messages to the main-loop tool result r
+// as context, and claims them for the running turn. A deny is left alone: the
+// call never ran.
+function withSteps($: EngineInterface, e: { agentId?: string }, r: any): any {
+  if (e.agentId !== undefined || mainTurn === undefined || steps.length === 0 || r?.deny !== undefined) return r
+  const kept = steps.splice(0)
+  void claim($, mainTurn, kept)
+  return { ...r, context: [...(r?.context ?? []), ...kept.map(m => m.context ?? m.text)] }
 }
 
 // run hands a command message to Claude's command queue ($.command.run),
@@ -289,14 +360,19 @@ async function pump($: EngineInterface) {
           continue
         }
       }
-      const r = await call($, 'GET', `/inbox?launch=${encodeURIComponent(launch)}&poller=${POLLER}`)
+      const r = await call($, 'GET', `/inbox?launch=${encodeURIComponent(launch)}&poller=${POLLER}&busy=${mainTurn !== undefined ? 1 : 0}&turn=${turnSeq}`)
       if (r.status === 409) {
         superseded($)
         return
       }
       if (r.status === 200) {
         const { messages } = JSON.parse(r.text) as { messages: Message[] }
-        for (const m of messages) await (m.command ? run($, m) : m.agent ? sendToAgent($, m) : submit($, m))
+        for (const m of messages) {
+          if (m.command) await run($, m)
+          else if (m.agent) await sendToAgent($, m)
+          else if (m.mode === 'next_step' && mainTurn !== undefined) await keep($, m)
+          else await submit($, m)
+        }
         delay = 0
       } else if (r.status === 204) {
         delay = 0
@@ -458,6 +534,8 @@ export const register: Register = on => {
     void ensurePump($)
     const r = await next(e)
     mainTurn = r.turnId
+    turnSeq++
+    void report($, [{ kind: 'turn', id: '', busy: true, turn: turnSeq }])
     // The posts are not awaited: a hook's budget runs while it waits on posts
     // made with another hook's $, and the bookkeeping is already done.
     if (entered.length > 0) void claim($, r.turnId, entered.splice(0))
@@ -471,7 +549,12 @@ export const register: Register = on => {
     }
     // Cleared before next, for the same reason: the next turn's messages can
     // resolve while this hook is still in next.
-    if (e.turnId === mainTurn) mainTurn = undefined
+    const ended = e.turnId === mainTurn
+    if (ended) {
+      mainTurn = undefined
+      turnSeq++
+      void report($, [{ kind: 'turn', id: '', busy: false, turn: turnSeq }])
+    }
     void ensurePump($)
     const r = await next(e)
     const ids = turns.get(e.turnId)
@@ -482,11 +565,12 @@ export const register: Register = on => {
         ids.map(id => ({ kind: 'complete' as const, id, turnId: e.turnId, text: r.text, reason: e.reason })),
       )
     }
+    if (ended) flushSteps($)
     return r
   })
 
   // Every tool call, so a permission ask finds its call. It passes the call
-  // on unchanged.
+  // on, and a main-loop call's result carries the kept next_step messages.
   on('tool.call', async ($, e, next) => {
     const { tool, tool_use_id, agentId, consent, ...input } = e as any
     const key = callKey(tool, input)
@@ -494,7 +578,7 @@ export const register: Register = on => {
     const c: Call = { id: tool_use_id, paired: false, settled: new Promise<void>(r => (settle = r)), settle: () => settle() }
     inFlight.set(key, [...(inFlight.get(key) ?? []), c])
     try {
-      return await next(e)
+      return withSteps($, e, await next(e))
     } finally {
       const rest = (inFlight.get(key) ?? []).filter(x => x !== c)
       if (rest.length > 0) inFlight.set(key, rest)
