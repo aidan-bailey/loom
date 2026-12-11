@@ -108,7 +108,8 @@ func (l *modLink) interruptOf(id string) *modMessage {
 // ev was one's (false: modComplete or modFailed settles it). "aborted"
 // records when the turn was cut and replies Interrupted; "idle" replies that
 // none ran, after a Notice when a subagent still works (loom shows such a
-// session Running, so the person learns why nothing changed); a failure, or
+// session Running, so the person learns why nothing changed; skipped for
+// request 0, which no client waits on); a failure, or
 // a reason this daemon does not know, is refused. Never pasted, never
 // Answered.
 func (m *Model) interruptOutcome(inst *session.Instance, l *modLink, ev ModEvent) bool {
@@ -155,11 +156,18 @@ func (m *Model) refuseInterrupt(inst *session.Instance, msg *modMessage, why str
 }
 
 // interruptedAt is when the mod last reported cutting inst's turn on its
-// current link, zero for none. A model with no links (ViewForTest's) reads
-// zero.
+// current launch, zero for none. A link made for an earlier launch, or one of
+// a session not started or Paused, reads zero at once: modTick drops or
+// replaces such a link only inside a hook tick that wakes no client, so the
+// stale time would otherwise be published, and sent again after a resume. A
+// model with no links (ViewForTest's) reads zero.
 func (m *Model) interruptedAt(inst *session.Instance) time.Time {
-	if l := m.mods[inst]; l != nil {
-		return l.interrupted
+	l := m.mods[inst]
+	if l == nil || !inst.Started() || inst.Paused() {
+		return time.Time{}
 	}
-	return time.Time{}
+	if launch, hooked := inst.HookLaunch(); !hooked || launch != l.launch {
+		return time.Time{}
+	}
+	return l.interrupted
 }

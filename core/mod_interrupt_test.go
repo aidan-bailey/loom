@@ -412,3 +412,52 @@ func TestInterrupt_ARelaunchClearsTheRecord(t *testing.T) {
 
 	assert.True(t, m.viewOf(inst).Interrupted.IsZero(), "a new launch has cut no turn")
 }
+
+// cutOnce makes inst's mod report an aborted turn and returns the time the
+// view then shows.
+func cutOnce(t *testing.T, m *Model, inst *session.Instance) time.Time {
+	t.Helper()
+	m.Interrupt(m.idOf(inst), 5)
+	msg := interruptMsg(t, m)
+	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "complete", ID: msg.ID, TurnID: "t1", Reason: "aborted"}}))
+	require.Len(t, replies(m.Drain()), 1)
+	at := m.viewOf(inst).Interrupted
+	require.False(t, at.IsZero(), "fixture: the turn was cut")
+	return at
+}
+
+func TestInterruptedAt_ASessionPausedOrRelaunchedShowsNoTimeBeforeAnyHookTick(t *testing.T) {
+	t.Run("an ordinary session carries the time", func(t *testing.T) {
+		withMod(t)
+		m := NewForTest(Options{})
+		inst := interruptible(t, m, "x")
+		at := cutOnce(t, m, inst)
+		assert.Equal(t, at, m.viewOf(inst).Interrupted)
+	})
+	t.Run("paused", func(t *testing.T) {
+		withMod(t)
+		m := NewForTest(Options{})
+		inst := interruptible(t, m, "x")
+		cutOnce(t, m, inst)
+
+		require.NoError(t, inst.TransitionTo(session.Paused))
+
+		assert.True(t, m.viewOf(inst).Interrupted.IsZero(), "a paused session shows no cut turn, with no tick between")
+	})
+	t.Run("relaunched", func(t *testing.T) {
+		withMod(t)
+		m := NewForTest(Options{})
+		inst := relaunchableInst(t, m, "x")
+		adoptLaunch(t, m, inst, "L1", time.Now())
+		m.Drain()
+		require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Interrupt: true}))
+		cutOnce(t, m, inst)
+
+		require.NoError(t, inst.Restart())
+		next, hooked := inst.HookLaunch()
+		require.True(t, hooked, "fixture: the relaunch prepared hooks")
+		require.NotEqual(t, "L1", next)
+
+		assert.True(t, m.viewOf(inst).Interrupted.IsZero(), "the new launch has cut no turn, with no tick between")
+	})
+}
