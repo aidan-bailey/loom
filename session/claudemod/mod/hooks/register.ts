@@ -33,6 +33,14 @@ const KEEP_SUBMITTED = 200
 const JOB_CALL = /\bloom\s+(job\s+(submit|run)|feedback\s+add)\b/
 // CALL_REPORT_MS bounds the wait for a call's report before its command runs.
 const CALL_REPORT_MS = 2000
+// LIST_WAIT_MS bounds the pump's wait for the command list (listing and
+// posting) before each inbox poll: a list that hangs must not stop the pump,
+// or the daemon counts the mod absent. The wait adds to the hold and the
+// longest backoff against the model's poll timeout (modserver's DefaultHold).
+const LIST_WAIT_MS = 5000
+// MAX_COMMANDS keeps the hello under the daemon's body cap: the daemon keeps
+// no more (core's maxModCommands).
+const MAX_COMMANDS = 2000
 // MAX_DESCRIPTION cuts a listed command's description, in characters, as the
 // daemon does (core's maxCommandDescription).
 const MAX_DESCRIPTION = 300
@@ -152,7 +160,7 @@ function hello($: EngineInterface): Promise<number> {
 // list fails.
 async function listCommands($: EngineInterface): Promise<CommandEntry[] | undefined> {
   try {
-    return (await $.command.list()).map(c => ({
+    return (await $.command.list()).slice(0, MAX_COMMANDS).map(c => ({
       name: c.name,
       source: c.source,
       description: (c.description ?? '').slice(0, MAX_DESCRIPTION),
@@ -352,7 +360,7 @@ async function pump($: EngineInterface) {
           continue
         }
       }
-      await refreshCommands($)
+      await Promise.race([refreshCommands($), $.clock.sleep(LIST_WAIT_MS)])
       if (outdated) return
       const r = await call($, 'GET', `/inbox?launch=${encodeURIComponent(launch)}&poller=${POLLER}`)
       if (r.status === 409) {

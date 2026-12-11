@@ -675,9 +675,10 @@ func debugLines(path string) string {
 // a skill written into the project mid-session is posted within a poll round
 // (Claude watches a .claude/skills/ there at its start); and a command file
 // written mid-session, which Claude doesn't watch, is posted once
-// /reload-skills runs as a command message. It spends a few cents and leaves entries in the developer's Claude
-// config dir, so it runs only with LOOM_TEST_REAL_CLAUDE=1; its waits stay
-// inside go test's default 10-minute timeout.
+// /reload-skills runs as a command message. It spends a few cents and leaves
+// entries in the developer's Claude config dir, so it runs only with
+// LOOM_TEST_REAL_CLAUDE=1; its waits stay inside go test's default 10-minute
+// timeout.
 func TestRealClaude_TheModKeepsItsCommandListCurrent(t *testing.T) {
 	host := &queueHost{}
 	// Claude watches a project's .claude/skills/ only when the folder is
