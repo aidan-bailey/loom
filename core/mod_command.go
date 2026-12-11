@@ -4,12 +4,25 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
-// maxModCommands bounds the slash commands a mod's hello may list; past it
+// maxModCommands bounds the slash commands a mod's list may hold; past it
 // the rest are dropped.
 const maxModCommands = 2000
+
+// maxCommandDescription bounds, in characters, a listed command's
+// description; the mod cuts it too.
+const maxCommandDescription = 300
+
+// maxListedName and maxListedPlugin bound, in bytes, a listed command's name
+// and its plugin's.
+const (
+	maxListedName   = 256
+	maxListedPlugin = 128
+)
 
 // maxCommandOutput bounds, in characters, a command's output in the notice
 // that reports it.
@@ -56,7 +69,7 @@ func (msg Message) command() (slashCommand, bool) {
 	return parseCommand(msg.Text)
 }
 
-// commandsOf is the list a mod's hello gives, by name: true for a name any
+// commandsOf is the list a mod gives (its hello, ModCommands), by name: true for a name any
 // of its entries gives as a built-in (a built-in and a user skill can share
 // one, and which runs is Claude's to say). An entry whose name or source the
 // model doesn't take is dropped, and every entry past maxModCommands. nil
@@ -73,6 +86,77 @@ func commandsOf(list []ModCommand) map[string]bool {
 		}
 	}
 	return out
+}
+
+// listedOf is a mod's list as the model keeps it to show: the entries in
+// Claude's order, duplicates kept, looser than commandsOf, since a list shows
+// what Claude offers and not only what runs. An entry is kept when its name
+// is 1 to maxListedName bytes of valid UTF-8 with no control character (an
+// MCP prompt's "server:prompt (MCP)" passes) and its source one Claude gives;
+// its description is cut to maxCommandDescription characters and its plugin
+// to maxListedPlugin bytes. Only the first maxModCommands entries are read,
+// as commandsOf reads them. nil for nil: an older mod.
+func listedOf(list []ModCommand) []ModCommand {
+	if list == nil {
+		return nil
+	}
+	list = list[:min(len(list), maxModCommands)]
+	out := make([]ModCommand, 0, len(list))
+	for _, c := range list {
+		if !listedName(c.Name) || !commandSources[c.Source] {
+			continue
+		}
+		if r := []rune(c.Description); len(r) > maxCommandDescription {
+			c.Description = string(r[:maxCommandDescription])
+		}
+		c.Plugin = cutBytes(c.Plugin, maxListedPlugin)
+		out = append(out, c)
+	}
+	return out
+}
+
+// listedName reports whether name may be listed: 1 to maxListedName bytes of
+// valid UTF-8 with no control character.
+func listedName(name string) bool {
+	if name == "" || len(name) > maxListedName || !utf8.ValidString(name) {
+		return false
+	}
+	return !strings.ContainsFunc(name, unicode.IsControl)
+}
+
+// cutBytes is s cut to at most n bytes, on a rune boundary.
+func cutBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// recordCommands records list as the commands the link's mod lists: the
+// names send judges by (commandsOf), the entries a list shows (listedOf) and
+// when. A nil list (an older mod's hello) leaves both nil.
+func (l *modLink) recordCommands(list []ModCommand) {
+	l.commands = commandsOf(list)
+	l.listed = listedOf(list)
+	l.listedAt = time.Now()
+}
+
+// ModCommands records the commands launch's mod lists after its hello, as
+// its hello's list is recorded: Claude gained or lost one mid-session. A post
+// from another poller than the recorded hello's is ErrModSuperseded and
+// changes nothing; one before any hello is recorded (askLink), since after a
+// daemon restart the new link has none until the mod's next failed call. It
+// changes nothing about the link's liveness.
+func (m *Model) ModCommands(launch, poller string, commands []ModCommand) error {
+	_, l, err := m.askLink(launch, poller)
+	if err != nil {
+		return err
+	}
+	l.recordCommands(commands)
+	return nil
 }
 
 // commandRefusal is why cmd, sent as msg, can't run on the launch l links,

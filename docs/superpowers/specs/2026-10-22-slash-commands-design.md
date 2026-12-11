@@ -128,8 +128,14 @@ busy, at most 64 KiB.
 - A command name: 1 to 128 characters. The hello's list: at most 2,000
   entries.
 - A command the session gains after its mod's hello (an MCP server that
-  connects late, a plugin installed mid-session) is refused until the mod
-  says hello again (a pause and resume).
+  connects late, a plugin installed mid-session, a skill written into a
+  watched skills folder) is listed, and runs, within one of the mod's poll
+  rounds, or as the turn that added it ends: the mod posts Claude's list
+  again whenever it changes (amended by
+  [`2026-12-11-session-slash-commands-route-design.md`](2026-12-11-session-slash-commands-route-design.md)).
+  A command file Claude doesn't watch (`.claude/commands/`), or a skill in
+  a project `.claude/skills/` folder made after Claude started, is listed
+  once Claude rescans (`/reload-skills`, or a pause and resume).
 - An MCP server's prompts don't run: the list names them with a space
   (`plugin:github:github:AssignCodingAgent (MCP)`), which the name pattern
   refuses, and nobody has checked what a person types to run one.
