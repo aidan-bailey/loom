@@ -1,14 +1,15 @@
 // The loom mod: carries the messages loom's daemon has for this Claude into
 // its prompt queue. Claude runs each once the session is idle (messages that
 // waited through the same turn run together, as one turn), so a message
-// never answers an open dialog or joins a running turn. Everything else stays
+// never answers an open dialog, and only a next_step message (below) joins a
+// running turn. Everything else stays
 // in loom: the daemon composes the text and decides what to send, and this
 // module only carries it and reports when each message is queued, when its
 // turn starts and how the turn ended. It also reports the main turn's state
 // (busy or idle) so the daemon can hold a message until the turn is over, and
 // delivers a message the daemon marks next_step into the running turn: with
-// the next main-loop tool result, else when the turn ends. A message the daemon marks as a slash
-// command runs through Claude's command queue instead ($.command.run), and
+// the next main-loop tool result, else when the turn ends. A message the
+// daemon marks as a slash command runs through Claude's command queue instead ($.command.run), and
 // the hello lists this Claude's commands for the daemon to judge one by.
 // It also holds Claude's questions and permission prompts while Claude's own
 // dialog stays up, so the daemon can answer them from the phone; the first
@@ -550,23 +551,35 @@ export const register: Register = on => {
     // Cleared before next, for the same reason: the next turn's messages can
     // resolve while this hook is still in next.
     const ended = e.turnId === mainTurn
-    if (ended) {
-      mainTurn = undefined
-      turnSeq++
-      void report($, [{ kind: 'turn', id: '', busy: false, turn: turnSeq }])
-    }
+    const seqBefore = turnSeq
+    if (ended) mainTurn = undefined
     void ensurePump($)
-    const r = await next(e)
-    const ids = turns.get(e.turnId)
-    if (ids !== undefined) {
-      turns.delete(e.turnId)
-      void reportInOrder(
-        $,
-        ids.map(id => ({ kind: 'complete' as const, id, turnId: e.turnId, text: r.text, reason: e.reason })),
-      )
+    try {
+      const r = await next(e)
+      const ids = turns.get(e.turnId)
+      if (ids !== undefined) {
+        turns.delete(e.turnId)
+        void reportInOrder(
+          $,
+          ids.map(id => ({ kind: 'complete' as const, id, turnId: e.turnId, text: r.text, reason: e.reason })),
+        )
+      }
+      return r
+    } finally {
+      if (ended) {
+        // The kept next_step messages go first, then the idle report: the
+        // daemon releases a held when_finished message on it, which must not
+        // be read ahead of a next_step message sent before it, and a next
+        // that rejects must not strand the kept ones for a later turn. A
+        // turn.start that came during next has reported busy under a newer
+        // sequence, and an idle report after it would undo it.
+        flushSteps($)
+        if (turnSeq === seqBefore) {
+          turnSeq++
+          void report($, [{ kind: 'turn', id: '', busy: false, turn: turnSeq }])
+        }
+      }
     }
-    if (ended) flushSteps($)
-    return r
   })
 
   // Every tool call, so a permission ask finds its call. It passes the call
