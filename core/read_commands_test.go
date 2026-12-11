@@ -217,6 +217,19 @@ func TestReadCommands_RunnableAgreesWithSend(t *testing.T) {
 			runnable++
 			assert.Empty(t, e.Refusal, e.Name)
 			assert.Empty(t, got, "%s: send queues it", e.Name)
+			// Queued is not enough: the message must be the mod's, as this
+			// command. Its run is reported so the next entry starts clean.
+			msgs, _, err := m.ModInbox("L1", "")
+			require.NoError(t, err, e.Name)
+			require.Len(t, msgs, 1, "%s: send hands the mod one message", e.Name)
+			assert.Equal(t, e.Name, msgs[0].Command, e.Name)
+			if e.Args == "required" {
+				assert.Equal(t, "x", msgs[0].Args, e.Name)
+			} else {
+				assert.Empty(t, msgs[0].Args, e.Name)
+			}
+			require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "queued", ID: msgs[0].ID}, {Kind: "complete", ID: msgs[0].ID}}), e.Name)
+			m.Drain()
 			continue
 		}
 		refused++
@@ -287,6 +300,9 @@ func TestReadCommands_LabelsStayUserWhenTheAccountIsUnknown(t *testing.T) {
 	m, inst, wt := commandsFixture(t, []ModCommand{{Name: "compact", Source: "builtin"}, {Name: "release", Source: "user"}})
 	touch(t, wt, ".claude/commands/release.md")
 	session.SetAccountDirs(map[string]string{}, nil)
+	// (nil, nil) is what every test of this package restores: session has no
+	// getter, and an empty published registry resolves a named account as the
+	// unset default does (a *MissingAccountError).
 	t.Cleanup(func() { session.SetAccountDirs(nil, nil) })
 	inst.SetAccount("gone")
 	_, err := inst.ClaudeConfigDir()
