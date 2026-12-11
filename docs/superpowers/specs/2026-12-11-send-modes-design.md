@@ -158,17 +158,19 @@ tool call.
 - `now` with a main turn running: the turn is stopped with ADEVT-615's
   interrupt, built once there (a core `Interrupt` request and a mod inbox
   message that calls `$.turn.abort` on the tracked main turn, behind its own
-  hello capability flag); the daemon puts the `now` message and the
-  interrupt in the outbox together, the `now` message first, so it is in
-  Claude's queue before anything the abort releases. Which order Claude
-  needs (submit then abort, or abort then submit) is settled by ADEVT-615's
-  spike; whichever it is, the `now` message is what Claude reads first:
-  released `when_finished` messages go out only on the idle event after it,
-  and the mod's turn-end flush of kept `next_step` messages comes after the
-  `now` message's submit (my call). With no main turn it is submitted as
-  today.
+  hello capability flag); the daemon puts the interrupt in the outbox first
+  and the `now` message after it, ADEVT-615's ordering. With no turn running
+  the interrupt reports idle and the message runs as a plain submit. Released
+  `when_finished` messages go out only on the idle event after the
+  interrupt, and the mod's turn-end flush of kept `next_step` messages waits
+  until the rest of that inbox batch (the `now` message's submit included) is
+  submitted, so the `now` message is what Claude reads first. With no main
+  turn it is submitted as today.
 - Turn-state events and the hello's fields as above. The protocol stays `v1`:
   every addition is an optional field an older daemon or mod ignores.
+- Known limit: a held `when_finished` message waits for the turn to end, but
+  when Claude's own queue starts another turn at once (a job notice, flushed
+  `next_step` messages), the message can be held again behind that turn.
 
 ### The web layer and the CLI
 
