@@ -2,6 +2,7 @@ package core
 
 import (
 	"testing"
+	"time"
 
 	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowrun"
@@ -156,6 +157,17 @@ func TestCloneViews_CopiesSubagents(t *testing.T) {
 	assert.Equal(t, "a", views[0].Subagents[0].Name)
 	assert.Empty(t, views[0].Title)
 	assert.Nil(t, cloneViews([]InstanceView{{}})[0].Subagents, "nil stays nil")
+}
+
+// TestCloneViews_CopiesUndelivered: a published view's undelivered list must
+// not share a backing array with the model's copy.
+func TestCloneViews_CopiesUndelivered(t *testing.T) {
+	views := []InstanceView{{ID: 1, Undelivered: []UndeliveredView{{ID: "a1", Text: "hi", Mode: SendNextStep, Queued: time.Unix(5, 0), Held: true, Failed: "f"}}}}
+	c := cloneViews(views)
+	assert.Equal(t, views, c)
+	c[0].Undelivered[0].Text = "changed"
+	assert.Equal(t, "hi", views[0].Undelivered[0].Text)
+	assert.Nil(t, cloneViews([]InstanceView{{}})[0].Undelivered, "nil stays nil")
 }
 
 // instanceEvents drops the workspace and state events (WorkspacesChanged,

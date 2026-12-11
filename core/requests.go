@@ -213,6 +213,7 @@ const (
 	opReadFlows   requestOp = "read the flows"
 	opReadFlowDoc requestOp = "read a flow document of"
 	opAnswer      requestOp = "answer"
+	opCancelMsg   requestOp = "cancel a message to"
 	opTerminal    requestOp = "open a terminal of"
 	opAnswerFlow  requestOp = "answer a flow of"
 	opResumeFlow  requestOp = "resume a flow of"
@@ -243,7 +244,8 @@ const (
 //     check, not Paused and its tmux session alive, here as started and
 //     not Paused. Liveness is a tmux subprocess, which the model's
 //     goroutine must not run: a send to a dead session fails in its job
-//     and replies with that error.
+//     and replies with that error. Cancelling a held message has no key;
+//     it takes send's gate.
 //   - open a terminal: no key asks for one; the TUI's terminal pane makes its
 //     shell for a started, active row with a worktree (ensureSessionLocked),
 //     and a workspace terminal is not a session's shell.
@@ -285,7 +287,7 @@ func precondition(op requestOp, inst *session.Instance) error {
 		case st != session.Recoverable:
 			why = fmt.Sprintf("the session is not recoverable (%s)", st)
 		}
-	case opSend, opAnswer:
+	case opSend, opAnswer, opCancelMsg:
 		switch {
 		case !inst.Started():
 			why = "the session has not started"

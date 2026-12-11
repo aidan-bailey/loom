@@ -1348,7 +1348,11 @@ func TestSend_RefusesAModeItCannotTake(t *testing.T) {
 			rs := replies(m.Drain())
 			require.Len(t, rs, 1)
 			assert.ErrorIs(t, rs[0].Err, ErrRefused)
-			assert.ErrorContains(t, rs[0].Err, c.want)
+			if c.msg.Origin == OriginWeb {
+				assertWebWords(t, rs[0].Err, "send to x: "+c.want)
+			} else {
+				assert.ErrorContains(t, rs[0].Err, c.want)
+			}
 			assert.Empty(t, outboxOf(m, inst), "nothing reaches the mod")
 		})
 	}

@@ -63,6 +63,10 @@ type InstanceView struct {
 	// Asks are the dialogs the session's Claude holds open that the phone
 	// can answer (core/asks.go), oldest first; nil for none.
 	Asks []AskView
+	// Undelivered are the web and CLI messages the session's Claude has not
+	// read yet, held, queued or failed (core/sends.go), oldest first; nil
+	// for none.
+	Undelivered []UndeliveredView
 	// Mockup is the session's brainstorm companion as the model last found
 	// it (core/mockup.go); Screen "" means none.
 	Mockup MockupView
