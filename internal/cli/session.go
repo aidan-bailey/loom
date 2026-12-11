@@ -376,6 +376,7 @@ func newSessionSendCmd(workspace *string) *cobra.Command {
 	var (
 		id               uint64
 		text, file, from string
+		mode             string
 		wait             bool
 	)
 	cmd := &cobra.Command{
@@ -389,6 +390,10 @@ func newSessionSendCmd(workspace *string) *cobra.Command {
 			"and --from is ignored; elsewhere --from names the sender.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
+			sendMode, err := parseSendMode(mode)
+			if err != nil {
+				return err
+			}
 			body, err := readMessage(c.InOrStdin(), text, file, c.Flags().Changed("text"))
 			if err != nil {
 				return err
@@ -407,7 +412,7 @@ func newSessionSendCmd(workspace *string) *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("%s: %w", v.Label, err)
 				}
-				return d.send(c.OutOrStdout(), v.Label, s, core.Message{Text: body, From: from, Launch: os.Getenv(claudemod.EnvLaunch), Wait: wait, Origin: core.OriginCLI})
+				return d.send(c.OutOrStdout(), v.Label, s, core.Message{Text: body, From: from, Launch: os.Getenv(claudemod.EnvLaunch), Wait: wait, Origin: core.OriginCLI, Mode: sendMode})
 			})
 		},
 	}
@@ -417,8 +422,19 @@ func newSessionSendCmd(workspace *string) *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("text", "file")
 	fl.StringVar(&from, "from", "", "Name the sender on a line before the message, outside a session loom launched (inside one, loom signs it)")
 	fl.BoolVar(&wait, "wait", false, "Wait until the turn that carries the message ends, and print Claude's reply (a slash command: until it ran, printing its output)")
+	fl.StringVar(&mode, "mode", "", "When Claude reads it: when_finished (default: once the running turn ends), next_step (at its next step), now (the turn is stopped; not available yet)")
 	fl.Uint64Var(&id, "id", 0, "The session's ID (loom session list --json), when several share the title")
 	return cmd
+}
+
+// parseSendMode is --mode's value as a core.SendMode: "" for the default, or
+// one of the modes. The daemon's model decides which of them it can serve.
+func parseSendMode(mode string) (core.SendMode, error) {
+	switch m := core.SendMode(mode); m {
+	case "", core.SendWhenFinished, core.SendNextStep, core.SendNow:
+		return m, nil
+	}
+	return "", errors.New("--mode: want when_finished, next_step or now")
 }
 
 // readMessage is send's text: --text's, --file's, or stdin's, without its

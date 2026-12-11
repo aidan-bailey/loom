@@ -70,6 +70,43 @@ type recordingBackend struct {
 	flowAnswers []flowAnswerCall
 	flowResumes []flowResumeCall
 	flowDiscuss []flowDiscussCall
+
+	// onSend and onCancel, when set, answer a Send or a CancelMessage in
+	// place of the loop, as a model with a live mod would.
+	onSend   func(req core.ReqID)
+	onCancel func(req core.ReqID)
+	cancels  []cancelCall
+}
+
+// answerLatest is a hook for recordingBackend that answers the layer's
+// latest request with the events evs makes. The server tags the request IDs
+// it hands the backend with the connection (tagReq), so the hook's own is
+// not the layer's.
+func answerLatest(l *Layer, evs func(req core.ReqID) []core.Event) func(core.ReqID) {
+	return func(core.ReqID) {
+		l.reqs.mu.Lock()
+		req := l.reqs.last
+		l.reqs.mu.Unlock()
+		l.reqs.apply(evs(req))
+	}
+}
+
+// cancelCall is one CancelMessage the web layer made.
+type cancelCall struct {
+	id  core.InstanceID
+	msg string
+}
+
+func (b *recordingBackend) CancelMessage(id core.InstanceID, msg string, req core.ReqID) {
+	b.mu.Lock()
+	b.cancels = append(b.cancels, cancelCall{id, msg})
+	hook := b.onCancel
+	b.mu.Unlock()
+	if hook != nil {
+		hook(req)
+		return
+	}
+	b.Loop.CancelMessage(id, msg, req)
 }
 
 // flowAnswerCall is one AnswerFlow the web layer made, and flowResumeCall
@@ -127,7 +164,12 @@ type answerCall struct {
 func (b *recordingBackend) Send(id core.InstanceID, msg core.Message, req core.ReqID) {
 	b.mu.Lock()
 	b.sent = append(b.sent, msg)
+	hook := b.onSend
 	b.mu.Unlock()
+	if hook != nil {
+		hook(req)
+		return
+	}
 	b.Loop.Send(id, msg, req)
 }
 
@@ -1147,6 +1189,77 @@ func TestAPI_SendCarriesTheWebOrigin(t *testing.T) {
 	defer env.rb.mu.Unlock()
 	require.Len(t, env.rb.sent, 1)
 	assert.Equal(t, core.Message{Text: "hi", Origin: core.OriginWeb}, env.rb.sent[0], "the person's own words, no From line")
+}
+
+func TestAPI_SendTakesAModeAndAnswersTheMessagesID(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "idle", session.Running)}})
+	path := fmt.Sprintf("/api/v1/sessions/%d/send", env.ids["idle"])
+	env.rb.onSend = answerLatest(env.layer, func(req core.ReqID) []core.Event {
+		return []core.Event{core.Reply{Req: req, ID: env.ids["idle"], Message: "0123456789abcdef"}}
+	})
+
+	for _, c := range []struct {
+		name string
+		body map[string]any
+		want core.SendMode
+	}{
+		{"no mode", map[string]any{"text": "hi"}, ""},
+		{"an empty mode", map[string]any{"text": "hi", "mode": ""}, ""},
+		{"when_finished", map[string]any{"text": "hi", "mode": "when_finished"}, core.SendWhenFinished},
+		{"next_step", map[string]any{"text": "hi", "mode": "next_step"}, core.SendNextStep},
+		{"now is passed to the model, which decides", map[string]any{"text": "hi", "mode": "now"}, core.SendNow},
+	} {
+		env.rb.sent = nil
+		status, out := env.do(http.MethodPost, path, c.body)
+		require.Equal(t, http.StatusOK, status, c.name+": "+string(out))
+		var raw map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(out, &raw))
+		assert.JSONEq(t, `"0123456789abcdef"`, string(raw["id"]), c.name)
+		assert.JSONEq(t, `[]`, string(raw["notices"]), c.name)
+		require.Len(t, env.rb.sent, 1, c.name)
+		assert.Equal(t, core.Message{Text: "hi", Origin: core.OriginWeb, Mode: c.want}, env.rb.sent[0], c.name)
+	}
+
+	env.rb.sent = nil
+	status, out := env.do(http.MethodPost, path, map[string]any{"text": "hi", "mode": "soon"})
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Equal(t, "mode: want when_finished, next_step or now", apiErrorOf(t, out))
+	assert.Empty(t, env.rb.sent, "an unknown mode never reaches the model")
+}
+
+func TestAPI_AMessageActionCancelsOrIsRefused(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "idle", session.Running)}})
+	id := env.ids["idle"]
+	const msg = "0123456789abcdef"
+	base := fmt.Sprintf("/api/v1/sessions/%d/messages/", id)
+	env.rb.onCancel = answerLatest(env.layer, func(req core.ReqID) []core.Event {
+		return []core.Event{core.Reply{Req: req, ID: id}}
+	})
+
+	status, out := env.do(http.MethodPost, base+msg+"/cancel", nil)
+	require.Equal(t, http.StatusOK, status, string(out))
+	assert.JSONEq(t, `{"notices":[]}`, string(out))
+	assert.Equal(t, []cancelCall{{id, msg}}, env.rb.cancels)
+
+	env.rb.onCancel = answerLatest(env.layer, func(req core.ReqID) []core.Event {
+		return []core.Event{core.Reply{Req: req, Err: errors.New("cancel idle: the message was already handed to Claude")}}
+	})
+	status, out = env.do(http.MethodPost, base+msg+"/cancel", nil)
+	assert.Equal(t, http.StatusConflict, status)
+	assert.Equal(t, "cancel idle: the message was already handed to Claude", apiErrorOf(t, out), "the model's own words")
+
+	env.rb.cancels = nil
+	status, out = env.do(http.MethodPost, base+msg+"/drop", nil)
+	assert.Equal(t, http.StatusNotFound, status)
+	assert.Equal(t, "no such action", apiErrorOf(t, out))
+	for _, bad := range []string{"XYZ", "0123456789ABCDEF", "0123456789abcdeg", "0123456789abcde"} {
+		status, out = env.do(http.MethodPost, base+bad+"/cancel", nil)
+		assert.Equal(t, http.StatusBadRequest, status, bad)
+		assert.Contains(t, apiErrorOf(t, out), "msg:", bad)
+	}
+	status, _ = env.do(http.MethodPost, "/api/v1/sessions/999999/messages/"+msg+"/cancel", nil)
+	assert.Equal(t, http.StatusNotFound, status, "no such session")
+	assert.Empty(t, env.rb.cancels, "none of those reached the model")
 }
 
 func TestAPI_EveryAnswerIsLoggedWithItsStatus(t *testing.T) {

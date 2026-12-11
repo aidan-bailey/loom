@@ -285,8 +285,12 @@ func (l *Layer) routes() []route {
 	return []route{
 		typed(l, spec{
 			method: http.MethodPost, path: "/api/v1/sessions/{id}/send", integration: true, log: "send", client: "send", ok: http.StatusOK,
-			doc: "`{text}`: sends the text to the session through its loom mod as the person's own words (`core.OriginWeb`); a reply that is an allowed slash command runs it, and its result arrives as a notice. The text is 1 byte to 64 KiB after trimming, else 400.",
+			doc: "`{text, mode}`: sends the text to the session through its loom mod as the person's own words (`core.OriginWeb`); a reply that is an allowed slash command runs it, and its result arrives as a notice. The text is 1 byte to 64 KiB after trimming, else 400. `mode` is `when_finished` (the default: once the running turn ends), `next_step` or `now` (not available yet), else 400. A `next_step` message reaches Claude as context on its next tool result, which Claude reads but may treat as tool output and not act on. The answer's `id` names the message in the session's `undelivered`, where only a `held` one can be cancelled.",
 		}, l.sendReply),
+		typed(l, spec{
+			method: http.MethodPost, path: "/api/v1/sessions/{id}/messages/{msg}/{action}", integration: true, log: "message_action", client: "messageAction", ok: http.StatusOK,
+			doc: "An action on one of the session's undelivered messages (`undelivered` on the session; `msg` is its `id`, which `send` answered): `action` is `cancel`, which takes a message that is still `held` out before it reaches Claude, and whoever sent it with `--wait` hears it was cancelled. Any other action is 404 (`no such action`), a `msg` that is not 16 hex digits 400, and a refusal (a message no longer held, already handed to Claude, failed, or unknown, or a session whose mod is gone) the model's 409 with its words.",
+		}, l.messageAction),
 		typed(l, spec{
 			method: http.MethodPost, path: "/api/v1/sessions/{id}/merge", log: "merge", client: "merge", ok: http.StatusOK,
 			doc: "`{source}`: merges the session `source` names into the session in the URL, as the TUI's picker does. A `source` that is no session ID is 400, one that names no session 404, and a merge the model refuses 409 with its words.",

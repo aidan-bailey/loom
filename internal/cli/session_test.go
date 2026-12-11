@@ -458,7 +458,17 @@ func launchOf(t *testing.T, d *testDaemon, ws, title string) string {
 // for reason with answer, and hands back the text it carried.
 func playMod(t *testing.T, host core.ModHost, launch, answer, reason string) <-chan string {
 	t.Helper()
-	got := make(chan string, 1)
+	text := make(chan string, 1)
+	msgs := playModMessage(t, host, launch, answer, reason)
+	go func() { text <- (<-msgs).Text }()
+	return text
+}
+
+// playModMessage is playMod handing back the whole message the mod took, so a
+// test sees its mode too; the zero message when none came.
+func playModMessage(t *testing.T, host core.ModHost, launch, answer, reason string) <-chan core.ModMessage {
+	t.Helper()
+	got := make(chan core.ModMessage, 1)
 	go func() {
 		deadline := time.Now().Add(30 * time.Second)
 		for time.Now().Before(deadline) {
@@ -482,10 +492,10 @@ func playMod(t *testing.T, host core.ModHost, launch, answer, reason string) <-c
 					core.ModEvent{Kind: "complete", ID: m.ID, TurnID: "t1", Text: answer, Reason: reason})
 			}
 			_ = host.ModEvents(launch, events)
-			got <- m.Text
+			got <- m
 			return
 		}
-		got <- ""
+		got <- core.ModMessage{}
 	}()
 	return got
 }
@@ -538,6 +548,43 @@ func TestSessionSend_FromASessionIsSignedWithItsTitleAndWorkspace(t *testing.T) 
 
 	require.NoError(t, err)
 	assert.Equal(t, "From beta (workspace ws-a):\n\nstatus?", <-carried)
+}
+
+func TestSessionSend_PassesTheMode(t *testing.T) {
+	d, launch := modSession(t)
+	// A mod that reports turns takes send modes.
+	require.NoError(t, d.loop.ModHello(launch, core.ModHello{Mod: 1, Turns: true}))
+
+	for _, c := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no flag", nil, ""},
+		{"next_step", []string{"--mode", "next_step"}, "next_step"},
+		{"when_finished", []string{"--mode", "when_finished"}, ""},
+	} {
+		carried := playModMessage(t, d.loop, launch, "", "")
+		args := append([]string{"send", "alpha", "-w", "ws-a", "--text", "status?"}, c.args...)
+
+		_, _, err := runSession(t, "", args...)
+
+		require.NoError(t, err, c.name)
+		m := <-carried
+		assert.Equal(t, "status?", m.Text, c.name)
+		assert.Equal(t, c.want, m.Mode, c.name)
+	}
+
+	_, _, err := runSession(t, "", "send", "alpha", "-w", "ws-a", "--text", "x", "--mode", "now")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "now is not available yet", "now is the model's to refuse, not the command's")
+}
+
+func TestSessionSend_RefusesAnUnknownModeBeforeAnyRequest(t *testing.T) {
+	// No daemon at all: the flag is checked first.
+	_, _, err := runSession(t, "", "send", "alpha", "--text", "x", "--mode", "soon")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--mode: want when_finished, next_step or now")
 }
 
 func TestSessionSend_ReturnsOnceQueued(t *testing.T) {

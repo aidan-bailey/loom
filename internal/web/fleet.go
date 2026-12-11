@@ -142,6 +142,34 @@ type sessionJSON struct {
 	// plan windows (costs.SessionUsage); null when the session is not Claude,
 	// has no transcript yet, or loom could not read one.
 	Usage *sessionUsageJSON `json:"usage"`
+	// Undelivered are the messages sent to the session that have not reached
+	// its Claude yet, or failed to, oldest first; an empty list for none.
+	Undelivered []undeliveredJSON `json:"undelivered"`
+}
+
+// undeliveredJSON is one message sent to a session that has not reached its
+// Claude. Queued is an RFC 3339 time. Held says it waits for the main turn to
+// end, and only a held message can be cancelled (POST …/messages/{msg}/cancel).
+// Failed is why it was not delivered, left out while it is still on its way.
+type undeliveredJSON struct {
+	ID     string   `json:"id"`
+	Text   string   `json:"text"`
+	Mode   sendMode `json:"mode"`
+	Queued string   `json:"queued"`
+	Held   bool     `json:"held"`
+	Failed string   `json:"failed,omitempty"`
+}
+
+// undeliveredOf is the session's undelivered list, never nil.
+func undeliveredOf(v core.InstanceView) []undeliveredJSON {
+	out := make([]undeliveredJSON, 0, len(v.Undelivered))
+	for _, u := range v.Undelivered {
+		out = append(out, undeliveredJSON{
+			ID: u.ID, Text: u.Text, Mode: sendMode(u.Mode),
+			Queued: u.Queued.UTC().Format(time.RFC3339), Held: u.Held, Failed: u.Failed,
+		})
+	}
+	return out
 }
 
 // sessionUsageJSON is a Claude session's usage block. USD and USDThinking are
@@ -371,6 +399,7 @@ func sessionOf(ws core.WorkspaceID, v core.InstanceView) sessionJSON {
 		Claude:      session.IsClaudeProgram(v.Program),
 		Flows:       flowsOfView(v),
 		Usage:       sessionUsageOf(v.Usage),
+		Undelivered: undeliveredOf(v),
 	}
 	if !v.StatusSince.IsZero() {
 		s.Since = v.StatusSince.UTC().Format(time.RFC3339)
