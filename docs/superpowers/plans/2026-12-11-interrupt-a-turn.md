@@ -76,6 +76,7 @@
     - `queued`, then
     - `complete` with `Reason: "aborted"` and `TurnID` set, or `complete` with `Reason: "idle"`, or `failed` with `Error`.
   - On "idle" with a working subagent, the model emits `Notice{Req: req, Info: …}` before the Reply.
+  - `func interruptRefusal(inst *session.Instance, l *modLink) string` in `core/mod_interrupt.go`: the open-ask-or-Prompting rule (`len(l.asks) > 0 || inst.GetStatus() == session.Prompting`). It returns `it is asking something: answer that instead`, or `""` when neither holds. `Interrupt` wraps it as `interrupt <t>: …`. ADEVT-616's `now` send mode calls it too, so keep the name and signature. `modLink.canInterrupt` (the hello's `Interrupt`) is the capability ADEVT-616 checks.
 
 The refusal and outcome words (the spec leaves wording to the builder; these are the decision, used verbatim by Tasks 3 and 4's tests). `<t>` is `inst.Title` and `<prog>` is `programName(inst.Program())`:
 
