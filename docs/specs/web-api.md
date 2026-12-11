@@ -115,7 +115,7 @@ The session's worktree diff against its base commit: `{base, files}`, a file `{p
 
 ### `GET /api/v1/sessions/{id}/commands`
 
-The commands the session's Claude offers, as its `/` lists them, kept current while it runs (a skill within a poll round, a command file once `/reload-skills` runs): `{commands, at}`, a command `{name, description, source, plugin, args, runnable, refusal}`; `source` is Claude's (`builtin`, `plugin`, `user`, `mcp`) with a user command found in the project as `project`, and `runnable` false carries in `refusal` why a send is refused. A session not running, not Claude, or whose loom mod has not listed its commands is the model's 409.
+The commands the session's Claude offers, as its `/` lists them, kept current while it runs (a skill within a poll round when its `.claude/skills` folder existed at launch; otherwise a skill or command file once `/reload-skills` runs): `{commands, at}`, a command `{name, description, source, plugin, args, runnable, refusal}`; `source` is Claude's (`builtin`, `plugin`, `user`, `mcp`) with a user command found in the project as `project`, and `runnable` false carries in `refusal` why a send is refused. A session not running, not Claude, or whose loom mod has not listed its commands is the model's 409.
 
 - Auth: the device cookie
 - Success: 200
