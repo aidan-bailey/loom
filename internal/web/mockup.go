@@ -8,13 +8,15 @@ import (
 	"github.com/aidan-bailey/loom/core"
 )
 
-// The mockup route: the page a session's brainstorm companion serves now
-// (core.ReadMockup), for the app's iframe. It is the only route that
-// replaces guard's Content-Security-Policy, and only with mockupCSP: the
-// page is HTML a session wrote, so its scripts run in an opaque origin,
-// reaching neither the app's DOM nor /api/v1 with the device cookie, and
-// connect nowhere. Its failures are pages too (writePage), since nothing
-// but a frame reads the route.
+// The mockup routes: the page a session's brainstorm companion serves now
+// (core.ReadMockup). GET …/mockup is the app's iframe's: it is the only
+// route that replaces guard's Content-Security-Policy, and only with
+// mockupCSP: the page is HTML a session wrote, so its scripts run in an
+// opaque origin, reaching neither the app's DOM nor /api/v1 with the device
+// cookie, and connect nowhere. Its failures are pages too (writePage), since
+// nothing but a frame reads the route. GET …/mockup/page is the same read as
+// JSON for the integration listener (Weaver), which draws the HTML in a
+// sandboxed frame of its own, so that route adds no policy.
 
 // mockupCSP sandboxes the companion's page: inline scripts and styles run,
 // https: resources load, and nothing else.
@@ -59,4 +61,29 @@ func (l *Layer) readMockup(w http.ResponseWriter, r *http.Request, device string
 	}
 	l.record(a, http.StatusOK, "ok")
 	writePage(w, http.StatusOK, reply.Mockup.HTML)
+}
+
+// mockupPageJSON is GET …/mockup/page's answer: the screen's file name, its
+// mtime in RFC 3339, and the page as the companion served it.
+type mockupPageJSON struct {
+	Screen  string `json:"screen"`
+	Changed string `json:"changed"`
+	HTML    string `json:"html"`
+}
+
+// readMockupPage answers GET /api/v1/sessions/{id}/mockup/page: the
+// companion's page as JSON, unedited, or the model's refusal. The read
+// refreshes the session's screen as readMockup's does, and typed logs no
+// more than the status.
+func (l *Layer) readMockupPage(c *call, _ struct{}) (mockupPageJSON, error) {
+	id, err := c.readSession()
+	if err != nil {
+		return mockupPageJSON{}, err
+	}
+	reply, err := c.read(func(req core.ReqID) { l.client.ReadMockup(id, req) })
+	if err != nil {
+		return mockupPageJSON{}, err
+	}
+	p := reply.Mockup
+	return mockupPageJSON{Screen: p.Screen, Changed: stamp(p.Changed), HTML: p.HTML}, nil
 }

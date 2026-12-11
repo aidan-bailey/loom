@@ -549,6 +549,12 @@ export interface Mockup {
   fresh: boolean;
 }
 
+export interface MockupPage {
+  screen: string;
+  changed: string;
+  html: string;
+}
+
 export interface ModelUsage {
   model: string;
   usd: number | null;
@@ -909,6 +915,7 @@ export interface Client {
   pair(body: PairBody): Promise<Outcome<Pair>>;
   pushKey(): Promise<Outcome<PushKey>>;
   mockupURL(id: number): string;
+  mockupPage(id: number): Promise<Outcome<MockupPage>>;
   terminalURL(id: number): string;
   joinWorker(body: JoinRequest): Promise<Outcome<JoinResponse>>;
   workerBinaryURL(): string;
@@ -969,6 +976,7 @@ export function createClient(t: Transport): Client {
     pair: (body) => t.send<Pair>("POST", "/api/v1/pair", undefined, body),
     pushKey: () => t.send<PushKey>("GET", "/api/v1/push-key", undefined, undefined),
     mockupURL: (id) => `/api/v1/sessions/${id}/mockup`,
+    mockupPage: (id) => t.send<MockupPage>("GET", `/api/v1/sessions/${id}/mockup/page`, undefined, undefined),
     terminalURL: (id) => `/api/v1/sessions/${id}/terminal`,
     joinWorker: (body) => t.send<JoinResponse>("POST", "/api/v1/worker/join", undefined, body),
     workerBinaryURL: () => "/api/v1/worker/binary",

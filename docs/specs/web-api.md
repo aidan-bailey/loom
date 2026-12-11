@@ -355,6 +355,15 @@ The page the session's brainstorm companion serves now, as HTML under `mockupCSP
 - Auth: the device cookie
 - Page: HTML for the app's iframe; the generated client builds its URL as `mockupURL`.
 
+### `GET /api/v1/sessions/{id}/mockup/page`
+
+The page the session's brainstorm companion serves now as JSON, for a caller that draws it in a sandboxed frame of its own: `{screen, changed, html}`, `html` as the companion served it (at most 1 MiB), unedited and never logged. The read refreshes the session's `mockup`, clearing it when no companion is found. 409 with the model's words when no companion runs in the session's worktree or its page is refused; 504 when the model does not answer in 30 s.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `mockupPage`
+- Response: `MockupPage`
+
 ### `GET /api/v1/sessions/{id}/terminal`
 
 A WebSocket upgrade, not a page, to the session's worktree shell, which the model starts when it is not there: binary frames carry terminal bytes, and the app's first text frame `{"resize":{"cols":n,"rows":n}}` opens the attach. Refused before the upgrade, as JSON: 426 not a WebSocket upgrade, 400 for a handshake without version 13 and one 16-byte key, 403 without one accepted `Origin` or while the terminal is off, 404 no such session, 429 past 4 a device or 16 in all, 503 stopping or device unread, 409 with the model's words, 504 no answer, 500 no shell. An ending is a close frame, 4001 to 4007 or 1001.
@@ -919,6 +928,12 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `screen`: `string`
 - `changed`: `string`
 - `fresh`: `boolean`
+
+### `MockupPage`
+
+- `screen`: `string`
+- `changed`: `string`
+- `html`: `string`
 
 ### `ModelUsage`
 

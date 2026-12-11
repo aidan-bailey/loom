@@ -985,6 +985,7 @@ func TestRoutes_TheTableHoldsExactlyTheRoutesOfTheAPI(t *testing.T) {
 		"GET /api/v1/sessions/{id}/diff diff",
 		"GET /api/v1/sessions/{id}/commands commands",
 		"GET /api/v1/sessions/{id}/mockup mockup",
+		"GET /api/v1/sessions/{id}/mockup/page mockupPage",
 		"GET /api/v1/sessions/{id}/terminal terminal",
 		"GET /api/v1/sessions/{id}/jobs/{job}/log jobLog",
 		"POST /api/v1/sessions/{id}/jobs/{job}/{action} jobControl",
@@ -1211,6 +1212,7 @@ func TestRoutes_TheIntegrationFlagIsOnWeaversRoutesAndNothingElse(t *testing.T) 
 		"GET /api/v1/sessions/{id}/flow":           true,
 		"GET /api/v1/sessions/{id}/flow/doc":       true,
 		"GET /api/v1/sessions/{id}/jobs/{job}/log": true,
+		"GET /api/v1/sessions/{id}/mockup/page":    true,
 	}
 	// A download, not an HTML page: the one page entry a server may fetch.
 	download := "GET /api/v1/sessions/{id}/chats/archive"
