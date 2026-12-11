@@ -580,6 +580,42 @@ func TestSessionSend_PassesTheMode(t *testing.T) {
 	assert.Contains(t, err.Error(), "now is not available yet", "now is the model's to refuse, not the command's")
 }
 
+// A daemon that predates send modes ignores --mode and names no message in
+// its Reply; the command says so. A current daemon names the message.
+func TestWarnIfModeIgnored(t *testing.T) {
+	const warning = "loom: this daemon predates send modes; the message was sent as when_finished\n"
+	for _, c := range []struct {
+		name string
+		mode core.SendMode
+		id   string
+		want string
+	}{
+		{"next_step and no message ID", core.SendNextStep, "", warning},
+		{"now and no message ID", core.SendNow, "", warning},
+		{"next_step and a message ID", core.SendNextStep, "m1", ""},
+		{"when_finished and no message ID", core.SendWhenFinished, "", ""},
+		{"no mode and no message ID", "", "", ""},
+	} {
+		var w bytes.Buffer
+		warnIfModeIgnored(&w, c.mode, c.id)
+		assert.Equal(t, c.want, w.String(), c.name)
+	}
+}
+
+// Through a current daemon the Reply names the message, so a mode draws no
+// warning.
+func TestSessionSend_ACurrentDaemonDrawsNoModeWarning(t *testing.T) {
+	d, launch := modSession(t)
+	require.NoError(t, d.loop.ModHello(launch, core.ModHello{Mod: 1, Turns: true}))
+	carried := playModMessage(t, d.loop, launch, "", "")
+
+	_, errOut, err := runSession(t, "", "send", "alpha", "-w", "ws-a", "--text", "x", "--mode", "next_step")
+
+	require.NoError(t, err)
+	<-carried
+	assert.NotContains(t, errOut, "predates send modes")
+}
+
 func TestSessionSend_RefusesAnUnknownModeBeforeAnyRequest(t *testing.T) {
 	// No daemon at all: the flag is checked first.
 	_, _, err := runSession(t, "", "send", "alpha", "--text", "x", "--mode", "soon")
@@ -618,7 +654,7 @@ func TestSessionSend_AnInterruptAfterQueuedSaysItWasDelivered(t *testing.T) {
 	err := cmd.ExecuteContext(ctx)
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `interrupted: the message to "alpha" was delivered; its reply will not be printed`)
+	assert.Contains(t, err.Error(), `interrupted: the message to "alpha" was accepted (it may still be held for the turn to end); its reply will not be printed`)
 }
 
 // A turn that ends without an answer (aborted, an error) prints what it
@@ -653,7 +689,7 @@ func TestSessionSend_AnInterruptBeforeQueuedSaysItMayStillBeDelivered(t *testing
 }
 
 // Losing the daemon after the message was queued, while --wait waits for
-// the turn, says the message was delivered.
+// the turn, says the message was accepted.
 func TestSessionSend_LosingTheDaemonAfterQueuedSaysItWasDelivered(t *testing.T) {
 	d, launch := modSession(t)
 	carried := playMod(t, d.loop, launch, "", "")
@@ -666,12 +702,12 @@ func TestSessionSend_LosingTheDaemonAfterQueuedSaysItWasDelivered(t *testing.T) 
 	_, _, err := runSession(t, "", "send", "alpha", "-w", "ws-a", "--text", "hi", "--wait")
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `the message to "alpha" was delivered, but its reply will not be printed`)
+	assert.Contains(t, err.Error(), `the message to "alpha" was accepted (it may still be held for the turn to end), but its reply will not be printed`)
 	assert.Contains(t, err.Error(), "lost the loom daemon")
 }
 
 // A session that stops after its mod queued the message ends --wait's wait
-// with the daemon's Notice, saying the message was delivered.
+// with the daemon's Notice, saying the message was accepted.
 func TestSessionSend_AStopAfterQueuedSaysItWasDelivered(t *testing.T) {
 	d, launch := modSession(t)
 	v, ok := d.view(t, "ws-a", "alpha")
@@ -685,7 +721,7 @@ func TestSessionSend_AStopAfterQueuedSaysItWasDelivered(t *testing.T) {
 	_, _, err := runSession(t, "", "send", "alpha", "-w", "ws-a", "--text", "hi", "--wait")
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `the message to "alpha" was delivered, but its reply will not be printed`)
+	assert.Contains(t, err.Error(), `the message to "alpha" was accepted (it may still be held for the turn to end), but its reply will not be printed`)
 	assert.Contains(t, err.Error(), "the session stopped before its turn ended")
 }
 
@@ -703,7 +739,7 @@ func TestSessionSend_RefusesWithoutAMod(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "this loom daemon serves no loom mod")
-	assert.NotContains(t, err.Error(), "delivered", "a refusal is no delivery")
+	assert.NotContains(t, err.Error(), "accepted", "a refusal is no acceptance")
 }
 
 func TestSessionSend_RefusesAnEmptyMessage(t *testing.T) {
