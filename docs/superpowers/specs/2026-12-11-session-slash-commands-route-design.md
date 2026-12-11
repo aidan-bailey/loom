@@ -40,7 +40,10 @@ Acceptance (ADEVT-624):
 - Claude's `source` doesn't tell a project's command from the person's own:
   both are `user`. A skill is `plugin` or `user`.
 - Claude watches `.claude/skills/` (the project's and `~/.claude/skills/`)
-  and picks up a skill added mid-session within the session. A
+  and picks up a skill added mid-session within the session, but only a
+  folder that existed when Claude started: a project `.claude/skills/`
+  made mid-session is never read (found by Task 1's real-Claude run on
+  Claude Code 2.1.337, whose debug log showed `project=[]`). A
   `.claude/commands/` file is not documented as watched; `/reload-skills`
   re-scans skill and command directories, and a restart does.
 - In a git worktree with no `.claude/skills` (or `.claude/commands`) folder
@@ -63,9 +66,11 @@ Acceptance (ADEVT-624):
 - A command file added to the project mid-session can be brought in from a
   chat: `/reload-skills` joins the built-ins a reply may run (decided with
   the user), since Claude watches `.claude/skills/` but not
-  `.claude/commands/`. Acceptance 2 then holds for a skill on its own and
-  for a command file once `/reload-skills` runs (from a chat or the
-  terminal) or the session is paused and resumed.
+  `.claude/commands/`. Acceptance 2 then holds for a skill on its own
+  when the worktree had a `.claude/skills/` folder at launch, and
+  otherwise (a command file, or the first skill folder) once
+  `/reload-skills` runs (from a chat or the terminal) or the session is
+  paused and resumed.
 - Each entry says where it comes from (built in, project, user, plugin,
   MCP) and whether loom runs it from a chat, by the very rules `send`
   applies.
