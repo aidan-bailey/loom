@@ -5,7 +5,7 @@
 // `vi.mock` is hoisted to the top of the file that holds it.
 import { vi } from "vitest";
 
-import type { Job, Notices, Outcome, Session } from "@/api/gen";
+import type { Job, Notices, Outcome, Send, Session } from "@/api/gen";
 import { commandById, type Command, type CommandContext } from "@/app/commands";
 import { askConfirm, type ConfirmSpec } from "@/app/ConfirmSheet";
 import { toastManager } from "@/components/ui/toast";
@@ -87,6 +87,10 @@ export function command(id: string): Command<unknown> {
 
 export function noticesOk(): Outcome<Notices> {
   return { kind: "ok", status: 200, value: { notices: [] }, notices: [] };
+}
+
+export function sendOk(id = "m1"): Outcome<Send> {
+  return { kind: "ok", status: 200, value: { id, notices: [] }, notices: [] };
 }
 
 // spyOnAdd keeps the toast manager from showing anything and records what it was asked to show;

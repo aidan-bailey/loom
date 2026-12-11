@@ -54,6 +54,7 @@ type replyJSON struct {
 	Beliefs sched.BeliefsPage
 	Agent   AgentPage
 	Note    feedback.NoteID
+	Message string `json:",omitempty"`
 	Flow    FlowView
 	Flows   FlowsView
 	FlowDoc FlowDocView
@@ -72,7 +73,7 @@ type replyJSON struct {
 
 // MarshalJSON encodes r with its errors as WireErrors.
 func (r Reply) MarshalJSON() ([]byte, error) {
-	return json.Marshal(replyJSON{Req: r.Req, ID: r.ID, Err: ToWire(r.Err), Notice: ToWire(r.Notice), Issue: r.Issue, Turns: r.Turns, Diff: r.Diff, Mockup: r.Mockup, JobLog: r.JobLog, Sweep: r.Sweep, Job: r.Job, Beliefs: r.Beliefs, Agent: r.Agent, Note: r.Note, Flow: r.Flow, Flows: r.Flows, FlowDoc: r.FlowDoc, Watch: r.Watch, Terminal: r.Terminal, Enrollment: r.Enrollment, WorkspaceRemote: r.WorkspaceRemote, WorkerFrames: r.WorkerFrames, Chats: r.Chats, ChatArchive: r.ChatArchive, Landing: r.Landing, Commands: r.Commands, Interrupted: r.Interrupted})
+	return json.Marshal(replyJSON{Req: r.Req, ID: r.ID, Err: ToWire(r.Err), Notice: ToWire(r.Notice), Issue: r.Issue, Turns: r.Turns, Diff: r.Diff, Mockup: r.Mockup, JobLog: r.JobLog, Sweep: r.Sweep, Job: r.Job, Beliefs: r.Beliefs, Agent: r.Agent, Note: r.Note, Message: r.Message, Flow: r.Flow, Flows: r.Flows, FlowDoc: r.FlowDoc, Watch: r.Watch, Terminal: r.Terminal, Enrollment: r.Enrollment, WorkspaceRemote: r.WorkspaceRemote, WorkerFrames: r.WorkerFrames, Chats: r.Chats, ChatArchive: r.ChatArchive, Landing: r.Landing, Commands: r.Commands, Interrupted: r.Interrupted})
 }
 
 // UnmarshalJSON decodes a Reply MarshalJSON encoded.
@@ -81,6 +82,6 @@ func (r *Reply) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &j); err != nil {
 		return err
 	}
-	*r = Reply{Req: j.Req, ID: j.ID, Err: FromWire(j.Err), Notice: FromWire(j.Notice), Issue: j.Issue, Turns: j.Turns, Diff: j.Diff, Mockup: j.Mockup, JobLog: j.JobLog, Sweep: j.Sweep, Job: j.Job, Beliefs: j.Beliefs, Agent: j.Agent, Note: j.Note, Flow: j.Flow, Flows: j.Flows, FlowDoc: j.FlowDoc, Watch: j.Watch, Terminal: j.Terminal, Enrollment: j.Enrollment, WorkspaceRemote: j.WorkspaceRemote, WorkerFrames: j.WorkerFrames, Chats: j.Chats, ChatArchive: j.ChatArchive, Landing: j.Landing, Commands: j.Commands, Interrupted: j.Interrupted}
+	*r = Reply{Req: j.Req, ID: j.ID, Err: FromWire(j.Err), Notice: FromWire(j.Notice), Issue: j.Issue, Turns: j.Turns, Diff: j.Diff, Mockup: j.Mockup, JobLog: j.JobLog, Sweep: j.Sweep, Job: j.Job, Beliefs: j.Beliefs, Agent: j.Agent, Note: j.Note, Message: j.Message, Flow: j.Flow, Flows: j.Flows, FlowDoc: j.FlowDoc, Watch: j.Watch, Terminal: j.Terminal, Enrollment: j.Enrollment, WorkspaceRemote: j.WorkspaceRemote, WorkerFrames: j.WorkerFrames, Chats: j.Chats, ChatArchive: j.ChatArchive, Landing: j.Landing, Commands: j.Commands, Interrupted: j.Interrupted}
 	return nil
 }

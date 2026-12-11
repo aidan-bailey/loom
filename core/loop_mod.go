@@ -19,6 +19,13 @@ func (l *Loop) ModHello(launch string, h ModHello) error {
 	return err
 }
 
+// ModTurn runs Model.ModTurn on the loop.
+func (l *Loop) ModTurn(launch, poller string, busy bool, turn int64) error {
+	var err error
+	l.modCall(func(m *Model) { err = m.ModTurn(launch, poller, busy, turn) })
+	return err
+}
+
 // ModInbox runs Model.ModInbox on the loop. After Stop it returns a nil
 // channel, which the server reads as the daemon stopping.
 func (l *Loop) ModInbox(launch, poller string) ([]ModMessage, <-chan struct{}, error) {
@@ -91,7 +98,8 @@ func (l *Loop) ModsStop() {
 }
 
 // modCall runs f on the loop and wakes the client when the model has events
-// queued after it, or an ask moved (asksMoved), as the loop does for an inbox item. A poll or a report
+// queued after it, an ask moved (asksMoved) or a link's sends moved
+// (sendsMoved), as the loop does for an inbox item. A poll or a report
 // that changed nothing a client sees wakes none: a wake has the server build
 // and diff every view. The wake is raised on the loop's goroutine, inside
 // the call: Stop closes Wakes only once that goroutine has exited, so a
@@ -100,8 +108,8 @@ func (l *Loop) ModsStop() {
 func (l *Loop) modCall(f func(*Model)) {
 	l.do(func(m *Model) {
 		f(m)
-		if len(m.out.Events) > 0 || m.asksMoved {
-			m.asksMoved = false
+		if len(m.out.Events) > 0 || m.asksMoved || m.sendsMoved {
+			m.asksMoved, m.sendsMoved = false, false
 			l.signal()
 		}
 	})

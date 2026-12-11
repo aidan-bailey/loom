@@ -91,6 +91,30 @@ const (
 	OriginWatch Origin = "watch"
 )
 
+// SendMode says when a message reaches a session's Claude while its main
+// turn runs. Only a web or CLI message that is no slash command takes one
+// other than the default (Send).
+type SendMode string
+
+const (
+	// SendWhenFinished waits for the main turn to end: the model holds the
+	// message while the mod reports the turn busy (modLink.held). "" means
+	// it too.
+	SendWhenFinished SendMode = "when_finished"
+	// SendNextStep goes to the mod at once, which hands it to the model with
+	// the next main-loop tool result (modMessage.context), else submits it
+	// at the turn's end. A mod that doesn't report turns can't take it.
+	SendNextStep SendMode = "next_step"
+	// SendNow stops the running turn and goes first. Not available yet: Send
+	// refuses it.
+	SendNow SendMode = "now"
+)
+
+// known reports whether Send knows the mode.
+func (mode SendMode) known() bool {
+	return mode == SendWhenFinished || mode == SendNextStep || mode == SendNow
+}
+
 // Message is a message for a session's Claude, delivered through the loom mod
 // (Send).
 type Message struct {
@@ -105,7 +129,32 @@ type Message struct {
 	// Wait asks for Answered when the turn that carries the message ends.
 	Wait   bool
 	Origin Origin
+	// Mode says when the message goes while the main turn runs; "" is
+	// SendWhenFinished.
+	Mode SendMode
 }
+
+// takesModes reports whether a message of origin o may take a send mode
+// other than the default: the web's and the CLI's, the senders a person
+// drives.
+func (o Origin) takesModes() bool {
+	return o == OriginWeb || o == OriginCLI
+}
+
+// nextStepContext is the text the model reads after a tool result for a
+// next_step message whose submitted text is composed: the web's is the
+// person's words, the CLI's the signed message.
+func (o Origin) nextStepContext(composed string) string {
+	if o == OriginWeb {
+		return "The person sent this while you were working:\n\n" + composed
+	}
+	return "A message arrived while you were working:\n\n" + composed
+}
+
+// predatesModesWhy is why a mode other than the default is refused for a
+// launch whose mod does not report turns. It names no `loom` command, so the
+// phone can show it as it is.
+const predatesModesWhy = "its loom mod predates send modes: pause and resume it to relaunch it with the new mod"
 
 // needsMod reports whether a message of origin o goes only through a live
 // mod: a CLI message and a web one are refused where a script's is pasted, a
@@ -148,6 +197,16 @@ func (msg Message) compose() string {
 // message that is a slash command (parseCommand) goes to the mod as one, to
 // run in place of a prompt, once the mod's list allows it (commandRefusal),
 // and its run comes back to the sender (modComplete).
+//
+// Mode says when a web or CLI message goes while the main turn runs: a
+// when_finished one ("" too) is held while the mod reports the turn busy
+// (modLink.held), and its sender hears at once, since the turn can outlast
+// the request; a next_step one goes to the mod at once, with the context
+// the model reads after a tool result (ModMessage.Context). A mode Send
+// doesn't know is refused, as is any but the default for a slash command or
+// another origin, now (not available yet), and next_step to a live mod that
+// doesn't report turns (one still pending is refused at the poll that finds
+// it can't take it). The Reply names the message (Reply.Message).
 func (m *Model) Send(id InstanceID, msg Message, req ReqID) {
 	inst, _, ok := m.admit(opSend, id, req)
 	if !ok {
@@ -169,12 +228,24 @@ func (m *Model) Send(id InstanceID, msg Message, req ReqID) {
 		m.refuse(req, id, fmt.Errorf("send to %s: %s", inst.Title, noModReasonFor(msg.Origin, inst)))
 		return
 	}
-	if _, isCommand := msg.command(); msg.Origin == OriginCLI && !isCommand {
+	if msg.Mode == "" {
+		msg.Mode = SendWhenFinished
+	}
+	if why := m.modeRefusal(inst, msg); why != "" {
+		m.refuse(req, id, fmt.Errorf("send to %s: %s", inst.Title, why))
+		return
+	}
+	_, isCommand := msg.command()
+	if msg.Origin == OriginCLI && !isCommand {
 		// A slash command takes no --from (commandRefusal) and so is never
 		// signed.
 		msg.From = m.signer(msg)
 	}
-	out := &modMessage{text: msg.compose(), asUser: msg.Origin == OriginScript || msg.Origin == OriginWeb, origin: msg.Origin, req: req, wait: msg.Wait}
+	out := &modMessage{text: msg.compose(), asUser: msg.Origin == OriginScript || msg.Origin == OriginWeb, origin: msg.Origin, req: req, wait: msg.Wait,
+		mode: msg.Mode, display: msg.Text, queued: time.Now()}
+	if msg.Origin.takesModes() && !isCommand {
+		out.context = msg.Origin.nextStepContext(out.text)
+	}
 	if cmd, ok := msg.command(); ok {
 		// A launch with no mod is refused below, as any message is.
 		if l := m.linkFor(inst); l.live != modAbsent {
@@ -192,6 +263,31 @@ func (m *Model) Send(id InstanceID, msg Message, req ReqID) {
 		return
 	}
 	m.enqueue(inst, out)
+}
+
+// modeRefusal is why msg's mode can't go to inst, "" when it can: Send
+// refuses a mode it doesn't know, any but the default for a slash command
+// (Claude's command queue runs it once idle) or for an origin other than
+// the web's and the CLI's, now (not available yet), and next_step to a live
+// mod that does not report turns.
+func (m *Model) modeRefusal(inst *session.Instance, msg Message) string {
+	_, isCommand := msg.command()
+	switch {
+	case !msg.Mode.known():
+		return fmt.Sprintf("%q is not a send mode", msg.Mode)
+	case msg.Mode == SendWhenFinished:
+		return ""
+	case isCommand:
+		return "a slash command runs once Claude is idle, so it takes no other send mode"
+	case !msg.Origin.takesModes():
+		return fmt.Sprintf("a %s message takes no send mode", msg.Origin)
+	case msg.Mode == SendNow:
+		return "now is not available yet"
+	}
+	if l := m.linkFor(inst); l.live == modLive && !l.turns {
+		return predatesModesWhy
+	}
+	return ""
 }
 
 // ModHello is what a mod says when it starts or reconnects.
@@ -222,6 +318,15 @@ type ModHello struct {
 	// (ModMessage.Interrupt, $.turn.abort). false from an older mod, which is
 	// never handed an interrupt (it would submit one as an empty prompt).
 	Interrupt bool `json:"interrupt,omitempty"`
+	// Turns says the mod reports the main loop's turn state (Busy and Turn
+	// here, each inbox poll's, and "turn" events: ModTurn) and takes send
+	// modes (ModMessage.Mode). false from an older mod, which gets every
+	// message at once and can't take next_step.
+	Turns bool `json:"turns,omitempty"`
+	// Busy says a main turn runs, as of the sequence number Turn: the link
+	// keeps the state with the highest Turn (setTurn).
+	Busy bool  `json:"busy,omitempty"`
+	Turn int64 `json:"turn,omitempty"`
 }
 
 // ModCommand is one slash command a mod lists (its hello, ModCommands): its
@@ -255,13 +360,20 @@ type ModMessage struct {
 	// "idle" (no turn ran), or failed. false for every other message; a mod
 	// whose hello lacked ModHello.Interrupt is never handed one.
 	Interrupt bool `json:"interrupt,omitempty"`
+	// Mode is "" for a message to submit as it comes, or "next_step" for one
+	// the mod hands to the model with the next main-loop tool result, as
+	// Context, else submits at the turn's end.
+	Mode    string `json:"mode,omitempty"`
+	Context string `json:"context,omitempty"`
 }
 
 // ModEvent is one thing a mod reports about a message: queued (handed to
 // Claude), started (its turn began), complete (its turn ended: Text is the
 // answer, Reason why) or failed (Error). Claude merges the messages queued
 // during one turn into the next, so several messages can report one turn
-// (the same TurnID and answer): each is settled by its own ID.
+// (the same TurnID and answer): each is settled by its own ID. Kind "turn"
+// names no message: it reports the main loop's turn state (Busy, as of the
+// sequence number Turn), as ModTurn does.
 type ModEvent struct {
 	Kind   string `json:"kind"`
 	ID     string `json:"id"`
@@ -269,14 +381,23 @@ type ModEvent struct {
 	Text   string `json:"text,omitempty"`
 	Reason string `json:"reason,omitempty"`
 	Error  string `json:"error,omitempty"`
+	Busy   bool   `json:"busy,omitempty"`
+	Turn   int64  `json:"turn,omitempty"`
 }
 
 // ModHost is the model as the loom mod's server reaches it
 // (internal/modserver). Each call names the launch the mod runs in
 // (LOOM_LAUNCH); one no served instance holds now is ErrModUnknownLaunch.
-// *Loop implements it.
+// *Loop implements it. A mod that reports turns (ModHello.Turns) has its
+// when_finished web and CLI messages held out of ModInbox while its main
+// turn runs, and gets next_step ones at once with their context.
 type ModHost interface {
 	ModHello(launch string, hello ModHello) error
+	// ModTurn takes the main loop's turn state an inbox poll carries (busy,
+	// as of the sequence number turn), before the poll reads the inbox, so a
+	// turn's end it reports releases what was held into the same answer.
+	// poller is as ModInbox's.
+	ModTurn(launch, poller string, busy bool, turn int64) error
 	// ModInbox returns the messages waiting for launch, and a channel that
 	// closes when that may have changed (a message arrived, a newer poll
 	// superseded this one, the launch ended). A nil channel means the
@@ -355,6 +476,32 @@ type modMessage struct {
 	// answered when the mod reports its outcome (interruptOutcome), and a
 	// link that ends first refuses it (refuseInterrupt), never pasting it.
 	interrupt bool
+	// mode is when the message goes while the main turn runs (Send);
+	// "" is SendWhenFinished. display is the text as the sender wrote it,
+	// before a CLI message's "From" line; context, for a web or CLI
+	// message, is what the model reads after a tool result when it goes
+	// next_step (Origin.nextStepContext); queued is when Send took it.
+	mode    SendMode
+	display string
+	context string
+	queued  time.Time
+	// replied is set once the sender has had its Reply: a message held when
+	// it was enqueued, or that became held later, gets it at once
+	// (replyHeld), and its queued report replies nothing more (modQueued).
+	replied bool
+	// listed is set when the message entered the outbox as one a client can
+	// list (listable).
+	listed bool
+	// queuedAt is the link's turnStarts when the mod reported the message
+	// queued: a turn that started later and ended without its started
+	// report leaves it lost (settleSends).
+	queuedAt int
+}
+
+// listable reports whether msg is a message a person sent (web or CLI)
+// that is no slash command: one the model may hold, and clients list.
+func (msg *modMessage) listable() bool {
+	return msg.origin.takesModes() && msg.command == ""
 }
 
 // modLink is what the model knows of one instance's current launch and its
@@ -405,6 +552,30 @@ type modLink struct {
 	asks        []*modAsk
 	closedAsks  map[string]bool
 	closedOrder []string
+	// turns is the recorded hello's ModHello.Turns: the mod reports the main
+	// loop's turn state and takes send modes. busy is that state as of the
+	// highest sequence number reported, turn (setTurn). turnStarts counts
+	// the idle-to-busy flips; turnEnded is when the last turn ended, and
+	// startsAtEnd the turnStarts value then.
+	turns       bool
+	busy        bool
+	turn        int64
+	turnStarts  int
+	turnEnded   time.Time
+	startsAtEnd int
+	// unstarted are the listed messages the mod reported queued whose turn
+	// has not started yet, oldest first: Claude has them in its queue, or
+	// the mod keeps a next_step one for the turn's next step.
+	unstarted []*modMessage
+}
+
+// held reports whether msg waits in l's outbox for the main turn to end:
+// a when_finished web or CLI message, while the mod reports turns and says
+// a turn runs, that no poll has handed the mod yet (an offered one may be
+// in Claude's queue already).
+func (l *modLink) held(msg *modMessage) bool {
+	return l.turns && l.busy && msg.listable() && !msg.offered &&
+		(msg.mode == SendWhenFinished || msg.mode == "")
 }
 
 func newModLink(launch string, live modLiveness) *modLink {
@@ -525,7 +696,9 @@ func (m *Model) instByLaunch(launch string) *session.Instance {
 }
 
 // enqueue hands msg to inst's mod: into the outbox while the launch's mod is
-// pending or live, or at once to the fallback when it has none.
+// pending or live, or at once to the fallback when it has none. A message
+// held there (modLink.held) wakes no poll, and its sender hears at once
+// (replyHeld).
 func (m *Model) enqueue(inst *session.Instance, msg *modMessage) {
 	msg.id = newModMessageID()
 	l := m.linkFor(inst)
@@ -533,14 +706,85 @@ func (m *Model) enqueue(inst *session.Instance, msg *modMessage) {
 		m.withoutMod(inst, msg, "")
 		return
 	}
+	msg.listed = msg.listable()
 	l.outbox = append(l.outbox, msg)
+	if l.held(msg) {
+		m.replyHeld(inst, l)
+		return
+	}
 	l.poke()
 }
 
+// replyHeld answers the sender of each message held in l's outbox that has
+// not had its Reply: a held message can wait a whole turn, past the time a
+// sender's request waits.
+func (m *Model) replyHeld(inst *session.Instance, l *modLink) {
+	for _, msg := range l.outbox {
+		if l.held(msg) && !msg.replied {
+			msg.replied = true
+			m.reply(msg.req, Reply{ID: m.idOf(inst), Message: msg.id})
+		}
+	}
+}
+
+// setTurn applies a turn state the mod reports (a hello, an inbox poll, a
+// "turn" event): busy, as of the sequence number turn. Only a report newer
+// than the last applied counts, so a stale poll the server re-runs after a
+// wake can't undo a newer event. A flip moves the sends for the clients
+// (sendsMoved); a turn's end also pokes the poll, so the mod polls again and
+// takes what was held. A report that changes nothing pokes nothing.
+func (m *Model) setTurn(inst *session.Instance, l *modLink, busy bool, turn int64) {
+	if turn <= l.turn {
+		return
+	}
+	l.turn = turn
+	m.flipTurn(inst, l, busy)
+}
+
+// flipTurn sets l's busy state, doing what a flip does: an idle-to-busy one
+// counts a turn's start, a busy-to-idle one records the turn's end and pokes
+// the poll. Either moves the sends for the clients.
+func (m *Model) flipTurn(inst *session.Instance, l *modLink, busy bool) {
+	if busy == l.busy {
+		return
+	}
+	log.DebugKV("core.mod.turn", "instance", inst.Title, "busy", busy, "turn", l.turn)
+	l.busy = busy
+	m.sendsMoved = true
+	if busy {
+		l.turnStarts++
+		return
+	}
+	l.turnEnded, l.startsAtEnd = time.Now(), l.turnStarts
+	l.poke()
+}
+
+// resetTurn takes the turn state a new module instance's hello reports
+// (busy, as of its sequence number turn) as it is: its sequence starts again,
+// and the change counts no turn's start or end, since the old instance's
+// turn may run on (a reload mid-turn), so a message Claude already queued is
+// not settled as lost before a turn the new instance saw start has ended
+// (settleSends). A change still moves the sends, and an idle one pokes the
+// poll, so what was held goes.
+func (m *Model) resetTurn(inst *session.Instance, l *modLink, busy bool, turn int64) {
+	l.turn = turn
+	if busy == l.busy {
+		return
+	}
+	log.DebugKV("core.mod.turn_reset", "instance", inst.Title, "busy", busy, "turn", turn)
+	l.busy = busy
+	m.sendsMoved = true
+	if !busy {
+		l.poke()
+	}
+}
+
 // withoutMod delivers msg the way it goes when inst's launch has no live mod:
-// a CLI or web message is refused, a script's is pasted (SendPrompt's job,
-// answering its request), and a first prompt is pasted as a start always sent
-// it (sendInitialPrompt, whose promptSent emits Started). why, when set, says
+// a CLI or web message is refused (sendFailed: a listed one stays listed as
+// failed, and a sender already answered hears by a Notice), a script's is
+// pasted (SendPrompt's job, answering its request), and a first prompt is
+// pasted as a start always sent it (sendInitialPrompt, whose promptSent
+// emits Started). why, when set, says
 // why the mod did not deliver it, for the CLI's or the web's refusal; "" is a
 // launch that never had a mod. The web's refusal words a launch with no mod
 // (webNoModReason) and the daemon's stop (modsStoppedWhy) for the phone, which
@@ -552,7 +796,7 @@ func (m *Model) withoutMod(inst *session.Instance, msg *modMessage, why string) 
 		if why == "" {
 			why = noModReason(inst)
 		}
-		m.refuse(msg.req, id, fmt.Errorf("send to %s: %s", inst.Title, why))
+		m.sendFailed(inst, msg, fmt.Errorf("send to %s: %s", inst.Title, why))
 	case OriginWeb:
 		switch why {
 		case "":
@@ -560,7 +804,7 @@ func (m *Model) withoutMod(inst *session.Instance, msg *modMessage, why string) 
 		case modsStoppedWhy:
 			why = "the loom daemon is stopping, so the message was not sent"
 		}
-		m.refuse(msg.req, id, fmt.Errorf("send to %s: %s", inst.Title, why))
+		m.sendFailed(inst, msg, fmt.Errorf("send to %s: %s", inst.Title, why))
 	case OriginScript:
 		m.causedBy(0, func() { m.spawn(m.track(msg.req, id, m.sendPromptInst(inst, msg.text))) })
 	case OriginFirstPrompt:
@@ -638,7 +882,8 @@ func webNoModReason(inst *session.Instance) string {
 const modsStoppedWhy = "the loom daemon stopped"
 
 // endLink settles everything l holds once its launch is over: a sender whose
-// message was never queued hears why (undelivered), an interrupt is refused
+// message was never queued hears why (undelivered), a queued message that
+// has not started fails (failUnstarted), an interrupt is refused
 // (refuseInterrupt), and a sender waiting for a turn's end gets a Notice. A
 // held poll ends. why says what happened ("the session stopped").
 func (m *Model) endLink(inst *session.Instance, l *modLink, why string) {
@@ -650,6 +895,7 @@ func (m *Model) endLink(inst *session.Instance, l *modLink, why string) {
 			}
 			m.undelivered(inst, msg, why+" before the message reached it")
 		}
+		m.failUnstarted(inst, l, why)
 		m.endTurns(inst, l, why)
 		m.dropAsks(inst, l, why)
 	})
@@ -658,8 +904,8 @@ func (m *Model) endLink(inst *session.Instance, l *modLink, why string) {
 }
 
 // undelivered settles a message that will not be queued and must not be
-// pasted either: its sender hears why, and a first prompt finishes its start
-// as a failed paste does (logged, then Started).
+// pasted either: its sender hears why (sendFailed), and a first prompt
+// finishes its start as a failed paste does (logged, then Started).
 func (m *Model) undelivered(inst *session.Instance, msg *modMessage, why string) {
 	if msg.origin == OriginWatch {
 		if msg.onUndelivered != nil {
@@ -676,7 +922,7 @@ func (m *Model) undelivered(inst *session.Instance, msg *modMessage, why string)
 		m.causedBy(msg.cause, func() { m.deliverPromptSent(promptSent{inst: inst, owner: msg.owner}) })
 		return
 	}
-	m.refuse(msg.req, m.idOf(inst), fmt.Errorf("send to %s: %s", inst.Title, why))
+	m.sendFailed(inst, msg, fmt.Errorf("send to %s: %s", inst.Title, why))
 }
 
 // endTurns tells every sender waiting for a turn's end on l that it will not
@@ -700,9 +946,10 @@ func (m *Model) endTurns(inst *session.Instance, l *modLink, why string) {
 
 // modGone turns l's launch absent and settles what it holds: a message the
 // mod never took goes as a modless launch's would (withoutMod, for why); one
-// it took may have reached Claude, so it is never pasted (undelivered); an
-// interrupt is refused either way (refuseInterrupt); and every turn's waiter
-// hears it will not end. A held poll ends.
+// it took may have reached Claude, so it is never pasted (undelivered); one
+// it queued that has not started fails (failUnstarted); an interrupt is
+// refused either way (refuseInterrupt); and every turn's waiter hears it
+// will not end. A held poll ends.
 func (m *Model) modGone(inst *session.Instance, l *modLink, why string) {
 	l.live = modAbsent
 	out := l.outbox
@@ -727,6 +974,7 @@ func (m *Model) modGone(inst *session.Instance, l *modLink, why string) {
 			}
 			m.withoutMod(inst, msg, why)
 		}
+		m.failUnstarted(inst, l, took)
 		m.endTurns(inst, l, took)
 		m.dropAsks(inst, l, took)
 	})
@@ -736,8 +984,9 @@ func (m *Model) modGone(inst *session.Instance, l *modLink, why string) {
 // modTick settles each link by its instance: one that left the model or
 // stopped running ends; a relaunch ends the old launch's (linkFor); a pending
 // launch past its grace, or a live one silent for ModPollTimeout, turns
-// absent (modGone). A later hello makes it live again. The hook timer runs
-// it (HookTick).
+// absent (modGone). A later hello makes it live again. Then the sends settle
+// (settleSends): queued messages no turn carried fail as lost, and failed
+// ones past failedKeep leave the list. The hook timer runs it (HookTick).
 func (m *Model) modTick(now time.Time) {
 	m.askTick(now)
 	for inst, l := range m.mods {
@@ -761,6 +1010,7 @@ func (m *Model) modTick(now time.Time) {
 			}
 		}
 	}
+	m.settleSends(now)
 }
 
 // ModsServing notes that the daemon's mod socket listens from now: the grace
@@ -832,12 +1082,44 @@ func (m *Model) ModHello(launch string, h ModHello) error {
 	if l.poller != h.Poller && l.poller != "" {
 		log.For("core").Info("mod.new_poller", "instance", inst.Title, "launch", launch, "poller", h.Poller)
 	}
+	if l.poller != h.Poller {
+		// A new module instance counts its turns from the start, and knows
+		// nothing of the old one's running turn: its state is taken as it
+		// says, as no turn's start or end (resetTurn).
+		var turn int64
+		if h.Turns {
+			turn = h.Turn
+		}
+		m.resetTurn(inst, l, h.Turns && h.Busy, turn)
+	}
 	l.live = modLive
 	l.heard = time.Now()
 	l.poller, l.loaded = h.Poller, h.Loaded
 	l.recordCommands(h.Commands)
 	l.agents = h.Agents
 	l.canInterrupt = h.Interrupt
+	l.turns = h.Turns
+	if h.Turns {
+		m.setTurn(inst, l, h.Busy, h.Turn)
+	}
+	m.replyHeld(inst, l)
+	return nil
+}
+
+// ModTurn applies the turn state an inbox poll carries (setTurn), and
+// answers the senders of what it holds (replyHeld). The launch and poller
+// are checked as ModInbox checks them, before the link is touched.
+func (m *Model) ModTurn(launch, poller string, busy bool, turn int64) error {
+	inst := m.instByLaunch(launch)
+	if inst == nil {
+		return ErrModUnknownLaunch
+	}
+	l := m.linkFor(inst)
+	if poller != "" && l.poller != "" && poller != l.poller {
+		return ErrModSuperseded
+	}
+	m.setTurn(inst, l, busy, turn)
+	m.replyHeld(inst, l)
 	return nil
 }
 
@@ -867,7 +1149,17 @@ func (m *Model) ModInbox(launch, poller string) ([]ModMessage, <-chan struct{}, 
 	l.poke()
 	l.heard = time.Now()
 	out := make([]ModMessage, 0, len(l.outbox))
-	for _, msg := range l.outbox {
+	for _, msg := range append([]*modMessage(nil), l.outbox...) {
+		if msg.listable() && msg.mode != SendWhenFinished && msg.mode != "" && !l.turns {
+			// Enqueued while the mod was pending; the mod that polls can't
+			// take its mode. Never handed over, so never pasted either.
+			l.take(msg.id)
+			m.causedBy(0, func() { m.undelivered(inst, msg, predatesModesWhy) })
+			continue
+		}
+		if l.held(msg) {
+			continue // the turn's end pokes the poll (setTurn)
+		}
 		msg.offered = true
 		if msg.agent != "" && !l.agents {
 			// A mod that can't send to a subagent gets the session's copy,
@@ -875,7 +1167,11 @@ func (m *Model) ModInbox(launch, poller string) ([]ModMessage, <-chan struct{}, 
 			// the hello that says what the mod can do may come later.
 			msg.text, msg.agent = withSubmitter(msg.text, oldModLine(msg.agent)), ""
 		}
-		out = append(out, ModMessage{ID: msg.id, Text: msg.text, AsUser: msg.asUser, Command: msg.command, Args: msg.args, Agent: msg.agent, Interrupt: msg.interrupt})
+		mm := ModMessage{ID: msg.id, Text: msg.text, AsUser: msg.asUser, Command: msg.command, Args: msg.args, Agent: msg.agent, Interrupt: msg.interrupt}
+		if msg.mode == SendNextStep {
+			mm.Mode, mm.Context = string(SendNextStep), msg.context
+		}
+		out = append(out, mm)
 	}
 	return out, l.wake, nil
 }
@@ -893,6 +1189,7 @@ func (m *Model) ModEvents(launch string, events []ModEvent) error {
 			m.modQueued(inst, l, ev.ID)
 		case "started":
 			log.DebugKV("core.mod.started", "instance", inst.Title, "id", ev.ID, "turn", ev.TurnID)
+			m.dropUnstarted(l, ev.ID) // its turn began: it is in the transcript
 		case "complete":
 			if !m.interruptOutcome(inst, l, ev) {
 				m.modComplete(inst, l, ev)
@@ -901,6 +1198,9 @@ func (m *Model) ModEvents(launch string, events []ModEvent) error {
 			if !m.interruptOutcome(inst, l, ev) {
 				m.modFailed(inst, l, ev)
 			}
+		case "turn":
+			m.setTurn(inst, l, ev.Busy, ev.Turn)
+			m.replyHeld(inst, l)
 		default:
 			log.For("core").Warn("mod.unknown_event", "instance", inst.Title, "kind", ev.Kind)
 		}
@@ -910,7 +1210,9 @@ func (m *Model) ModEvents(launch string, events []ModEvent) error {
 
 // modQueued answers the sender of the message id: a first prompt's start
 // finishes (Started, carrying the Create's request), any other sender gets
-// its Reply, and one that waits for the turn's end is kept until it comes.
+// its Reply unless it had it while the message was held (replied), and one
+// that waits for the turn's end is kept until it comes. A listed message
+// stays listed (l.unstarted) until its turn starts.
 func (m *Model) modQueued(inst *session.Instance, l *modLink, id string) {
 	msg := l.take(id)
 	if msg == nil {
@@ -929,7 +1231,14 @@ func (m *Model) modQueued(inst *session.Instance, l *modLink, id string) {
 		m.noteNotice(msg.job, sched.NoticeSent, "")
 		return
 	}
-	m.reply(msg.req, Reply{ID: m.idOf(inst)})
+	if !msg.replied {
+		msg.replied = true
+		m.reply(msg.req, Reply{ID: m.idOf(inst), Message: msg.id})
+	}
+	if msg.listed {
+		msg.queuedAt = l.turnStarts
+		l.unstarted = append(l.unstarted, msg)
+	}
 	// A command is kept for its run's result, which its sender always hears.
 	if msg.command != "" || (msg.wait && msg.req != 0) {
 		l.turning[msg.id] = msg
@@ -938,8 +1247,10 @@ func (m *Model) modQueued(inst *session.Instance, l *modLink, id string) {
 
 // modComplete hands a waiting sender its turn's answer, and a command's
 // sender its run's result (commandResult): as Answered to a sender that
-// waits, else as a notice of its request.
+// waits, else as a notice of its request. The message leaves the list, if
+// its started report never came.
 func (m *Model) modComplete(inst *session.Instance, l *modLink, ev ModEvent) {
+	m.dropUnstarted(l, ev.ID)
 	msg := l.turning[ev.ID]
 	if msg == nil {
 		return
@@ -960,11 +1271,12 @@ func (m *Model) modComplete(inst *session.Instance, l *modLink, ev ModEvent) {
 // modFailed settles a message the mod could not submit: one still in the
 // outbox falls back as a modless launch's would; one Claude dropped after it
 // was queued is reported (to its waiter, or to every client), never pasted,
-// since it may have reached Claude after all. A failed report means the
-// prompt never entered Claude: a drop is answered before it enters, and a
-// rejected or thrown submit never submitted it. So pasting one still in the
-// outbox can't deliver it twice, and the rule that a message the mod took is
-// never pasted (offered, modGone) does not apply here.
+// since it may have reached Claude after all, and stays listed as failed
+// (keepFailed). A failed report means the prompt never entered Claude: a
+// drop is answered before it enters, and a rejected or thrown submit never
+// submitted it. So pasting one still in the outbox can't deliver it twice,
+// and the rule that a message the mod took is never pasted (offered,
+// modGone) does not apply here.
 func (m *Model) modFailed(inst *session.Instance, l *modLink, ev ModEvent) {
 	if msg := l.take(ev.ID); msg != nil {
 		if msg.origin == OriginJob && msg.agent != "" {
@@ -978,7 +1290,11 @@ func (m *Model) modFailed(inst *session.Instance, l *modLink, ev ModEvent) {
 		m.withoutMod(inst, msg, "the loom mod could not submit it: "+ev.Error)
 		return
 	}
-	err := fmt.Errorf("send to %s: Claude dropped a message loom delivered: %s", inst.Title, ev.Error)
+	why := "Claude dropped a message loom delivered: " + ev.Error
+	if msg := m.dropUnstarted(l, ev.ID); msg != nil {
+		m.keepFailed(inst, msg, why)
+	}
+	err := fmt.Errorf("send to %s: %s", inst.Title, why)
 	if msg := l.turning[ev.ID]; msg != nil {
 		delete(l.turning, ev.ID)
 		if msg.command != "" {

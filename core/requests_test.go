@@ -74,6 +74,15 @@ func TestRequests_RefusalsMatchErrRefused(t *testing.T) {
 	assert.EqualError(t, rs[1].Err, "kill busy: the session is busy (Loading)", "its message is kept")
 	assert.NotErrorIs(t, rs[1].Err, ErrNoSession)
 
+	m.CancelMessage(99, "0123456789abcdef", 4)
+	m.CancelMessage(m.idOf(busy), "0123456789abcdef", 5)
+	rs = replies(m.Drain())
+	require.Len(t, rs, 2)
+	assert.ErrorIs(t, rs[0].Err, ErrRefused, "a cancel to a gone session is a refusal")
+	assert.ErrorIs(t, rs[0].Err, ErrNoSession)
+	assert.ErrorIs(t, rs[1].Err, ErrRefused, "so is a cancel failing send's precondition")
+	assert.EqualError(t, rs[1].Err, "cancel a message to busy: the session has not started")
+
 	m.Kill(m.idOf(failing), 3) // admitted; its job fails (its branch is checked out)
 	out := run(m, m.Drain())
 	rs = replies(out)
@@ -425,6 +434,9 @@ func TestRequests_RefuseWhatTheTUIRefuses(t *testing.T) {
 		{"interrupt a paused session", func(f fixture) { f.m.Interrupt(f.id["paused"], 1) }, "interrupt paused: the session is paused"},
 		{"answer an unstarted session", func(f fixture) { f.m.Answer(f.id["new"], "a", AskAnswer{Allow: true}, 1) }, "answer new: the session has not started"},
 		{"answer a paused session", func(f fixture) { f.m.Answer(f.id["paused"], "a", AskAnswer{Allow: true}, 1) }, "answer paused: the session is paused"},
+		{"cancel a message to an unknown session", func(f fixture) { f.m.CancelMessage(99, "0123456789abcdef", 1) }, "no such session"},
+		{"cancel a message to an unstarted session", func(f fixture) { f.m.CancelMessage(f.id["new"], "0123456789abcdef", 1) }, "cancel a message to new: the session has not started"},
+		{"cancel a message to a paused session", func(f fixture) { f.m.CancelMessage(f.id["paused"], "0123456789abcdef", 1) }, "cancel a message to paused: the session is paused"},
 		{"send through the mod to a loading session", func(f fixture) { f.m.Send(f.id["loading"], Message{Text: "hi", Origin: OriginScript}, 1) }, "send a prompt to loading: the session is busy (starting, resuming or pausing): send again once it runs"},
 		// The reads have no key in the TUI; their gates are the model's own.
 		{"read the conversation of a terminal", func(f fixture) { f.m.ReadTurns(f.id["term"], transcript.Query{}, 1) }, "read the conversation of term: not allowed on a workspace terminal"},

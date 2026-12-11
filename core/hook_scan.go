@@ -81,7 +81,8 @@ func (m *Model) maybeHookScan(active []*session.Instance) bool {
 }
 
 // HookTick is the loop's hook timer (hookInterval). It first settles the
-// loom mod links (modTick), whether or not a Claude instance is active;
+// loom mod links and the failed sends they left (modTick), whether or not a
+// Claude instance is active;
 // what that settles (a refusal, a paste's job) wakes the client through
 // its events. Then a hook scan when one is due (maybeHookScan: none in
 // flight, hookScanInterval since the last dispatch), and only while an
@@ -92,7 +93,7 @@ func (m *Model) maybeHookScan(active []*session.Instance) bool {
 // it in tests.
 func (m *Model) HookTick() {
 	m.noWake = true
-	if len(m.mods) > 0 {
+	if len(m.mods) > 0 || len(m.failedSends) > 0 {
 		m.modTick(time.Now())
 	}
 	active := m.activeInstances()

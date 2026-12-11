@@ -215,25 +215,45 @@ func (l *Layer) interruptSession(c *call, _ struct{}) (interruptedJSON, error) {
 	return interruptedJSON{Interrupted: reply.Interrupted, Notices: notes}, nil
 }
 
-// sendBody is POST /api/v1/sessions/{id}/send.
+// sendBody is POST /api/v1/sessions/{id}/send. Mode is when the message
+// reaches Claude while its main turn runs; "" is when_finished.
 type sendBody struct {
-	Text string `json:"text"`
+	Text string   `json:"text"`
+	Mode sendMode `json:"mode"`
+}
+
+// sendJSON is a send's answer: the ID of the message it delivered, which
+// names it in the session's undelivered list and its message routes, and the
+// request's notices. The ID is "" when the model's reply names none.
+type sendJSON struct {
+	ID      string       `json:"id"`
+	Notices []noticeJSON `json:"notices"`
 }
 
 // sendReply sends the device's reply to the session through the loom mod
-// (core.OriginWeb: the person's own words, no "From" line).
-func (l *Layer) sendReply(c *call, body sendBody) (noticesJSON, error) {
+// (core.OriginWeb: the person's own words, no "From" line). The model checks
+// the mode against the message and the mod (core.Send).
+func (l *Layer) sendReply(c *call, body sendBody) (sendJSON, error) {
 	id, err := c.session()
 	if err != nil {
-		return noticesJSON{}, err
+		return sendJSON{}, err
 	}
 	text := strings.TrimSpace(body.Text)
 	if text == "" || len(text) > maxReplyBytes {
-		return noticesJSON{}, &statusError{http.StatusBadRequest, fmt.Sprintf("text: want 1 to %d bytes", maxReplyBytes)}
+		return sendJSON{}, &statusError{http.StatusBadRequest, fmt.Sprintf("text: want 1 to %d bytes", maxReplyBytes)}
 	}
-	return c.act(func(req core.ReqID) {
-		l.client.Send(id, core.Message{Text: text, Origin: core.OriginWeb}, req)
+	switch core.SendMode(body.Mode) {
+	case "", core.SendWhenFinished, core.SendNextStep, core.SendNow:
+	default:
+		return sendJSON{}, &statusError{http.StatusBadRequest, "mode: want when_finished, next_step or now"}
+	}
+	notes, reply, err := c.request(func(req core.ReqID) {
+		l.client.Send(id, core.Message{Text: text, Origin: core.OriginWeb, Mode: core.SendMode(body.Mode)}, req)
 	})
+	if err != nil {
+		return sendJSON{}, err
+	}
+	return sendJSON{ID: reply.Message, Notices: notes}, nil
 }
 
 // mergeBody is POST /api/v1/sessions/{id}/merge.

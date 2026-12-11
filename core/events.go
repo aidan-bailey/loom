@@ -244,6 +244,10 @@ type Reply struct {
 	Agent   AgentPage
 	// Note is the note FileFeedback filed.
 	Note feedback.NoteID
+	// Message is Send's answer: the ID of the message it delivered (held, or
+	// handed to Claude), which names it to the undelivered list and its
+	// requests; empty on every other reply and on a refusal.
+	Message string
 	// Flow, Flows and FlowDoc are ReadFlow's, ReadFlows' and ReadFlowDoc's
 	// answers.
 	Flow    FlowView

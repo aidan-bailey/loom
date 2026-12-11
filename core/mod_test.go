@@ -92,7 +92,7 @@ func relaunchableInstIn(t *testing.T, m *Model, title, configDir string) *sessio
 }
 
 func cliMessage(req ReqID, text string, wait bool) *modMessage {
-	return &modMessage{text: text, origin: OriginCLI, req: req, wait: wait}
+	return &modMessage{text: text, display: text, origin: OriginCLI, req: req, wait: wait, queued: time.Now()}
 }
 
 // noticeFor is the Notice in events naming req, if any.
@@ -141,7 +141,7 @@ func TestMod_AMessageWaitsForItsModAndRepliesWhenQueued(t *testing.T) {
 	assert.Equal(t, ModMessage{ID: msgs[0].ID, Text: "hello"}, msgs[0])
 
 	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "queued", ID: msgs[0].ID}}))
-	assert.Equal(t, []Reply{{Req: 5, ID: m.idOf(inst)}}, replies(m.Drain()))
+	assert.Equal(t, []Reply{{Req: 5, ID: m.idOf(inst), Message: msgs[0].ID}}, replies(m.Drain()))
 
 	again, _, err := m.ModInbox("L1", "")
 	require.NoError(t, err)
@@ -165,7 +165,7 @@ func TestMod_WaitHearsTheTurnsAnswer(t *testing.T) {
 	}))
 
 	out := m.Drain()
-	assert.Equal(t, []Reply{{Req: 5, ID: m.idOf(inst)}}, replies(out))
+	assert.Equal(t, []Reply{{Req: 5, ID: m.idOf(inst), Message: id}}, replies(out))
 	assert.Contains(t, out.Events, Answered{Req: 5, ID: m.idOf(inst), Text: "hi back", Reason: "answer"})
 }
 
@@ -555,7 +555,7 @@ func TestMod_FailedMessages(t *testing.T) {
 	require.Len(t, rs, 2)
 	assert.Equal(t, ReqID(5), rs[0].Req)
 	assert.ErrorContains(t, rs[0].Err, "could not submit it: no")
-	assert.Equal(t, Reply{Req: 6, ID: m.idOf(inst)}, rs[1])
+	assert.Equal(t, Reply{Req: 6, ID: m.idOf(inst), Message: msgs[1].ID}, rs[1])
 	n, ok := noticeFor(out.Events, 6)
 	require.True(t, ok)
 	assert.ErrorContains(t, n.Err, "dropped: a Stop stands")
@@ -714,7 +714,7 @@ func TestSend_WaitHearsTheAnswer(t *testing.T) {
 	}))
 
 	out := m.Drain()
-	assert.Equal(t, []Reply{{Req: 5, ID: m.idOf(inst)}}, replies(out))
+	assert.Equal(t, []Reply{{Req: 5, ID: m.idOf(inst), Message: msgs[0].ID}}, replies(out))
 	assert.Equal(t, []Answered{{Req: 5, ID: m.idOf(inst), Text: "fine", Reason: "answer"}}, answers(out))
 }
 
@@ -1157,7 +1157,7 @@ func refusalOf(t *testing.T, m *Model, inst *session.Instance, origin Origin, te
 
 // webMessage is the web app's message, as cliMessage is the CLI's.
 func webMessage(req ReqID, text string) *modMessage {
-	return &modMessage{text: text, asUser: true, origin: OriginWeb, req: req}
+	return &modMessage{text: text, display: text, asUser: true, origin: OriginWeb, req: req, queued: time.Now()}
 }
 
 // assertWebWords checks that err is a refusal worded for the phone, which shows
@@ -1309,4 +1309,298 @@ func TestModsStop_RefusesAWebMessageNoModTook(t *testing.T) {
 	assertWebWords(t, refusals[5], "send to x: the loom daemon is stopping, so the message was not sent")
 	assert.EqualError(t, refusals[6], "send to x: the loom daemon stopped")
 	assert.Empty(t, out.Jobs, "neither message is pasted")
+}
+
+// outboxOf is what inst's link holds for its mod, nil with no link.
+func outboxOf(m *Model, inst *session.Instance) []*modMessage {
+	if l := m.mods[inst]; l != nil {
+		return l.outbox
+	}
+	return nil
+}
+
+// A mode is refused where it can't hold: one Send doesn't know, any but the
+// default for a slash command (Claude's command queue runs it once idle) or
+// for an origin other than the web's and the CLI's, now (not built yet), and
+// next_step to a live mod that doesn't report turns. Nothing reaches the mod.
+func TestSend_RefusesAModeItCannotTake(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		msg   Message
+		hello ModHello
+		want  string
+	}{
+		{"an unknown mode", Message{Text: "hi", Origin: OriginWeb, Mode: "soon"}, ModHello{Mod: 1, Turns: true}, `"soon" is not a send mode`},
+		{"a slash command", Message{Text: "/compact", Origin: OriginCLI, Mode: SendNextStep}, ModHello{Mod: 1, Turns: true, Commands: []ModCommand{{Name: "compact", Source: "builtin"}}}, "a slash command"},
+		{"a script's message", Message{Text: "hi", Origin: OriginScript, Mode: SendNextStep}, ModHello{Mod: 1, Turns: true}, "takes no send mode"},
+		{"now", Message{Text: "hi", Origin: OriginWeb, Mode: SendNow}, ModHello{Mod: 1, Turns: true}, "now is not available yet"},
+		{"next_step to an older mod", Message{Text: "hi", Origin: OriginWeb, Mode: SendNextStep}, ModHello{Mod: 1}, "its loom mod predates send modes: pause and resume it to relaunch it with the new mod"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			withMod(t)
+			m := NewForTest(Options{})
+			inst := modInst(t, m, "x")
+			require.NoError(t, m.ModHello("L1", c.hello))
+			m.Drain()
+
+			m.Send(m.idOf(inst), c.msg, 5)
+
+			rs := replies(m.Drain())
+			require.Len(t, rs, 1)
+			assert.ErrorIs(t, rs[0].Err, ErrRefused)
+			if c.msg.Origin == OriginWeb {
+				assertWebWords(t, rs[0].Err, "send to x: "+c.want)
+			} else {
+				assert.ErrorContains(t, rs[0].Err, c.want)
+			}
+			assert.Empty(t, outboxOf(m, inst), "nothing reaches the mod")
+		})
+	}
+}
+
+// A when_finished web message sent while the main turn runs is held: its
+// sender hears at once (the turn may outlast the request), the mod is not
+// handed it, and the turn's end hands it over with no second Reply.
+func TestMod_AWhenFinishedMessageIsHeldWhileTheTurnRuns(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := modInst(t, m, "x")
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Turns: true, Busy: true, Turn: 1}))
+	m.Drain()
+	_, wake, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+
+	m.Send(m.idOf(inst), Message{Text: "hi", Origin: OriginWeb}, 5)
+
+	require.Len(t, outboxOf(m, inst), 1)
+	id := outboxOf(m, inst)[0].id
+	assert.Equal(t, []Reply{{Req: 5, ID: m.idOf(inst), Message: id}}, replies(m.Drain()))
+	assert.False(t, closed(wake), "a held message wakes no poll")
+	msgs, wake, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+	assert.Empty(t, msgs, "a held message is not offered")
+
+	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "turn", Busy: false, Turn: 2}}))
+	assert.True(t, closed(wake), "the turn's end wakes the held poll")
+	msgs, _, err = m.ModInbox("L1", "")
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, ModMessage{ID: id, Text: "hi", AsUser: true}, msgs[0])
+
+	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "queued", ID: id}}))
+	assert.Empty(t, replies(m.Drain()), "its sender already heard")
+}
+
+// A next_step message goes to the mod at once, even while the turn runs,
+// with the context the model reads after a tool result; its Reply comes on
+// queued, as any offered message's does.
+func TestMod_ANextStepMessageGoesAtOnceWithItsContext(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := modInst(t, m, "x")
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Turns: true, Busy: true, Turn: 1}))
+	m.Drain()
+
+	m.Send(m.idOf(inst), Message{Text: "hi", Origin: OriginWeb, Mode: SendNextStep}, 5)
+	assert.Empty(t, replies(m.Drain()), "no Reply before queued")
+	msgs, _, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, ModMessage{ID: msgs[0].ID, Text: "hi", AsUser: true, Mode: "next_step",
+		Context: "The person sent this while you were working:\n\nhi"}, msgs[0])
+	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "queued", ID: msgs[0].ID}}))
+	assert.Equal(t, []Reply{{Req: 5, ID: m.idOf(inst), Message: msgs[0].ID}}, replies(m.Drain()))
+
+	m.Send(m.idOf(inst), Message{Text: "hi", From: "a (workspace w)", Origin: OriginCLI, Mode: SendNextStep}, 6)
+	msgs, _, err = m.ModInbox("L1", "")
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "From a (workspace w):\n\nhi", msgs[0].Text)
+	assert.Equal(t, "next_step", msgs[0].Mode)
+	assert.Equal(t, "A message arrived while you were working:\n\nFrom a (workspace w):\n\nhi", msgs[0].Context)
+}
+
+// A mod that doesn't report turns gets a when_finished message at once, as
+// before send modes, and its Reply comes on queued.
+func TestMod_AnOlderModGetsWhenFinishedAtOnce(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := modInst(t, m, "x")
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1}))
+	m.Drain()
+
+	m.Send(m.idOf(inst), Message{Text: "hi", Origin: OriginWeb}, 5)
+	assert.Empty(t, replies(m.Drain()))
+	msgs, _, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, ModMessage{ID: msgs[0].ID, Text: "hi", AsUser: true}, msgs[0])
+	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "queued", ID: msgs[0].ID}}))
+	assert.Equal(t, []Reply{{Req: 5, ID: m.idOf(inst), Message: msgs[0].ID}}, replies(m.Drain()))
+}
+
+// A next_step message enqueued before the hello, to a mod that turns out not
+// to report turns, is refused at the poll and never handed over (nor
+// pasted).
+func TestMod_ANextStepMessageAPendingModCannotTakeIsRefusedAtThePoll(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := modInst(t, m, "x")
+	m.Send(m.idOf(inst), Message{Text: "hi", Origin: OriginWeb, Mode: SendNextStep}, 5)
+	assert.Empty(t, replies(m.Drain()))
+
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1}))
+	msgs, _, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+	assert.Empty(t, msgs)
+
+	out := m.Drain()
+	rs := replies(out)
+	require.Len(t, rs, 1)
+	assert.ErrorIs(t, rs[0].Err, ErrRefused)
+	assert.ErrorContains(t, rs[0].Err, "its loom mod predates send modes")
+	assert.Empty(t, out.Jobs, "never pasted")
+	assert.Empty(t, outboxOf(m, inst))
+}
+
+// A message enqueued while the mod is pending, whose hello then says the turn
+// runs, is held, and its sender hears at once.
+func TestMod_AHelloThatSaysBusyRepliesToWhatItHolds(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := modInst(t, m, "x")
+	m.enqueue(inst, webMessage(5, "hi"))
+	assert.Empty(t, replies(m.Drain()))
+	id := outboxOf(m, inst)[0].id
+
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Turns: true, Busy: true, Turn: 1}))
+
+	assert.Equal(t, []Reply{{Req: 5, ID: m.idOf(inst), Message: id}}, replies(m.Drain()))
+	msgs, _, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+	assert.Empty(t, msgs, "held, not offered")
+}
+
+// The link keeps the turn state with the highest sequence: a poll's older
+// busy report, arriving after a newer idle one, holds nothing again.
+func TestMod_AStaleTurnReportDoesNotHoldAgain(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := modInst(t, m, "x")
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Turns: true, Busy: true, Turn: 1}))
+	m.enqueue(inst, webMessage(5, "hi"))
+	msgs, _, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+	require.Empty(t, msgs)
+
+	require.NoError(t, m.ModTurn("L1", "", false, 3))
+	require.NoError(t, m.ModTurn("L1", "", true, 2))
+
+	msgs, _, err = m.ModInbox("L1", "")
+	require.NoError(t, err)
+	assert.Len(t, msgs, 1, "the stale report holds nothing")
+}
+
+// A turn report that changes nothing pokes no poll and moves nothing for the
+// clients; a busy flip moves the sends either way.
+func TestMod_ATurnReportThatChangesNothingPokesNothing(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	modInst(t, m, "x")
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Turns: true, Busy: true, Turn: 1}))
+	m.sendsMoved = false
+	_, wake, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+
+	require.NoError(t, m.ModTurn("L1", "", true, 2))
+	require.NoError(t, m.ModTurn("L1", "", false, 1))
+	assert.False(t, closed(wake), "a report that changes nothing pokes no poll")
+	assert.False(t, m.sendsMoved)
+
+	require.NoError(t, m.ModTurn("L1", "", false, 3))
+	assert.True(t, closed(wake))
+	assert.True(t, m.sendsMoved)
+
+	m.sendsMoved = false
+	_, wake, err = m.ModInbox("L1", "")
+	require.NoError(t, err)
+	require.NoError(t, m.ModTurn("L1", "", true, 4))
+	assert.False(t, closed(wake), "a turn's start releases nothing, so pokes no poll")
+	assert.True(t, m.sendsMoved, "it may hold what waits, which clients see")
+}
+
+// A message a poll handed the mod while it was idle is not held when the
+// turn starts before its queued report: the mod may have put it in Claude's
+// queue already. It is offered again, and its Reply still comes on queued.
+func TestMod_AnOfferedMessageIsNeverHeld(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := modInst(t, m, "x")
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Turns: true}))
+	m.enqueue(inst, webMessage(5, "hi"))
+	msgs, _, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+
+	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "turn", Busy: true, Turn: 1}}))
+
+	assert.Empty(t, replies(m.Drain()), "not held, so no Reply at once")
+	again, _, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+	assert.Len(t, again, 1, "still offered")
+	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "queued", ID: msgs[0].ID}}))
+	assert.Equal(t, []Reply{{Req: 5, ID: m.idOf(inst), Message: msgs[0].ID}}, replies(m.Drain()))
+}
+
+// ModTurn looks the launch up as ModInbox does: an unknown launch and a
+// superseded poller are refused, and the latter changes nothing.
+func TestMod_ATurnReportFromASupersededPollerIsRefused(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := modInst(t, m, "x")
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Poller: "new", Turns: true, Busy: true, Turn: 1}))
+
+	assert.ErrorIs(t, m.ModTurn("L9", "new", false, 2), ErrModUnknownLaunch)
+	assert.ErrorIs(t, m.ModTurn("L1", "old", false, 2), ErrModSuperseded)
+	assert.True(t, m.mods[inst].busy, "a superseded report changes nothing")
+}
+
+// A hello from a reloaded module (a new poller) starts the sequence again: a
+// reload's first report, at a lower sequence than the old module's, is
+// taken, and the old module's busy turn does not hold messages for good.
+func TestMod_ANewPollerStartsTheTurnSequenceAgain(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := modInst(t, m, "x")
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Poller: "a", Turns: true, Busy: true, Turn: 9}))
+	m.enqueue(inst, webMessage(5, "hi"))
+
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Poller: "b", Turns: true}))
+
+	msgs, _, err := m.ModInbox("L1", "b")
+	require.NoError(t, err)
+	assert.Len(t, msgs, 1, "the new module is idle")
+	require.NoError(t, m.ModTurn("L1", "b", true, 1))
+	assert.True(t, m.mods[inst].busy, "its sequence counts from the start")
+}
+
+// A busy flip wakes the client through modCall, as an ask moving does.
+func TestLoop_ATurnFlipWakesTheClient(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	modInst(t, m, "x")
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Turns: true, Busy: true, Turn: 1}))
+	l := StartForTest(m)
+	t.Cleanup(l.Stop)
+	for len(l.Wakes()) > 0 {
+		<-l.Wakes()
+	}
+
+	require.NoError(t, l.ModTurn("L1", "", false, 2))
+
+	select {
+	case <-l.Wakes():
+	case <-time.After(5 * time.Second):
+		t.Fatal("no wake after a turn flip")
+	}
 }

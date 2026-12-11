@@ -263,8 +263,9 @@ func (w *startWait) see(events []core.Event) bool {
 // with wait, the Answered naming it or a Notice saying none will come. One
 // loop reads them all, since a batch can hold more than one. queued reports
 // whether the Reply said the mod had queued the message, which a failure
-// after it (an interrupt, the daemon lost) does not undo.
-func (c *client) awaitSend(req core.ReqID, wait bool) (ans core.Answered, queued bool, err error) {
+// after it (an interrupt, the daemon lost) does not undo. message is the ID
+// the Reply names it by, empty from a daemon that predates send modes.
+func (c *client) awaitSend(req core.ReqID, wait bool) (ans core.Answered, message string, queued bool, err error) {
 	var (
 		got  bool
 		errs []error
@@ -279,6 +280,7 @@ func (c *client) awaitSend(req core.ReqID, wait bool) (ans core.Answered, queued
 					errs = append(errs, e.Err)
 				default:
 					queued = true
+					message = e.Message
 				}
 			case core.Answered:
 				if e.Req == req {
@@ -298,11 +300,11 @@ func (c *client) awaitSend(req core.ReqID, wait bool) (ans core.Answered, queued
 	})
 	switch {
 	case err != nil:
-		return core.Answered{}, queued, err
+		return core.Answered{}, message, queued, err
 	case len(errs) > 0:
-		return core.Answered{}, queued, errors.Join(errs...)
+		return core.Answered{}, message, queued, errors.Join(errs...)
 	}
-	return ans, queued, nil
+	return ans, message, queued, nil
 }
 
 // awaitInterrupt waits for the Interrupt req's Reply, which the daemon sends

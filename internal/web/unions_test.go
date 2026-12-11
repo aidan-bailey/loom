@@ -37,6 +37,7 @@ func unionRows() []unionRow {
 		{reflect.TypeFor[itemKind](), "ItemKind", []string{"text", "thinking", "steps", "compacted", "note"}},
 		{reflect.TypeFor[stepState](), "StepState", []string{"pending", "done", "failed", "interrupted"}},
 		{reflect.TypeFor[agentPageState](), "AgentPageState", []string{"running", "finished", "unknown"}},
+		{reflect.TypeFor[sendMode](), "SendMode", []string{"when_finished", "next_step", "now", ""}},
 		{reflect.TypeFor[fileStatus](), "FileStatus", []string{"A", "M", "D", "R", "C"}},
 		{reflect.TypeFor[fileOmitted](), "FileOmitted", []string{"", "lines", "budget"}},
 		{reflect.TypeFor[commandSource](), "CommandSource", []string{"builtin", "plugin", "project", "user", "mcp"}},
@@ -57,9 +58,9 @@ func unionRows() []unionRow {
 
 func TestUnions_EachTypeIsListedUnderItsName(t *testing.T) {
 	rows := unionRows()
-	require.Len(t, rows, 24)
+	require.Len(t, rows, 25)
 	got := unions()
-	assert.Len(t, got, 24)
+	assert.Len(t, got, 25)
 	for _, r := range rows {
 		u, ok := got[r.typ]
 		if assert.True(t, ok, r.typ.String()) {
@@ -88,6 +89,8 @@ func TestUnions_ValuesAreWhatTheCodeSends(t *testing.T) {
 		reflect.TypeFor[stepState](): {
 			transcript.StatePending, transcript.StateDone, transcript.StateFailed, transcript.StateInterrupted},
 		reflect.TypeFor[agentPageState](): {transcript.AgentRunning, transcript.AgentFinished, transcript.AgentUnknown},
+		reflect.TypeFor[sendMode](): {
+			string(core.SendWhenFinished), string(core.SendNextStep), string(core.SendNow), ""},
 		reflect.TypeFor[fileStatus](): {
 			git.StatusAdded, git.StatusModified, git.StatusDeleted, git.StatusRenamed, git.StatusCopied},
 		reflect.TypeFor[fileOmitted]():   {"", git.OmittedLines, git.OmittedBudget},

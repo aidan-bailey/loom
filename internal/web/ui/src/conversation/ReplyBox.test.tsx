@@ -7,7 +7,7 @@ import "@/commands";
 import { toastManager } from "@/components/ui/toast";
 import { MAX_MESSAGE_BYTES } from "@/lib/utf8";
 import { useDrafts } from "@/store/drafts";
-import { makeSession, noticesOk, resetFleet, seed } from "@/commands/testkit";
+import { makeSession, resetFleet, sendOk, seed } from "@/commands/testkit";
 import type { Session } from "@/api/gen";
 
 import { ReplyBox } from "./ReplyBox";
@@ -81,7 +81,7 @@ describe("ReplyBox", () => {
   });
 
   it("send sends the typed text through session.send and a 200 empties the box", async () => {
-    const spy = vi.spyOn(api, "send").mockResolvedValue(noticesOk());
+    const spy = vi.spyOn(api, "send").mockResolvedValue(sendOk());
     setup();
     fireEvent.change(box(), { target: { value: "go on" } });
     await userEvent.click(send());

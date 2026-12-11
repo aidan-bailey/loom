@@ -39,6 +39,8 @@ export type PrChecks = "none" | "pending" | "passing" | "failing";
 
 export type PrState = "draft" | "open" | "merged" | "closed";
 
+export type SendMode = "when_finished" | "next_step" | "now" | "";
+
 export type SessionGroup = "needs_you" | "your_turn" | "working" | "paused";
 
 export type SessionStatus = "Running" | "Ready" | "Loading" | "Paused" | "Prompting" | "Deleting" | "Recoverable";
@@ -629,8 +631,14 @@ export interface QuickRepliesBody {
   replies?: string[];
 }
 
+export interface Send {
+  id: string;
+  notices: Notice[] | null;
+}
+
 export interface SendBody {
   text?: string;
+  mode?: SendMode;
 }
 
 export interface Session {
@@ -665,6 +673,7 @@ export interface Session {
   flows: FlowSummary[] | null;
   usage: SessionUsage | null;
   interrupted_at?: string;
+  undelivered: Undelivered[] | null;
 }
 
 export interface SessionUsage {
@@ -765,6 +774,15 @@ export interface TurnsParams {
   of: string;
 }
 
+export interface Undelivered {
+  id: string;
+  text: string;
+  mode: SendMode;
+  queued: string;
+  held: boolean;
+  failed?: string;
+}
+
 export interface Usage {
   account: string;
   plan: string;
@@ -853,7 +871,8 @@ export interface IntegrationStreamEvents {
 }
 
 export interface Client {
-  send(id: number, body: SendBody): Promise<Outcome<Notices>>;
+  send(id: number, body: SendBody): Promise<Outcome<Send>>;
+  messageAction(id: number, msg: string, action: string): Promise<Outcome<Notices>>;
   merge(id: number, body: MergeBody): Promise<Outcome<Notices>>;
   pause(id: number): Promise<Outcome<Notices>>;
   resume(id: number): Promise<Outcome<Notices>>;
@@ -912,7 +931,8 @@ function queryOf(query: object | undefined): Record<string, string> | undefined 
 
 export function createClient(t: Transport): Client {
   return {
-    send: (id, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/send`, undefined, body),
+    send: (id, body) => t.send<Send>("POST", `/api/v1/sessions/${id}/send`, undefined, body),
+    messageAction: (id, msg, action) => t.send<Notices>("POST", `/api/v1/sessions/${id}/messages/${encodeURIComponent(msg)}/${encodeURIComponent(action)}`, undefined, undefined),
     merge: (id, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/merge`, undefined, body),
     pause: (id) => t.send<Notices>("POST", `/api/v1/sessions/${id}/pause`, undefined, undefined),
     resume: (id) => t.send<Notices>("POST", `/api/v1/sessions/${id}/resume`, undefined, undefined),

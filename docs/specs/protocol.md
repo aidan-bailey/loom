@@ -196,7 +196,7 @@ Result: `{"value":null}`
 
 Params: `{"id":0}`
 
-Result: `{"value":{"ID":0,"Title":"","RepoPath":"","WorktreePath":"","WorktreeRepoPath":"","Branch":"","TmuxSession":"","SessionProgram":"","Program":"","Status":0,"StatusSince":"0001-01-01T00:00:00Z","StatusReported":false,"WaitReason":"","WaitDetail":"","Asks":null,"Mockup":{"Screen":"","Changed":"0001-01-01T00:00:00Z","Fresh":false},"Flows":null,"Usage":null,"Interrupted":"0001-01-01T00:00:00Z","RemoteSession":"","LastMessage":"","HasLastMessage":false,"Verdict":"","VerdictGist":"","VerdictPending":false,"VerdictStop":"0001-01-01T00:00:00Z","Subagents":null,"Diff":{"Content":"","Added":0,"Removed":0},"HasDiff":false,"GitHub":{"Known":false,"IssueNumber":0,"IssueTitle":"","IssueClosed":false,"HasPR":false,"PRNumber":0,"PRState":0,"Review":0,"Checks":0,"PRURL":""},"Ahead":0,"Behind":0,"ParityKnown":false,"Issue":0,"Account":"","CreatedBy":"","Conversation":"","TranscriptPath":"","HeadroomProxy":false,"CacheTTL1h":false,"IsWorkspaceTerminal":false,"Started":false,"Bell":false},"ok":false}`
+Result: `{"value":{"ID":0,"Title":"","RepoPath":"","WorktreePath":"","WorktreeRepoPath":"","Branch":"","TmuxSession":"","SessionProgram":"","Program":"","Status":0,"StatusSince":"0001-01-01T00:00:00Z","StatusReported":false,"WaitReason":"","WaitDetail":"","Asks":null,"Undelivered":null,"Mockup":{"Screen":"","Changed":"0001-01-01T00:00:00Z","Fresh":false},"Flows":null,"Usage":null,"Interrupted":"0001-01-01T00:00:00Z","RemoteSession":"","LastMessage":"","HasLastMessage":false,"Verdict":"","VerdictGist":"","VerdictPending":false,"VerdictStop":"0001-01-01T00:00:00Z","Subagents":null,"Diff":{"Content":"","Added":0,"Removed":0},"HasDiff":false,"GitHub":{"Known":false,"IssueNumber":0,"IssueTitle":"","IssueClosed":false,"HasPR":false,"PRNumber":0,"PRState":0,"Review":0,"Checks":0,"PRURL":""},"Ahead":0,"Behind":0,"ParityKnown":false,"Issue":0,"Account":"","CreatedBy":"","Conversation":"","TranscriptPath":"","HeadroomProxy":false,"CacheTTL1h":false,"IsWorkspaceTerminal":false,"Started":false,"Bell":false},"ok":false}`
 
 ### Create (request)
 
@@ -260,7 +260,7 @@ Result: `{}`
 
 ### Send (request)
 
-Params: `{"id":0,"msg":{"Text":"","From":"","Launch":"","Wait":false,"Origin":""},"req":0}`
+Params: `{"id":0,"msg":{"Text":"","From":"","Launch":"","Wait":false,"Origin":"","Mode":""},"req":0}`
 
 Result: `{}`
 
@@ -273,6 +273,12 @@ Result: `{}`
 ### Answer (request)
 
 Params: `{"id":0,"ask":"","answer":{"Questions":null,"Chat":false,"ChatText":"","Allow":false,"Suggestion":0,"Message":""},"req":0}`
+
+Result: `{}`
+
+### CancelMessage (request)
+
+Params: `{"id":0,"msg":"","req":0}`
 
 Result: `{}`
 

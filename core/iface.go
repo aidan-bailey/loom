@@ -90,6 +90,10 @@ type Core interface {
 	// InstanceView.Asks entry) from the phone; the Reply follows once the
 	// session's loom mod took the answer.
 	Answer(id InstanceID, ask string, answer AskAnswer, req ReqID)
+	// CancelMessage takes a held message (an InstanceView.Undelivered entry
+	// with Held) out before it reaches the session's Claude; one no longer
+	// held is refused.
+	CancelMessage(id InstanceID, msg string, req ReqID)
 	FetchIssue(repo string, number int, req ReqID)
 	// A session's conversation, its worktree's diff and its brainstorm
 	// companion's page, read for the client that asks: the Reply's Turns

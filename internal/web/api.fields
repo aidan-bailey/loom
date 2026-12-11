@@ -229,7 +229,6 @@ POST /api/v1/sessions/{id}/merge body=MergeBody resp=Notices ok=200
 POST /api/v1/sessions/{id}/pause resp=Notices ok=200
 POST /api/v1/sessions/{id}/push resp=Notices ok=200
 POST /api/v1/sessions/{id}/resume resp=Notices ok=200
-POST /api/v1/sessions/{id}/send body=SendBody resp=Notices ok=200
 PUT /api/v1/device body=DeviceBody resp=Device ok=200
 PUT /api/v1/quick-replies body=QuickRepliesBody resp=QuickReplies ok=200
 Pair.device: string
@@ -620,6 +619,22 @@ Tokens.cache_write: number
 Tokens.input: number
 Tokens.output: number
 Tokens.thinking: number
+POST /api/v1/sessions/{id}/messages/{msg}/{action} resp=Notices ok=200
+POST /api/v1/sessions/{id}/send body=SendBody resp=Send ok=200
+Send.id: string
+Send.notices: Notice[] | null
+SendBody.mode?: SendMode
+Session.undelivered: Undelivered[] | null
+Undelivered.failed?: string
+Undelivered.held: boolean
+Undelivered.id: string
+Undelivered.mode: SendMode
+Undelivered.queued: string
+Undelivered.text: string
+union SendMode ""
+union SendMode "next_step"
+union SendMode "now"
+union SendMode "when_finished"
 FeedCursor.conversation: string
 FeedCursor.end: number
 FeedGone.session: number

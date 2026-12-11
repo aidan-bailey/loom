@@ -330,6 +330,17 @@ type AnswerParams struct {
 type AnswerResult struct {
 }
 
+// CancelMessageParams are CancelMessage's parameters on the wire.
+type CancelMessageParams struct {
+	ID  core.InstanceID `json:"id"`
+	Msg string          `json:"msg"`
+	Req core.ReqID      `json:"req"`
+}
+
+// CancelMessageResult is CancelMessage's result on the wire; an error travels in the reply.
+type CancelMessageResult struct {
+}
+
 // FetchIssueParams are FetchIssue's parameters on the wire.
 type FetchIssueParams struct {
 	Repo   string     `json:"repo"`
@@ -1208,6 +1219,7 @@ var methods = []methodInfo{
 	{Name: "Send", Kind: kindRequest, Params: SendParams{}, Result: SendResult{}},
 	{Name: "Interrupt", Kind: kindRequest, Params: InterruptParams{}, Result: InterruptResult{}},
 	{Name: "Answer", Kind: kindRequest, Params: AnswerParams{}, Result: AnswerResult{}},
+	{Name: "CancelMessage", Kind: kindRequest, Params: CancelMessageParams{}, Result: CancelMessageResult{}},
 	{Name: "FetchIssue", Kind: kindRequest, Params: FetchIssueParams{}, Result: FetchIssueResult{}},
 	{Name: "ReadTurns", Kind: kindRequest, Params: ReadTurnsParams{}, Result: ReadTurnsResult{}},
 	{Name: "ReadChats", Kind: kindRequest, Params: ReadChatsParams{}, Result: ReadChatsResult{}},
@@ -1556,6 +1568,16 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		}
 		b.Answer(p.ID, p.Ask, p.Answer, p.Req)
 		return AnswerResult{}, nil, true
+	case "CancelMessage":
+		var p CancelMessageParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.CancelMessage(p.ID, p.Msg, p.Req)
+		return CancelMessageResult{}, nil, true
 	case "FetchIssue":
 		var p FetchIssueParams
 		if err := decodeParams(params, &p); err != nil {
@@ -2446,6 +2468,12 @@ func (c *Client) Interrupt(id core.InstanceID, req core.ReqID) {
 func (c *Client) Answer(id core.InstanceID, ask string, answer core.AskAnswer, req core.ReqID) {
 	var r AnswerResult
 	c.noteRefused(c.requestNoErr("Answer", AnswerParams{ID: id, Ask: ask, Answer: answer, Req: req}, &r), req)
+}
+
+// CancelMessage is core.Core's CancelMessage (request).
+func (c *Client) CancelMessage(id core.InstanceID, msg string, req core.ReqID) {
+	var r CancelMessageResult
+	c.noteRefused(c.requestNoErr("CancelMessage", CancelMessageParams{ID: id, Msg: msg, Req: req}, &r), req)
 }
 
 // FetchIssue is core.Core's FetchIssue (request).

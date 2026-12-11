@@ -336,6 +336,15 @@ type Model struct {
 	// (core/asks.go): modCall then wakes the client, as it does for an
 	// event.
 	asksMoved bool
+	// sendsMoved is set when what a link holds for its mod changed in a way
+	// a client sees with no event to carry it (a busy flip holds or releases
+	// messages, the undelivered list moves): modCall then wakes the client,
+	// as for asksMoved, and the hook timer's modTick does (settleSends).
+	sendsMoved bool
+	// failedSends are the listed messages that failed, by instance, kept
+	// for failedKeep (core/sends.go): kept on the model, not the link, so a
+	// session that stopped still lists what it never delivered.
+	failedSends map[InstanceID][]failedSend
 }
 
 // New builds the model, serving no workspace yet: Boot loads them, before

@@ -37,6 +37,9 @@ type fakeHost struct {
 	closes  []string
 	calls   []string
 	lists   [][]core.ModCommand
+	// seen logs the turn reports and polls in the order the server made
+	// them.
+	seen []string
 }
 
 // askErr is what fakeHost answers for launch, poller and ask before it looks
@@ -122,7 +125,23 @@ func (h *fakeHost) ModHello(launch string, hello core.ModHello) error {
 	return nil
 }
 
+func (h *fakeHost) ModTurn(launch, poller string, busy bool, turn int64) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.seen = append(h.seen, fmt.Sprintf("turn %s %s %t %d", launch, poller, busy, turn))
+	if launch != "L1" {
+		return core.ErrModUnknownLaunch
+	}
+	if poller == "old" {
+		return core.ErrModSuperseded
+	}
+	return nil
+}
+
 func (h *fakeHost) ModInbox(launch, poller string) ([]core.ModMessage, <-chan struct{}, error) {
+	h.mu.Lock()
+	h.seen = append(h.seen, "inbox "+launch+" "+poller)
+	h.mu.Unlock()
 	if launch != "L1" {
 		return nil, nil, core.ErrModUnknownLaunch
 	}
@@ -609,6 +628,49 @@ func TestAnswer_AStopEndsAHoldWith503(t *testing.T) {
 func TestAnswer_AStoppedModelIs503(t *testing.T) {
 	_, c := listen(t, &stoppedHost{}, time.Hour)
 	assert.Equal(t, http.StatusServiceUnavailable, <-get(c, api("/answer?launch=L1&ask=q1")))
+}
+
+// forget clears what h has seen.
+func (h *fakeHost) forget() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.seen = nil
+}
+
+// seenNow is what h has seen so far.
+func (h *fakeHost) seenNow() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.seen...)
+}
+
+// A poll that carries the mod's turn state hands it to the model before it
+// reads the inbox, so a turn's end it reports releases what was held in the
+// same answer; a poll without one reports nothing; a superseded poller's
+// report is 409 and reads no inbox; a turn that is no number is 400.
+func TestInbox_PassesThePollsTurnStateFirst(t *testing.T) {
+	h := &fakeHost{msgs: []core.ModMessage{{ID: "m1", Text: "hi"}}}
+	_, c := listen(t, h, time.Hour)
+
+	assert.Equal(t, http.StatusOK, <-get(c, api("/inbox?launch=L1&poller=P&busy=1&turn=7")))
+	assert.Equal(t, []string{"turn L1 P true 7", "inbox L1 P"}, h.seenNow())
+
+	h.forget()
+	assert.Equal(t, http.StatusOK, <-get(c, api("/inbox?launch=L1&poller=P&busy=0&turn=8")))
+	assert.Equal(t, []string{"turn L1 P false 8", "inbox L1 P"}, h.seenNow())
+
+	h.forget()
+	assert.Equal(t, http.StatusOK, <-get(c, api("/inbox?launch=L1&poller=P")))
+	assert.Equal(t, []string{"inbox L1 P"}, h.seenNow(), "no turn state, no report")
+
+	h.forget()
+	assert.Equal(t, http.StatusConflict, <-get(c, api("/inbox?launch=L1&poller=old&busy=1&turn=9")))
+	assert.Equal(t, []string{"turn L1 old true 9"}, h.seenNow(), "a refused report reads no inbox")
+
+	h.forget()
+	assert.Equal(t, http.StatusNotFound, <-get(c, api("/inbox?launch=L9&busy=1&turn=9")))
+	assert.Equal(t, http.StatusBadRequest, <-get(c, api("/inbox?launch=L1&poller=P&busy=1&turn=x")))
+	assert.Equal(t, []string{"turn L9  true 9"}, h.seenNow(), "a bad turn reaches no model")
 }
 
 func TestCommands(t *testing.T) {

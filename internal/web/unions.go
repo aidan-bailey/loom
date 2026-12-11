@@ -33,6 +33,9 @@ type sessionStatus string
 // stopVerdict types sessionJSON.Verdict.
 type stopVerdict string
 
+// sendMode types sendBody.Mode and undeliveredJSON.Mode.
+type sendMode string
+
 // jobState types jobJSON.State.
 type jobState string
 
@@ -127,6 +130,7 @@ func unions() map[reflect.Type]union {
 		reflect.TypeFor[sessionGroup]():   {"SessionGroup", []string{"needs_you", "your_turn", "working", "paused"}},
 		reflect.TypeFor[sessionStatus]():  {"SessionStatus", []string{"Running", "Ready", "Loading", "Paused", "Prompting", "Deleting", "Recoverable"}},
 		reflect.TypeFor[stopVerdict]():    {"StopVerdict", []string{"needs_you", "done", "waiting", "stopped"}},
+		reflect.TypeFor[sendMode]():       {"SendMode", []string{"when_finished", "next_step", "now", ""}},
 		reflect.TypeFor[jobState]():       {"JobState", []string{"held", "queued", "running", "done", "failed", "cancelled", "lost"}},
 		reflect.TypeFor[jobControlKind](): {"JobControl", []string{"pause", "resume", ""}},
 		reflect.TypeFor[turnFrom]():       {"TurnFrom", []string{"you", "plugin", "peer", "task", "brief"}},

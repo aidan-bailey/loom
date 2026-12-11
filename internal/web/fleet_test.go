@@ -181,7 +181,7 @@ func TestSessionOf_ProjectsEveryFactTheAppShows(t *testing.T) {
 		"remote_url": "https://claude.ai/code/session_01AbC",
 		"claude": true,
 		"mockup": {"screen": "layout.html", "changed": "2026-10-21T09:29:00Z", "fresh": true},
-		"jobs": [], "jobs_label": "", "jobs_focus": 0, "flows": [], "usage": null
+		"jobs": [], "jobs_label": "", "jobs_focus": 0, "flows": [], "usage": null, "undelivered": []
 	}`, string(got))
 }
 
@@ -718,4 +718,28 @@ func TestSessionOf_CarriesWhenLoomLastInterruptedTheTurn(t *testing.T) {
 	out, err := json.Marshal(sessionOf(1, core.InstanceView{ID: 7}))
 	require.NoError(t, err)
 	assert.NotContains(t, string(out), "interrupted_at", "no interrupt, no key")
+}
+
+func TestFleet_ASessionListsItsUndeliveredMessages(t *testing.T) {
+	t0 := time.Date(2026, 12, 11, 9, 30, 0, 0, time.UTC)
+	view := fleetView(1, "a", session.Running)
+	view.Undelivered = []core.UndeliveredView{
+		{ID: "a1", Text: "hi", Mode: core.SendWhenFinished, Queued: t0, Held: true},
+		{ID: "a2", Text: "now what", Mode: core.SendNextStep, Queued: t0.Add(time.Minute), Failed: "loom lost track of it"},
+	}
+
+	raw, err := json.Marshal(sessionOf(1, view))
+	require.NoError(t, err)
+	var got struct {
+		Undelivered json.RawMessage `json:"undelivered"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.JSONEq(t, `[
+		{"id":"a1","text":"hi","mode":"when_finished","queued":"2026-12-11T09:30:00Z","held":true},
+		{"id":"a2","text":"now what","mode":"next_step","queued":"2026-12-11T09:31:00Z","held":false,"failed":"loom lost track of it"}
+	]`, string(got.Undelivered))
+
+	raw, err = json.Marshal(sessionOf(1, fleetView(2, "b", session.Running)))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"undelivered":[]`, "always a list, never null")
 }

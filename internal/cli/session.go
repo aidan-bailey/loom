@@ -377,6 +377,7 @@ func newSessionSendCmd(workspace *string) *cobra.Command {
 	var (
 		id               uint64
 		text, file, from string
+		mode             string
 		wait             bool
 	)
 	cmd := &cobra.Command{
@@ -390,6 +391,10 @@ func newSessionSendCmd(workspace *string) *cobra.Command {
 			"and --from is ignored; elsewhere --from names the sender.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
+			sendMode, err := parseSendMode(mode)
+			if err != nil {
+				return err
+			}
 			body, err := readMessage(c.InOrStdin(), text, file, c.Flags().Changed("text"))
 			if err != nil {
 				return err
@@ -408,7 +413,7 @@ func newSessionSendCmd(workspace *string) *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("%s: %w", v.Label, err)
 				}
-				return d.send(c.OutOrStdout(), v.Label, s, core.Message{Text: body, From: from, Launch: os.Getenv(claudemod.EnvLaunch), Wait: wait, Origin: core.OriginCLI})
+				return d.send(c.OutOrStdout(), v.Label, s, core.Message{Text: body, From: from, Launch: os.Getenv(claudemod.EnvLaunch), Wait: wait, Origin: core.OriginCLI, Mode: sendMode})
 			})
 		},
 	}
@@ -418,6 +423,7 @@ func newSessionSendCmd(workspace *string) *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("text", "file")
 	fl.StringVar(&from, "from", "", "Name the sender on a line before the message, outside a session loom launched (inside one, loom signs it)")
 	fl.BoolVar(&wait, "wait", false, "Wait until the turn that carries the message ends, and print Claude's reply (a slash command: until it ran, printing its output)")
+	fl.StringVar(&mode, "mode", "", "When Claude reads it: when_finished (default: once the running turn ends), next_step (at its next step, as context Claude may treat as tool output), now (the turn is stopped; not available yet)")
 	fl.Uint64Var(&id, "id", 0, "The session's ID (loom session list --json), when several share the title")
 	return cmd
 }
@@ -472,6 +478,16 @@ func newSessionInterruptCmd(workspace *string) *cobra.Command {
 	return cmd
 }
 
+// parseSendMode is --mode's value as a core.SendMode: "" for the default, or
+// one of the modes. The daemon's model decides which of them it can serve.
+func parseSendMode(mode string) (core.SendMode, error) {
+	switch m := core.SendMode(mode); m {
+	case "", core.SendWhenFinished, core.SendNextStep, core.SendNow:
+		return m, nil
+	}
+	return "", errors.New("--mode: want when_finished, next_step or now")
+}
+
 // readMessage is send's text: --text's, --file's, or stdin's, without its
 // trailing newlines. An empty message is refused.
 func readMessage(stdin io.Reader, text, file string, hasText bool) (string, error) {
@@ -504,18 +520,19 @@ func readMessage(stdin io.Reader, text, file string, hasText bool) (string, erro
 // merged into one turn share its answer, so the text may answer them all.
 func (d *client) send(out io.Writer, wsLabel string, s core.InstanceView, msg core.Message) error {
 	d.Send(s.ID, msg, sessionReq)
-	ans, queued, err := d.awaitSend(sessionReq, msg.Wait)
+	ans, messageID, queued, err := d.awaitSend(sessionReq, msg.Wait)
 	switch {
 	case err == nil:
 	case queued && errors.Is(err, context.Canceled):
-		return fmt.Errorf("interrupted: the message to %q was delivered; its reply will not be printed", s.Title)
+		return fmt.Errorf("interrupted: the message to %q was accepted (it may still be held for the turn to end); its reply will not be printed", s.Title)
 	case queued:
-		return fmt.Errorf("the message to %q was delivered, but its reply will not be printed: %w", s.Title, err)
+		return fmt.Errorf("the message to %q was accepted (it may still be held for the turn to end), but its reply will not be printed: %w", s.Title, err)
 	case errors.Is(err, context.Canceled):
 		return fmt.Errorf("interrupted: the message to %q may still be delivered", s.Title)
 	default:
 		return err
 	}
+	warnIfModeIgnored(d.errOut, msg.Mode, messageID)
 	if !msg.Wait {
 		fmt.Fprintf(out, "Queued for %q in %s\n", s.Title, wsLabel)
 		return nil
@@ -525,6 +542,15 @@ func (d *client) send(out io.Writer, wsLabel string, s core.InstanceView, msg co
 		return fmt.Errorf("the turn ended: %s", ans.Reason)
 	}
 	return nil
+}
+
+// warnIfModeIgnored says on w that the daemon dropped a mode other than the
+// default: a daemon that predates send modes ignores the field, sends the
+// message as when_finished and names no message in its Reply (messageID).
+func warnIfModeIgnored(w io.Writer, mode core.SendMode, messageID string) {
+	if mode != "" && mode != core.SendWhenFinished && messageID == "" {
+		fmt.Fprintln(w, "loom: this daemon predates send modes; the message was sent as when_finished")
+	}
 }
 
 // newSessionOpCmd is `kill`, `pause` or `resume`: op's request on the

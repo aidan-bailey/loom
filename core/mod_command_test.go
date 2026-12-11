@@ -114,7 +114,7 @@ func TestSend_ASlashCommandRunsThroughTheMod(t *testing.T) {
 			assert.Equal(t, c.args, msgs[0].Args)
 			require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "queued", ID: msgs[0].ID}, {Kind: "complete", ID: msgs[0].ID}}))
 			out := m.Drain()
-			assert.Equal(t, []Reply{{Req: 5, ID: m.idOf(inst)}}, replies(out))
+			assert.Equal(t, []Reply{{Req: 5, ID: m.idOf(inst), Message: msgs[0].ID}}, replies(out))
 			n, ok := noticeFor(out.Events, 5)
 			require.True(t, ok, "the run comes back as a notice")
 			assert.NoError(t, n.Err)

@@ -15,6 +15,7 @@ import {
   noticesOk,
   resetFleet,
   seed,
+  sendOk,
   spyOnAdd,
 } from "./testkit";
 
@@ -95,7 +96,7 @@ describe("the session commands' availability", () => {
 
 describe("session.send", () => {
   it("sends the trimmed text and clears the session's draft, and no other session's", async () => {
-    const send = vi.spyOn(api, "send").mockResolvedValue(noticesOk());
+    const send = vi.spyOn(api, "send").mockResolvedValue(sendOk());
     useDrafts.getState().setReply(1, "  hello  ");
     useDrafts.getState().setReply(2, "keep me");
 
@@ -109,7 +110,7 @@ describe("session.send", () => {
   it("keeps what was typed while the send was in flight", async () => {
     vi.spyOn(api, "send").mockImplementation(() => {
       useDrafts.getState().setReply(1, "hello, and one more thing");
-      return Promise.resolve(noticesOk());
+      return Promise.resolve(sendOk());
     });
     useDrafts.getState().setReply(1, "hello");
 
@@ -150,7 +151,7 @@ describe("session.send", () => {
   });
 
   it("sends nothing from a session that cannot take a reply", async () => {
-    const send = vi.spyOn(api, "send").mockResolvedValue(noticesOk());
+    const send = vi.spyOn(api, "send").mockResolvedValue(sendOk());
     const paused = makeSession({ status: "Paused", group: "paused" });
 
     await runCommand(command("session.send"), context(paused), { text: "hello" });
