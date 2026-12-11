@@ -620,3 +620,21 @@ Tokens.cache_write: number
 Tokens.input: number
 Tokens.output: number
 Tokens.thinking: number
+Command.args: CommandArgs
+Command.description: string
+Command.name: string
+Command.plugin: string
+Command.refusal: string
+Command.runnable: boolean
+Command.source: CommandSource
+Commands.at: string
+Commands.commands: Command[] | null
+GET /api/v1/sessions/{id}/commands resp=Commands ok=200
+union CommandArgs "none"
+union CommandArgs "optional"
+union CommandArgs "required"
+union CommandSource "builtin"
+union CommandSource "mcp"
+union CommandSource "plugin"
+union CommandSource "project"
+union CommandSource "user"

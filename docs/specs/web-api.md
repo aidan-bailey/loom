@@ -113,6 +113,15 @@ The session's worktree diff against its base commit: `{base, files}`, a file `{p
 - Client: `diff`
 - Response: `Patch`
 
+### `GET /api/v1/sessions/{id}/commands`
+
+The commands the session's Claude offers, as its `/` lists them, kept current while it runs (a skill within a poll round, a command file once `/reload-skills` runs): `{commands, at}`, a command `{name, description, source, plugin, args, runnable, refusal}`; `source` is Claude's (`builtin`, `plugin`, `user`, `mcp`) with a user command found in the project as `project`, and `runnable` false carries in `refusal` why a send is refused. A session not running, not Claude, or whose loom mod has not listed its commands is the model's 409.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `commands`
+- Response: `Commands`
+
 ### `GET /api/v1/sessions/{id}/jobs/{job}/log`
 
 A job of the session's output, from the byte offset `after` or, when `after` is absent, its tail: `{text, start, end, cut, reset}`, at most 64 KiB, cleaned for display. An `after` past the file's end answers a fresh tail with `reset`. A malformed `job` or `after` is 400; a job that is not the session's, or that the queue no longer holds, is the model's 409.
@@ -479,6 +488,21 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 
 - `conversations`: `ChatConversation[] | null`
 - `agents`: `ChatAgent[] | null`
+
+### `Command`
+
+- `name`: `string`
+- `description`: `string`
+- `source`: `CommandSource`
+- `plugin`: `string`
+- `args`: `CommandArgs`
+- `runnable`: `boolean`
+- `refusal`: `string`
+
+### `Commands`
+
+- `commands`: `Command[] | null`
+- `at`: `string`
 
 ### `CreateBody`
 
@@ -1107,6 +1131,14 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 ### `AskKind`
 
 `"question"`, `"permission"`
+
+### `CommandArgs`
+
+`"none"`, `"optional"`, `"required"`
+
+### `CommandSource`
+
+`"builtin"`, `"plugin"`, `"project"`, `"user"`, `"mcp"`
 
 ### `FileOmitted`
 

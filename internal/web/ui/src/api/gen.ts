@@ -5,6 +5,10 @@ export type AgentPageState = "running" | "finished" | "unknown";
 
 export type AskKind = "question" | "permission";
 
+export type CommandArgs = "none" | "optional" | "required";
+
+export type CommandSource = "builtin" | "plugin" | "project" | "user" | "mcp";
+
 export type FileOmitted = "" | "lines" | "budget";
 
 export type FileStatus = "A" | "M" | "D" | "R" | "C";
@@ -139,6 +143,21 @@ export interface ChatConversation {
 export interface Chats {
   conversations: ChatConversation[] | null;
   agents: ChatAgent[] | null;
+}
+
+export interface Command {
+  name: string;
+  description: string;
+  source: CommandSource;
+  plugin: string;
+  args: CommandArgs;
+  runnable: boolean;
+  refusal: string;
+}
+
+export interface Commands {
+  commands: Command[] | null;
+  at: string;
 }
 
 export interface CreateBody {
@@ -806,6 +825,7 @@ export interface Client {
   chats(id: number): Promise<Outcome<Chats>>;
   chatsArchiveURL(id: number): string;
   diff(id: number): Promise<Outcome<Patch>>;
+  commands(id: number): Promise<Outcome<Commands>>;
   jobLog(id: number, job: number, query?: Partial<JobLogParams>): Promise<Outcome<JobLog>>;
   flow(id: number, query?: Partial<FlowParams>): Promise<Outcome<Flow>>;
   flowDoc(id: number, query?: Partial<FlowDocParams>): Promise<Outcome<FlowDoc>>;
@@ -863,6 +883,7 @@ export function createClient(t: Transport): Client {
     chats: (id) => t.send<Chats>("GET", `/api/v1/sessions/${id}/chats`, undefined, undefined),
     chatsArchiveURL: (id) => `/api/v1/sessions/${id}/chats/archive`,
     diff: (id) => t.send<Patch>("GET", `/api/v1/sessions/${id}/diff`, undefined, undefined),
+    commands: (id) => t.send<Commands>("GET", `/api/v1/sessions/${id}/commands`, undefined, undefined),
     jobLog: (id, job, query) => t.send<JobLog>("GET", `/api/v1/sessions/${id}/jobs/${job}/log`, queryOf(query), undefined),
     flow: (id, query) => t.send<Flow>("GET", `/api/v1/sessions/${id}/flow`, queryOf(query), undefined),
     flowDoc: (id, query) => t.send<FlowDoc>("GET", `/api/v1/sessions/${id}/flow/doc`, queryOf(query), undefined),

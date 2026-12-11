@@ -365,6 +365,37 @@ func TestAPI_DiffIsTheWorktreesPatch(t *testing.T) {
 	assert.Contains(t, env.logged(), loggedAction{device: "phone", name: "diff", session: env.ids["live"], result: "200 ok"})
 }
 
+func TestAPI_CommandsListsTheSessionsCommands(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "live", session.Running)}})
+	env.rb.commands = &core.CommandsView{
+		At: time.Date(2026, 12, 11, 9, 30, 0, 0, time.UTC),
+		Entries: []core.CommandEntry{
+			{Name: "compact", Description: "Clear history but keep a summary", Source: "builtin", Args: "optional", Runnable: true},
+			{Name: "config", Description: "Open config panel", Source: "builtin", Args: "none", Refusal: "/config opens a dialog a chat cannot answer"},
+			{Name: "flow:retro", Description: "Run a retro", Source: "plugin", Plugin: "flow", Args: "none", Runnable: true},
+			{Name: "release", Description: "Cut a release", Source: "project", Args: "required", Runnable: true},
+		},
+	}
+
+	got := env.readAnswer(fmt.Sprintf("/api/v1/sessions/%d/commands", env.ids["live"]))
+	require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
+	assert.JSONEq(t, `{"at": "2026-12-11T09:30:00Z", "commands": [
+		{"name": "compact", "description": "Clear history but keep a summary", "source": "builtin", "plugin": "", "args": "optional", "runnable": true, "refusal": ""},
+		{"name": "config", "description": "Open config panel", "source": "builtin", "plugin": "", "args": "none", "runnable": false, "refusal": "/config opens a dialog a chat cannot answer"},
+		{"name": "flow:retro", "description": "Run a retro", "source": "plugin", "plugin": "flow", "args": "none", "runnable": true, "refusal": ""},
+		{"name": "release", "description": "Cut a release", "source": "project", "plugin": "", "args": "required", "runnable": true, "refusal": ""}
+	]}`, string(got.body))
+	assert.Contains(t, env.logged(), loggedAction{device: "phone", name: "commands", session: env.ids["live"], result: "200 ok"})
+}
+
+func TestAPI_CommandsOfAPausedSessionIs409(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "resting", session.Paused)}})
+
+	status, out := env.do(http.MethodGet, fmt.Sprintf("/api/v1/sessions/%d/commands", env.ids["resting"]), nil)
+	assert.Equal(t, http.StatusConflict, status)
+	assert.Equal(t, "list the commands of resting: the session is not running (Paused)", apiErrorOf(t, out))
+}
+
 func TestAPI_AReadTheModelRefusesIs409WithItsText(t *testing.T) {
 	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "fresh", session.Ready), apiInstance(t, "resting", session.Paused)}})
 
