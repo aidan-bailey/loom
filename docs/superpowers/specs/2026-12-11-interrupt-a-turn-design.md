@@ -113,6 +113,7 @@ Status: the abort fires no `Stop` hook, as Esc fires none. Loom's status comes b
 - Subagents run in the background, so an interrupt while only they work answers "no turn running" (with the notice above); each one's result starts a turn a later interrupt can cut.
 - Loom shows Running until its next roster poll after an abort with nothing queued.
 - The mod's `idle` rests on the turns its own module instance saw start. A module reloaded in the middle of a turn would answer `idle` while the turn runs. The mod is written once per launch and loads before the first turn, so this needs a hand-edited module; accepted, not cross-checked (my call).
+- The open-ask check runs when the request arrives. A question dialog that opens in the milliseconds before the mod's abort is closed by Claude while loom's ask stays open (the spike's finding).
 - Separate from this work: after a person presses Esc in a session's terminal, Claude drops what loom had queued and refuses loom's messages until someone types there. That already affects `loom session send` and the phone; it should get an item of its own.
 
 ## Left to the builder
