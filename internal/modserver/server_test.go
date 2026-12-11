@@ -153,6 +153,23 @@ func (h *fakeHost) polled() bool {
 	return h.wake != nil
 }
 
+func (h *fakeHost) ModCommands(launch, poller string, commands []core.ModCommand) error {
+	if err := askErr(launch, poller, ""); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.lists = append(h.lists, commands)
+	return nil
+}
+
+// posted is the lists ModCommands recorded.
+func (h *fakeHost) posted() [][]core.ModCommand {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.lists)
+}
+
 // stoppedHost is a ModHost whose model has stopped, as *core.Loop answers
 // after Stop: no error, and a nil channel for a poll.
 type stoppedHost struct{ fakeHost }
@@ -569,23 +586,6 @@ func TestAnswer_AStopEndsAHoldWith503(t *testing.T) {
 func TestAnswer_AStoppedModelIs503(t *testing.T) {
 	_, c := listen(t, &stoppedHost{}, time.Hour)
 	assert.Equal(t, http.StatusServiceUnavailable, <-get(c, api("/answer?launch=L1&ask=q1")))
-}
-
-func (h *fakeHost) ModCommands(launch, poller string, commands []core.ModCommand) error {
-	if err := askErr(launch, poller, ""); err != nil {
-		return err
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.lists = append(h.lists, commands)
-	return nil
-}
-
-// posted is the lists ModCommands recorded.
-func (h *fakeHost) posted() [][]core.ModCommand {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return slices.Clone(h.lists)
 }
 
 func TestCommands(t *testing.T) {

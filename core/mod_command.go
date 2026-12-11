@@ -69,11 +69,12 @@ func (msg Message) command() (slashCommand, bool) {
 	return parseCommand(msg.Text)
 }
 
-// commandsOf is the list a mod gives (its hello, ModCommands), by name: true for a name any
-// of its entries gives as a built-in (a built-in and a user skill can share
-// one, and which runs is Claude's to say). An entry whose name or source the
-// model doesn't take is dropped, and every entry past maxModCommands. nil
-// for a hello that listed none: an older mod, which can't run a command.
+// commandsOf is the list a mod gives (its hello, ModCommands), by name: true
+// for a name any of its entries gives as a built-in (a built-in and a user
+// skill can share one, and which runs is Claude's to say). An entry whose
+// name or source the model doesn't take is dropped, and every entry past
+// maxModCommands. nil for a hello that listed none: an older mod, which
+// can't run a command.
 func commandsOf(list []ModCommand) map[string]bool {
 	if list == nil {
 		return nil
@@ -149,11 +150,16 @@ func (l *modLink) recordCommands(list []ModCommand) {
 // from another poller than the recorded hello's is ErrModSuperseded and
 // changes nothing; one before any hello is recorded (askLink), since after a
 // daemon restart the new link has none until the mod's next failed call. It
-// changes nothing about the link's liveness.
+// changes nothing about the link's liveness. A nil list (a body whose
+// commands are null or absent) is recorded as an empty one: only a hello
+// that lists none means an older mod.
 func (m *Model) ModCommands(launch, poller string, commands []ModCommand) error {
 	_, l, err := m.askLink(launch, poller)
 	if err != nil {
 		return err
+	}
+	if commands == nil {
+		commands = []ModCommand{}
 	}
 	l.recordCommands(commands)
 	return nil

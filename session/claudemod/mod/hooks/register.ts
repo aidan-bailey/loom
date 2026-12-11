@@ -155,7 +155,7 @@ async function listCommands($: EngineInterface): Promise<CommandEntry[] | undefi
     return (await $.command.list()).map(c => ({
       name: c.name,
       source: c.source,
-      description: c.description.slice(0, MAX_DESCRIPTION),
+      description: (c.description ?? '').slice(0, MAX_DESCRIPTION),
       plugin: c.plugin ?? '',
     }))
   } catch (err) {

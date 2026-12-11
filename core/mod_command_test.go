@@ -364,3 +364,25 @@ func TestModHello_KeepsDescriptionsAndPlugins(t *testing.T) {
 
 	assert.Contains(t, m.mods[inst].listed, entry)
 }
+
+// A post whose list is null or absent is an empty list, never an older mod:
+// the built-ins a reply may run still run, and a name it no longer lists is
+// refused as unlisted.
+func TestModCommands_ANilListIsEmpty(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := commandInst(t, m)
+
+	require.NoError(t, m.ModCommands("L1", "", nil))
+
+	l := m.mods[inst]
+	assert.NotNil(t, l.commands)
+	assert.NotNil(t, l.listed)
+	err := refusalOf(t, m, inst, OriginWeb, "/hello")
+	assert.ErrorContains(t, err, "this session's Claude has no /hello command")
+	m.Send(m.idOf(inst), Message{Text: "/compact", Origin: OriginWeb}, 6)
+	msgs, _, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "compact", msgs[0].Command)
+}
