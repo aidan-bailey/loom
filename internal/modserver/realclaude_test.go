@@ -662,7 +662,14 @@ func TestRealClaude_InterruptsATurn(t *testing.T) {
 	p.waitFor("m2 queued", 30*time.Second, func() bool { _, ok := host.event("queued", "m2"); return ok })
 
 	host.queueInterrupt("a1")
-	p.waitFor("a1's abort", 30*time.Second, func() bool { _, ok := host.event("complete", "a1"); return ok })
+	p.waitFor("a1's abort", 30*time.Second, func() bool {
+		_, done := host.event("complete", "a1")
+		_, failed := host.event("failed", "a1")
+		return done || failed
+	})
+	if f, failed := host.event("failed", "a1"); failed {
+		t.Fatalf("a1 failed: %s; %s", f.Error, host.said())
+	}
 	a1, _ := host.event("complete", "a1")
 	require.Equal(t, "aborted", a1.Reason)
 	require.NotEmpty(t, a1.TurnID, "the abort names the turn it cut")

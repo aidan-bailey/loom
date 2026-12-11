@@ -243,7 +243,9 @@ async function sendToAgent($: EngineInterface, m: Message) {
 
 // interrupted keeps each interrupt's outcome by ID, oldest first, so one the
 // daemon offers again (its report was lost) is reported again, never run
-// twice: a second abort would cut the turn of the message that runs next.
+// twice: a second abort would cut the turn of the message that runs next. It
+// is this module instance's memory: after a reload a re-offered interrupt has
+// no stored outcome and is judged afresh (the limit `submitted` has too).
 const interrupted = new Map<string, ModEvent>()
 
 // interrupt aborts the running main-loop turn ($.turn.abort) as the daemon
@@ -257,6 +259,10 @@ async function interrupt($: EngineInterface, m: Message) {
     else {
       try {
         await $.turn.abort({ turnId: t })
+        // A second interrupt in this batch (a double-clicked Stop) must answer
+        // idle, not abort t again or cut the next turn; turn.complete reports
+        // from turns, not mainTurn, so nothing is lost by clearing it here.
+        if (mainTurn === t) mainTurn = undefined
         outcome = { kind: 'complete', id: m.id, turnId: t, reason: 'aborted' }
       } catch (err) {
         outcome = { kind: 'failed', id: m.id, turnId: t, error: String(err) }
