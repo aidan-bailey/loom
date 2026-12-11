@@ -7,7 +7,8 @@
 // turn starts and how the turn ended. A message the daemon marks as a slash
 // command runs through Claude's command queue instead ($.command.run), and
 // the hello lists this Claude's commands for the daemon to judge one by, and
-// one it marks as an interrupt aborts the running turn ($.turn.abort).
+// the module posts the list again whenever it changes. One it marks as an
+// interrupt aborts the running turn ($.turn.abort).
 // It also holds Claude's questions and permission prompts while Claude's own
 // dialog stays up, so the daemon can answer them from the phone; the first
 // answer wins.
@@ -33,7 +34,19 @@ const KEEP_SUBMITTED = 200
 const JOB_CALL = /\bloom\s+(job\s+(submit|run)|feedback\s+add)\b/
 // CALL_REPORT_MS bounds the wait for a call's report before its command runs.
 const CALL_REPORT_MS = 2000
+// LIST_WAIT_MS bounds the pump's wait for the command list (listing and
+// posting) before each inbox poll: a list that hangs must not stop the pump,
+// or the daemon counts the mod absent. The wait adds to the hold and the
+// longest backoff against the model's poll timeout (modserver's DefaultHold).
+const LIST_WAIT_MS = 5000
+// MAX_COMMANDS keeps the hello under the daemon's body cap: the daemon keeps
+// no more (core's maxModCommands).
+const MAX_COMMANDS = 2000
+// MAX_DESCRIPTION cuts a listed command's description, in characters, as the
+// daemon does (core's maxCommandDescription).
+const MAX_DESCRIPTION = 300
 
+type CommandEntry = { name: string; source: string; description: string; plugin: string }
 type Message = { id: string; text: string; asUser: boolean; command?: string; args?: string; agent?: string; interrupt?: boolean }
 type ModEvent = {
   kind: 'queued' | 'started' | 'complete' | 'failed'
@@ -61,6 +74,17 @@ let launch = ''
 // pumping is set once the pump starts, and stays set: a pump a 409 stopped is
 // never started again in this module instance.
 let pumping = false
+// outdated is set by a 409, which says a newer instance of this module holds
+// the launch: the pump stops at its next round, and no command list is posted
+// again.
+let outdated = false
+// listed is the JSON of the command list last posted (the hello's, or
+// /commands'), whatever the daemon answered, so a list it refused is not
+// posted again until it changes. undefined when the hello could not list.
+let listed: string | undefined
+// listPosts chains the hello and every list post, so they go one at a time,
+// in order, and an older list never lands after a newer one.
+let listPosts: Promise<void> = Promise.resolve()
 // submitted are the IDs this process has handed to Claude, newest last, so a
 // message the daemon offers again (its queued report was lost) is reported
 // again, not submitted twice.
@@ -98,41 +122,87 @@ async function report($: EngineInterface, events: ModEvent[]) {
   }
 }
 
-// hello says the module is here and returns the daemon's answer: 204, or 409
-// when a module instance loaded later holds the launch.
-async function hello($: EngineInterface): Promise<number> {
-  const version = await $.session.version()
-  const session = await $.session.id()
-  const r = await call($, 'POST', '/hello', {
-    launch,
-    mod: MOD_VERSION,
-    claude: version.version,
-    session,
-    poller: POLLER,
-    loaded: LOADED,
-    agents: true,
-    interrupt: true,
-    commands: await commandList($),
-  })
-  return r.status
+// inOrder runs f once every earlier hello and list post is through (listPosts).
+function inOrder<T>(f: () => Promise<T>): Promise<T> {
+  const done = listPosts.then(f)
+  listPosts = done.then(
+    () => {},
+    () => {},
+  )
+  return done
 }
 
-// commandList is the slash commands this Claude lists, with their sources,
-// for the daemon to judge a command message by; none when the list fails, so
-// the daemon runs only the built-ins it allows.
-async function commandList($: EngineInterface): Promise<{ name: string; source: string }[]> {
+// hello says the module is here and returns the daemon's answer: 204, or 409
+// when a module instance loaded later holds the launch. It lists Claude's
+// commands; none when the list fails, so the daemon runs only the built-ins
+// it allows, and the next list that works is posted.
+function hello($: EngineInterface): Promise<number> {
+  return inOrder(async () => {
+    const version = await $.session.version()
+    const session = await $.session.id()
+    const commands = await listCommands($)
+    listed = commands === undefined ? undefined : JSON.stringify(commands)
+    const r = await call($, 'POST', '/hello', {
+      launch,
+      mod: MOD_VERSION,
+      claude: version.version,
+      session,
+      poller: POLLER,
+      loaded: LOADED,
+      agents: true,
+      interrupt: true,
+      commands: commands ?? [],
+    })
+    return r.status
+  })
+}
+
+// listCommands is the slash commands this Claude lists, in its order, for the
+// daemon to judge a command message by and list them; undefined when the
+// list fails.
+async function listCommands($: EngineInterface): Promise<CommandEntry[] | undefined> {
   try {
-    return (await $.command.list()).map(c => ({ name: c.name, source: c.source }))
+    return (await $.command.list()).slice(0, MAX_COMMANDS).map(c => ({
+      name: c.name,
+      source: c.source,
+      description: (c.description ?? '').slice(0, MAX_DESCRIPTION),
+      plugin: c.plugin ?? '',
+    }))
   } catch (err) {
     $.ui.log(`loom: list commands: ${String(err)}`, { to: 'debug' })
-    return []
+    return undefined
   }
 }
 
-// superseded logs that a newer instance of this module holds the launch; the
-// pump then stops for good. Reports stay: what this one submitted still
-// reports its turn.
+// refreshCommands lists Claude's commands and posts them (/commands) when
+// they differ from the last list posted: a command Claude gained or lost
+// mid-session. A failed list posts nothing, so the daemon keeps the last good
+// one. A 409 marks this instance outdated; a 404 (an older daemon, or a launch
+// it doesn't know yet) or any other failure is logged and left. It never
+// rejects, since the turn hook doesn't await it.
+function refreshCommands($: EngineInterface): Promise<void> {
+  return inOrder(async () => {
+    if (outdated || socket === '' || launch === '') return
+    const commands = await listCommands($)
+    if (commands === undefined) return
+    const json = JSON.stringify(commands)
+    if (json === listed) return
+    listed = json
+    try {
+      const r = await call($, 'POST', '/commands', { launch, poller: POLLER, commands })
+      if (r.status === 409) superseded($)
+      else if (r.status !== 204) $.ui.log(`loom: post commands: ${r.status}`, { to: 'debug' })
+    } catch (err) {
+      $.ui.log(`loom: post commands: ${String(err)}`, { to: 'debug' })
+    }
+  })
+}
+
+// superseded logs that a newer instance of this module holds the launch and
+// marks this one outdated; the pump then stops for good. Reports stay: what
+// this one submitted still reports its turn.
 function superseded($: EngineInterface) {
+  outdated = true
   $.ui.log('loom: superseded by a newer loom mod', { to: 'debug' })
 }
 
@@ -311,6 +381,7 @@ async function pump($: EngineInterface) {
   let delay = 0
   for (;;) {
     if (delay > 0) await $.clock.sleep(delay)
+    if (outdated) return
     try {
       if (!greeted) {
         const status = await hello($)
@@ -324,6 +395,8 @@ async function pump($: EngineInterface) {
           continue
         }
       }
+      await Promise.race([refreshCommands($), $.clock.sleep(LIST_WAIT_MS)])
+      if (outdated) return
       const r = await call($, 'GET', `/inbox?launch=${encodeURIComponent(launch)}&poller=${POLLER}`)
       if (r.status === 409) {
         superseded($)
@@ -517,6 +590,10 @@ export const register: Register = on => {
         ids.map(id => ({ kind: 'complete' as const, id, turnId: e.turnId, text: r.text, reason: e.reason })),
       )
     }
+    // The turn may have added a command (a skill written, /reload-skills):
+    // list it now rather than at the pump's next round, without holding the
+    // turn.
+    void refreshCommands($)
     return r
   })
 

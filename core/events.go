@@ -278,6 +278,10 @@ type Reply struct {
 	// whether the branch was already on it; zero on every other reply and on a
 	// refusal.
 	Landing git.Landing
+	// Commands is ReadCommands' answer: the slash commands the session's
+	// Claude lists, each marked with whether a chat may run it; zero on every
+	// other reply and on a refusal.
+	Commands CommandsView
 	// Interrupted is Interrupt's answer: true when the session's loom mod cut
 	// a running turn; false on every other reply, on a refusal, and when no
 	// turn was running.

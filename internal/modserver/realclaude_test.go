@@ -29,7 +29,8 @@ var claudeConfigDir = os.Getenv("CLAUDE_CONFIG_DIR")
 type queueHost struct {
 	mu        sync.Mutex
 	hello     bool
-	commands  []core.ModCommand // the hello's list
+	commands  []core.ModCommand // the hello's list, or the last one posted after it
+	greeted   []core.ModCommand // the hello's list
 	msgs      []core.ModMessage
 	wake      chan struct{}
 	events    []core.ModEvent
@@ -56,6 +57,17 @@ func (h *queueHost) ModCall(launch, _ string, c core.ModCall, ended bool) error 
 	if !ended {
 		h.calls = append(h.calls, c)
 	}
+	return nil
+}
+
+// ModCommands replaces the hello's list with the one the mod posts.
+func (h *queueHost) ModCommands(launch, _ string, commands []core.ModCommand) error {
+	if launch != "L1" {
+		return core.ErrModUnknownLaunch
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.commands = commands
 	return nil
 }
 
@@ -169,12 +181,26 @@ func (h *queueHost) ModHello(launch string, hello core.ModHello) error {
 	defer h.mu.Unlock()
 	h.hello = true
 	h.commands = hello.Commands
+	h.greeted = hello.Commands
 	h.session = hello.Session
 	h.interrupt = hello.Interrupt
 	return nil
 }
 
-// listed reports whether the hello listed the command name from source.
+// greetedWith is the entry the hello listed for name from source.
+func (h *queueHost) greetedWith(name, source string) (core.ModCommand, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, c := range h.greeted {
+		if c.Name == name && c.Source == source {
+			return c, true
+		}
+	}
+	return core.ModCommand{}, false
+}
+
+// listed reports whether the latest list (the hello's, or one posted after
+// it) names the command name from source.
 func (h *queueHost) listed(name, source string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -701,4 +727,45 @@ func debugLines(path string) string {
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+// TestRealClaude_TheModKeepsItsCommandListCurrent launches a real Claude
+// (haiku) with the embedded mod and checks the daemon's copy of its command
+// list stays current: the hello lists the built-ins with their descriptions;
+// a skill written into the project mid-session is posted within a poll round
+// (Claude watches a .claude/skills/ there at its start); and a command file
+// written mid-session, which Claude doesn't watch, is posted once
+// /reload-skills runs as a command message. It spends a few cents and leaves
+// entries in the developer's Claude config dir, so it runs only with
+// LOOM_TEST_REAL_CLAUDE=1; its waits stay inside go test's default 10-minute
+// timeout.
+func TestRealClaude_TheModKeepsItsCommandListCurrent(t *testing.T) {
+	host := &queueHost{}
+	// Claude watches a project's .claude/skills/ only when the folder is
+	// there at its start (Claude Code 2.1.337: a skill in a folder made
+	// later was not listed within a minute), so the probe's project has one,
+	// empty, as a repository that keeps skills does.
+	p := startClaudeWith(t, host, func(work string) {
+		require.NoError(t, os.MkdirAll(filepath.Join(work, ".claude", "skills"), 0o700))
+	})
+
+	clearCmd, ok := host.greetedWith("clear", "builtin")
+	require.True(t, ok, "the hello lists /clear as a built-in")
+	require.NotEmpty(t, clearCmd.Description, "with the line the typeahead shows")
+	_, ok = host.greetedWith("reload-skills", "builtin")
+	require.True(t, ok, "this Claude lists /reload-skills, which loom runs from a chat to bring in a command file")
+
+	skill := filepath.Join(p.work, ".claude", "skills", "loomprobe", "SKILL.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(skill), 0o700))
+	require.NoError(t, os.WriteFile(skill, []byte("---\nname: loomprobe\ndescription: loom probe skill\n---\n\nReply with exactly the word PROBED.\n"), 0o600))
+	p.waitFor("the new skill listed", 60*time.Second, func() bool { return host.listed("loomprobe", "user") || host.listed("loomprobe", "plugin") })
+
+	command := filepath.Join(p.work, ".claude", "commands", "loomcmd.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(command), 0o700))
+	require.NoError(t, os.WriteFile(command, []byte("---\ndescription: loom probe command\n---\n\nReply with exactly the word COMMANDED.\n"), 0o600))
+	host.queueCommand("r1", "reload-skills", "")
+	p.waitFor("/reload-skills' run", 60*time.Second, func() bool { _, ok := host.event("complete", "r1"); return ok })
+	p.waitFor("the new command listed", 60*time.Second, func() bool { return host.listed("loomcmd", "user") })
+
+	t.Log(host.said())
 }

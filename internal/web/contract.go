@@ -36,11 +36,14 @@ type ContractUnion struct {
 }
 
 // ContractSpec is everything the generator reads: the route table, the
-// stream's events and the typed string types that become unions.
+// stream's events, the integration stream's events (a table of their own:
+// the two streams share names, not payloads) and the typed string types that
+// become unions.
 type ContractSpec struct {
-	Routes []ContractRoute
-	Events []ContractEvent
-	Unions map[reflect.Type]ContractUnion
+	Routes            []ContractRoute
+	Events            []ContractEvent
+	IntegrationEvents []ContractEvent
+	Unions            map[reflect.Type]ContractUnion
 }
 
 // Contract is the route table, the stream's events table and the unions as
@@ -68,6 +71,9 @@ func Contract() ContractSpec {
 	}
 	for _, e := range streamEvents() {
 		c.Events = append(c.Events, ContractEvent{Name: e.name, Data: e.data})
+	}
+	for _, e := range integrationStreamEvents() {
+		c.IntegrationEvents = append(c.IntegrationEvents, ContractEvent{Name: e.name, Data: e.data})
 	}
 	known := unions()
 	c.Unions = make(map[reflect.Type]ContractUnion, len(known))

@@ -644,7 +644,7 @@ func (m *Model) Deliver(msg any) {
 		m.deliverGate(msg)
 	case copyRemoveResult:
 		m.deliverCopyRemove(msg)
-	case issueResult, turnsResult, chatsResult, chatArchiveResult, diffResult, jobLogResult, flowsResult, flowDocResult, terminalResult:
+	case issueResult, turnsResult, chatsResult, chatArchiveResult, diffResult, commandsResult, jobLogResult, flowsResult, flowDocResult, terminalResult:
 		// Only its Reply carries it (deliverTracked).
 	default:
 		log.For("core").Error("deliver.unknown_result", "type", fmt.Sprintf("%T", msg))

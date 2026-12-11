@@ -620,6 +620,40 @@ Tokens.cache_write: number
 Tokens.input: number
 Tokens.output: number
 Tokens.thinking: number
+FeedCursor.conversation: string
+FeedCursor.end: number
+FeedGone.session: number
+FeedSession.session: Session
+FeedSession.turns: FeedCursor | null
+FeedSnapshot.build: string
+FeedSnapshot.sessions: FeedSession[] | null
+FeedTurns.conversation: string
+FeedTurns.end: number
+FeedTurns.session: number
+event integration.bye data=Record<string, never>
+event integration.gone data=FeedGone
+event integration.ping data=Record<string, never>
+event integration.session data=FeedSession
+event integration.snapshot data=FeedSnapshot
+event integration.turns data=FeedTurns
+Command.args: CommandArgs
+Command.description: string
+Command.name: string
+Command.plugin: string
+Command.refusal: string
+Command.runnable: boolean
+Command.source: CommandSource
+Commands.at: string
+Commands.commands: Command[] | null
+GET /api/v1/sessions/{id}/commands resp=Commands ok=200
+union CommandArgs "none"
+union CommandArgs "optional"
+union CommandArgs "required"
+union CommandSource "builtin"
+union CommandSource "mcp"
+union CommandSource "plugin"
+union CommandSource "project"
+union CommandSource "user"
 Interrupted.interrupted: boolean
 Interrupted.notices: Notice[] | null
 POST /api/v1/sessions/{id}/interrupt resp=Interrupted ok=200

@@ -103,6 +103,7 @@ func (m *Model) viewOf(inst *session.Instance) InstanceView {
 	if gw, err := inst.GetGitWorktree(); err == nil && gw != nil {
 		v.WorktreeRepoPath = gw.GetRepoPath()
 	}
+	v.Conversation, v.TranscriptPath = inst.ClaudeSession()
 	_, _, v.StatusReported = inst.ClaudeStatus()
 	if entry, ok := m.rosterEntryFor(inst); ok {
 		v.RemoteSession = entry.RemoteSession

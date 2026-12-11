@@ -37,6 +37,13 @@ func TestContract_ReadsTheTablesAndUnions(t *testing.T) {
 	}
 	assert.Equal(t, []string{"snapshot", "sessions", "workspaces", "usage", "quick_replies", "terminal", "archive", "device", "notice", "ping", "bye"}, events)
 
+	var integration []string
+	for _, e := range c.IntegrationEvents {
+		integration = append(integration, e.Name)
+		assert.NotNil(t, e.Data, e.Name)
+	}
+	assert.Equal(t, []string{"snapshot", "session", "turns", "gone", "ping", "bye"}, integration, "the integration stream's events, apart from the device stream's")
+
 	names := map[string]bool{}
 	for _, u := range c.Unions {
 		names[u.Name] = true
@@ -110,6 +117,11 @@ type itemParams struct {
 	Page string `query:"page"`
 }
 
+// goneJSON is an integration stream event's payload, reached by nothing else.
+type goneJSON struct {
+	Item itemID `json:"item"`
+}
+
 type noticeJSON struct {
 	Text  string    `json:"text"`
 	Error bool      `json:"error"`
@@ -142,6 +154,10 @@ func sample() web.ContractSpec {
 		},
 		Events: []web.ContractEvent{
 			{Name: "notice", Data: reflect.TypeFor[noticeJSON]()},
+			{Name: "ping", Data: reflect.TypeFor[struct{}]()},
+		},
+		IntegrationEvents: []web.ContractEvent{
+			{Name: "gone", Data: reflect.TypeFor[goneJSON]()},
 			{Name: "ping", Data: reflect.TypeFor[struct{}]()},
 		},
 		Unions: map[reflect.Type]web.ContractUnion{
@@ -193,7 +209,7 @@ func TestTypes_FollowEncodingJSON(t *testing.T) {
 	for _, match := range regexp.MustCompile(`(?m)^export interface (\w+) \{$`).FindAllStringSubmatch(ts, -1) {
 		order = append(order, match[1])
 	}
-	assert.Equal(t, []string{"Badge", "Item", "ItemParams", "Notice", "Notices", "Pair", "PairBody"}, order, "interfaces are sorted by TS name")
+	assert.Equal(t, []string{"Badge", "Gone", "Item", "ItemParams", "Notice", "Notices", "Pair", "PairBody"}, order, "interfaces are sorted by TS name")
 }
 
 type unnamedHolderJSON struct {
@@ -335,6 +351,8 @@ func TestGenTS_HasTheContractsExports(t *testing.T) {
 		assert.Contains(t, ts, want)
 	}
 	assert.Contains(t, ts, "export interface StreamEvents {\n  notice: Notice;\n  ping: Record<string, never>;\n}\n", "one key per event, in the table's order")
+	assert.Contains(t, ts, "export interface IntegrationStreamEvents {\n  gone: Gone;\n  ping: Record<string, never>;\n}\n", "the integration stream's events are an interface of their own")
+	assert.Contains(t, ts, "export interface Gone {\n  item: number;\n}\n", "a type only an integration event reaches is declared")
 	assert.Contains(t, ts, "export function createClient(t: Transport): Client {\n  return {\n")
 	assert.Contains(t, ts, "function queryOf(", "a route with a query needs the helper")
 }
@@ -428,6 +446,7 @@ func TestWebAPI_ListsEveryRouteEventTypeAndUnion(t *testing.T) {
 	assert.Contains(t, md, "### `GET /api/v1/items/{id}/view`\n\nA page.\n\n- Auth: the device cookie\n- Page: HTML for the app's iframe; the generated client builds its URL as `viewURL`.\n")
 	assert.Contains(t, md, "## Stream events\n")
 	assert.Contains(t, md, "- `notice`: `Notice`\n- `ping`: `Record<string, never>`\n")
+	assert.Contains(t, md, "## Integration stream events\n\n`GET /api/v1/integration/stream`, on the integration listener only, sends these server-sent events to an integration token about the sessions it created; the first is always `snapshot`.\n\n- `gone`: `Gone`\n- `ping`: `Record<string, never>`\n\n## Types\n")
 	assert.Contains(t, md, "### `Item`\n\n- `kept`: `number`\n- `id`: `number`\n- `kind`: `Level`\n- `note`: `Badge | null`\n")
 	assert.Contains(t, md, "- `extra?`: `string[]`\n")
 	assert.Contains(t, md, "- `trio`: `number[]`\n- `pair`: `(Badge | null)[]`\n", "an array is written as T[], never a tuple")
@@ -511,6 +530,9 @@ func TestGenerate_WritesTheFieldLines(t *testing.T) {
 		"GET /api/v1/items/{id}/view ok=200 page",
 		"event notice data=Notice",
 		"event ping data=Record<string, never>",
+		"event integration.gone data=Gone",
+		"event integration.ping data=Record<string, never>",
+		"Gone.item: number",
 		"union Level \"low\"",
 		"union Level \"\"",
 	} {

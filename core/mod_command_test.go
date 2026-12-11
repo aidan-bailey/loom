@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,7 +61,7 @@ func TestCommandsOf(t *testing.T) {
 }
 
 // sessionCommands is what a mod's hello lists in these tests: a user and a
-// plugin command, the three built-ins a reply may run, two built-ins off that
+// plugin command, the four built-ins a reply may run, two built-ins off that
 // list, and a name a built-in and a user skill share.
 var sessionCommands = []ModCommand{
 	{Name: "hello", Source: "user"},
@@ -68,6 +69,7 @@ var sessionCommands = []ModCommand{
 	{Name: "compact", Source: "builtin"},
 	{Name: "clear", Source: "builtin"},
 	{Name: "model", Source: "builtin"},
+	{Name: "reload-skills", Source: "builtin"},
 	{Name: "exit", Source: "builtin"},
 	{Name: "resume", Source: "builtin"},
 	{Name: "code-review", Source: "builtin"},
@@ -96,6 +98,7 @@ func TestSend_ASlashCommandRunsThroughTheMod(t *testing.T) {
 		{OriginCLI, "/model haiku", "model", "haiku"},
 		{OriginWeb, "/hello", "hello", ""},
 		{OriginCLI, "/review:pr 12", "review:pr", "12"},
+		{OriginWeb, "/reload-skills", "reload-skills", ""},
 	} {
 		t.Run(c.text, func(t *testing.T) {
 			withMod(t)
@@ -129,6 +132,7 @@ func TestSend_ASlashCommandIsRefusedByTheRules(t *testing.T) {
 		{"--from", "/compact", "po", "a slash command takes no --from", OriginCLI},
 		{"clear with arguments", "/clear all", "", "/clear takes no arguments", OriginWeb},
 		{"a bare model", "/model", "", "/model needs a model name", OriginWeb},
+		{"reload-skills with arguments", "/reload-skills all", "", "/reload-skills takes no arguments", OriginWeb},
 		{"a built-in off the list", "/exit", "", "/exit is a built-in loom doesn't run from a reply", OriginWeb},
 		{"a picker", "/resume", "", "/resume is a built-in", OriginCLI},
 		{"a name a built-in shares", "/code-review", "", "/code-review is a built-in", OriginWeb},
@@ -173,6 +177,53 @@ func TestSend_ASlashCommandNeedsTheModsList(t *testing.T) {
 	msgs, _, _ := m.ModInbox("L1", "")
 	require.Len(t, msgs, 1, "a message still goes")
 	assert.Empty(t, msgs[0].Command)
+}
+
+// /reload-skills runs only when the session's Claude lists it, as any command
+// but compact, clear and model: an older Claude without it is refused with
+// the unlisted text, while /compact still runs unlisted as before.
+func TestSend_ReloadSkillsNeedsTheList(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := modInst(t, m, "x")
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Commands: []ModCommand{{Name: "hello", Source: "user"}}}))
+	m.Drain()
+
+	err := refusalOf(t, m, inst, OriginWeb, "/reload-skills")
+	assert.ErrorContains(t, err, "this session's Claude has no /reload-skills command")
+
+	m.Send(m.idOf(inst), Message{Text: "/compact", Origin: OriginWeb}, 6)
+	msgs, _, _ := m.ModInbox("L1", "")
+	require.Len(t, msgs, 1, "/compact still runs unlisted")
+	assert.Equal(t, "compact", msgs[0].Command)
+}
+
+// commandRule decides what a chat may do with a listed name: its arguments
+// and the text send refuses it with.
+func TestCommandRule(t *testing.T) {
+	const builtinText = "/exit is a built-in loom doesn't run from a reply: it may open a menu or end the session"
+	const mcpText = "loom doesn't run an MCP server's prompt from a chat"
+	for _, c := range []struct {
+		name, source  string
+		builtin       bool
+		args, refusal string
+	}{
+		{"compact", "builtin", true, "optional", ""},
+		{"clear", "builtin", true, "none", ""},
+		{"model", "builtin", true, "required", ""},
+		{"reload-skills", "builtin", true, "none", ""},
+		{"reload-skills", "user", false, "optional", ""},
+		{"exit", "builtin", true, "optional", builtinText},
+		{"hello", "user", false, "optional", ""},
+		{"github:Assign (MCP)", "mcp", false, "optional", mcpText},
+		{"a.b", "user", false, "optional", "loom can't send /a.b from a chat: its name has characters a reply can't carry"},
+	} {
+		t.Run(c.name+"/"+c.source, func(t *testing.T) {
+			args, refusal := commandRule(c.name, c.source, c.builtin)
+			assert.Equal(t, c.args, args)
+			assert.Equal(t, c.refusal, refusal)
+		})
+	}
 }
 
 // A path, a slash further in and a script's slash are messages, as before.
@@ -252,4 +303,136 @@ func TestMod_ACommandWhoseLinkEndsTellsItsSender(t *testing.T) {
 	n, ok := noticeFor(m.Drain().Events, 5)
 	require.True(t, ok)
 	assert.EqualError(t, n.Err, "send to x: the session stopped before /compact ran")
+}
+
+// The list keeps what a picker can show, looser than what runs: an MCP
+// prompt's name, any name of 1 to 256 bytes of valid UTF-8 with no control
+// character, from one of Claude's four sources; descriptions and plugins are
+// cut, order and duplicates kept, and the list capped.
+func TestListedOf_KeepsWhatAListCanShow(t *testing.T) {
+	assert.Nil(t, listedOf(nil), "an older mod lists none")
+
+	long := strings.Repeat("a", 256)
+	desc := strings.Repeat("é", 400)
+	plugin := "a" + strings.Repeat("é", 99) + "b" // 200 bytes; byte 127 starts a rune
+	require.Len(t, plugin, 200)
+	got := listedOf([]ModCommand{
+		{Name: "plugin:github:github:AssignCodingAgent (MCP)", Source: "mcp"},
+		{Name: long, Source: "user"},
+		{Name: long + "a", Source: "user"},
+		{Name: "bad\x01", Source: "user"},
+		{Name: "\xff", Source: "user"},
+		{Name: "", Source: "user"},
+		{Name: "odd", Source: "elsewhere"},
+		{Name: "review:pr", Source: "plugin", Description: desc, Plugin: plugin},
+		{Name: "code-review", Source: "builtin"},
+		{Name: "code-review", Source: "user"},
+	})
+	assert.Equal(t, []ModCommand{
+		{Name: "plugin:github:github:AssignCodingAgent (MCP)", Source: "mcp"},
+		{Name: long, Source: "user"},
+		{Name: "review:pr", Source: "plugin", Description: strings.Repeat("é", maxCommandDescription), Plugin: plugin[:127]},
+		{Name: "code-review", Source: "builtin"},
+		{Name: "code-review", Source: "user"},
+	}, got)
+	assert.Equal(t, 300, maxCommandDescription)
+
+	many := make([]ModCommand, maxModCommands+1)
+	for i := range many {
+		many[i] = ModCommand{Name: fmt.Sprintf("c%d", i), Source: "user"}
+	}
+	got = listedOf(many)
+	assert.Len(t, got, maxModCommands)
+	assert.Equal(t, fmt.Sprintf("c%d", maxModCommands-1), got[len(got)-1].Name)
+}
+
+// A list the mod posts after its hello replaces the one send judges by: a
+// command Claude gained mid-session runs.
+func TestModCommands_ReplacesTheListSendJudgesBy(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := commandInst(t, m)
+	err := refusalOf(t, m, inst, OriginWeb, "/fresh")
+	assert.ErrorContains(t, err, "this session's Claude has no /fresh command")
+
+	require.NoError(t, m.ModCommands("L1", "", append(slices.Clone(sessionCommands), ModCommand{Name: "fresh", Source: "user"})))
+	m.Send(m.idOf(inst), Message{Text: "/fresh", Origin: OriginWeb}, 5)
+
+	msgs, _, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "fresh", msgs[0].Command)
+	l := m.mods[inst]
+	require.NotEmpty(t, l.listed)
+	assert.Equal(t, ModCommand{Name: "fresh", Source: "user"}, l.listed[len(l.listed)-1])
+	assert.False(t, l.listedAt.IsZero())
+}
+
+// A post from another poller than the recorded hello's, or for a launch no
+// session holds, changes nothing.
+func TestModCommands_RefusesAnotherPollerAndAnUnknownLaunch(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := modInst(t, m, "x")
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Poller: "p1", Commands: sessionCommands}))
+	m.Drain()
+	fresh := []ModCommand{{Name: "fresh", Source: "user"}}
+
+	assert.ErrorIs(t, m.ModCommands("L1", "p0", fresh), ErrModSuperseded)
+	assert.ErrorIs(t, m.ModCommands("L9", "p1", fresh), ErrModUnknownLaunch)
+
+	l := m.mods[inst]
+	assert.Equal(t, sessionCommands, l.listed)
+	assert.NotContains(t, l.commands, "fresh")
+}
+
+// After a daemon restart the new link has no hello until the mod's next
+// failed call: a list posted before it is recorded, and a command it names
+// then runs.
+func TestModCommands_BeforeAnyHelloIsRecorded(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := modInst(t, m, "x")
+
+	require.NoError(t, m.ModCommands("L1", "p1", sessionCommands))
+	m.Send(m.idOf(inst), Message{Text: "/hello", Origin: OriginWeb}, 5)
+
+	msgs, _, err := m.ModInbox("L1", "p1")
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "hello", msgs[0].Command)
+}
+
+// The hello's entries keep their descriptions and plugins.
+func TestModHello_KeepsDescriptionsAndPlugins(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := modInst(t, m, "x")
+	entry := ModCommand{Name: "review:pr", Source: "plugin", Description: "Review a PR", Plugin: "review"}
+
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Commands: []ModCommand{{Name: "clear", Source: "builtin"}, entry}}))
+
+	assert.Contains(t, m.mods[inst].listed, entry)
+}
+
+// A post whose list is null or absent is an empty list, never an older mod:
+// the built-ins a reply may run still run, and a name it no longer lists is
+// refused as unlisted.
+func TestModCommands_ANilListIsEmpty(t *testing.T) {
+	withMod(t)
+	m := NewForTest(Options{})
+	inst := commandInst(t, m)
+
+	require.NoError(t, m.ModCommands("L1", "", nil))
+
+	l := m.mods[inst]
+	assert.NotNil(t, l.commands)
+	assert.NotNil(t, l.listed)
+	err := refusalOf(t, m, inst, OriginWeb, "/hello")
+	assert.ErrorContains(t, err, "this session's Claude has no /hello command")
+	m.Send(m.idOf(inst), Message{Text: "/compact", Origin: OriginWeb}, 6)
+	msgs, _, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "compact", msgs[0].Command)
 }

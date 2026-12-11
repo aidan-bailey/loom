@@ -318,6 +318,52 @@ func (l *Layer) readDiff(c *call, _ struct{}) (patchJSON, error) {
 	return patchOf(reply.Diff), nil
 }
 
+// commandsJSON is a session's slash commands as the integration route reads
+// them: the commands Claude lists, in its order, and when the list last
+// changed (the mod posts only on a change, so not when it last checked).
+type commandsJSON struct {
+	Commands []commandJSON `json:"commands"`
+	At       string        `json:"at"`
+}
+
+// commandJSON is one listed command: where it comes from, what it takes from
+// a chat, and, when send would refuse it, why.
+type commandJSON struct {
+	Name        string        `json:"name"`
+	Description string        `json:"description"`
+	Source      commandSource `json:"source"`
+	Plugin      string        `json:"plugin"`
+	Args        commandArgs   `json:"args"`
+	Runnable    bool          `json:"runnable"`
+	Refusal     string        `json:"refusal"`
+}
+
+// commandsJSONOf is a view as the route answers it, its list never null.
+func commandsJSONOf(v core.CommandsView) commandsJSON {
+	out := commandsJSON{Commands: make([]commandJSON, 0, len(v.Entries)), At: stamp(v.At)}
+	for _, e := range v.Entries {
+		out.Commands = append(out.Commands, commandJSON{
+			Name: e.Name, Description: e.Description, Source: commandSource(e.Source), Plugin: e.Plugin,
+			Args: commandArgs(e.Args), Runnable: e.Runnable, Refusal: e.Refusal,
+		})
+	}
+	return out
+}
+
+// readCommands answers GET /api/v1/sessions/{id}/commands: the slash
+// commands the session's Claude lists, as the model labels them.
+func (l *Layer) readCommands(c *call, _ struct{}) (commandsJSON, error) {
+	id, err := c.readSession()
+	if err != nil {
+		return commandsJSON{}, err
+	}
+	reply, err := c.read(func(req core.ReqID) { l.client.ReadCommands(id, req) })
+	if err != nil {
+		return commandsJSON{}, err
+	}
+	return commandsJSONOf(reply.Commands), nil
+}
+
 // getSession answers GET /api/v1/sessions/{id}: the object the stream's
 // snapshot carries for the session, with its jobs. It is built from the model's
 // replica, not the hub's copy: the hub learns of a session from the drain a

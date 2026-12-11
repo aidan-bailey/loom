@@ -99,14 +99,19 @@ type InstanceView struct {
 	VerdictStop    time.Time
 	Subagents      []subagent.View
 	// Diff is the latest diff stats, valid when HasDiff.
-	Diff                git.DiffStats
-	HasDiff             bool
-	GitHub              github.State
-	Ahead, Behind       int
-	ParityKnown         bool
-	Issue               int
-	Account             string
-	CreatedBy           string // the integration token that created the session, "" for every other
+	Diff          git.DiffStats
+	HasDiff       bool
+	GitHub        github.State
+	Ahead, Behind int
+	ParityKnown   bool
+	Issue         int
+	Account       string
+	CreatedBy     string // the integration token that created the session, "" for every other
+	// Conversation is Claude's ID of the session's conversation and
+	// TranscriptPath the file Claude writes it to, both from the launch's
+	// latest SessionStart and "" before one.
+	Conversation        string
+	TranscriptPath      string
 	HeadroomProxy       bool
 	CacheTTL1h          bool
 	IsWorkspaceTerminal bool
