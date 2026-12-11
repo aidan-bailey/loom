@@ -390,6 +390,9 @@ async function sendToAgent($: EngineInterface, m: Message) {
 // is this module instance's memory: after a reload a re-offered interrupt has
 // no stored outcome and is judged afresh (the limit `submitted` has too).
 const interrupted = new Map<string, ModEvent>()
+// cutTurn is the main-loop turn this module last aborted: until its
+// turn.complete clears mainTurn, an interrupt reads it as no turn running.
+let cutTurn: string | undefined
 
 // interrupt aborts the running main-loop turn ($.turn.abort) as the daemon
 // asks: complete 'aborted' with the turn, complete 'idle' when none runs, or
@@ -398,14 +401,15 @@ async function interrupt($: EngineInterface, m: Message) {
   let outcome = interrupted.get(m.id)
   if (outcome === undefined) {
     const t = mainTurn
-    if (t === undefined) outcome = { kind: 'complete', id: m.id, reason: 'idle' }
+    if (t === undefined || t === cutTurn) outcome = { kind: 'complete', id: m.id, reason: 'idle' }
     else {
       try {
         await $.turn.abort({ turnId: t })
         // A second interrupt in this batch (a double-clicked Stop) must answer
-        // idle, not abort t again or cut the next turn; turn.complete reports
-        // from turns, not mainTurn, so nothing is lost by clearing it here.
-        if (mainTurn === t) mainTurn = undefined
+        // idle, not abort t again or cut the next turn. mainTurn stays set:
+        // turn.complete flushes the kept next_step messages and reports idle
+        // only for the turn it holds.
+        cutTurn = t
         outcome = { kind: 'complete', id: m.id, turnId: t, reason: 'aborted' }
       } catch (err) {
         outcome = { kind: 'failed', id: m.id, turnId: t, error: String(err) }

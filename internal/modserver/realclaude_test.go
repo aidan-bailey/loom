@@ -822,6 +822,33 @@ func TestRealClaude_InterruptsATurn(t *testing.T) {
 	a2, _ := host.event("complete", "a2")
 	require.Equal(t, "idle", a2.Reason, "no turn ran to abort")
 
+	// An aborted turn with nothing behind it must still end idle: the daemon
+	// holds when_finished messages until the mod reports the main loop idle.
+	host.queueAsUser("m3", "Run this exact bash command in the foreground, without a timeout parameter: timeout 40 tail -f /dev/null; echo WAITB")
+	p.waitFor("m3's command to run", 90*time.Second, func() bool {
+		_, started := host.event("started", "m3")
+		_, done := host.event("complete", "m3")
+		return started && !done && strings.Contains(p.screen(), "echo WAITB")
+	})
+	var busyTurn int64
+	for _, ev := range host.log() {
+		if ev.Kind == "turn" && ev.Turn > busyTurn {
+			busyTurn = ev.Turn
+		}
+	}
+	host.queueInterrupt("a3")
+	p.waitFor("a3's abort", 30*time.Second, func() bool { _, ok := host.event("complete", "a3"); return ok })
+	a3, _ := host.event("complete", "a3")
+	require.Equal(t, "aborted", a3.Reason, host.said())
+	p.waitFor("the idle report after m3's aborted turn", 15*time.Second, func() bool {
+		for _, ev := range host.log() {
+			if ev.Kind == "turn" && !ev.Busy && ev.Turn > busyTurn {
+				return true
+			}
+		}
+		return false
+	})
+
 	t.Log(host.said())
 }
 
