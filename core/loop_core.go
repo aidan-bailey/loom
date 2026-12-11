@@ -110,6 +110,9 @@ func (l *Loop) ExportChats(id InstanceID, req ReqID) {
 	l.do(func(m *Model) { m.ExportChats(id, req) })
 }
 func (l *Loop) ReadDiff(id InstanceID, req ReqID) { l.do(func(m *Model) { m.ReadDiff(id, req) }) }
+func (l *Loop) ReadCommands(id InstanceID, req ReqID) {
+	l.do(func(m *Model) { m.ReadCommands(id, req) })
+}
 func (l *Loop) ReadMockup(id InstanceID, req ReqID) {
 	l.do(func(m *Model) { m.ReadMockup(id, req) })
 }

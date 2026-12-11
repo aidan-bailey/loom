@@ -168,9 +168,12 @@ func (m *Model) ModCommands(launch, poller string, commands []ModCommand) error 
 // commandRefusal is why cmd, sent as msg, can't run on the launch l links,
 // or "" when it can. A command needs the mod's list, so an older mod, or one
 // that has not said hello, is refused. compact, clear and model are the
-// built-ins a reply may run, each finishing on its own (a bare /model opens
-// a menu); any other built-in is refused, and so is a name the session's
-// Claude doesn't list, an alias among them.
+// built-ins a reply may run whatever the list says, each finishing on its
+// own (a bare /model opens a menu); reload-skills is a fourth, run only when
+// the session's Claude lists it. Any other built-in is refused, and so is a
+// name the session's Claude doesn't list, an alias among them. commandRule
+// decides what a chat may do with a listed name, for this refusal and for
+// the list a client shows.
 func commandRefusal(msg Message, cmd slashCommand, l *modLink) string {
 	switch {
 	case msg.Origin == OriginCLI && msg.From != "":
@@ -180,28 +183,61 @@ func commandRefusal(msg Message, cmd slashCommand, l *modLink) string {
 	case l.commands == nil:
 		return "this session's loom mod has not said hello yet: send the command again in a moment"
 	}
-	switch cmd.name {
-	case "compact":
-		return ""
-	case "clear":
-		if cmd.args != "" {
-			return "/clear takes no arguments"
-		}
-		return ""
-	case "model":
-		if cmd.args == "" {
-			return "/model needs a model name: a bare /model opens a menu nobody can answer"
-		}
-		return ""
-	}
 	builtin, listed := l.commands[cmd.name]
-	switch {
-	case builtin:
-		return fmt.Sprintf("/%s is a built-in loom doesn't run from a reply: it may open a menu or end the session", cmd.name)
-	case !listed:
+	if !listed && !runsUnlisted(cmd.name) {
 		return fmt.Sprintf("this session's Claude has no /%s command", cmd.name)
 	}
+	args, refusal := commandRule(cmd.name, "", builtin)
+	switch {
+	case refusal != "":
+		return refusal
+	case args == argsNone && cmd.args != "":
+		return fmt.Sprintf("/%s takes no arguments", cmd.name)
+	case args == argsRequired && cmd.args == "":
+		return "/model needs a model name: a bare /model opens a menu nobody can answer"
+	}
 	return ""
+}
+
+// The arguments a command takes from a chat, as commandRule gives them.
+const (
+	argsNone     = "none"
+	argsOptional = "optional"
+	argsRequired = "required"
+)
+
+// runsUnlisted reports whether a reply may run the built-in name without the
+// session's Claude listing it: compact, clear and model.
+func runsUnlisted(name string) bool {
+	return name == "compact" || name == "clear" || name == "model"
+}
+
+// commandRule is what a chat may do with the listed command name, whose
+// source is Claude's ("" when send asks, which doesn't know it) and whose
+// builtin is whether any entry of that name is a built-in: the arguments it
+// takes (argsNone for clear and for the built-in reload-skills, argsRequired
+// for model, else argsOptional) and the text send refuses it with, "" when a
+// reply may run it. The refusal is per name: a user skill sharing a
+// built-in's name gets the built-in's, as send does. A name commandName
+// fails is refused, since send takes such a text as a message: an MCP
+// prompt's with its own words, any other with the neutral ones.
+func commandRule(name, source string, builtin bool) (args, refusal string) {
+	args = argsOptional
+	switch {
+	case name == "clear", name == "reload-skills" && builtin:
+		args = argsNone
+	case name == "model":
+		args = argsRequired
+	}
+	switch {
+	case !commandName.MatchString(name) && source == "mcp":
+		return args, "loom doesn't run an MCP server's prompt from a chat"
+	case !commandName.MatchString(name):
+		return args, fmt.Sprintf("loom can't send /%s from a chat: its name has characters a reply can't carry", name)
+	case !builtin, runsUnlisted(name), name == "reload-skills":
+		return args, ""
+	}
+	return args, fmt.Sprintf("/%s is a built-in loom doesn't run from a reply: it may open a menu or end the session", name)
 }
 
 // commandResult is what a command's run tells its sender: its output after

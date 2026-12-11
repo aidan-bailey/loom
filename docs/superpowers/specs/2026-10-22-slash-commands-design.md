@@ -35,7 +35,7 @@ From Claude Code 2.1.306's mod API (the plugin-authoring skill's
 
 | # | Decision |
 |---|---|
-| 1 | **What runs:** three built-ins that finish on their own (`/compact [instructions]`, `/clear`, `/model <name>`), and every command the session's Claude lists with a source other than `builtin`: skills, plugin, user and MCP commands, which run as a model turn. |
+| 1 | **What runs:** four built-ins that finish on their own (`/compact [instructions]`, `/clear`, `/model <name>`, and `/reload-skills`, which takes no arguments and runs only when the session's Claude lists it; added by the 2026-12-11 design), and every command the session's Claude lists with a source other than `builtin`: skills, plugin, user and MCP commands, which run as a model turn. |
 | 2 | **Callers:** the phone's reply box (`OriginWeb`) and `loom session send` (`OriginCLI`). Lua's `send_prompt` and every other origin keep sending text as a prompt. |
 | 3 | **Policy in Go:** the mod reports Claude's command list in its hello; the model parses the reply and decides; the mod only runs what it is handed. A rule of `session/claudemod`: the module is a carrier. |
 | 4 | **Fail closed:** a name the session doesn't list, a built-in off the allowlist, and a session whose mod sent no list are refused with the reason, never sent as text. |
@@ -65,7 +65,9 @@ The model checks a command, in this order, and refuses with the reason:
   session to update it".
 - `compact` takes any arguments; `clear` none ("/clear takes no
   arguments"); `model` needs one ("/model needs a model name: a bare /model
-  opens a menu nobody can answer").
+  opens a menu nobody can answer"). `reload-skills`, listed as a built-in,
+  takes none ("/reload-skills takes no arguments"); unlisted, it is a name
+  the list doesn't have (below).
 - Any other name the list gives as `builtin`, in any of its entries (a
   name can be listed twice, as `code-review` is, a built-in and a user
   skill, and which one runs is Claude's to say): "/<name> is a built-in

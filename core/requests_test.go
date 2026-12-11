@@ -447,6 +447,13 @@ func TestRequests_RefuseWhatTheTUIRefuses(t *testing.T) {
 		{"read the diff of a paused session", func(f fixture) { f.m.ReadDiff(f.id["paused"], 1) }, "read the diff of paused: the session is not running (Paused)"},
 		{"read the diff of a recoverable session", func(f fixture) { f.m.ReadDiff(f.id["orphan"], 1) }, "read the diff of orphan: the session is not running (Recoverable)"},
 		{"read the diff of an unstarted session", func(f fixture) { f.m.ReadDiff(f.id["new"], 1) }, "read the diff of new: the session has not started"},
+		// The command list has no TUI key: its gate is send's, for Claude.
+		{"list the commands of a terminal", func(f fixture) { f.m.ReadCommands(f.id["term"], 1) }, "list the commands of term: not allowed on a workspace terminal"},
+		{"list the commands of another agent", func(f fixture) { f.m.ReadCommands(f.id["aider"], 1) }, "list the commands of aider: the session does not run Claude"},
+		{"list the commands of a loading session", func(f fixture) { f.m.ReadCommands(f.id["loading"], 1) }, "list the commands of loading: the session is busy (Loading)"},
+		{"list the commands of a paused session", func(f fixture) { f.m.ReadCommands(f.id["paused"], 1) }, "list the commands of paused: the session is not running (Paused)"},
+		{"list the commands of a recoverable session", func(f fixture) { f.m.ReadCommands(f.id["orphan"], 1) }, "list the commands of orphan: the session is not running (Recoverable)"},
+		{"list the commands of an unstarted session", func(f fixture) { f.m.ReadCommands(f.id["new"], 1) }, "list the commands of new: the session has not started"},
 		// Landing has no TUI key: its gate is the diff read's.
 		{"land a terminal", func(f fixture) { f.m.Land(f.id["term"], 1) }, "land term: not allowed on a workspace terminal"},
 		{"land a loading session", func(f fixture) { f.m.Land(f.id["loading"], 1) }, "land loading: the session is busy (Loading)"},

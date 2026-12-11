@@ -180,6 +180,25 @@ type ChatArchive struct {
 	ArchiveErr string
 }
 
+// ClaudeConfigDir is the Claude config dir this session's Claude reads: its
+// account's (accountDir), or the default account's (account.MainDir) for a
+// session on none. It is an error when the account cannot be resolved (never
+// the default account's dir in its place, which would be another identity's
+// files) and when no config dir can be named.
+func (i *Instance) ClaudeConfigDir() (string, error) {
+	cfg, err := accountDir(i.Account())
+	if err != nil {
+		return "", err
+	}
+	if cfg == "" {
+		cfg = account.MainDir(account.Identity{})
+	}
+	if cfg == "" {
+		return "", errors.New("no Claude config dir")
+	}
+	return cfg, nil
+}
+
 // ChatDir is the Claude project dir holding this session's chats: the dir
 // of the transcript its launch named when that dir exists, else the one
 // dir under its account's projects/ that its worktree path encodes to
@@ -204,15 +223,9 @@ func (i *Instance) ChatDir() (string, error) {
 	}
 	// Strictly the session's own account: claudeProjectsDir's fallback to
 	// the default account would look in the wrong dir and answer none.
-	cfg, err := accountDir(i.Account())
+	cfg, err := i.ClaudeConfigDir()
 	if err != nil {
 		return "", fmt.Errorf("cannot find the chats of %s: %w", i.Title, err)
-	}
-	if cfg == "" {
-		cfg = account.MainDir(account.Identity{})
-	}
-	if cfg == "" {
-		return "", fmt.Errorf("cannot find the chats of %s: no Claude config dir", i.Title)
 	}
 	projects := filepath.Join(cfg, "projects")
 	dir, n, err := claudetmp.Find(projects, wt)
