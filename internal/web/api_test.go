@@ -65,8 +65,10 @@ type recordingBackend struct {
 	mu          sync.Mutex
 	sent        []core.Message
 	interrupted []core.InstanceID
-	answered    []answerCall
-	controls    []core.JobControl
+	// interruptWith, when set, answers an Interrupt in the model's place.
+	interruptWith func(req core.ReqID)
+	answered      []answerCall
+	controls      []core.JobControl
 
 	flowAnswers []flowAnswerCall
 	flowResumes []flowResumeCall
@@ -135,7 +137,12 @@ func (b *recordingBackend) Send(id core.InstanceID, msg core.Message, req core.R
 func (b *recordingBackend) Interrupt(id core.InstanceID, req core.ReqID) {
 	b.mu.Lock()
 	b.interrupted = append(b.interrupted, id)
+	with := b.interruptWith
 	b.mu.Unlock()
+	if with != nil {
+		with(req)
+		return
+	}
 	b.Loop.Interrupt(id, req)
 }
 
@@ -1852,6 +1859,44 @@ func TestAPI_InterruptAsksTheModelAndAnswersItsRefusal(t *testing.T) {
 		named = named || (a.name == "interrupt" && a.session == id)
 	}
 	assert.True(t, named, "the action is logged: %v", env.logged())
+}
+
+func TestAPI_InterruptAnswersWhetherATurnWasCutWithItsNotices(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		interrupted bool
+		info        string
+	}{
+		{"a turn was cut", true, "cut a turn"},
+		{"no turn ran", false, "had no turn running; its subagents are still working"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "busy", session.Running)}})
+			id := env.ids["busy"]
+			env.rb.mu.Lock()
+			env.rb.interruptWith = func(core.ReqID) {
+				// The server renumbers a request per connection; the layer's
+				// own ID is the one it waits on.
+				req := env.lastReq()
+				env.layer.reqs.apply([]core.Event{
+					core.Notice{Req: req, Info: tc.info},
+					core.Reply{Req: req, ID: id, Interrupted: tc.interrupted},
+				})
+			}
+			env.rb.mu.Unlock()
+
+			status, out := env.do(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/interrupt", id), nil)
+
+			require.Equal(t, http.StatusOK, status, "body: %s", out)
+			var got interruptedJSON
+			require.NoError(t, json.Unmarshal(out, &got))
+			assert.Equal(t, tc.interrupted, got.Interrupted)
+			require.Len(t, got.Notices, 1, "body: %s", out)
+			assert.Equal(t, tc.info, got.Notices[0].Text)
+			assert.False(t, got.Notices[0].Error)
+			assert.Contains(t, string(out), fmt.Sprintf(`"interrupted":%t`, tc.interrupted))
+		})
+	}
 }
 
 func TestAPI_ALandTheModelRefusesIs409WithItsText(t *testing.T) {
