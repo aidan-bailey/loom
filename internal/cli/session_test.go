@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,6 +17,7 @@ import (
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/claudemod"
+	"github.com/aidan-bailey/loom/session/hooks"
 	"github.com/aidan-bailey/loom/session/tmux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -664,6 +666,31 @@ func TestSessionInterrupt_SaysWhenNoTurnRan(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, "\"alpha\" in ws-a had no turn running; nothing changed\n", out)
+}
+
+// An idle answer with a subagent still working comes with the model's notice
+// first, which the command writes to stderr as it comes.
+func TestSessionInterrupt_ANoticeBeforeTheReplyReachesStderr(t *testing.T) {
+	d, launch := modSessionWith(t, core.ModHello{Mod: 1, Interrupt: true})
+	ws := d.workspace(t, "ws-a")
+	events := hooks.EventsDir(session.SubagentHooksDir(ws.ConfigDir, "alpha"))
+	// The tracker shows a subagent once its sidecar says what it is.
+	sidecars := filepath.Join(t.TempDir(), "sess", "subagents")
+	require.NoError(t, os.MkdirAll(sidecars, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(sidecars, "agent-a1.meta.json"), []byte(`{"agentType":"Explore","description":"map code"}`), 0o600))
+	start := fmt.Sprintf(`{"hook_event_name":"SubagentStart","agent_id":"a1","agent_type":"Explore","transcript_path":%q}`, filepath.Join(filepath.Dir(sidecars), "..", "sess.jsonl"))
+	require.NoError(t, os.WriteFile(filepath.Join(events, "1.json"), []byte(start), 0o600))
+	require.Eventually(t, func() bool {
+		v, ok := d.view(t, "ws-a", "alpha")
+		return ok && len(v.Subagents) == 1 && !v.Subagents[0].Idle
+	}, 10*time.Second, 20*time.Millisecond, "fixture: the hook scan found the working subagent")
+	playInterrupt(t, d.loop, launch, "idle")
+
+	out, errOut, err := runSession(t, "", "interrupt", "alpha", "-w", "ws-a")
+
+	require.NoError(t, err)
+	assert.Equal(t, "\"alpha\" in ws-a had no turn running; nothing changed\n", out)
+	assert.Equal(t, "loom: alpha had no turn running; its subagents are still working and will report when they finish\n", errOut)
 }
 
 // A mod that cannot interrupt is refused by the model, whose words the
