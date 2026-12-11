@@ -309,3 +309,22 @@ func TestExportChats_NoChatsIsRefused(t *testing.T) {
 	assert.ErrorContains(t, r.Err, "fresh has no chats to export")
 	assert.Empty(t, r.ChatArchive.Path)
 }
+
+func TestViewOf_CarriesTheConversationAndItsTranscript(t *testing.T) {
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	named := transcriptInst(t, "named", "/claude/projects/p/"+readsConv+".jsonl")
+	fresh, err := session.FromInstanceData(session.InstanceData{Title: "fresh", Status: session.Paused, Program: "claude"}, t.TempDir())
+	require.NoError(t, err)
+	ws.add(named)
+	ws.add(fresh)
+	m.SetWorkspacesForTest(ws)
+
+	v := m.viewOf(named)
+	assert.Equal(t, readsConv, v.Conversation)
+	assert.Equal(t, "/claude/projects/p/"+readsConv+".jsonl", v.TranscriptPath)
+
+	v = m.viewOf(fresh)
+	assert.Empty(t, v.Conversation, "no SessionStart has named a conversation")
+	assert.Empty(t, v.TranscriptPath)
+}

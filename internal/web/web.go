@@ -78,6 +78,9 @@ type Layer struct {
 
 	hub *hub
 
+	// feed is the integration stream's part (integration_stream.go).
+	feed *feed
+
 	reqs *reqs
 
 	push *pusher
@@ -117,6 +120,8 @@ func (l *Layer) mux() *http.ServeMux {
 func (l *Layer) startParts() {
 	l.hub = newHub(l)
 	l.addSink(l.hub)
+	l.feed = newFeed(l)
+	l.addSink(l.feed)
 	l.reqs = newReqs(l)
 	l.addSink(l.reqs)
 	l.push = newPusher(l)
@@ -137,6 +142,7 @@ func (l *Layer) stopParts() {
 	defer l.push.close()
 	defer l.terms.close()
 	defer l.workerConns.close()
+	defer l.feed.close()
 	l.hub.close()
 }
 

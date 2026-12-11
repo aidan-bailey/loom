@@ -41,8 +41,8 @@ const modStartCap = 60 * time.Second
 // mod that works never goes this long: it polls again at once after each
 // answer, a held poll ends within the server's hold
 // (internal/modserver.DefaultHold), and after a failure the mod retries
-// within 5 s. internal/modserver's tests keep the hold plus that 5 s under
-// it.
+// within 5 s, after waiting at most 5 s for its command list.
+// internal/modserver's tests keep the hold plus those two 5 s under it.
 const ModPollTimeout = 45 * time.Second
 
 // ErrModUnknownLaunch answers a mod whose launch no served instance holds now:
@@ -325,11 +325,16 @@ type ModHello struct {
 	Turn int64 `json:"turn,omitempty"`
 }
 
-// ModCommand is one slash command a mod's hello lists: its name, without the
-// slash, and where Claude says it comes from (builtin, plugin, user or mcp).
+// ModCommand is one slash command a mod lists (its hello, ModCommands): its
+// name, without the slash, where Claude says it comes from (builtin, plugin,
+// user or mcp), the one line Claude's typeahead shows for it, and the plugin
+// that added it, when Claude knows. An older mod sends only the name and
+// source.
 type ModCommand struct {
-	Name   string `json:"name"`
-	Source string `json:"source"`
+	Name        string `json:"name"`
+	Source      string `json:"source"`
+	Description string `json:"description,omitempty"`
+	Plugin      string `json:"plugin,omitempty"`
 }
 
 // ModMessage is a message as the mod's inbox hands it out.
@@ -402,6 +407,9 @@ type ModHost interface {
 	// ModCall records a Bash call the mod reports starting, or forgets it
 	// once ended; poller is as ModInbox's.
 	ModCall(launch, poller string, c ModCall, ended bool) error
+	// ModCommands records the slash commands the mod lists after its hello,
+	// in place of the last list; poller is as ModInbox's.
+	ModCommands(launch, poller string, commands []ModCommand) error
 	// ModsServing says the server listens from now, so every launch's
 	// grace runs from here at the earliest.
 	ModsServing()
@@ -499,10 +507,15 @@ type modLink struct {
 	// an instance loaded earlier is refused (ModHello).
 	poller string
 	loaded int64
-	// commands are the slash commands the recorded hello listed, by name:
-	// true for a built-in (commandsOf). nil before a hello, or after one
-	// that listed none (an older mod).
+	// commands are the slash commands the mod last listed (its hello, or a
+	// later ModCommands), by name: true for a built-in (commandsOf). nil
+	// before a list, or after a hello that listed none (an older mod).
+	// listed are the same list's entries in Claude's order (listedOf), and
+	// listedAt when it was recorded; all three change together
+	// (recordCommands).
 	commands map[string]bool
+	listed   []ModCommand
+	listedAt time.Time
 	// agents is the recorded hello's ModHello.Agents: the mod can send to a
 	// subagent. calls are the `loom job` Bash calls it reports in flight,
 	// oldest first (core/mod_calls.go).
@@ -1043,7 +1056,7 @@ func (m *Model) ModHello(launch string, h ModHello) error {
 	l.live = modLive
 	l.heard = time.Now()
 	l.poller, l.loaded = h.Poller, h.Loaded
-	l.commands = commandsOf(h.Commands)
+	l.recordCommands(h.Commands)
 	l.agents = h.Agents
 	l.turns = h.Turns
 	if h.Turns {

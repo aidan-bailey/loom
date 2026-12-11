@@ -95,6 +95,8 @@ func (m *Model) deliverTracked(t tracked) {
 		r.ChatArchive = res.archive
 	case diffResult:
 		r.Diff = res.patch
+	case commandsResult:
+		r.Commands = res.view
 	case landResult:
 		r.Landing = res.landing
 	case mockupResult:
@@ -146,6 +148,8 @@ func outcome(result any) (err, notice error) {
 		return r.err, nil
 	case diffResult:
 		return r.err, nil
+	case commandsResult:
+		return r.err, nil
 	case mockupResult:
 		return r.err, nil
 	case jobLogResult:
@@ -193,31 +197,32 @@ func (m *Model) refuse(req ReqID, id InstanceID, err error) {
 type requestOp string
 
 const (
-	opKill        requestOp = "kill"
-	opPause       requestOp = "pause"
-	opPush        requestOp = "push"
-	opLand        requestOp = "land"
-	opResume      requestOp = "resume"
-	opRestart     requestOp = "restart"
-	opRecover     requestOp = "recover"
-	opMergeInto   requestOp = "merge into"
-	opMergeFrom   requestOp = "merge from"
-	opSend        requestOp = "send a prompt to"
-	opReadTurns   requestOp = "read the conversation of"
-	opReadChats   requestOp = "read the chats of"
-	opExportChats requestOp = "export the chats of"
-	opReadDiff    requestOp = "read the diff of"
-	opReadMockup  requestOp = "read the mockup of"
-	opReadJobLog  requestOp = "read a job log of"
-	opReadFlow    requestOp = "read a flow of"
-	opReadFlows   requestOp = "read the flows"
-	opReadFlowDoc requestOp = "read a flow document of"
-	opAnswer      requestOp = "answer"
-	opCancelMsg   requestOp = "cancel a message to"
-	opTerminal    requestOp = "open a terminal of"
-	opAnswerFlow  requestOp = "answer a flow of"
-	opResumeFlow  requestOp = "resume a flow of"
-	opDiscussFlow requestOp = "discuss a flow of"
+	opKill         requestOp = "kill"
+	opPause        requestOp = "pause"
+	opPush         requestOp = "push"
+	opLand         requestOp = "land"
+	opResume       requestOp = "resume"
+	opRestart      requestOp = "restart"
+	opRecover      requestOp = "recover"
+	opMergeInto    requestOp = "merge into"
+	opMergeFrom    requestOp = "merge from"
+	opSend         requestOp = "send a prompt to"
+	opReadTurns    requestOp = "read the conversation of"
+	opReadChats    requestOp = "read the chats of"
+	opExportChats  requestOp = "export the chats of"
+	opReadDiff     requestOp = "read the diff of"
+	opReadCommands requestOp = "list the commands of"
+	opReadMockup   requestOp = "read the mockup of"
+	opReadJobLog   requestOp = "read a job log of"
+	opReadFlow     requestOp = "read a flow of"
+	opReadFlows    requestOp = "read the flows"
+	opReadFlowDoc  requestOp = "read a flow document of"
+	opAnswer       requestOp = "answer"
+	opCancelMsg    requestOp = "cancel a message to"
+	opTerminal     requestOp = "open a terminal of"
+	opAnswerFlow   requestOp = "answer a flow of"
+	opResumeFlow   requestOp = "resume a flow of"
+	opDiscussFlow  requestOp = "discuss a flow of"
 )
 
 // precondition checks inst against the gate the TUI puts on op today, and
@@ -258,6 +263,9 @@ const (
 //     neither busy nor Paused or Recoverable, whose tree may be gutted (an
 //     older loom's pause removed it), where git answers for the enclosing
 //     repository.
+//   - list the commands: send's, for a Claude session that is not a workspace
+//     terminal, started, and neither busy nor Paused or Recoverable: only a
+//     running Claude has a list to give, and the diff's refusals say why not.
 func precondition(op requestOp, inst *session.Instance) error {
 	st := inst.GetStatus()
 	why := ""
@@ -300,6 +308,19 @@ func precondition(op requestOp, inst *session.Instance) error {
 			why = "not allowed on a workspace terminal"
 		case !session.IsClaudeProgram(inst.Program()):
 			why = "the session does not run Claude"
+		}
+	case opReadCommands:
+		switch {
+		case inst.IsWorkspaceTerminal:
+			why = "not allowed on a workspace terminal"
+		case !session.IsClaudeProgram(inst.Program()):
+			why = "the session does not run Claude"
+		case st == session.Loading || st == session.Deleting:
+			why = fmt.Sprintf("the session is busy (%s)", st)
+		case st == session.Paused || st == session.Recoverable:
+			why = fmt.Sprintf("the session is not running (%s)", st)
+		case !inst.Started():
+			why = "the session has not started"
 		}
 	case opReadMockup, opReadJobLog, opReadFlow, opReadFlowDoc, opAnswerFlow, opResumeFlow, opDiscussFlow:
 		// A companion, a job and a flow's files can outlive any status of

@@ -612,6 +612,14 @@ func (h *hub) serveStream(w http.ResponseWriter, r *http.Request, device string)
 	if c, err := r.Cookie(cookieName); err == nil {
 		setDeviceCookie(w, c.Value)
 	}
+	serveFrames(w, r, sub.out, sub.done, func() bool { return sub.bye }, sub.ping)
+}
+
+// serveFrames answers 200 as a server-sent event stream and writes the frames
+// out carries until the client leaves, done closes or a write fails, with a
+// ping every ping. A stream that done ended gets nothing more, whatever is
+// queued, but a bye when bye reports one is due.
+func serveFrames(w http.ResponseWriter, r *http.Request, out <-chan sseFrame, done <-chan struct{}, bye func() bool, ping time.Duration) {
 	hd := w.Header()
 	hd.Set("Content-Type", "text/event-stream")
 	hd.Set("Cache-Control", "no-store")
@@ -632,25 +640,25 @@ func (h *hub) serveStream(w http.ResponseWriter, r *http.Request, device string)
 		return rc.Flush() == nil
 	}
 
-	tick := time.NewTicker(sub.ping)
+	tick := time.NewTicker(ping)
 	defer tick.Stop()
 	for {
 		// An ended stream gets nothing more, whatever is queued: a revoked
 		// device must not read another list.
 		select {
-		case <-sub.done:
-			if sub.bye {
+		case <-done:
+			if bye() {
 				send(byeFrame)
 			}
 			return
 		default:
 		}
 		select {
-		case f := <-sub.out:
+		case f := <-out:
 			// Both channels may have been ready: an ended stream gets nothing
 			// more, so look again; the top of the loop says bye if it is due.
 			select {
-			case <-sub.done:
+			case <-done:
 				continue
 			default:
 			}
@@ -661,7 +669,7 @@ func (h *hub) serveStream(w http.ResponseWriter, r *http.Request, device string)
 			if !send(pingFrame) {
 				return
 			}
-		case <-sub.done:
+		case <-done:
 		case <-r.Context().Done():
 			return
 		}

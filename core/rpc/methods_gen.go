@@ -383,6 +383,16 @@ type ReadDiffParams struct {
 type ReadDiffResult struct {
 }
 
+// ReadCommandsParams are ReadCommands's parameters on the wire.
+type ReadCommandsParams struct {
+	ID  core.InstanceID `json:"id"`
+	Req core.ReqID      `json:"req"`
+}
+
+// ReadCommandsResult is ReadCommands's result on the wire; an error travels in the reply.
+type ReadCommandsResult struct {
+}
+
 // ReadMockupParams are ReadMockup's parameters on the wire.
 type ReadMockupParams struct {
 	ID  core.InstanceID `json:"id"`
@@ -1204,6 +1214,7 @@ var methods = []methodInfo{
 	{Name: "ReadChats", Kind: kindRequest, Params: ReadChatsParams{}, Result: ReadChatsResult{}},
 	{Name: "ExportChats", Kind: kindRequest, Params: ExportChatsParams{}, Result: ExportChatsResult{}},
 	{Name: "ReadDiff", Kind: kindRequest, Params: ReadDiffParams{}, Result: ReadDiffResult{}},
+	{Name: "ReadCommands", Kind: kindRequest, Params: ReadCommandsParams{}, Result: ReadCommandsResult{}},
 	{Name: "ReadMockup", Kind: kindRequest, Params: ReadMockupParams{}, Result: ReadMockupResult{}},
 	{Name: "ReadJobLog", Kind: kindRequest, Params: ReadJobLogParams{}, Result: ReadJobLogResult{}},
 	{Name: "EnsureTerminal", Kind: kindRequest, Params: EnsureTerminalParams{}, Result: EnsureTerminalResult{}},
@@ -1596,6 +1607,16 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		}
 		b.ReadDiff(p.ID, p.Req)
 		return ReadDiffResult{}, nil, true
+	case "ReadCommands":
+		var p ReadCommandsParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.ReadCommands(p.ID, p.Req)
+		return ReadCommandsResult{}, nil, true
 	case "ReadMockup":
 		var p ReadMockupParams
 		if err := decodeParams(params, &p); err != nil {
@@ -2456,6 +2477,12 @@ func (c *Client) ExportChats(id core.InstanceID, req core.ReqID) {
 func (c *Client) ReadDiff(id core.InstanceID, req core.ReqID) {
 	var r ReadDiffResult
 	c.noteRefused(c.requestNoErr("ReadDiff", ReadDiffParams{ID: id, Req: req}, &r), req)
+}
+
+// ReadCommands is core.Core's ReadCommands (request).
+func (c *Client) ReadCommands(id core.InstanceID, req core.ReqID) {
+	var r ReadCommandsResult
+	c.noteRefused(c.requestNoErr("ReadCommands", ReadCommandsParams{ID: id, Req: req}, &r), req)
 }
 
 // ReadMockup is core.Core's ReadMockup (request).

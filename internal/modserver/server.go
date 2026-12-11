@@ -1,10 +1,11 @@
 // Package modserver serves the loom mod's HTTP API (session/claudemod) on the
 // daemon's mod socket: POST /v<n>/hello, GET /v<n>/inbox (a long poll, which
-// carries the mod's turn state) and
-// POST /v<n>/events, and for the dialogs the phone can answer POST
-// /v<n>/asks, GET /v<n>/answer (a long poll) and POST /v<n>/asks/close, n
-// being claudemod.Version, each naming the launch the mod runs in. It holds no state: every request goes to the model through
-// core.ModHost.
+// carries the mod's turn state) and POST /v<n>/events, for the dialogs the
+// phone can answer POST /v<n>/asks, GET /v<n>/answer (a long poll) and POST
+// /v<n>/asks/close, POST /v<n>/calls for the Bash calls the mod reports, and
+// POST /v<n>/commands for Claude's slash commands as they change, n being
+// claudemod.Version, each naming the launch the mod runs in. It holds no
+// state: every request goes to the model through core.ModHost.
 package modserver
 
 import (
@@ -76,6 +77,7 @@ func Listen(path string, host core.ModHost, hold time.Duration) (*Server, error)
 	mux.HandleFunc(route("GET", "/answer"), s.answerPoll)
 	mux.HandleFunc(route("POST", "/asks/close"), s.askClosed)
 	mux.HandleFunc(route("POST", "/calls"), s.calls)
+	mux.HandleFunc(route("POST", "/commands"), s.commands)
 	s.http = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go s.serve(ln)
 	host.ModsServing()
@@ -221,6 +223,12 @@ type callBody struct {
 	Ended  bool         `json:"ended"`
 }
 
+type commandsBody struct {
+	Launch   string            `json:"launch"`
+	Poller   string            `json:"poller"`
+	Commands []core.ModCommand `json:"commands"`
+}
+
 func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 	var b helloBody
 	if decode(w, r, &b) {
@@ -288,6 +296,15 @@ func (s *Server) calls(w http.ResponseWriter, r *http.Request) {
 	var b callBody
 	if decode(w, r, &b) {
 		answer(w, s.host.ModCall(b.Launch, b.Poller, b.Call, b.Ended))
+	}
+}
+
+// commands takes the slash commands the mod lists after its hello, whenever
+// Claude's list changes.
+func (s *Server) commands(w http.ResponseWriter, r *http.Request) {
+	var b commandsBody
+	if decode(w, r, &b) {
+		answer(w, s.host.ModCommands(b.Launch, b.Poller, b.Commands))
 	}
 }
 

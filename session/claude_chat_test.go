@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aidan-bailey/loom/account"
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/session/claudetmp"
 	"github.com/aidan-bailey/loom/session/tmux"
@@ -495,4 +496,42 @@ func TestExportChat_IntoTheConfiguredDir(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ClaudeChatArchiveDir(inst.ConfigDir), filepath.Dir(got.Path))
 	assert.Empty(t, chatZips(t, inst), "not in the workspace's own folder")
+}
+
+// TestInstance_ClaudeConfigDir: the default account's session answers the
+// default account's config dir, and one on an account loom cannot resolve
+// answers the error, never the default's dir in its place.
+func TestInstance_ClaudeConfigDir(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	inst := newTestPausableInstance(t)
+
+	t.Run("the default account", func(t *testing.T) {
+		got, err := inst.ClaudeConfigDir()
+		require.NoError(t, err)
+		assert.Equal(t, account.MainDir(account.Identity{}), got)
+		assert.Equal(t, cfg, got)
+	})
+	t.Run("a registered account", func(t *testing.T) {
+		dir := t.TempDir()
+		SetAccountDirs(map[string]string{"summa": dir}, nil)
+		t.Cleanup(func() { SetAccountDirs(nil, nil) })
+		inst.SetAccount("summa")
+		t.Cleanup(func() { inst.SetAccount("") })
+
+		got, err := inst.ClaudeConfigDir()
+		require.NoError(t, err)
+		assert.Equal(t, dir, got)
+	})
+	t.Run("an unregistered account", func(t *testing.T) {
+		SetAccountDirs(map[string]string{}, nil)
+		t.Cleanup(func() { SetAccountDirs(nil, nil) })
+		inst.SetAccount("summa")
+		t.Cleanup(func() { inst.SetAccount("") })
+
+		got, err := inst.ClaudeConfigDir()
+		var missing *MissingAccountError
+		require.ErrorAs(t, err, &missing)
+		assert.Empty(t, got)
+	})
 }
