@@ -39,6 +39,8 @@ func unionRows() []unionRow {
 		{reflect.TypeFor[agentPageState](), "AgentPageState", []string{"running", "finished", "unknown"}},
 		{reflect.TypeFor[fileStatus](), "FileStatus", []string{"A", "M", "D", "R", "C"}},
 		{reflect.TypeFor[fileOmitted](), "FileOmitted", []string{"", "lines", "budget"}},
+		{reflect.TypeFor[commandSource](), "CommandSource", []string{"builtin", "plugin", "project", "user", "mcp"}},
+		{reflect.TypeFor[commandArgs](), "CommandArgs", []string{"none", "optional", "required"}},
 		{reflect.TypeFor[askKind](), "AskKind", []string{"question", "permission"}},
 		{reflect.TypeFor[prState](), "PrState", []string{"draft", "open", "merged", "closed"}},
 		{reflect.TypeFor[prChecks](), "PrChecks", []string{"none", "pending", "passing", "failing"}},
@@ -55,9 +57,9 @@ func unionRows() []unionRow {
 
 func TestUnions_EachTypeIsListedUnderItsName(t *testing.T) {
 	rows := unionRows()
-	require.Len(t, rows, 22)
+	require.Len(t, rows, 24)
 	got := unions()
-	assert.Len(t, got, 22)
+	assert.Len(t, got, 24)
 	for _, r := range rows {
 		u, ok := got[r.typ]
 		if assert.True(t, ok, r.typ.String()) {
@@ -88,10 +90,12 @@ func TestUnions_ValuesAreWhatTheCodeSends(t *testing.T) {
 		reflect.TypeFor[agentPageState](): {transcript.AgentRunning, transcript.AgentFinished, transcript.AgentUnknown},
 		reflect.TypeFor[fileStatus](): {
 			git.StatusAdded, git.StatusModified, git.StatusDeleted, git.StatusRenamed, git.StatusCopied},
-		reflect.TypeFor[fileOmitted](): {"", git.OmittedLines, git.OmittedBudget},
-		reflect.TypeFor[askKind]():     {core.AskKindQuestion, core.AskKindPermission},
-		reflect.TypeFor[prState]():     {string(prDraft), string(prOpen), string(prMerged), string(prClosed)},
-		reflect.TypeFor[prChecks]():    {string(checksNone), string(checksPending), string(checksPassing), string(checksFailing)},
+		reflect.TypeFor[fileOmitted]():   {"", git.OmittedLines, git.OmittedBudget},
+		reflect.TypeFor[commandSource](): {"builtin", "plugin", "project", "user", "mcp"},
+		reflect.TypeFor[commandArgs]():   {"none", "optional", "required"},
+		reflect.TypeFor[askKind]():       {core.AskKindQuestion, core.AskKindPermission},
+		reflect.TypeFor[prState]():       {string(prDraft), string(prOpen), string(prMerged), string(prClosed)},
+		reflect.TypeFor[prChecks]():      {string(checksNone), string(checksPending), string(checksPassing), string(checksFailing)},
 		reflect.TypeFor[flowStageName](): {
 			flowview.StageDesign, flowview.StageSpec, flowview.StageDraft, flowview.StageRun, flowview.StageRecord},
 		reflect.TypeFor[flowStageState](): {

@@ -34,6 +34,12 @@ func GitHubResultForTest(available bool, reason string, snapshots map[string]git
 	}
 }
 
+// CommandsResultForTest is a finished ReadCommands job's result, for Deliver:
+// view is the list it read and err its failure.
+func CommandsResultForTest(view CommandsView, err error) any {
+	return commandsResult{view: view, err: err}
+}
+
 // SetRunningAsAccountForTest sets the warning that loom runs as an extra
 // account, as InitAccounts would from its environment.
 func (m *Model) SetRunningAsAccountForTest(text string) { m.runningAs = text }

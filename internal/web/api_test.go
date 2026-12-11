@@ -70,6 +70,10 @@ type recordingBackend struct {
 	flowAnswers []flowAnswerCall
 	flowResumes []flowResumeCall
 	flowDiscuss []flowDiscussCall
+
+	// commands, when set, is what ReadCommands answers: the loop holds a
+	// job that finishes with it, in place of the model's own reading.
+	commands *core.CommandsView
 }
 
 // flowAnswerCall is one AnswerFlow the web layer made, and flowResumeCall
@@ -109,6 +113,17 @@ func (b *recordingBackend) ResumeFlow(id core.InstanceID, run string, req core.R
 	b.flowResumes = append(b.flowResumes, flowResumeCall{id, run})
 	b.mu.Unlock()
 	b.Loop.ResumeFlow(id, run, req)
+}
+
+func (b *recordingBackend) ReadCommands(id core.InstanceID, req core.ReqID) {
+	if b.commands == nil {
+		b.Loop.ReadCommands(id, req)
+		return
+	}
+	view := *b.commands
+	b.Loop.SpawnForTest(func() any {
+		return core.TrackedForTest(req, id, core.CommandsResultForTest(view, nil))
+	}, false)
 }
 
 func (b *recordingBackend) ControlJob(c core.JobControl, req core.ReqID) {

@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +36,7 @@ type fakeHost struct {
 	askWake chan struct{}
 	closes  []string
 	calls   []string
+	lists   [][]core.ModCommand
 }
 
 // askErr is what fakeHost answers for launch, poller and ask before it looks
@@ -150,6 +153,23 @@ func (h *fakeHost) polled() bool {
 	return h.wake != nil
 }
 
+func (h *fakeHost) ModCommands(launch, poller string, commands []core.ModCommand) error {
+	if err := askErr(launch, poller, ""); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.lists = append(h.lists, commands)
+	return nil
+}
+
+// posted is the lists ModCommands recorded.
+func (h *fakeHost) posted() [][]core.ModCommand {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.lists)
+}
+
 // stoppedHost is a ModHost whose model has stopped, as *core.Loop answers
 // after Stop: no error, and a nil channel for a poll.
 type stoppedHost struct{ fakeHost }
@@ -219,11 +239,11 @@ func get(c *http.Client, path string) <-chan int {
 }
 
 // A held poll must end before Claude's host aborts the fetch (30 s), and a
-// working mod, held and then backing off at most 5 s, must never look silent
-// to the model (core.ModPollTimeout).
+// working mod, held, then listing its commands for at most 5 s and backing off
+// at most 5 s, must never look silent to the model (core.ModPollTimeout).
 func TestDefaultHold_FitsClaudesFetchAndTheModelsPollTimeout(t *testing.T) {
 	assert.LessOrEqual(t, DefaultHold, 25*time.Second, "5 s under Claude's 30 s fetch abort")
-	assert.Less(t, DefaultHold+5*time.Second, core.ModPollTimeout)
+	assert.Less(t, DefaultHold+5*time.Second+5*time.Second, core.ModPollTimeout, "hold, backoff and the mod's list wait")
 }
 
 // Listen tells the model the mod is served from now: every launch's grace
@@ -566,4 +586,18 @@ func TestAnswer_AStopEndsAHoldWith503(t *testing.T) {
 func TestAnswer_AStoppedModelIs503(t *testing.T) {
 	_, c := listen(t, &stoppedHost{}, time.Hour)
 	assert.Equal(t, http.StatusServiceUnavailable, <-get(c, api("/answer?launch=L1&ask=q1")))
+}
+
+func TestCommands(t *testing.T) {
+	h := &fakeHost{}
+	_, c := listen(t, h, time.Second)
+	assert.Equal(t, http.StatusNoContent, post(t, c, api("/commands"), `{"launch":"L1","poller":"p","commands":[{"name":"fresh","source":"user","description":"d","plugin":""}]}`))
+	require.Len(t, h.posted(), 1)
+	assert.Equal(t, []core.ModCommand{{Name: "fresh", Source: "user", Description: "d"}}, h.posted()[0])
+	assert.Equal(t, http.StatusNotFound, post(t, c, api("/commands"), `{"launch":"L9","poller":"p","commands":[]}`))
+	assert.Equal(t, http.StatusConflict, post(t, c, api("/commands"), `{"launch":"L1","poller":"old","commands":[]}`))
+
+	big := `{"launch":"L1","poller":"p","commands":[{"name":"x","source":"user","description":"` + strings.Repeat("d", maxBody) + `"}]}`
+	assert.Equal(t, http.StatusBadRequest, post(t, c, api("/commands"), big), "a list past maxBody")
+	assert.Len(t, h.posted(), 1, "an oversized list records nothing")
 }

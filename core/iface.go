@@ -101,6 +101,9 @@ type Core interface {
 	ReadChats(id InstanceID, req ReqID)
 	ExportChats(id InstanceID, req ReqID)
 	ReadDiff(id InstanceID, req ReqID)
+	// The slash commands a session's Claude lists, each marked with whether a
+	// chat may run it (send's rules): the Reply's Commands.
+	ReadCommands(id InstanceID, req ReqID)
 	ReadMockup(id InstanceID, req ReqID)
 	// A job of session id's output.log, the Reply's JobLog (sched.ReadLog):
 	// its tail when after < 0, else the bytes from after.

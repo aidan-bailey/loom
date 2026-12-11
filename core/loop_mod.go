@@ -71,6 +71,13 @@ func (l *Loop) ModCall(launch, poller string, c ModCall, ended bool) error {
 	return err
 }
 
+// ModCommands runs Model.ModCommands on the loop.
+func (l *Loop) ModCommands(launch, poller string, commands []ModCommand) error {
+	var err error
+	l.modCall(func(m *Model) { err = m.ModCommands(launch, poller, commands) })
+	return err
+}
+
 // ModsServing runs Model.ModsServing on the loop.
 func (l *Loop) ModsServing() {
 	l.modCall(func(m *Model) { m.ModsServing() })

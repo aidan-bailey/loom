@@ -57,6 +57,12 @@ type fileStatus string
 // fileOmitted types fileJSON.Omitted.
 type fileOmitted string
 
+// commandSource types commandJSON.Source.
+type commandSource string
+
+// commandArgs types commandJSON.Args.
+type commandArgs string
+
 // askKind types askJSON.Kind.
 type askKind string
 
@@ -129,6 +135,8 @@ func unions() map[reflect.Type]union {
 		reflect.TypeFor[agentPageState](): {"AgentPageState", []string{"running", "finished", "unknown"}},
 		reflect.TypeFor[fileStatus]():     {"FileStatus", []string{"A", "M", "D", "R", "C"}},
 		reflect.TypeFor[fileOmitted]():    {"FileOmitted", []string{"", "lines", "budget"}},
+		reflect.TypeFor[commandSource]():  {"CommandSource", []string{"builtin", "plugin", "project", "user", "mcp"}},
+		reflect.TypeFor[commandArgs]():    {"CommandArgs", []string{"none", "optional", "required"}},
 		reflect.TypeFor[askKind]():        {"AskKind", []string{"question", "permission"}},
 		reflect.TypeFor[prState]():        {"PrState", []string{"draft", "open", "merged", "closed"}},
 		reflect.TypeFor[prChecks]():       {"PrChecks", []string{"none", "pending", "passing", "failing"}},
