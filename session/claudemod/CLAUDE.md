@@ -6,6 +6,8 @@ The module also holds Claude's `AskUserQuestion` dialogs (a `tool.call` hook) an
 
 A message the daemon marks as a slash command (`ModMessage.Command`) runs through `$.command.run` instead, reporting `queued` and then `complete` with the command's output, or `failed`; the hello lists Claude's commands (`$.command.list()`) for the daemon to judge one by. Design: [`../../docs/superpowers/specs/2026-10-22-slash-commands-design.md`](../../docs/superpowers/specs/2026-10-22-slash-commands-design.md).
 
+A message the daemon marks as an interrupt (`ModMessage.Interrupt`) aborts the running main-loop turn with `$.turn.abort`, reporting `queued` and then `complete` with reason `aborted` (and the turn's ID) or `idle` when no main turn runs, or `failed`; the hello says `interrupt: true`. Design: [`../../docs/superpowers/specs/2026-12-11-interrupt-a-turn-design.md`](../../docs/superpowers/specs/2026-12-11-interrupt-a-turn-design.md).
+
 ## Rules when modifying this package
 
 - **Keep the module a carrier: compose text, decide policy and judge liveness in Go (the model, in `core`), never in TypeScript.** The module ships on Claude's early-access API and nothing in CI runs it; the Go side is where the tests are. **Convention** — logic only an opt-in real-Claude run exercises.
