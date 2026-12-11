@@ -203,6 +203,7 @@ const (
 	opMergeInto   requestOp = "merge into"
 	opMergeFrom   requestOp = "merge from"
 	opSend        requestOp = "send a prompt to"
+	opInterrupt   requestOp = "interrupt"
 	opReadTurns   requestOp = "read the conversation of"
 	opReadChats   requestOp = "read the chats of"
 	opExportChats requestOp = "export the chats of"
@@ -243,7 +244,8 @@ const (
 //     check, not Paused and its tmux session alive, here as started and
 //     not Paused. Liveness is a tmux subprocess, which the model's
 //     goroutine must not run: a send to a dead session fails in its job
-//     and replies with that error.
+//     and replies with that error. Answer and interrupt share the gate (no
+//     key asks for either).
 //   - open a terminal: no key asks for one; the TUI's terminal pane makes its
 //     shell for a started, active row with a worktree (ensureSessionLocked),
 //     and a workspace terminal is not a session's shell.
@@ -285,7 +287,7 @@ func precondition(op requestOp, inst *session.Instance) error {
 		case st != session.Recoverable:
 			why = fmt.Sprintf("the session is not recoverable (%s)", st)
 		}
-	case opSend, opAnswer:
+	case opSend, opAnswer, opInterrupt:
 		switch {
 		case !inst.Started():
 			why = "the session has not started"

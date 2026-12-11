@@ -95,6 +95,11 @@ func (l *Loop) Send(id InstanceID, msg Message, req ReqID) {
 	l.do(func(m *Model) { m.Send(id, msg, req) })
 }
 
+// Interrupt runs Model.Interrupt on the loop.
+func (l *Loop) Interrupt(id InstanceID, req ReqID) {
+	l.do(func(m *Model) { m.Interrupt(id, req) })
+}
+
 // Answer runs Model.Answer on the loop.
 func (l *Loop) Answer(id InstanceID, ask string, answer AskAnswer, req ReqID) {
 	l.do(func(m *Model) { m.Answer(id, ask, answer, req) })

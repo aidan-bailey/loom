@@ -113,6 +113,7 @@ func (m *Model) viewOf(inst *session.Instance) InstanceView {
 	}
 	v.Flows = m.flowSummaries(v.ID)
 	v.Usage = m.usageOf(v.ID)
+	v.Interrupted = m.interruptedAt(inst)
 	if screen, changed := inst.Mockup(); screen != "" {
 		start := inst.TurnStart()
 		v.Mockup = MockupView{Screen: screen, Changed: changed, Fresh: !start.IsZero() && !changed.Before(start)}

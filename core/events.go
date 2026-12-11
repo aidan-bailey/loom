@@ -224,8 +224,9 @@ func (ViewsChanged) coreEvent() {}
 // not drop). Issue is FetchIssue's result, Turns ReadTurns' page, Diff
 // ReadDiff's patch, Mockup ReadMockup's page, JobLog ReadJobLog's read and
 // Sweep SweepBuilds' report, Terminal EnsureTerminal's shell (its tmux
-// name). Job is SubmitJob's new job (0 for every other request), whose
-// Notice is the owner warning. The notices the TUI shows for an operation
+// name), Landing Land's result, Interrupted Interrupt's outcome. Job is
+// SubmitJob's new job (0 for every other request), whose Notice is the owner
+// warning. The notices the TUI shows for an operation
 // are emitted as usual; the Reply is for the requester that waits on it.
 type Reply struct {
 	Req     ReqID
@@ -277,6 +278,10 @@ type Reply struct {
 	// whether the branch was already on it; zero on every other reply and on a
 	// refusal.
 	Landing git.Landing
+	// Interrupted is Interrupt's answer: true when the session's loom mod cut
+	// a running turn; false on every other reply, on a refusal, and when no
+	// turn was running.
+	Interrupted bool
 }
 
 // FlowDocView is one of a flow's documents (flowview.ReadDoc): its path,

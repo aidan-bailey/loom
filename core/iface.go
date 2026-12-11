@@ -83,6 +83,9 @@ type Core interface {
 	Land(id InstanceID, req ReqID)
 	SendPrompt(id InstanceID, text string, req ReqID)
 	Send(id InstanceID, msg Message, req ReqID)
+	// Interrupt cuts the session's running turn through its loom mod; the
+	// Reply follows the mod's outcome (Reply.Interrupted).
+	Interrupt(id InstanceID, req ReqID)
 	// Answer answers a dialog the session's Claude holds open (an
 	// InstanceView.Asks entry) from the phone; the Reply follows once the
 	// session's loom mod took the answer.

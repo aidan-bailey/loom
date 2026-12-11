@@ -75,6 +75,10 @@ type InstanceView struct {
 	// Claude or is a workspace terminal, has no chat dir or transcript yet,
 	// had a file fail to read in the last pass, or before the first pass.
 	Usage *costs.SessionUsage
+	// Interrupted is when loom last cut this session's running turn
+	// (Interrupt), zero for none. In memory only: zero after a stop, a
+	// relaunch or a daemon restart, and never in state.json.
+	Interrupted time.Time
 	// RemoteSession is the ID in the session's Remote Control link,
 	// https://claude.ai/code/<RemoteSession>. The model takes it from the
 	// roster's entry for the worktree (session.RosterEntry.RemoteSession),

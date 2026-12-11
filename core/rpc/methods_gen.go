@@ -308,6 +308,16 @@ type SendParams struct {
 type SendResult struct {
 }
 
+// InterruptParams are Interrupt's parameters on the wire.
+type InterruptParams struct {
+	ID  core.InstanceID `json:"id"`
+	Req core.ReqID      `json:"req"`
+}
+
+// InterruptResult is Interrupt's result on the wire; an error travels in the reply.
+type InterruptResult struct {
+}
+
 // AnswerParams are Answer's parameters on the wire.
 type AnswerParams struct {
 	ID     core.InstanceID `json:"id"`
@@ -1186,6 +1196,7 @@ var methods = []methodInfo{
 	{Name: "Land", Kind: kindRequest, Params: LandParams{}, Result: LandResult{}},
 	{Name: "SendPrompt", Kind: kindRequest, Params: SendPromptParams{}, Result: SendPromptResult{}},
 	{Name: "Send", Kind: kindRequest, Params: SendParams{}, Result: SendResult{}},
+	{Name: "Interrupt", Kind: kindRequest, Params: InterruptParams{}, Result: InterruptResult{}},
 	{Name: "Answer", Kind: kindRequest, Params: AnswerParams{}, Result: AnswerResult{}},
 	{Name: "FetchIssue", Kind: kindRequest, Params: FetchIssueParams{}, Result: FetchIssueResult{}},
 	{Name: "ReadTurns", Kind: kindRequest, Params: ReadTurnsParams{}, Result: ReadTurnsResult{}},
@@ -1514,6 +1525,16 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		}
 		b.Send(p.ID, p.Msg, p.Req)
 		return SendResult{}, nil, true
+	case "Interrupt":
+		var p InterruptParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.Interrupt(p.ID, p.Req)
+		return InterruptResult{}, nil, true
 	case "Answer":
 		var p AnswerParams
 		if err := decodeParams(params, &p); err != nil {
@@ -2392,6 +2413,12 @@ func (c *Client) SendPrompt(id core.InstanceID, text string, req core.ReqID) {
 func (c *Client) Send(id core.InstanceID, msg core.Message, req core.ReqID) {
 	var r SendResult
 	c.noteRefused(c.requestNoErr("Send", SendParams{ID: id, Msg: msg, Req: req}, &r), req)
+}
+
+// Interrupt is core.Core's Interrupt (request).
+func (c *Client) Interrupt(id core.InstanceID, req core.ReqID) {
+	var r InterruptResult
+	c.noteRefused(c.requestNoErr("Interrupt", InterruptParams{ID: id, Req: req}, &r), req)
 }
 
 // Answer is core.Core's Answer (request).

@@ -218,6 +218,10 @@ type ModHello struct {
 	// mod, which gets a subagent's job notice as the session's (subagent job
 	// results spec §5.3).
 	Agents bool `json:"agents,omitempty"`
+	// Interrupt says the mod can cut the session's running turn
+	// (ModMessage.Interrupt, $.turn.abort). false from an older mod, which is
+	// never handed an interrupt (it would submit one as an empty prompt).
+	Interrupt bool `json:"interrupt,omitempty"`
 }
 
 // ModCommand is one slash command a mod's hello lists: its name, without the
@@ -240,6 +244,12 @@ type ModMessage struct {
 	// ($.session.send) in place of submitting it (subagent job results spec
 	// §5.3).
 	Agent string `json:"agent,omitempty"`
+	// Interrupt, when set, asks the mod to cut the session's running main
+	// turn in place of submitting anything, and its Text is "". The mod
+	// reports queued, then complete with Reason "aborted" (and the TurnID) or
+	// "idle" (no turn ran), or failed. false for every other message; a mod
+	// whose hello lacked ModHello.Interrupt is never handed one.
+	Interrupt bool `json:"interrupt,omitempty"`
 }
 
 // ModEvent is one thing a mod reports about a message: queued (handed to
@@ -333,6 +343,10 @@ type modMessage struct {
 	// onUndelivered, for a watcher nudge (OriginWatch), is called on the loop
 	// with why the message will not be queued (withoutMod, undelivered).
 	onUndelivered func(why string)
+	// interrupt marks an interrupt (Interrupt): no text and no origin. It is
+	// answered when the mod reports its outcome (interruptOutcome), and a
+	// link that ends first refuses it (refuseInterrupt), never pasting it.
+	interrupt bool
 }
 
 // modLink is what the model knows of one instance's current launch and its
@@ -341,7 +355,7 @@ type modLink struct {
 	launch  string
 	live    modLiveness
 	outbox  []*modMessage          // waiting for the mod, oldest first
-	turning map[string]*modMessage // queued with Wait: waiting for their turn's end, by ID
+	turning map[string]*modMessage // queued with Wait, or interrupts: waiting for their turn's end or outcome, by ID
 	wake    chan struct{}
 	// heard is when the mod last said hello or polled its inbox: a live
 	// link silent for ModPollTimeout turns absent (modTick).
@@ -361,6 +375,12 @@ type modLink struct {
 	// oldest first (core/mod_calls.go).
 	agents bool
 	calls  []*reportedCall
+	// canInterrupt is the recorded hello's ModHello.Interrupt: the mod can
+	// cut a turn (Interrupt). interrupted is when the mod last reported a
+	// turn it cut on this launch, zero for none; a new link (a relaunch)
+	// starts zero.
+	canInterrupt bool
+	interrupted  time.Time
 	// since is when the link was made: the model met the launch then, as a
 	// start or relaunch delivered or a message or mod named it. A launch
 	// that reports no SessionStart is still starting only up to
@@ -605,12 +625,16 @@ func webNoModReason(inst *session.Instance) string {
 const modsStoppedWhy = "the loom daemon stopped"
 
 // endLink settles everything l holds once its launch is over: a sender whose
-// message was never queued hears why (undelivered), and a sender waiting for
-// a turn's end gets a Notice. A held poll ends. why says what happened ("the
-// session stopped").
+// message was never queued hears why (undelivered), an interrupt is refused
+// (refuseInterrupt), and a sender waiting for a turn's end gets a Notice. A
+// held poll ends. why says what happened ("the session stopped").
 func (m *Model) endLink(inst *session.Instance, l *modLink, why string) {
 	m.causedBy(0, func() {
 		for _, msg := range l.outbox {
+			if msg.interrupt {
+				m.refuseInterrupt(inst, msg, why+" before the interrupt reached it")
+				continue
+			}
 			m.undelivered(inst, msg, why+" before the message reached it")
 		}
 		m.endTurns(inst, l, why)
@@ -643,9 +667,15 @@ func (m *Model) undelivered(inst *session.Instance, msg *modMessage, why string)
 }
 
 // endTurns tells every sender waiting for a turn's end on l that it will not
-// hear it, because of why, and forgets them.
+// hear it, because of why, and forgets them. An interrupt awaiting its
+// outcome is refused instead, since its Reply is still owed.
 func (m *Model) endTurns(inst *session.Instance, l *modLink, why string) {
 	for _, msg := range l.turning {
+		if msg.interrupt {
+			// Its Reply is still owed, so it is the refusal.
+			m.refuseInterrupt(inst, msg, why+" before Claude said whether a turn was cut")
+			continue
+		}
 		if msg.command != "" {
 			m.emit(Notice{Req: msg.req, Err: fmt.Errorf("send to %s: %s before /%s ran", inst.Title, why, msg.command)})
 			continue
@@ -657,8 +687,9 @@ func (m *Model) endTurns(inst *session.Instance, l *modLink, why string) {
 
 // modGone turns l's launch absent and settles what it holds: a message the
 // mod never took goes as a modless launch's would (withoutMod, for why); one
-// it took may have reached Claude, so it is never pasted (undelivered); and
-// every turn's waiter hears it will not end. A held poll ends.
+// it took may have reached Claude, so it is never pasted (undelivered); an
+// interrupt is refused either way (refuseInterrupt); and every turn's waiter
+// hears it will not end. A held poll ends.
 func (m *Model) modGone(inst *session.Instance, l *modLink, why string) {
 	l.live = modAbsent
 	out := l.outbox
@@ -669,6 +700,14 @@ func (m *Model) modGone(inst *session.Instance, l *modLink, why string) {
 	}
 	m.causedBy(0, func() {
 		for _, msg := range out {
+			switch {
+			case msg.interrupt && msg.offered:
+				m.refuseInterrupt(inst, msg, took+" after it took the interrupt, which may or may not have cut the turn")
+				continue
+			case msg.interrupt:
+				m.refuseInterrupt(inst, msg, took+" before the interrupt reached it")
+				continue
+			}
 			if msg.offered {
 				m.undelivered(inst, msg, took+" after it took the message, which may or may not have reached Claude")
 				continue
@@ -785,6 +824,7 @@ func (m *Model) ModHello(launch string, h ModHello) error {
 	l.poller, l.loaded = h.Poller, h.Loaded
 	l.commands = commandsOf(h.Commands)
 	l.agents = h.Agents
+	l.canInterrupt = h.Interrupt
 	return nil
 }
 
@@ -822,7 +862,7 @@ func (m *Model) ModInbox(launch, poller string) ([]ModMessage, <-chan struct{}, 
 			// the hello that says what the mod can do may come later.
 			msg.text, msg.agent = withSubmitter(msg.text, oldModLine(msg.agent)), ""
 		}
-		out = append(out, ModMessage{ID: msg.id, Text: msg.text, AsUser: msg.asUser, Command: msg.command, Args: msg.args, Agent: msg.agent})
+		out = append(out, ModMessage{ID: msg.id, Text: msg.text, AsUser: msg.asUser, Command: msg.command, Args: msg.args, Agent: msg.agent, Interrupt: msg.interrupt})
 	}
 	return out, l.wake, nil
 }
@@ -841,9 +881,13 @@ func (m *Model) ModEvents(launch string, events []ModEvent) error {
 		case "started":
 			log.DebugKV("core.mod.started", "instance", inst.Title, "id", ev.ID, "turn", ev.TurnID)
 		case "complete":
-			m.modComplete(inst, l, ev)
+			if !m.interruptOutcome(inst, l, ev) {
+				m.modComplete(inst, l, ev)
+			}
 		case "failed":
-			m.modFailed(inst, l, ev)
+			if !m.interruptOutcome(inst, l, ev) {
+				m.modFailed(inst, l, ev)
+			}
 		default:
 			log.For("core").Warn("mod.unknown_event", "instance", inst.Title, "kind", ev.Kind)
 		}
@@ -858,6 +902,11 @@ func (m *Model) modQueued(inst *session.Instance, l *modLink, id string) {
 	msg := l.take(id)
 	if msg == nil {
 		return // reported again: the mod's report was retried
+	}
+	if msg.interrupt {
+		// Its Reply waits for the outcome (interruptOutcome).
+		l.turning[msg.id] = msg
+		return
 	}
 	if msg.origin == OriginFirstPrompt {
 		m.causedBy(msg.cause, func() { m.deliverPromptSent(promptSent{inst: inst, owner: msg.owner}) })

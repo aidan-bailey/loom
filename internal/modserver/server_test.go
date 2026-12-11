@@ -253,6 +253,8 @@ func TestHello(t *testing.T) {
 	assert.Equal(t, []core.ModCommand{{Name: "clear", Source: "builtin"}}, h.hello[1].Commands, "the hello's command list reaches the model")
 	assert.Equal(t, http.StatusNoContent, post(t, c, api("/hello"), `{"launch":"L1","mod":1,"commands":[]}`))
 	assert.Equal(t, []core.ModCommand{}, h.hello[2].Commands, "an empty list is a list, not an older mod's none")
+	assert.Equal(t, http.StatusNoContent, post(t, c, api("/hello"), `{"launch":"L1","mod":1,"interrupt":true}`))
+	assert.Equal(t, core.ModHello{Mod: 1, Interrupt: true}, h.hello[3], "a mod that can interrupt says so")
 	assert.Equal(t, http.StatusNotFound, post(t, c, api("/hello"), `{"launch":"L9"}`))
 	assert.Equal(t, http.StatusBadRequest, post(t, c, api("/hello"), `{"launch":`))
 	assert.Equal(t, http.StatusBadRequest, post(t, c, api("/hello"), `{"launch":"`+string(bytes.Repeat([]byte("x"), maxBody))+`"}`), "an oversized body")
@@ -269,6 +271,27 @@ func TestInbox_HandsOutWaitingMessagesAtOnce(t *testing.T) {
 	var body struct{ Messages []core.ModMessage }
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 	assert.Equal(t, h.msgs, body.Messages)
+}
+
+func TestInbox_AnInterruptCarriesItsFlag(t *testing.T) {
+	h := &fakeHost{msgs: []core.ModMessage{{ID: "i1", Interrupt: true}}}
+	_, c := listen(t, h, time.Hour)
+
+	resp, err := c.Get("http://loom" + api("/inbox?launch=L1"))
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	raw, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"interrupt":true`)
+	var body struct {
+		Messages []map[string]any `json:"messages"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+	require.Len(t, body.Messages, 1)
+	if text, ok := body.Messages[0]["text"]; ok {
+		assert.Equal(t, "", text, "an interrupt carries no text")
+	}
 }
 
 func TestInbox_AnUnknownLaunchIs404(t *testing.T) {
