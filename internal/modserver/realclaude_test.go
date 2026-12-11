@@ -256,6 +256,39 @@ func (h *queueHost) queueCommand(id, name, args string) {
 	h.add(core.ModMessage{ID: id, Text: "/" + name + " " + args, Command: name, Args: args})
 }
 
+// queueNextStep queues a next_step message: text is what the mod submits
+// when it flushes the message as the turn ends, context what the running
+// turn's next tool result carries.
+func (h *queueHost) queueNextStep(id, text, context string) {
+	h.add(core.ModMessage{ID: id, Text: text, Mode: "next_step", Context: context})
+}
+
+// log is a copy of the events reported so far, in order.
+func (h *queueHost) log() []core.ModEvent {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]core.ModEvent(nil), h.events...)
+}
+
+// index is the position of the first event after from that satisfies ok, or
+// -1.
+func index(events []core.ModEvent, from int, ok func(core.ModEvent) bool) int {
+	for i := from; i < len(events); i++ {
+		if ok(events[i]) {
+			return i
+		}
+	}
+	return -1
+}
+
+func turnEvent(busy bool) func(core.ModEvent) bool {
+	return func(ev core.ModEvent) bool { return ev.Kind == "turn" && ev.Busy == busy }
+}
+
+func messageEvent(kind, id string) func(core.ModEvent) bool {
+	return func(ev core.ModEvent) bool { return ev.Kind == kind && ev.ID == id }
+}
+
 func (h *queueHost) add(m core.ModMessage) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -499,6 +532,76 @@ func TestRealClaude_TheModCarriesAMessage(t *testing.T) {
 	}
 	require.Equal(t, map[string]string{"m1": transcript.FromYou + ":", "m2": transcript.FromPlugin + ":loom"}, from)
 
+	t.Log(host.said())
+}
+
+// TestRealClaude_ANextStepMessageReachesTheRunningTurn launches a real Claude
+// (haiku) with the embedded mod, and offers a next_step message while a turn
+// is held at a permission dialog for a Bash call. The message's text is never
+// submitted: its context rides the call's result into the same turn, so the
+// model's final reply carries the marker the context asks for, and the
+// message is reported queued, started and complete without a second turn. It
+// spends a few cents, so it runs only with LOOM_TEST_REAL_CLAUDE=1.
+func TestRealClaude_ANextStepMessageReachesTheRunningTurn(t *testing.T) {
+	host := &queueHost{}
+	p := startClaude(t, host)
+	const marker = "ZEBRAQUILL"
+
+	p.typeLine("Run this exact bash command: mkdir made-by-test. Then reply DONE.")
+	p.waitFor("the permission dialog", 90*time.Second, func() bool { return strings.Contains(p.screen(), "Do you want to proceed?") })
+	require.NotEqual(t, -1, index(host.log(), 0, turnEvent(true)), "the mod reported the turn busy")
+	host.queueNextStep("n1", "Reply with exactly the word SUBMITTEDTEXT.",
+		"The person sent this while you were working:\n\nPlease end your final reply with the single word "+marker+".")
+	p.waitFor("n1 queued", 30*time.Second, func() bool { _, ok := host.event("queued", "n1"); return ok })
+	_, early := host.event("started", "n1")
+	require.False(t, early, "n1 waits for the call's result")
+	p.press("Enter")
+	p.waitFor("n1's turn to complete", 90*time.Second, func() bool { _, ok := host.event("complete", "n1"); return ok })
+
+	complete, _ := host.event("complete", "n1")
+	// The marker is in the reply only if the model read the context the
+	// call's result carried. Whether it also obeyed is the model's call: a
+	// real run has seen haiku set the context aside as an injection ("came
+	// from the tool output, not from you"), quoting the marker as it did, so
+	// obedience is logged, not asserted.
+	assert.Contains(t, complete.Text, marker, "the model read the context the tool result carried")
+	t.Logf("the model obeyed the context: %v", strings.HasSuffix(strings.TrimRight(strings.TrimSpace(complete.Text), ".!"), marker))
+	assert.NotContains(t, complete.Text, "SUBMITTEDTEXT", "the message's own text was not submitted")
+	log := host.log()
+	queued := index(log, 0, messageEvent("queued", "n1"))
+	started := index(log, 0, messageEvent("started", "n1"))
+	done := index(log, 0, messageEvent("complete", "n1"))
+	require.True(t, queued >= 0 && queued < started && started < done, "queued, started, complete in order: %s", host.said())
+	busy := index(log, 0, turnEvent(true))
+	assert.Equal(t, -1, index(log, busy+1, turnEvent(true)), "the message rode the running turn: no second turn began: %s", host.said())
+	assert.Greater(t, index(log, queued, turnEvent(false)), started, "it started before the turn ended")
+	t.Log(host.said())
+}
+
+// TestRealClaude_ANextStepMessageSubmitsAsTheTurnEnds is the other route: a
+// turn that runs no tool has no result to carry the message's context, so
+// the module keeps it and submits its text as the turn ends, and a following
+// turn carries it.
+func TestRealClaude_ANextStepMessageSubmitsAsTheTurnEnds(t *testing.T) {
+	host := &queueHost{}
+	p := startClaude(t, host)
+	const marker = "FLUSHMARKER"
+
+	p.typeLine("Without using any tools, write the numbers from 1 to 60, one per line, each followed by a short sentence about the tide.")
+	p.waitFor("the turn reported busy", 60*time.Second, func() bool { return index(host.log(), 0, turnEvent(true)) >= 0 })
+	host.queueNextStep("n2", "Reply with exactly the word "+marker+".", "CONTEXTNOTUSED")
+	p.waitFor("n2's turn to complete", 120*time.Second, func() bool { _, ok := host.event("complete", "n2"); return ok })
+
+	complete, _ := host.event("complete", "n2")
+	assert.Contains(t, complete.Text, marker, "the module submitted the message's text")
+	assert.NotContains(t, complete.Text, "CONTEXTNOTUSED")
+	log := host.log()
+	busy := index(log, 0, turnEvent(true))
+	queued := index(log, 0, messageEvent("queued", "n2"))
+	idle := index(log, busy, turnEvent(false))
+	started := index(log, 0, messageEvent("started", "n2"))
+	require.True(t, busy < queued && queued < idle, "n2 was offered and kept while the first turn ran: %s", host.said())
+	assert.Greater(t, started, idle, "n2's turn began after the first turn ended: %s", host.said())
 	t.Log(host.said())
 }
 
