@@ -312,6 +312,10 @@ func (l *Layer) routes() []route {
 			doc: "Fast-forwards the workspace's base branch (the one sessions are cut from) to the session branch's tip in the local repository, pushing nothing; the repository's post-merge hook runs in a checked-out base. `{base, head, already, notices}`, `already` when the branch was on it before. Refused with the model's 409 and its words, changing nothing: a paused, unstarted or busy session, uncommitted files in the session or the base checkout, a branch with no commits or not cut from the base, a base that moved or is being rebased or bisected, no local base branch. Past " + strconv.Itoa(int(replyWait/time.Second)) + " s it is 202 `{\"pending\": true}` for a phone and 503 for a token.",
 		}, l.landSession),
 		typed(l, spec{
+			method: http.MethodPost, path: "/api/v1/sessions/{id}/interrupt", integration: true, log: "interrupt", client: "interrupt", ok: http.StatusOK,
+			doc: "Interrupts the session's running turn through its loom mod, as Esc would: the work so far stays and queued messages run next. `{interrupted, notices}`, `interrupted` false when no turn was running (nothing changes). It cuts the main turn only: shell commands it ran and subagents carry on and report in later turns. 409 with the model's words while an ask or dialog is open, or for a session not running Claude or without a live loom mod; past " + strconv.Itoa(int(replyWait/time.Second)) + " s it is 202 `{\"pending\": true}` for a phone and 503 for a token.",
+		}, l.interruptSession),
+		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/sessions/{id}/message", log: "message", client: "message", ok: http.StatusOK,
 			doc: "The session's last message as a tree of plain nodes (`markdown.go`) with the text it was built from: `{text, blocks, truncated}`. No screen draws it now, and the route stays. A workspace terminal is no session of the app's: 404.",
 		}, l.message),

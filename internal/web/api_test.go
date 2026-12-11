@@ -62,10 +62,11 @@ type apiFixture struct {
 // layer asked it to send.
 type recordingBackend struct {
 	*core.Loop
-	mu       sync.Mutex
-	sent     []core.Message
-	answered []answerCall
-	controls []core.JobControl
+	mu          sync.Mutex
+	sent        []core.Message
+	interrupted []core.InstanceID
+	answered    []answerCall
+	controls    []core.JobControl
 
 	flowAnswers []flowAnswerCall
 	flowResumes []flowResumeCall
@@ -129,6 +130,13 @@ func (b *recordingBackend) Send(id core.InstanceID, msg core.Message, req core.R
 	b.sent = append(b.sent, msg)
 	b.mu.Unlock()
 	b.Loop.Send(id, msg, req)
+}
+
+func (b *recordingBackend) Interrupt(id core.InstanceID, req core.ReqID) {
+	b.mu.Lock()
+	b.interrupted = append(b.interrupted, id)
+	b.mu.Unlock()
+	b.Loop.Interrupt(id, req)
 }
 
 func (b *recordingBackend) Answer(id core.InstanceID, ask string, answer core.AskAnswer, req core.ReqID) {
@@ -1826,6 +1834,24 @@ func TestAPI_LandFastForwardsTheBaseAndAnswersItsTip(t *testing.T) {
 	got = env.answer(ch)
 	require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
 	assert.Contains(t, string(got.body), `"already":true`, "a repeat finds the branch already on the base")
+}
+
+func TestAPI_InterruptAsksTheModelAndAnswersItsRefusal(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "idle", session.Running)}})
+	id := env.ids["idle"]
+
+	status, out := env.do(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/interrupt", id), nil)
+
+	require.Equal(t, http.StatusConflict, status, "body: %s", out)
+	assert.Equal(t, "interrupt idle: the session has not started", apiErrorOf(t, out))
+	env.rb.mu.Lock()
+	assert.Equal(t, []core.InstanceID{id}, env.rb.interrupted)
+	env.rb.mu.Unlock()
+	var named bool
+	for _, a := range env.logged() {
+		named = named || (a.name == "interrupt" && a.session == id)
+	}
+	assert.True(t, named, "the action is logged: %v", env.logged())
 }
 
 func TestAPI_ALandTheModelRefusesIs409WithItsText(t *testing.T) {

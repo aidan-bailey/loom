@@ -710,3 +710,12 @@ func TestSessionOf_NoUsageOrNoPlanIsNull(t *testing.T) {
 	assert.Contains(t, string(raw), `"unpriced":[]`)
 	assert.Contains(t, string(raw), `"by_model":[]`)
 }
+
+func TestSessionOf_CarriesWhenLoomLastInterruptedTheTurn(t *testing.T) {
+	s := sessionOf(1, core.InstanceView{ID: 7, Interrupted: time.Date(2026, 12, 11, 9, 30, 0, 0, time.FixedZone("x", 7200))})
+	assert.Equal(t, "2026-12-11T07:30:00Z", s.InterruptedAt)
+
+	out, err := json.Marshal(sessionOf(1, core.InstanceView{ID: 7}))
+	require.NoError(t, err)
+	assert.NotContains(t, string(out), "interrupted_at", "no interrupt, no key")
+}

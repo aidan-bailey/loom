@@ -620,3 +620,7 @@ Tokens.cache_write: number
 Tokens.input: number
 Tokens.output: number
 Tokens.thinking: number
+Interrupted.interrupted: boolean
+Interrupted.notices: Notice[] | null
+POST /api/v1/sessions/{id}/interrupt resp=Interrupted ok=200
+Session.interrupted_at?: string

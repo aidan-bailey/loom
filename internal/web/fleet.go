@@ -142,6 +142,10 @@ type sessionJSON struct {
 	// plan windows (costs.SessionUsage); null when the session is not Claude,
 	// has no transcript yet, or loom could not read one.
 	Usage *sessionUsageJSON `json:"usage"`
+	// InterruptedAt is when loom last interrupted the session's turn (RFC
+	// 3339, UTC); left out for none. Memory only, so it is absent after a
+	// relaunch or a daemon restart.
+	InterruptedAt string `json:"interrupted_at,omitempty"`
 }
 
 // sessionUsageJSON is a Claude session's usage block. USD and USDThinking are
@@ -374,6 +378,9 @@ func sessionOf(ws core.WorkspaceID, v core.InstanceView) sessionJSON {
 	}
 	if !v.StatusSince.IsZero() {
 		s.Since = v.StatusSince.UTC().Format(time.RFC3339)
+	}
+	if !v.Interrupted.IsZero() {
+		s.InterruptedAt = v.Interrupted.UTC().Format(time.RFC3339)
 	}
 	if v.HasLastMessage {
 		s.LastMessage = v.LastMessage

@@ -195,6 +195,26 @@ func (l *Layer) landSession(c *call, _ struct{}) (landedJSON, error) {
 	return landedJSON{Base: reply.Landing.Base, Head: reply.Landing.Head, Already: reply.Landing.Already, Notices: notes}, nil
 }
 
+// interruptedJSON is an interrupt's answer: whether a turn was cut, with the
+// request's notices.
+type interruptedJSON struct {
+	Interrupted bool         `json:"interrupted"`
+	Notices     []noticeJSON `json:"notices"`
+}
+
+// interruptSession cuts the session's running turn through its loom mod.
+func (l *Layer) interruptSession(c *call, _ struct{}) (interruptedJSON, error) {
+	id, err := c.session()
+	if err != nil {
+		return interruptedJSON{}, err
+	}
+	notes, reply, err := c.request(func(req core.ReqID) { l.client.Interrupt(id, req) })
+	if err != nil {
+		return interruptedJSON{}, err
+	}
+	return interruptedJSON{Interrupted: reply.Interrupted, Notices: notes}, nil
+}
+
 // sendBody is POST /api/v1/sessions/{id}/send.
 type sendBody struct {
 	Text string `json:"text"`

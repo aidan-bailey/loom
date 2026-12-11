@@ -895,6 +895,42 @@ func TestIntegration_TheChatsRoutesReachOnlyTheCreatorsSession(t *testing.T) {
 	}
 }
 
+// TestIntegration_InterruptReachesOnlyTheCreatorsSession: another token's
+// session or a phone's is the one 404 before the model is asked; the
+// creator's reaches the model, which refuses a session that never started.
+func TestIntegration_InterruptReachesOnlyTheCreatorsSession(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{
+		ownedInstance(t, "mine", "weaver"), ownedInstance(t, "theirs", "other"), ownedInstance(t, "phones", ""),
+	}})
+	token, err := env.connect(t).AddIntegrationToken("weaver")
+	require.NoError(t, err)
+	mux := env.layer.integrationMux()
+	post := func(title string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/interrupt", env.ids[title]), nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+	interrupted := func() []core.InstanceID {
+		env.rb.mu.Lock()
+		defer env.rb.mu.Unlock()
+		return append([]core.InstanceID(nil), env.rb.interrupted...)
+	}
+
+	for _, title := range []string{"theirs", "phones"} {
+		w := post(title)
+		assert.Equal(t, http.StatusNotFound, w.Code, title)
+		assert.Equal(t, "no such session", apiErrorOf(t, w.Body.Bytes()), title)
+	}
+	assert.Empty(t, interrupted(), "the model was asked nothing")
+
+	w := post("mine")
+	assert.Equal(t, http.StatusConflict, w.Code, "body: %s", w.Body)
+	assert.Equal(t, "interrupt mine: the session has not started", apiErrorOf(t, w.Body.Bytes()))
+	assert.Equal(t, []core.InstanceID{env.ids["mine"]}, interrupted())
+}
+
 // TestIntegration_SessionCarriesUsage: Weaver reads a session's usage block
 // from GET /api/v1/sessions/{id}, with exactly the contract's keys; a session
 // with no figures answers "usage": null.

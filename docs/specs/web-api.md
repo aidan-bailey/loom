@@ -69,6 +69,15 @@ Fast-forwards the workspace's base branch (the one sessions are cut from) to the
 - Client: `land`
 - Response: `Landed`
 
+### `POST /api/v1/sessions/{id}/interrupt`
+
+Interrupts the session's running turn through its loom mod, as Esc would: the work so far stays and queued messages run next. `{interrupted, notices}`, `interrupted` false when no turn was running (nothing changes). It cuts the main turn only: shell commands it ran and subagents carry on and report in later turns. 409 with the model's words while an ask or dialog is open, or for a session not running Claude or without a live loom mod; past 30 s it is 202 `{"pending": true}` for a phone and 503 for a token.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `interrupt`
+- Response: `Interrupted`
+
 ### `GET /api/v1/sessions/{id}/message`
 
 The session's last message as a tree of plain nodes (`markdown.go`) with the text it was built from: `{text, blocks, truncated}`. No screen draws it now, and the route stays. A workspace terminal is no session of the app's: 404.
@@ -717,6 +726,11 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `lines`: `string[] | null`
 - `cut`: `number[] | null`
 
+### `Interrupted`
+
+- `interrupted`: `boolean`
+- `notices`: `Notice[] | null`
+
 ### `Item`
 
 - `kind`: `ItemKind`
@@ -955,6 +969,7 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `gist?`: `string`
 - `flows`: `FlowSummary[] | null`
 - `usage`: `SessionUsage | null`
+- `interrupted_at?`: `string`
 
 ### `SessionUsage`
 

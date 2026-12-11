@@ -861,6 +861,7 @@ func TestRoutes_TheActionRoutesAreOnTheTable(t *testing.T) {
 		{http.MethodPost, "/api/v1/sessions/{id}/jobs/{job}/{action}", "jobControl", http.StatusOK, nil, nil, reflect.TypeFor[noticesJSON]()},
 		{http.MethodPost, "/api/v1/sessions", "create", http.StatusCreated, nil, reflect.TypeFor[createBody](), reflect.TypeFor[createdJSON]()},
 		{http.MethodPost, "/api/v1/sessions/{id}/land", "land", http.StatusOK, nil, nil, reflect.TypeFor[landedJSON]()},
+		{http.MethodPost, "/api/v1/sessions/{id}/interrupt", "interrupt", http.StatusOK, nil, nil, reflect.TypeFor[interruptedJSON]()},
 		{http.MethodGet, "/api/v1/launch-defaults", "launchDefaults", http.StatusOK, reflect.TypeFor[launchDefaultsParams](), nil, reflect.TypeFor[launchDefaultsJSON]()},
 	})
 }
@@ -977,6 +978,7 @@ func TestRoutes_TheTableHoldsExactlyTheRoutesOfTheAPI(t *testing.T) {
 		"POST /api/v1/sessions/{id}/kill kill",
 		"POST /api/v1/sessions/{id}/push push",
 		"POST /api/v1/sessions/{id}/land land",
+		"POST /api/v1/sessions/{id}/interrupt interrupt",
 		"GET /api/v1/sessions/{id}/message message",
 		"GET /api/v1/sessions/{id}/turns turns",
 		"GET /api/v1/sessions/{id}/diff diff",
@@ -1193,6 +1195,7 @@ func TestRoutes_TheIntegrationFlagIsOnWeaversRoutesAndNothingElse(t *testing.T) 
 		"POST /api/v1/sessions/{id}/flow/answer":       true,
 		"POST /api/v1/sessions/{id}/push":              true,
 		"POST /api/v1/sessions/{id}/land":              true,
+		"POST /api/v1/sessions/{id}/interrupt":         true,
 	}
 	readOnly := map[string]bool{
 		"GET /api/v1/workspaces":                   true,
