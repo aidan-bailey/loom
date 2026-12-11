@@ -41,8 +41,8 @@ const modStartCap = 60 * time.Second
 // mod that works never goes this long: it polls again at once after each
 // answer, a held poll ends within the server's hold
 // (internal/modserver.DefaultHold), and after a failure the mod retries
-// within 5 s. internal/modserver's tests keep the hold plus that 5 s under
-// it.
+// within 5 s, after waiting at most 5 s for its command list.
+// internal/modserver's tests keep the hold plus those two 5 s under it.
 const ModPollTimeout = 45 * time.Second
 
 // ErrModUnknownLaunch answers a mod whose launch no served instance holds now:

@@ -333,7 +333,7 @@ func (l *Layer) routes() []route {
 		}, l.readDiff),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/sessions/{id}/commands", integration: true, log: "commands", client: "commands", ok: http.StatusOK,
-			doc: "The commands the session's Claude offers, as its `/` lists them, kept current while it runs (a skill within a poll round when its `.claude/skills` folder existed at launch; otherwise a skill or command file once `/reload-skills` runs): `{commands, at}`, a command `{name, description, source, plugin, args, runnable, refusal}`; `source` is Claude's (`builtin`, `plugin`, `user`, `mcp`) with a user command found in the project as `project`, and `runnable` false carries in `refusal` why a send is refused. A session not running, not Claude, or whose loom mod has not listed its commands is the model's 409.",
+			doc: "The commands the session's Claude offers, as its `/` lists them, kept current while it runs (a skill within a poll round when its `.claude/skills` folder existed at launch; otherwise a skill or command file once `/reload-skills` runs): `{commands, at}` (`at` is when the list last changed), a command `{name, description, source, plugin, args, runnable, refusal}`; `source` is Claude's (`builtin`, `plugin`, `user`, `mcp`) with a user command found in the project as `project`, and `runnable` false carries in `refusal` why a send is refused. A session not running, not Claude, or whose loom mod has not listed its commands is the model's 409.",
 		}, l.readCommands),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/sessions/{id}/jobs/{job}/log", integration: true, log: "job_log", client: "jobLog", ok: http.StatusOK,

@@ -319,8 +319,8 @@ func (l *Layer) readDiff(c *call, _ struct{}) (patchJSON, error) {
 }
 
 // commandsJSON is a session's slash commands as the integration route reads
-// them: the commands Claude lists, in its order, and when the loom mod last
-// reported them.
+// them: the commands Claude lists, in its order, and when the list last
+// changed (the mod posts only on a change, so not when it last checked).
 type commandsJSON struct {
 	Commands []commandJSON `json:"commands"`
 	At       string        `json:"at"`

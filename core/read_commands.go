@@ -17,7 +17,8 @@ import (
 
 // CommandsView is a session's slash commands as ReadCommands answers: the
 // entries in the order its Claude lists them (a name listed twice is listed
-// twice), and when its loom mod last reported the list.
+// twice), and when the list last changed (the loom mod posts only on a
+// change, and a hello counts as one).
 type CommandsView struct {
 	Entries []CommandEntry
 	At      time.Time

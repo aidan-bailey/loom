@@ -733,6 +733,7 @@ func TestIntegrationListener_ASessionAnotherCallerCreatedIs404OnEveryIDRoute(t *
 		{http.MethodPost, "resume", ""},
 		{http.MethodPost, "kill", ""},
 		{http.MethodGet, "diff", ""},
+		{http.MethodGet, "commands", ""},
 		{http.MethodGet, "flow?plan=p.md", ""},
 		{http.MethodGet, "flow/doc?plan=p.md&doc=spec", ""},
 		{http.MethodPost, "flow/answer", `{"run":"r","key":"k","answer":"a"}`},
