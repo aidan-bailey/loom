@@ -305,6 +305,45 @@ func (c *client) awaitSend(req core.ReqID, wait bool) (ans core.Answered, queued
 	return ans, queued, nil
 }
 
+// awaitInterrupt waits for the Interrupt req's Reply, which the daemon sends
+// once the mod reports whether it cut a turn (a refusal is its Err). A Notice
+// naming req (working subagents an idle answer leaves running) goes to
+// errOut as it comes; one carrying an error fails the wait. One loop reads
+// both, since a batch can hold more than one.
+func (c *client) awaitInterrupt(req core.ReqID) (core.Reply, error) {
+	var (
+		reply core.Reply
+		got   bool
+		errs  []error
+	)
+	_, err := c.await(0, func(events []core.Event) bool {
+		for _, ev := range events {
+			switch e := ev.(type) {
+			case core.Reply:
+				if e.Req == req {
+					reply, got = e, true
+				}
+			case core.Notice:
+				switch {
+				case e.Req != req:
+				case e.Err != nil:
+					errs = append(errs, e.Err)
+				case e.Info != "":
+					fmt.Fprintf(c.errOut, "loom: %s\n", e.Info)
+				}
+			}
+		}
+		return got || len(errs) > 0
+	})
+	switch {
+	case err != nil:
+		return core.Reply{}, err
+	case !got:
+		return core.Reply{}, errors.Join(errs...)
+	}
+	return reply, nil
+}
+
 // request makes a command's one request (send, given sessionReq) and
 // waits for its Reply: its Err fails the command, and a notice riding a
 // success (a kill's undroppable stash, a resume's recovery commands) goes

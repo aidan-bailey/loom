@@ -490,6 +490,41 @@ func playMod(t *testing.T, host core.ModHost, launch, answer, reason string) <-c
 	return got
 }
 
+// playInterrupt answers launch's inbox as the loom mod would an interrupt,
+// once: it requires the first message to be one, reports it queued and then
+// complete for reason ("aborted" carries the turn it cut).
+func playInterrupt(t *testing.T, host core.ModHost, launch, reason string) {
+	t.Helper()
+	go func() {
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			msgs, wake, err := host.ModInbox(launch, "")
+			if err != nil || wake == nil {
+				time.Sleep(20 * time.Millisecond)
+				continue
+			}
+			if len(msgs) == 0 {
+				select {
+				case <-wake:
+				case <-time.After(time.Second):
+				}
+				continue
+			}
+			m := msgs[0]
+			if !m.Interrupt {
+				t.Errorf("the inbox's first message is not an interrupt: %+v", m)
+				return
+			}
+			done := core.ModEvent{Kind: "complete", ID: m.ID, Reason: reason}
+			if reason == "aborted" {
+				done.TurnID = "t1"
+			}
+			_ = host.ModEvents(launch, []core.ModEvent{{Kind: "queued", ID: m.ID}, done})
+			return
+		}
+	}()
+}
+
 // withModSocket has the test's daemon give launches the mod.
 func withModSocket(t *testing.T) {
 	t.Helper()
@@ -501,6 +536,12 @@ func withModSocket(t *testing.T) {
 // and has its mod say hello: the daemon counts it live.
 func modSession(t *testing.T) (*testDaemon, string) {
 	t.Helper()
+	return modSessionWith(t, core.ModHello{Mod: 1})
+}
+
+// modSessionWith is modSession with the mod saying hello as given.
+func modSessionWith(t *testing.T, hello core.ModHello) (*testDaemon, string) {
+	t.Helper()
 	isolateWorkspaces(t)
 	withModSocket(t)
 	agent := fakeAgent(t, "claude.ai")
@@ -509,7 +550,7 @@ func modSession(t *testing.T) (*testDaemon, string) {
 	_, _, err := runSession(t, "", "new", "alpha", "-w", "ws-a")
 	require.NoError(t, err)
 	launch := launchOf(t, d, "ws-a", "alpha")
-	require.NoError(t, d.loop.ModHello(launch, core.ModHello{Mod: 1}))
+	require.NoError(t, d.loop.ModHello(launch, hello))
 	return d, launch
 }
 
@@ -603,6 +644,55 @@ func TestSessionSend_AnInterruptBeforeQueuedSaysItMayStillBeDelivered(t *testing
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `interrupted: the message to "alpha" may still be delivered`)
+}
+
+func TestSessionInterrupt_SaysTheTurnWasCut(t *testing.T) {
+	d, launch := modSessionWith(t, core.ModHello{Mod: 1, Interrupt: true})
+	playInterrupt(t, d.loop, launch, "aborted")
+
+	out, _, err := runSession(t, "", "interrupt", "alpha", "-w", "ws-a")
+
+	require.NoError(t, err)
+	assert.Equal(t, "Interrupted the turn of \"alpha\" in ws-a\n", out)
+}
+
+func TestSessionInterrupt_SaysWhenNoTurnRan(t *testing.T) {
+	d, launch := modSessionWith(t, core.ModHello{Mod: 1, Interrupt: true})
+	playInterrupt(t, d.loop, launch, "idle")
+
+	out, _, err := runSession(t, "", "interrupt", "alpha", "-w", "ws-a")
+
+	require.NoError(t, err)
+	assert.Equal(t, "\"alpha\" in ws-a had no turn running; nothing changed\n", out)
+}
+
+// A mod that cannot interrupt is refused by the model, whose words the
+// command fails with.
+func TestSessionInterrupt_ARefusalFailsWithTheModelsWords(t *testing.T) {
+	modSession(t)
+
+	out, _, err := runSession(t, "", "interrupt", "alpha", "-w", "ws-a")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "cannot interrupt a turn: pause and resume it")
+	assert.Empty(t, out)
+}
+
+// An interrupt of the wait says the interrupt was sent: the daemon holds it.
+func TestSessionInterrupt_AnInterruptOfTheWaitSaysItWasSent(t *testing.T) {
+	modSessionWith(t, core.ModHello{Mod: 1, Interrupt: true}) // no mod plays: the request waits
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(300*time.Millisecond, cancel)
+
+	cmd := newSessionCmd()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"interrupt", "alpha", "-w", "ws-a"})
+	err := cmd.ExecuteContext(ctx)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `stopped waiting: the interrupt was sent to "alpha" and may still cut its turn`)
 }
 
 // Losing the daemon after the message was queued, while --wait waits for

@@ -41,6 +41,7 @@ func newSessionCmd() *cobra.Command {
 		newSessionListCmd(&workspace),
 		newSessionNewCmd(&workspace),
 		newSessionSendCmd(&workspace),
+		newSessionInterruptCmd(&workspace),
 		newSessionOpCmd(&workspace, "kill", "Kill a session: its agent, tmux session and worktree", "Killed", true,
 			func(d *client, id core.InstanceID, req core.ReqID) { d.Kill(id, req) }),
 		newSessionOpCmd(&workspace, "pause", "Pause a session: its agent stops; its worktree and branch are kept", "Paused", false,
@@ -418,6 +419,56 @@ func newSessionSendCmd(workspace *string) *cobra.Command {
 	fl.StringVar(&from, "from", "", "Name the sender on a line before the message, outside a session loom launched (inside one, loom signs it)")
 	fl.BoolVar(&wait, "wait", false, "Wait until the turn that carries the message ends, and print Claude's reply (a slash command: until it ran, printing its output)")
 	fl.Uint64Var(&id, "id", 0, "The session's ID (loom session list --json), when several share the title")
+	return cmd
+}
+
+// newSessionInterruptCmd is `interrupt`: it asks the session's loom mod to
+// cut its running turn, and prints whether one was cut.
+func newSessionInterruptCmd(workspace *string) *cobra.Command {
+	var id uint64
+	cmd := &cobra.Command{
+		Use:   "interrupt <title>",
+		Short: "Interrupt a session's running turn, as Esc would: its work stays, and waiting messages run next",
+		Long: "Interrupt a session's running turn through its loom mod, as Esc would: its work stays, the session stays up, " +
+			"and messages already waiting run next. Prints whether a turn was cut; with none running nothing changes.\n\n" +
+			"Only the main turn is cut: running shell commands and subagents carry on and report later. " +
+			"It is refused while the session asks something (answer it instead).",
+		Args: cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			loomErrors(c)
+			// An interrupt ends the wait (await), not the request.
+			ctx, stop := signal.NotifyContext(c.Context(), os.Interrupt)
+			defer stop()
+			c.SetContext(ctx)
+			return withDaemon(c, func(d *client) error {
+				_, v, err := d.resolveWorkspace(*workspace)
+				if err != nil {
+					return err
+				}
+				s, err := findSession(d.Views(v.ID), args[0], core.InstanceID(id))
+				if err != nil {
+					return fmt.Errorf("%s: %w", v.Label, err)
+				}
+				d.Interrupt(s.ID, sessionReq)
+				reply, err := d.awaitInterrupt(sessionReq)
+				switch {
+				case errors.Is(err, context.Canceled):
+					return fmt.Errorf("stopped waiting: the interrupt was sent to %q and may still cut its turn", s.Title)
+				case err != nil:
+					return err
+				case reply.Err != nil:
+					return reply.Err
+				}
+				if reply.Interrupted {
+					fmt.Fprintf(c.OutOrStdout(), "Interrupted the turn of %q in %s\n", s.Title, v.Label)
+				} else {
+					fmt.Fprintf(c.OutOrStdout(), "%q in %s had no turn running; nothing changed\n", s.Title, v.Label)
+				}
+				return nil
+			})
+		},
+	}
+	cmd.Flags().Uint64Var(&id, "id", 0, "The session's ID (loom session list --json), when several share the title")
 	return cmd
 }
 
