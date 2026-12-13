@@ -412,14 +412,18 @@ func TestAPI_CommandsOfAPausedSessionIs409(t *testing.T) {
 	assert.Equal(t, "list the commands of resting: the session is not running (Paused)", apiErrorOf(t, out))
 }
 
+func TestAPI_TurnsOfASessionClaudeHasNotStartedInIsAnEmptyPage(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "fresh", session.Ready)}})
+
+	got := env.readAnswer(fmt.Sprintf("/api/v1/sessions/%d/turns", env.ids["fresh"]))
+	require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
+	assert.JSONEq(t, `{"conversation": "", "turns": [], "earlier": null, "reset": false, "skipped": 0}`, string(got.body))
+}
+
 func TestAPI_AReadTheModelRefusesIs409WithItsText(t *testing.T) {
-	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "fresh", session.Ready), apiInstance(t, "resting", session.Paused)}})
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "resting", session.Paused)}})
 
-	status, out := env.do(http.MethodGet, fmt.Sprintf("/api/v1/sessions/%d/turns", env.ids["fresh"]), nil)
-	assert.Equal(t, http.StatusConflict, status)
-	assert.Equal(t, "read the conversation of fresh: loom has not seen this session's transcript yet", apiErrorOf(t, out))
-
-	status, out = env.do(http.MethodGet, fmt.Sprintf("/api/v1/sessions/%d/diff", env.ids["resting"]), nil)
+	status, out := env.do(http.MethodGet, fmt.Sprintf("/api/v1/sessions/%d/diff", env.ids["resting"]), nil)
 	assert.Equal(t, http.StatusConflict, status)
 	assert.Equal(t, "read the diff of resting: the session is not running (Paused)", apiErrorOf(t, out))
 }

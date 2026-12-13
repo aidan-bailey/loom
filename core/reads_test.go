@@ -129,20 +129,37 @@ func TestReadTurns_PassesTheAgentQueryToTheReader(t *testing.T) {
 	assert.Nil(t, bad.Turns.Agent)
 }
 
-func TestReadTurns_RefusesASessionWhoseTranscriptIsUnknown(t *testing.T) {
-	m := NewForTest(Options{})
-	ws := storedWorkspace(t, "a")
-	inst := statusInst(t, "fresh", session.Running)
-	ws.add(inst)
-	m.SetWorkspacesForTest(ws)
+// A session Claude has not started in yet has no conversation to show: its
+// page is empty, not a refusal, so a chat opened at once waits for the
+// turns instead of showing an error until someone reloads it.
+func TestReadTurns_ASessionWhoseTranscriptIsUnknownIsAnEmptyPage(t *testing.T) {
+	m, id := servedInst(t, statusInst(t, "fresh", session.Running))
 
-	m.ReadTurns(m.idOf(inst), transcript.Query{}, 3)
-	out := m.Drain()
-	assert.Empty(t, out.Jobs, "nothing to read")
-	rs := replies(out)
-	require.Len(t, rs, 1)
-	assert.EqualError(t, rs[0].Err, "read the conversation of fresh: loom has not seen this session's transcript yet")
-	assert.ErrorIs(t, rs[0].Err, ErrRefused)
+	r := readOne(t, m, func() { m.ReadTurns(id, transcript.Query{}, 3) })
+	require.NoError(t, r.Err)
+	assert.Equal(t, ReqID(3), r.Req)
+	assert.Equal(t, transcript.Page{}, r.Turns)
+}
+
+// Between Claude's SessionStart naming the transcript and its first write,
+// the file is not there: that conversation is empty too, under its own ID.
+func TestReadTurns_ATranscriptNotWrittenYetIsAnEmptyPageOfItsConversation(t *testing.T) {
+	m, id := servedInst(t, transcriptInst(t, "starting", filepath.Join(t.TempDir(), readsConv+".jsonl")))
+
+	r := readOne(t, m, func() { m.ReadTurns(id, transcript.Query{}, 4) })
+	require.NoError(t, r.Err)
+	assert.Equal(t, transcript.Page{Conversation: readsConv}, r.Turns)
+}
+
+// Only a file that is not there reads as empty: one loom cannot read is
+// still an error.
+func TestReadTurns_ATranscriptThatCannotBeReadIsStillAnError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), readsConv+".jsonl")
+	require.NoError(t, os.Mkdir(path, 0o700))
+	m, id := servedInst(t, transcriptInst(t, "odd", path))
+
+	r := readOne(t, m, func() { m.ReadTurns(id, transcript.Query{}, 5) })
+	assert.ErrorContains(t, r.Err, "not a regular file")
 }
 
 func TestReadDiff_RepliesWithTheWorktreesPatch(t *testing.T) {
