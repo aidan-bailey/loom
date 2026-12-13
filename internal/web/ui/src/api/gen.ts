@@ -236,6 +236,11 @@ export interface File {
   omitted: FileOmitted;
 }
 
+export interface FindSessionsParams {
+  workspace: string;
+  title: string;
+}
+
 export interface Flow {
   summary: FlowSummary;
   stages: FlowStage[] | null;
@@ -682,6 +687,11 @@ export interface Session {
   undelivered: Undelivered[] | null;
 }
 
+export interface SessionMatch {
+  id: number;
+  created_at: string;
+}
+
 export interface SessionUsage {
   account: string;
   usd: number;
@@ -902,6 +912,7 @@ export interface Client {
   jobControl(id: number, job: number, action: string): Promise<Outcome<Notices>>;
   answer(id: number, ask: string, body: AnswerBody): Promise<Outcome<Notices>>;
   create(body: CreateBody): Promise<Outcome<Created>>;
+  findSessions(query?: Partial<FindSessionsParams>): Promise<Outcome<SessionMatch[]>>;
   launchDefaults(query?: Partial<LaunchDefaultsParams>): Promise<Outcome<LaunchDefaults>>;
   workspaces(): Promise<Outcome<WorkspaceEntry[]>>;
   session(id: number): Promise<Outcome<Session>>;
@@ -963,6 +974,7 @@ export function createClient(t: Transport): Client {
     jobControl: (id, job, action) => t.send<Notices>("POST", `/api/v1/sessions/${id}/jobs/${job}/${encodeURIComponent(action)}`, undefined, undefined),
     answer: (id, ask, body) => t.send<Notices>("POST", `/api/v1/sessions/${id}/asks/${encodeURIComponent(ask)}/answer`, undefined, body),
     create: (body) => t.send<Created>("POST", "/api/v1/sessions", undefined, body),
+    findSessions: (query) => t.send<SessionMatch[]>("GET", "/api/v1/sessions", queryOf(query), undefined),
     launchDefaults: (query) => t.send<LaunchDefaults>("GET", "/api/v1/launch-defaults", queryOf(query), undefined),
     workspaces: () => t.send<WorkspaceEntry[]>("GET", "/api/v1/workspaces", undefined, undefined),
     session: (id) => t.send<Session>("GET", `/api/v1/sessions/${id}`, undefined, undefined),

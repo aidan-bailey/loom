@@ -83,6 +83,20 @@ type recordingBackend struct {
 	// commands, when set, is what ReadCommands answers: the loop holds a
 	// job that finishes with it, in place of the model's own reading.
 	commands *core.CommandsView
+
+	// beforeCreate, when set, runs before the loop takes a Create: what
+	// lands in the model between the layer's own checks and its Create.
+	beforeCreate func(ws core.WorkspaceID, spec core.NewInstance)
+}
+
+func (b *recordingBackend) Create(ws core.WorkspaceID, spec core.NewInstance, req core.ReqID) {
+	b.mu.Lock()
+	hook := b.beforeCreate
+	b.mu.Unlock()
+	if hook != nil {
+		hook(ws, spec)
+	}
+	b.Loop.Create(ws, spec, req)
 }
 
 // answerLatest is a hook for recordingBackend that answers the layer's

@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -363,6 +364,12 @@ func (l *Layer) resolveWorkspace(name string) (core.WorkspaceView, bool) {
 	if err := l.client.ReloadRegistry(); err != nil {
 		return core.WorkspaceView{}, false
 	}
+	return l.registeredWorkspace(name)
+}
+
+// registeredWorkspace is resolveWorkspace from the registry as the client
+// last read it, with no reread.
+func (l *Layer) registeredWorkspace(name string) (core.WorkspaceView, bool) {
 	for _, def := range l.client.Registry().Workspaces {
 		if def.Name == name {
 			return servedFor(def, l.client.Workspaces())
@@ -424,6 +431,89 @@ func (l *Layer) createSession(c *call, body createBody) (createdJSON, error) {
 			CreatedBy: owner, MCPServers: servers,
 		}, req)
 	})
+}
+
+// findSessionsParams is GET /api/v1/sessions's query.
+type findSessionsParams struct {
+	Workspace string `query:"workspace"`
+	Title     string `query:"title"`
+}
+
+// sessionMatchJSON is one session findSessions found: its ID and when its
+// record was made, to the nanosecond.
+type sessionMatchJSON struct {
+	ID        core.InstanceID `json:"id"`
+	CreatedAt string          `json:"created_at"`
+}
+
+// sessionMatchListJSON is GET /api/v1/sessions's answer, a JSON array.
+type sessionMatchListJSON []sessionMatchJSON
+
+// findSessions answers GET /api/v1/sessions?workspace=&title=: the sessions
+// of the workspace under the title, oldest first, so a caller whose create
+// got no clear answer can learn whether it landed and its ID. An integration
+// token sees only the sessions it created (an {id} route's ownership, which
+// integrationAuthed can't check here); a phone, the owner, sees every one.
+// The title is create's: trimmed, then matched exactly.
+func (l *Layer) findSessions(c *call, p findSessionsParams) (sessionMatchListJSON, error) {
+	ws, refused := l.lookupWorkspace(p.Workspace)
+	if refused != nil {
+		return nil, refused
+	}
+	title := strings.TrimSpace(p.Title)
+	if title == "" {
+		return nil, &statusError{http.StatusBadRequest, "title cannot be empty"}
+	}
+	owner, integration := callerToken(c.device)
+	var found []core.InstanceView
+	for _, v := range l.client.Views(ws.ID) {
+		if v.Title == title && (!integration || v.CreatedBy == owner) {
+			found = append(found, v)
+		}
+	}
+	slices.SortFunc(found, func(a, b core.InstanceView) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	out := sessionMatchListJSON{}
+	for _, v := range found {
+		out = append(out, sessionMatchJSON{ID: v.ID, CreatedAt: v.CreatedAt.UTC().Format(time.RFC3339Nano)})
+	}
+	return out, nil
+}
+
+// lookupWorkspace is the workspace a query's `workspace` names, taking what a
+// create's JSON takes. A query has no types, so a name is tried first: a
+// registered name made of digits alone then resolves as create's JSON string
+// does, where queryWorkspace would read it as an ID. Digits that name no
+// registered workspace are a served workspace's ID, as create's JSON number.
+// Digits that name one workspace and are another's ID are refused, and so are
+// digits while the registry can't be read, which could hold them as a name:
+// a lookup that guessed would answer for the wrong workspace.
+func (l *Layer) lookupWorkspace(s string) (core.WorkspaceView, *statusError) {
+	none := &statusError{http.StatusBadRequest, "workspace: no such workspace"}
+	if s == "" {
+		return core.WorkspaceView{}, none
+	}
+	if strings.Trim(s, "0123456789") != "" {
+		if v, ok := l.resolveWorkspace(s); ok {
+			return v, nil
+		}
+		return core.WorkspaceView{}, none
+	}
+	if err := l.client.ReloadRegistry(); err != nil {
+		return core.WorkspaceView{}, none
+	}
+	byName, named := l.registeredWorkspace(s)
+	byID, numbered := l.workspaceOf(json.RawMessage(s))
+	switch {
+	case named && numbered && byName.ID != byID.ID:
+		return core.WorkspaceView{}, &statusError{http.StatusBadRequest, fmt.Sprintf("workspace: %q is one workspace's name and another's ID", s)}
+	case named:
+		return byName, nil
+	case numbered:
+		return byID, nil
+	}
+	return core.WorkspaceView{}, none
 }
 
 // launchOptions are the options a new session in ws launches program with:

@@ -238,6 +238,16 @@ A control of one of the session's jobs (the job controls spec): `action` is `sta
 - Body: `CreateBody`
 - Response: `Created`
 
+### `GET /api/v1/sessions`
+
+`?workspace=<name or ID>&title=<title>`: the workspace's sessions under the title, so a caller whose create got no clear answer can learn whether it landed: `[{id, created_at}]` (RFC 3339 to the nanosecond, UTC), oldest first, `[]` for none. A token sees only the sessions it created, a phone every one. `workspace` is a registered name, or a served workspace's ID when it is all digits and no workspace has that name; the title is trimmed as create trims it, then matched exactly. A missing parameter, an unknown workspace, or digits that are one workspace's name and another's ID is 400.
+
+- Auth: the device cookie
+- Success: 200
+- Client: `findSessions`
+- Query: `FindSessionsParams`
+- Response: `SessionMatch[]`
+
 ### `GET /api/v1/launch-defaults`
 
 `?workspace=<id or name>` (all digits is an ID, anything else a registered name): what the new-session sheet pre-fills (`account`, `model`, `permission_mode`, `effort`) and the choices it offers (`accounts`, `models`, `permission_modes`, `efforts`), from the account registry, `config.ClaudeModelAliases()`, `config.ClaudePermissionModes` and `config.ClaudeEfforts`, so the app hard-codes none; and every account's plan usage as the stream's snapshot carries it (`usage`, `usage_stale_after_s`). An unknown workspace is 400.
@@ -615,6 +625,11 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `removed`: `number`
 - `hunks`: `Hunk[] | null`
 - `omitted`: `FileOmitted`
+
+### `FindSessionsParams`
+
+- `workspace`: `string`
+- `title`: `string`
 
 ### `Flow`
 
@@ -1061,6 +1076,11 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `usage`: `SessionUsage | null`
 - `interrupted_at?`: `string`
 - `undelivered`: `Undelivered[] | null`
+
+### `SessionMatch`
+
+- `id`: `number`
+- `created_at`: `string`
 
 ### `SessionUsage`
 

@@ -677,3 +677,8 @@ GET /api/v1/sessions/{id}/mockup/page resp=MockupPage ok=200
 MockupPage.changed: string
 MockupPage.html: string
 MockupPage.screen: string
+FindSessionsParams.title: string
+FindSessionsParams.workspace: string
+GET /api/v1/sessions query=FindSessionsParams resp=SessionMatch[] ok=200
+SessionMatch.created_at: string
+SessionMatch.id: number

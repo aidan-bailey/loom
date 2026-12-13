@@ -742,6 +742,7 @@ func TestRoutes_TheReadRoutesAreOnTheTable(t *testing.T) {
 		{http.MethodGet, "/api/v1/flows", "flows", http.StatusOK, nil, nil, reflect.TypeFor[flowsJSON]()},
 		{http.MethodGet, "/api/v1/workspaces", "workspaces", http.StatusOK, nil, nil, reflect.TypeFor[workspaceListJSON]()},
 		{http.MethodGet, "/api/v1/sessions/{id}", "session", http.StatusOK, nil, nil, reflect.TypeFor[sessionJSON]()},
+		{http.MethodGet, "/api/v1/sessions", "findSessions", http.StatusOK, reflect.TypeFor[findSessionsParams](), nil, reflect.TypeFor[sessionMatchListJSON]()},
 	})
 }
 
@@ -963,6 +964,7 @@ func TestRoutes_TheTableHoldsExactlyTheRoutesOfTheAPI(t *testing.T) {
 		"POST /api/v1/pair pair",
 		"GET /api/v1/push-key pushKey",
 		"POST /api/v1/sessions create",
+		"GET /api/v1/sessions findSessions",
 		"GET /api/v1/workspaces workspaces",
 		"GET /api/v1/sessions/{id} session",
 		"GET /api/v1/sessions/{id}/chats chats",
@@ -1202,6 +1204,7 @@ func TestRoutes_TheIntegrationFlagIsOnWeaversRoutesAndNothingElse(t *testing.T) 
 		"POST /api/v1/sessions/{id}/interrupt":               true,
 	}
 	readOnly := map[string]bool{
+		"GET /api/v1/sessions":                     true,
 		"GET /api/v1/workspaces":                   true,
 		"GET /api/v1/launch-defaults":              true,
 		"GET /api/v1/sessions/{id}":                true,
