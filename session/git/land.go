@@ -25,7 +25,12 @@ type Landing struct {
 // nowhere it moves the ref with a compare-and-swap `update-ref`. It writes no
 // commit, stash, merge commit or reset, and every refusal leaves both trees
 // and every ref as they were.
-func (g *GitWorktree) Land() (Landing, error) {
+//
+// A non-empty reviewed is the full SHA of the tip the owner read the diff at
+// (Patch.Head): Land refuses when the tip is another commit, and the tip it
+// compares is the one it fast-forwards to, so a commit made meanwhile never
+// lands with it. "" lands whatever the tip is.
+func (g *GitWorktree) Land(reviewed string) (Landing, error) {
 	baseTip, name, err := ResolveBaseCommit(g.repoPath, config.LoadConfigFrom(g.configDir).GetBaseBranch(), g.runner)
 	if err != nil {
 		return Landing{}, fmt.Errorf("resolve the base branch: %w", err)
@@ -59,11 +64,13 @@ func (g *GitWorktree) Land() (Landing, error) {
 		return Landing{}, fmt.Errorf("the worktree has %d uncommitted %s: commit or push them first", n, noun)
 	}
 
-	out, err := g.runGitStdout(g.repoPath, "rev-parse", "--verify", "refs/heads/"+g.branchName+"^{commit}")
+	tip, err := g.BranchTip()
 	if err != nil {
-		return Landing{}, fmt.Errorf("resolve the session branch: %w", err)
+		return Landing{}, err
 	}
-	tip := strings.TrimSpace(out)
+	if reviewed != "" && tip != reviewed {
+		return Landing{}, fmt.Errorf("the branch moved since it was reviewed: its tip is %s, not %s", shortSHA(tip), shortSHA(reviewed))
+	}
 	if start := g.GetBaseCommitSHA(); start != "" && tip == start {
 		return Landing{}, errors.New("the branch has no commits to land")
 	}
@@ -117,6 +124,25 @@ func (g *GitWorktree) Land() (Landing, error) {
 		return Landing{}, fmt.Errorf("read %s after landing: %w", name, err)
 	}
 	return Landing{Base: name, Head: strings.TrimSpace(head)}, nil
+}
+
+// BranchTip returns the full SHA of the session branch's tip, the commit
+// Land fast-forwards the base to. It reads the branch's ref, not the
+// worktree's HEAD, and takes no lock.
+func (g *GitWorktree) BranchTip() (string, error) {
+	out, err := g.runGitStdout(g.repoPath, "rev-parse", "--verify", "refs/heads/"+g.branchName+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("resolve the session branch: %w", err)
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// shortSHA is sha cut to 12 characters for a message, whole when shorter.
+func shortSHA(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
 }
 
 // isAncestor reports whether ancestor is reachable from descendant. Exit

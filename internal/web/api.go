@@ -182,13 +182,38 @@ type landedJSON struct {
 	Notices []noticeJSON `json:"notices"`
 }
 
-// landSession lands the session's branch on its local base branch.
-func (l *Layer) landSession(c *call, _ struct{}) (landedJSON, error) {
+// landBody is POST /api/v1/sessions/{id}/land's optional body. Head is the
+// head the diff answered, the tip the owner reviewed; "" lands whatever the
+// tip is.
+type landBody struct {
+	Head string `json:"head"`
+}
+
+// isFullSHA reports whether s is a full commit SHA as git prints it: 40
+// (SHA-1) or 64 (SHA-256) lowercase hex characters.
+func isFullSHA(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// landSession lands the session's branch on its local base branch; with a
+// head, only while the branch's tip is still that commit (core.Land).
+func (l *Layer) landSession(c *call, body landBody) (landedJSON, error) {
 	id, err := c.session()
 	if err != nil {
 		return landedJSON{}, err
 	}
-	notes, reply, err := c.request(func(req core.ReqID) { l.client.Land(id, req) })
+	if body.Head != "" && !isFullSHA(body.Head) {
+		return landedJSON{}, &statusError{http.StatusBadRequest, "head: want the full SHA the diff answered, 40 or 64 lowercase hex characters"}
+	}
+	notes, reply, err := c.request(func(req core.ReqID) { l.client.Land(id, body.Head, req) })
 	if err != nil {
 		return landedJSON{}, err
 	}

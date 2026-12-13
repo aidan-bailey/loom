@@ -413,6 +413,7 @@ func TestGenTS_RefusesAMalformedRoute(t *testing.T) {
 		{"a page route with a response", web.ContractRoute{Method: "GET", Path: "/api/v1/x", Client: "x", OK: 200, Page: true, Resp: pair}, "a page route has no query, body or response type"},
 		{"a path value called body", web.ContractRoute{Method: "POST", Path: "/api/v1/{body}", Client: "x", OK: 200, Resp: pair}, "a path value cannot be called \"body\""},
 		{"a path with a stray brace", web.ContractRoute{Method: "GET", Path: "/api/v1/{id", Client: "x", OK: 200, Resp: pair}, "a path value must be a plain {name}"},
+		{"an optional body with no body type", web.ContractRoute{Method: "POST", Path: "/api/v1/x", Client: "x", OK: 200, OptionalBody: true, Resp: pair}, "an optional body needs a body type"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, err := build(route(tc.r))
@@ -505,6 +506,23 @@ func TestGenerate_AWorkerRouteCarriesAWorkerFlag(t *testing.T) {
 	assert.Contains(t, out.Fields, "GET /api/v1/w/{job}/part ok=200 worker page")
 	assert.Contains(t, out.Fields, "GET /api/v1/b/{id}/view ok=200 page", "a browser route carries no flag")
 	assert.Contains(t, out.Fields, "GET /api/v1/o/binary ok=200 open page")
+}
+
+// TestGenerate_AnOptionalBodyIsOptionalInEveryFile: the client may leave
+// the body out, the reference says so, and api.fields pins the route with
+// body?= so a body that turns required is a line deleted by hand.
+func TestGenerate_AnOptionalBodyIsOptionalInEveryFile(t *testing.T) {
+	c := mini(reflect.TypeFor[pairJSON]())
+	c.Routes = append(c.Routes, web.ContractRoute{Method: "POST", Path: "/api/v1/pair", Client: "pair", OK: 200, Doc: "Pairs.", Body: reflect.TypeFor[pairBody](), OptionalBody: true, Resp: reflect.TypeFor[pairJSON]()})
+
+	out, err := Generate(c, nil)
+	require.NoError(t, err)
+
+	ts := string(out.GenTS)
+	assert.Contains(t, ts, "  pair(body?: PairBody): Promise<Outcome<Pair>>;\n")
+	assert.Contains(t, ts, "    pair: (body) => t.send<Pair>(\"POST\", \"/api/v1/pair\", undefined, body),\n")
+	assert.Contains(t, string(out.WebAPI), "- Client: `pair`\n- Body (optional): `PairBody`\n- Response: `Pair`\n")
+	assert.Contains(t, out.Fields, "POST /api/v1/pair body?=PairBody resp=Pair ok=200")
 }
 
 func TestGenerate_WritesTheFieldLines(t *testing.T) {

@@ -15,9 +15,10 @@ type landResult struct {
 }
 
 // landInst returns the job landing inst's branch on its local base branch,
-// reporting a landResult. It reads no model state: the instance's own
-// worktree does the git work.
-func (m *Model) landInst(inst *session.Instance) Job {
+// reporting a landResult; a non-empty head is the tip the owner reviewed,
+// which the branch must still be at (GitWorktree.Land). It reads no model
+// state: the instance's own worktree does the git work.
+func (m *Model) landInst(inst *session.Instance, head string) Job {
 	selected := inst
 	return func() any {
 		worktree, err := selected.GetGitWorktree()
@@ -29,7 +30,7 @@ func (m *Model) landInst(inst *session.Instance) Job {
 			// panic.
 			return landResult{err: fmt.Errorf("land: %s has no worktree", selected.Title)}
 		}
-		landing, err := worktree.Land()
+		landing, err := worktree.Land(head)
 		if err != nil {
 			return landResult{err: fmt.Errorf("land %s: %w", selected.Title, err)}
 		}

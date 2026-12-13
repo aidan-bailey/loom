@@ -214,6 +214,49 @@ func TestTyped_ABodyThatDecodesReachesTheHandlerAndAGETReadsItsQuery(t *testing.
 	assert.JSONEq(t, `{"text":"a/b"}`, rec.Body.String())
 }
 
+// TestTyped_AnOptionalBodyMayBeAbsentAndIsOtherwiseDecodedAsAnyOther: an
+// empty body reaches the handler as the zero value, and any other body is
+// held to readJSON's rules, an unknown field included.
+func TestTyped_AnOptionalBodyMayBeAbsentAndIsOtherwiseDecodedAsAnyOther(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"absent", "", `{"text":""}`},
+		{"blank", " \n", `{"text":""}`},
+		{"empty object", "{}", `{"text":""}`},
+		{"a value", `{"text":"hello"}`, `{"text":"hello"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, _ := newRouteLayer()
+			rt := typed(l, spec{method: http.MethodPost, path: "/api/v1/echo", log: "echo", client: "echo", ok: http.StatusOK, optionalBody: true},
+				func(c *call, in echoBody) (echoOut, error) { return echoOut{Text: in.Text}, nil })
+
+			rec := serveRoute(rt, http.MethodPost, "/api/v1/echo", tc.body)
+
+			assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.JSONEq(t, tc.want, rec.Body.String())
+		})
+	}
+	for _, tc := range []struct{ name, body string }{
+		{"not JSON", "not json"},
+		{"a field the route does not take", `{"text":"x","extra":1}`},
+		{"two values", `{} {}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, _ := newRouteLayer()
+			called := false
+			rt := typed(l, spec{method: http.MethodPost, path: "/api/v1/echo", log: "echo", client: "echo", ok: http.StatusOK, optionalBody: true},
+				func(c *call, in echoBody) (echoOut, error) {
+					called = true
+					return echoOut{}, nil
+				})
+
+			rec := serveRoute(rt, http.MethodPost, "/api/v1/echo", tc.body)
+
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.False(t, called)
+		})
+	}
+}
+
 func TestTyped_ARouteThatTakesNeitherDecodesNothing(t *testing.T) {
 	l, _ := newRouteLayer()
 	rt := typed(l, spec{method: http.MethodPost, path: "/api/v1/echo", log: "echo", client: "echo", ok: http.StatusOK},
@@ -860,7 +903,7 @@ func TestRoutes_TheActionRoutesAreOnTheTable(t *testing.T) {
 		{http.MethodPost, "/api/v1/sessions/{id}/asks/{ask}/answer", "answer", http.StatusOK, nil, reflect.TypeFor[answerBody](), reflect.TypeFor[noticesJSON]()},
 		{http.MethodPost, "/api/v1/sessions/{id}/jobs/{job}/{action}", "jobControl", http.StatusOK, nil, nil, reflect.TypeFor[noticesJSON]()},
 		{http.MethodPost, "/api/v1/sessions", "create", http.StatusCreated, nil, reflect.TypeFor[createBody](), reflect.TypeFor[createdJSON]()},
-		{http.MethodPost, "/api/v1/sessions/{id}/land", "land", http.StatusOK, nil, nil, reflect.TypeFor[landedJSON]()},
+		{http.MethodPost, "/api/v1/sessions/{id}/land", "land", http.StatusOK, nil, reflect.TypeFor[landBody](), reflect.TypeFor[landedJSON]()},
 		{http.MethodPost, "/api/v1/sessions/{id}/interrupt", "interrupt", http.StatusOK, nil, nil, reflect.TypeFor[interruptedJSON]()},
 		{http.MethodGet, "/api/v1/launch-defaults", "launchDefaults", http.StatusOK, reflect.TypeFor[launchDefaultsParams](), nil, reflect.TypeFor[launchDefaultsJSON]()},
 	})

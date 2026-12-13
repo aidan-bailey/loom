@@ -83,6 +83,34 @@ func TestReadJSON(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.want)
 		})
 	}
+
+	// readOptionalJSON lets the body be empty and holds any other to every
+	// rule above.
+	for _, tc := range []struct{ name, body, want string }{
+		{"optional: nothing", ``, ""},
+		{"optional: only white space", " \n", ""},
+		{"optional: one object", `{"code": "K7QM"}`, ""},
+		{"optional: a field the route does not take", `{"extra": 1}`, `unknown field "extra"`},
+		{"optional: two objects", `{} {}`, "more than one JSON value"},
+		{"optional: not JSON", `not json`, "the body is not the JSON this route takes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(tc.body))
+			var got body
+			err := readOptionalJSON(req, &got)
+			if tc.want != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.want)
+				return
+			}
+			require.NoError(t, err)
+			if strings.TrimSpace(tc.body) == "" {
+				assert.Equal(t, body{}, got, "an empty body leaves the value as it was")
+			} else {
+				assert.Equal(t, "K7QM", got.Code)
+			}
+		})
+	}
 }
 
 // guardOrigin is the origin the guard tests enforce.

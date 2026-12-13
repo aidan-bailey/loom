@@ -87,9 +87,12 @@ type stepJSON struct {
 	Finished bool      `json:"finished"`
 }
 
-// patchJSON is a session's diff (git.Patch) as the app reads it.
+// patchJSON is a session's diff (git.Patch) as the app reads it. Head is the
+// session branch's tip when it was read, which a land may name to land only
+// that commit.
 type patchJSON struct {
 	Base  string     `json:"base"`
+	Head  string     `json:"head"`
 	Files []fileJSON `json:"files"`
 }
 
@@ -168,7 +171,7 @@ func turnsOf(p transcript.Page) turnsJSON {
 
 // patchOf is a patch as the app reads it, with every list non-null.
 func patchOf(p git.Patch) patchJSON {
-	out := patchJSON{Base: p.Base, Files: make([]fileJSON, 0, len(p.Files))}
+	out := patchJSON{Base: p.Base, Head: p.Head, Files: make([]fileJSON, 0, len(p.Files))}
 	for _, f := range p.Files {
 		fj := fileJSON{
 			Path: f.Path, OldPath: f.OldPath, Status: fileStatus(f.Status), Binary: f.Binary,

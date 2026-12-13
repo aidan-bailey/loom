@@ -80,6 +80,7 @@ function draw(session: Session) {
 function patchOf(...files: Partial<File>[]): Patch {
   return {
     base: "a1b2c3d4e5f6",
+    head: "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5",
     files: files.map((over) => ({
       path: "a.go",
       old_path: "",
@@ -147,21 +148,27 @@ describe("Changes: the sub-line, loading and errors", () => {
   });
 
   it("says no changes since the base for an empty patch", async () => {
-    diff.mockResolvedValue(ok({ base: "a1b2c3d4e5f6", files: [] }));
+    diff.mockResolvedValue(
+      ok({ base: "a1b2c3d4e5f6", head: "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5", files: [] }),
+    );
     const view = draw(show());
     await settle();
     expect(screen.getByText("No changes since a1b2c3d.")).toBeTruthy();
     view.unmount();
     queryClient.clear();
 
-    diff.mockResolvedValue(ok({ base: "a1b2c3d4e5f6", files: null }));
+    diff.mockResolvedValue(
+      ok({ base: "a1b2c3d4e5f6", head: "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5", files: null }),
+    );
     const second = draw(show());
     await settle();
     expect(screen.getByText("No changes since a1b2c3d.")).toBeTruthy();
     second.unmount();
     queryClient.clear();
 
-    diff.mockResolvedValue(ok({ base: "", files: [] }));
+    diff.mockResolvedValue(
+      ok({ base: "", head: "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5", files: [] }),
+    );
     draw(show());
     await settle();
     expect(screen.getByText("No changes.")).toBeTruthy();
@@ -463,7 +470,11 @@ describe("Changes: an open file", () => {
   it("a lone file's hunks are drawn on the first load", async () => {
     const pane = fixturePatch().files?.[0];
     if (pane === undefined) throw new Error("the canned patch holds no file");
-    await drawPatch({ base: "a1b2c3d4e5f6", files: [pane] });
+    await drawPatch({
+      base: "a1b2c3d4e5f6",
+      head: "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5",
+      files: [pane],
+    });
     expect(screen.getByText("@@ -88,9 +88,12 @@")).toBeTruthy();
   });
 

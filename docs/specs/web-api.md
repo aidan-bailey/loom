@@ -71,11 +71,12 @@ The push request of the session: 200 with its notices, 409 with the model's own 
 
 ### `POST /api/v1/sessions/{id}/land`
 
-Fast-forwards the workspace's base branch (the one sessions are cut from) to the session branch's tip in the local repository, pushing nothing; the repository's post-merge hook runs in a checked-out base. `{base, head, already, notices}`, `already` when the branch was on it before. Refused with the model's 409 and its words, changing nothing: a paused, unstarted or busy session, uncommitted files in the session or the base checkout, a branch with no commits or not cut from the base, a base that moved or is being rebased or bisected, no local base branch. Past 30 s it is 202 `{"pending": true}` for a phone and 503 for a token.
+Fast-forwards the workspace's local base branch to the session branch's tip, pushing nothing; a checked-out base runs its post-merge hook. An optional `{head}` (the diff's `head`) lands only that commit, 400 unless 40 or 64 lowercase hex; no body or an empty `head` lands any tip. `{base, head, already, notices}`, `already` if the branch was on it before. Refused with the model's 409 and its words, changing nothing: a tip other than `head`, a paused, unstarted or busy session, uncommitted files in either tree, a branch with no commits or not cut from the base, a base that moved, being rebased or bisected, or none local. Past 30 s it is 202 `{"pending": true}` for a phone and 503 for a token.
 
 - Auth: the device cookie
 - Success: 200
 - Client: `land`
+- Body (optional): `LandBody`
 - Response: `Landed`
 
 ### `POST /api/v1/sessions/{id}/interrupt`
@@ -124,7 +125,7 @@ A download, not a page: the session's chat archive, every file of its Claude pro
 
 ### `GET /api/v1/sessions/{id}/diff`
 
-The session's worktree diff against its base commit: `{base, files}`, a file `{path, old_path, status, binary, added, removed, hunks, omitted}`. A diff keeps at most 1 MiB of lines, 5,000 lines a file and 2,000 bytes a line; `omitted` is `lines` or `budget` when a file's hunks were dropped.
+The session's worktree diff against its base commit: `{base, head, files}`, `head` the full SHA of the session branch's tip, read before the diff, a file `{path, old_path, status, binary, added, removed, hunks, omitted}`. A diff keeps at most 1 MiB of lines, 5,000 lines a file and 2,000 bytes a line; `omitted` is `lines` or `budget` when a file's hunks were dropped.
 
 - Auth: the device cookie
 - Success: 200
@@ -865,6 +866,10 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `worker`: `string`
 - `credential`: `string`
 
+### `LandBody`
+
+- `head?`: `string`
+
 ### `Landed`
 
 - `base`: `string`
@@ -985,6 +990,7 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 ### `Patch`
 
 - `base`: `string`
+- `head`: `string`
 - `files`: `File[] | null`
 
 ### `Plan`

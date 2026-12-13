@@ -524,14 +524,16 @@ func (m *Model) Push(id InstanceID, req ReqID) {
 }
 
 // Land lands the session id's branch on its local base branch (landInst),
-// answering with the Reply's Landing. Refused as the diff read is
-// (precondition): a gutted tree would answer for the enclosing repository.
-func (m *Model) Land(id InstanceID, req ReqID) {
+// answering with the Reply's Landing. A non-empty head is the full SHA the
+// requester reviewed (the diff's Head): the landing refuses a branch whose
+// tip is another commit. Refused as the diff read is (precondition): a
+// gutted tree would answer for the enclosing repository.
+func (m *Model) Land(id InstanceID, head string, req ReqID) {
 	inst, _, ok := m.admit(opLand, id, req)
 	if !ok {
 		return
 	}
-	m.spawn(m.track(req, id, m.landInst(inst)))
+	m.spawn(m.track(req, id, m.landInst(inst, head)))
 }
 
 // SendPrompt types text into the session id's pane and presses Enter

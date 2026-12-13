@@ -38,6 +38,7 @@ Facts the rules in `internal/web/CLAUDE.md` rest on, by topic.
 
 - Route table: `readQuery` fills only `string` fields, and a plain `string` field gives the app no union to check.
 - `api.fields`: the generator only appends to it, so removing a line is a hand edit a review sees.
+- A body for a route that took none: a route whose `In` is `struct{}` never reads its body, so a field a caller sends there is ignored, not a 400. Give the route a body type and `optionalBody: true` (`readOptionalJSON` lets the body be empty, the generated client's `body?` lets the app leave it out), so an older caller that sends none still works; the route's `api.fields` line becomes `body?=…` and the old line is deleted by hand. `POST …/land`'s `{head}` (ADEVT-913) is the model.
 
 **Workers and push**
 

@@ -40,7 +40,7 @@ func readFile(t *testing.T, path string) string {
 func TestLand_FastForwardsTheCheckedOutBase(t *testing.T) {
 	g, repo, tree := landFixture(t)
 
-	got, err := g.Land()
+	got, err := g.Land("")
 	require.NoError(t, err)
 	assert.Equal(t, Landing{Base: "main", Head: revParse(t, tree, "HEAD")}, got)
 	assert.Equal(t, got.Head, revParse(t, repo, "refs/heads/main"))
@@ -53,7 +53,7 @@ func TestLand_MovesTheRefWhenTheBaseIsCheckedOutNowhere(t *testing.T) {
 	oldBase := revParse(t, repo, "HEAD")
 	runGit(t, repo, "checkout", "-q", "--detach")
 
-	got, err := g.Land()
+	got, err := g.Land("")
 	require.NoError(t, err)
 	assert.Equal(t, revParse(t, tree, "HEAD"), got.Head)
 	assert.Equal(t, got.Head, revParse(t, repo, "refs/heads/main"))
@@ -61,17 +61,102 @@ func TestLand_MovesTheRefWhenTheBaseIsCheckedOutNowhere(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(repo, "a.txt"))
 }
 
+func TestLand_LandsTheHeadItWasGivenWhenItIsTheTip(t *testing.T) {
+	g, repo, tree := landFixture(t)
+	tip := revParse(t, tree, "HEAD")
+
+	got, err := g.Land(tip)
+	require.NoError(t, err)
+	assert.Equal(t, Landing{Base: "main", Head: tip}, got)
+	assert.Equal(t, tip, revParse(t, repo, "refs/heads/main"))
+}
+
+// TestLand_RefusesAHeadThatIsNotTheTipAndChangesNothing: the agent committed
+// after the owner read the diff, so the branch's tip is not the head they
+// reviewed; landing it would land, and run the post-merge hook on, work
+// nobody read.
+func TestLand_RefusesAHeadThatIsNotTheTipAndChangesNothing(t *testing.T) {
+	g, repo, tree := landFixture(t)
+	reviewed := revParse(t, tree, "HEAD")
+	commitFile(t, tree, "later.txt", "later")
+	tip := revParse(t, tree, "HEAD")
+	before := revParse(t, repo, "refs/heads/main")
+
+	_, err := g.Land(reviewed)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "the branch moved since it was reviewed: its tip is "+tip[:12]+", not "+reviewed[:12])
+	unchanged(t, repo, before)
+	assert.Equal(t, tip, revParse(t, repo, "refs/heads/s"), "the session branch stays where the agent put it")
+	assert.Empty(t, gitOut(t, repo, "status", "--porcelain"))
+	assert.NoFileExists(t, filepath.Join(repo, "a.txt"))
+}
+
+// branchMovingRunner has the agent commit on the session branch just before
+// the merge runs, after Land resolved the tip it compares.
+type branchMovingRunner struct {
+	CommandRunner
+	t    *testing.T
+	tree string
+	done bool
+}
+
+func (r *branchMovingRunner) CombinedOutput(c *exec.Cmd) ([]byte, error) {
+	if !r.done && hasArgs(c, "merge", "--ff-only") {
+		r.done = true
+		commitFile(r.t, r.tree, "later.txt", "later")
+	}
+	return r.CommandRunner.CombinedOutput(c)
+}
+
+// TestLand_LandsTheHeadItComparedNotALaterTip: a commit that lands on the
+// branch between the comparison and the merge stays off the base, as the
+// commit compared is the one fast-forwarded to.
+func TestLand_LandsTheHeadItComparedNotALaterTip(t *testing.T) {
+	g, repo, tree := landFixture(t)
+	reviewed := revParse(t, tree, "HEAD")
+	g.runner = &branchMovingRunner{CommandRunner: g.runner, t: t, tree: tree}
+
+	got, err := g.Land(reviewed)
+	require.NoError(t, err)
+	assert.Equal(t, reviewed, got.Head)
+	assert.Equal(t, reviewed, revParse(t, repo, "refs/heads/main"))
+	assert.NotEqual(t, reviewed, revParse(t, repo, "refs/heads/s"), "the agent's later commit is on the branch")
+	assert.NoFileExists(t, filepath.Join(repo, "later.txt"))
+}
+
+func TestBranchTip_IsTheSessionBranchsTip(t *testing.T) {
+	g, repo, tree := landFixture(t)
+
+	got, err := g.BranchTip()
+	require.NoError(t, err)
+	assert.Equal(t, revParse(t, repo, "refs/heads/s"), got)
+	assert.Len(t, got, 40)
+
+	commitFile(t, tree, "later.txt", "later")
+	got, err = g.BranchTip()
+	require.NoError(t, err)
+	assert.Equal(t, revParse(t, tree, "HEAD"), got)
+}
+
+func TestBranchTip_AMissingBranchIsAnError(t *testing.T) {
+	g, repo, tree := landFixture(t)
+	g = NewGitWorktreeFromStorage(repo, tree, "s", "gone", g.GetBaseCommitSHA(), false, t.TempDir())
+
+	_, err := g.BranchTip()
+	assert.ErrorContains(t, err, "resolve the session branch")
+}
+
 func TestLand_RefusesUncommittedWorkInTheSessionAndChangesNothing(t *testing.T) {
 	g, repo, tree := landFixture(t)
 	before := revParse(t, repo, "refs/heads/main")
 	require.NoError(t, os.WriteFile(filepath.Join(tree, "b.txt"), []byte("b"), 0644))
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "the worktree has 1 uncommitted file: commit or push them first")
 
 	require.NoError(t, os.WriteFile(filepath.Join(tree, "a.txt"), []byte("a2"), 0644))
-	_, err = g.Land()
+	_, err = g.Land("")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "the worktree has 2 uncommitted files: commit or push them first")
 
@@ -86,7 +171,7 @@ func TestLand_CountsUntrackedFilesWhateverTheUsersStatusConfigSays(t *testing.T)
 	runGit(t, repo, "config", "status.showUntrackedFiles", "no")
 	require.NoError(t, os.WriteFile(filepath.Join(tree, "u.txt"), []byte("u"), 0644))
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "the worktree has 1 uncommitted file: commit or push them first")
 	unchanged(t, repo, before)
@@ -108,7 +193,7 @@ func TestLand_TheMergeOutlastsTheTickBudget(t *testing.T) {
 	gitTimeout = 2 * time.Second
 	t.Cleanup(func() { gitTimeout = old })
 
-	got, err := g.Land()
+	got, err := g.Land("")
 	require.NoError(t, err)
 	assert.Equal(t, got.Head, revParse(t, repo, "refs/heads/main"))
 }
@@ -119,7 +204,7 @@ func TestLand_IgnoredFilesInTheSessionDoNotBlock(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(tree, "build"), 0755))
 	require.NoError(t, os.WriteFile(filepath.Join(tree, "build", "out"), []byte("x"), 0644))
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.NoError(t, err)
 }
 
@@ -129,7 +214,7 @@ func TestLand_RefusesWhenTheBaseMoved(t *testing.T) {
 	before := revParse(t, repo, "refs/heads/main")
 	treeHead := revParse(t, tree, "HEAD")
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "the branch is behind main: merge main into the session first")
 	unchanged(t, repo, before)
@@ -141,7 +226,7 @@ func TestLand_RefusesADirtyBaseCheckout(t *testing.T) {
 	before := revParse(t, repo, "refs/heads/main")
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "README.md"), []byte("changed"), 0644))
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "main is checked out at ")
 	assert.ErrorContains(t, err, " with uncommitted changes")
@@ -152,13 +237,13 @@ func TestLand_RefusesADirtyBaseCheckout(t *testing.T) {
 func TestLand_UntrackedFilesInTheBaseCheckout(t *testing.T) {
 	g, repo, _ := landFixture(t)
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "other.txt"), []byte("o"), 0644))
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.NoError(t, err)
 
 	g, repo, _ = landFixture(t)
 	before := revParse(t, repo, "refs/heads/main")
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.txt"), []byte("mine"), 0644))
-	_, err = g.Land()
+	_, err = g.Land("")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "fast-forward main at ")
 	unchanged(t, repo, before)
@@ -169,15 +254,15 @@ func TestLand_AlreadyLandedAnswersWithoutChange(t *testing.T) {
 	g, repo, tree := landFixture(t)
 	tip := revParse(t, tree, "HEAD")
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.NoError(t, err)
-	got, err := g.Land()
+	got, err := g.Land("")
 	require.NoError(t, err)
 	assert.Equal(t, Landing{Base: "main", Head: tip, Already: true}, got)
 
 	commitFile(t, repo, "n.txt", "n")
 	before := revParse(t, repo, "refs/heads/main")
-	got, err = g.Land()
+	got, err = g.Land("")
 	require.NoError(t, err)
 	assert.True(t, got.Already)
 	assert.Equal(t, before, got.Head)
@@ -191,7 +276,7 @@ func TestLand_RefusesABranchWithNoCommitsOfItsOwn(t *testing.T) {
 	runGit(t, repo, "worktree", "add", "-b", "s", tree)
 	g := NewGitWorktreeFromStorage(repo, tree, "s", "s", base, false, t.TempDir())
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "the branch has no commits to land")
 	unchanged(t, repo, base)
@@ -207,7 +292,7 @@ func TestLand_RefusesABaseOnlyOnOrigin(t *testing.T) {
 	writeConfig(t, configDir, `{"base_branch":"release"}`)
 	g := NewGitWorktreeFromStorage(repo, tree, "s", "s", base, false, configDir)
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "has no local base branch to land on")
 	assert.False(t, localBranchExists(t, repo, "release"))
@@ -241,7 +326,7 @@ func TestLand_RefusesABaseBeingRebasedInTheOwnersCheckout(t *testing.T) {
 	before := revParse(t, repo, "refs/heads/main")
 	headBefore := revParse(t, repo, "HEAD")
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "main is being rebased or bisected at ")
 	unchanged(t, repo, before)
@@ -255,7 +340,7 @@ func TestLand_RefusesABaseBeingBisectedOnADetachedHead(t *testing.T) {
 	runGit(t, repo, "checkout", "-q", "--detach")
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "BISECT_START"), []byte("main\n"), 0644))
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "main is being rebased or bisected at ")
 	unchanged(t, repo, before)
@@ -267,7 +352,7 @@ func TestLand_ADetachedCheckoutThatIsNotRebasingDoesNotBlock(t *testing.T) {
 	runGit(t, repo, "checkout", "-q", "--detach")
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "BISECT_START"), []byte("other\n"), 0644))
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.NoError(t, err)
 }
 
@@ -283,7 +368,7 @@ func TestLand_RefusesASessionNotCutFromTheBase(t *testing.T) {
 	before := revParse(t, repo, "refs/heads/main")
 	g := NewGitWorktreeFromStorage(repo, tree, "s", "s", cutFrom, false, t.TempDir())
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "the session was not cut from main")
 	unchanged(t, repo, before)
@@ -300,7 +385,7 @@ func TestLand_RefusesAnOriginHeadBaseThatExistsOnlyOnOrigin(t *testing.T) {
 	mainBefore := revParse(t, repo, "refs/heads/main")
 	g := NewGitWorktreeFromStorage(repo, tree, "s", "s", base, false, t.TempDir())
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "has no local base branch to land on")
 	assert.False(t, localBranchExists(t, repo, "release"))
@@ -330,7 +415,7 @@ func TestLand_ReportsWhereTheBaseIsWhenItMovedPastTheTipMeanwhile(t *testing.T) 
 	g, repo, tree := landFixture(t)
 	g.runner = &movingRunner{CommandRunner: g.runner, t: t, repo: repo, tip: revParse(t, tree, "HEAD")}
 
-	got, err := g.Land()
+	got, err := g.Land("")
 	require.NoError(t, err)
 	assert.Equal(t, revParse(t, repo, "refs/heads/main"), got.Head)
 	assert.NotEqual(t, revParse(t, tree, "HEAD"), got.Head)
@@ -342,7 +427,7 @@ func TestLand_RefusesWhenTheBaseIsNoLongerCheckedOut(t *testing.T) {
 	runGit(t, repo, "branch", "other")
 	g.runner = &switchingRunner{CommandRunner: g.runner, t: t, repo: repo}
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "main is no longer checked out at ")
 	unchanged(t, repo, before)
@@ -399,7 +484,7 @@ func TestLand_StatusReadsTakeNoOptionalLocks(t *testing.T) {
 	rec := &envRecorder{CommandRunner: g.runner}
 	g.runner = rec
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.NoError(t, err)
 	require.Len(t, rec.statusEnvs, 2, "the session's status and the base checkout's")
 	for _, env := range rec.statusEnvs {
@@ -429,7 +514,7 @@ func TestLand_TheMergeNeverAutostashes(t *testing.T) {
 	rec := &mergeRecorder{CommandRunner: g.runner}
 	g.runner = rec
 
-	_, err := g.Land()
+	_, err := g.Land("")
 	require.NoError(t, err)
 	require.Len(t, rec.merges, 1)
 	assert.Contains(t, rec.merges[0], "--no-autostash")

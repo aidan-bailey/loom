@@ -53,7 +53,7 @@ func TestLand_RepliesWithTheLanding(t *testing.T) {
 	inst, tip := landInst(t, repo, "lander")
 	m, id := landModel(t, inst)
 
-	m.Land(id, 7)
+	m.Land(id, "", 7)
 	rs := replies(run(m, m.Drain()))
 	require.Len(t, rs, 1)
 	require.NoError(t, rs[0].Err)
@@ -70,7 +70,7 @@ func TestLand_ARefusalRepliesAndIsANotice(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(inst.GetWorktreePath(), "stray.txt"), []byte("x"), 0o644))
 	before := revParse(t, repo, "main")
 
-	m.Land(id, 8)
+	m.Land(id, "", 8)
 	out := run(m, m.Drain())
 	const text = "land lander: the worktree has 1 uncommitted file: commit or push them first"
 	rs := replies(out)
@@ -86,6 +86,32 @@ func TestLand_ARefusalRepliesAndIsANotice(t *testing.T) {
 	assert.Equal(t, []string{text}, notices)
 	assert.Equal(t, before, revParse(t, repo, "main"), "a refusal moves nothing")
 	assert.NotEqual(t, tip, before)
+}
+
+// TestLand_AHeadThatIsNotTheTipIsRefused: the head a request carries reaches
+// the landing, which refuses a branch that moved since it was reviewed.
+func TestLand_AHeadThatIsNotTheTipIsRefused(t *testing.T) {
+	repo := gitRepo(t)
+	inst, reviewed := landInst(t, repo, "lander")
+	tree := inst.GetWorktreePath()
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "later.txt"), []byte("later\n"), 0o644))
+	runGit(t, tree, "add", "later.txt")
+	runGit(t, tree, "commit", "-qm", "later")
+	tip := revParse(t, tree, "HEAD")
+	m, id := landModel(t, inst)
+	before := revParse(t, repo, "main")
+
+	m.Land(id, reviewed, 9)
+	rs := replies(run(m, m.Drain()))
+	require.Len(t, rs, 1)
+	require.EqualError(t, rs[0].Err, "land lander: the branch moved since it was reviewed: its tip is "+tip[:12]+", not "+reviewed[:12])
+	assert.Equal(t, before, revParse(t, repo, "main"), "a refusal moves nothing")
+
+	m.Land(id, tip, 10)
+	rs = replies(run(m, m.Drain()))
+	require.Len(t, rs, 1)
+	require.NoError(t, rs[0].Err)
+	assert.Equal(t, git.Landing{Base: "main", Head: tip}, rs[0].Landing)
 }
 
 func TestDeliverLand_ASuccessIsNoNotice(t *testing.T) {

@@ -80,7 +80,11 @@ type Core interface {
 	Recover(id InstanceID, req ReqID)
 	Merge(target, source InstanceID, req ReqID)
 	Push(id InstanceID, req ReqID)
-	Land(id InstanceID, req ReqID)
+	// Land fast-forwards the session's local base branch to its branch's
+	// tip; a non-empty head (the diff's Head) refuses a tip that moved since.
+	// An older server ignores head and lands unchecked, so only a client of
+	// the same build (the daemon's own web layer) sends it.
+	Land(id InstanceID, head string, req ReqID)
 	SendPrompt(id InstanceID, text string, req ReqID)
 	Send(id InstanceID, msg Message, req ReqID)
 	// Interrupt cuts the session's running turn through its loom mod; the

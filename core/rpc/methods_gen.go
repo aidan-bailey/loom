@@ -278,8 +278,9 @@ type PushResult struct {
 
 // LandParams are Land's parameters on the wire.
 type LandParams struct {
-	ID  core.InstanceID `json:"id"`
-	Req core.ReqID      `json:"req"`
+	ID   core.InstanceID `json:"id"`
+	Head string          `json:"head"`
+	Req  core.ReqID      `json:"req"`
 }
 
 // LandResult is Land's result on the wire; an error travels in the reply.
@@ -1526,7 +1527,7 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		if err := tag(&p.Req); err != nil {
 			return nil, err, true
 		}
-		b.Land(p.ID, p.Req)
+		b.Land(p.ID, p.Head, p.Req)
 		return LandResult{}, nil, true
 	case "SendPrompt":
 		var p SendPromptParams
@@ -2441,9 +2442,9 @@ func (c *Client) Push(id core.InstanceID, req core.ReqID) {
 }
 
 // Land is core.Core's Land (request).
-func (c *Client) Land(id core.InstanceID, req core.ReqID) {
+func (c *Client) Land(id core.InstanceID, head string, req core.ReqID) {
 	var r LandResult
-	c.noteRefused(c.requestNoErr("Land", LandParams{ID: id, Req: req}, &r), req)
+	c.noteRefused(c.requestNoErr("Land", LandParams{ID: id, Head: head, Req: req}, &r), req)
 }
 
 // SendPrompt is core.Core's SendPrompt (request).

@@ -21,6 +21,8 @@ type ContractRoute struct {
 	Body   reflect.Type
 	Resp   reflect.Type
 	Page   bool
+	// OptionalBody is spec.optionalBody: the route takes Body or none.
+	OptionalBody bool
 }
 
 // ContractEvent is one stream event: its SSE name and its payload's type.
@@ -67,6 +69,8 @@ func Contract() ContractSpec {
 			Body:   r.body,
 			Resp:   r.resp,
 			Page:   r.page,
+
+			OptionalBody: r.spec.optionalBody,
 		})
 	}
 	for _, e := range streamEvents() {

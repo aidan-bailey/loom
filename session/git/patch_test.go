@@ -215,3 +215,68 @@ func TestSplitPatch_KeepsWithinItsBounds(t *testing.T) {
 	assert.Equal(t, OmittedBudget, files[3].Omitted, "every file after the budget ran out")
 	assert.Equal(t, 1, files[3].Added)
 }
+
+// committingRunner has the agent commit a new file just before the first git
+// command that is not the read of main's tip, so the commit lands between
+// ReviewPatch's two reads whichever runs first.
+type committingRunner struct {
+	CommandRunner
+	t    *testing.T
+	repo string
+	done bool
+}
+
+func (r *committingRunner) commitOnce(c *exec.Cmd) {
+	if r.done || hasArgs(c, "refs/heads/main^{commit}") {
+		return
+	}
+	r.done = true
+	writeFile(r.t, r.repo, "late.txt", "late\n")
+	runGit(r.t, r.repo, "add", "late.txt")
+	runGit(r.t, r.repo, "commit", "-qm", "late")
+}
+
+func (r *committingRunner) Run(c *exec.Cmd) error {
+	r.commitOnce(c)
+	return r.CommandRunner.Run(c)
+}
+
+func (r *committingRunner) Output(c *exec.Cmd) ([]byte, error) {
+	r.commitOnce(c)
+	return r.CommandRunner.Output(c)
+}
+
+func (r *committingRunner) CombinedOutput(c *exec.Cmd) ([]byte, error) {
+	r.commitOnce(c)
+	return r.CommandRunner.CombinedOutput(c)
+}
+
+// TestReviewPatch_ReadsTheTipBeforeTheDiff: a commit made while the patch is
+// read shows in the diff, so the head must be the tip before it. A head read
+// after the diff would vouch for a commit the reader never saw, and a land
+// given it would pass.
+func TestReviewPatch_ReadsTheTipBeforeTheDiff(t *testing.T) {
+	repo, base := patchRepo(t, map[string]string{"a.txt": "one\n"})
+	g := NewGitWorktreeFromStorage(repo, repo, "t", "main", base, false, "")
+	g.runner = &committingRunner{CommandRunner: g.runner, t: t, repo: repo}
+
+	head, text, err := g.ReviewPatch()
+	require.NoError(t, err)
+	assert.Equal(t, base, head)
+	assert.NotEqual(t, revParse(t, repo, "refs/heads/main"), head, "the late commit moved the tip after the head was read")
+	fileAt(t, SplitPatch(text), "late.txt")
+}
+
+func TestReviewPatch_IsTheBranchsTipAndThePatch(t *testing.T) {
+	repo, base := patchRepo(t, map[string]string{"a.txt": "one\n"})
+	writeFile(t, repo, "a.txt", "one\ntwo\n")
+	runGit(t, repo, "commit", "-qam", "two")
+	g := NewGitWorktreeFromStorage(repo, repo, "t", "main", base, false, "")
+
+	head, text, err := g.ReviewPatch()
+	require.NoError(t, err)
+	assert.Equal(t, revParse(t, repo, "refs/heads/main"), head)
+	want, err := g.Patch()
+	require.NoError(t, err)
+	assert.Equal(t, want, text)
+}

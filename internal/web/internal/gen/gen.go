@@ -632,6 +632,9 @@ func (m *model) client() (clientCode, error) {
 			continue
 		}
 
+		if r.OptionalBody && r.Body == nil {
+			return clientCode{}, fmt.Errorf("%s: an optional body needs a body type", where)
+		}
 		query, body := "undefined", "undefined"
 		if r.Query != nil {
 			if r.Method != "GET" {
@@ -654,7 +657,11 @@ func (m *model) client() (clientCode, error) {
 			if err != nil {
 				return clientCode{}, err
 			}
-			args = append(args, "body: "+ts)
+			arg := "body: "
+			if r.OptionalBody {
+				arg = "body?: "
+			}
+			args = append(args, arg+ts)
 			names = append(names, "body")
 			body = "body"
 		}
@@ -752,11 +759,15 @@ type typeRef struct {
 }
 
 // refs are a route's query, body and response types, in that order; one a
-// route lacks has a nil t.
+// route lacks has a nil t. An optional body is body? and Body (optional).
 func refs(r web.ContractRoute) []typeRef {
+	body := typeRef{"body", "Body", r.Body}
+	if r.OptionalBody {
+		body = typeRef{"body?", "Body (optional)", r.Body}
+	}
 	return []typeRef{
 		{"query", "Query", r.Query},
-		{"body", "Body", r.Body},
+		body,
 		{"resp", "Response", r.Resp},
 	}
 }
@@ -858,8 +869,9 @@ func (m *model) webAPI() ([]byte, error) {
 
 // fieldLines are the lines api.fields pins, sorted: one per field
 // (Session.status: SessionStatus, Session.worktree?: string, Session.pr: Pr |
-// null), per route (its method and path, then query=, body=, resp=, ok= and
-// open or page), per event and per union value.
+// null), per route (its method and path, then query=, body= or, for an
+// optional body, body?=, resp=, ok= and open or page), per event and per
+// union value.
 func (m *model) fieldLines() ([]string, error) {
 	var lines []string
 	for _, t := range m.sorted {

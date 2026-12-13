@@ -485,6 +485,10 @@ export interface JoinResponse {
   credential: string;
 }
 
+export interface LandBody {
+  head?: string;
+}
+
 export interface Landed {
   base: string;
   head: string;
@@ -604,6 +608,7 @@ export interface PastRun {
 
 export interface Patch {
   base: string;
+  head: string;
   files: File[] | null;
 }
 
@@ -884,7 +889,7 @@ export interface Client {
   resume(id: number): Promise<Outcome<Notices>>;
   kill(id: number): Promise<Outcome<Notices>>;
   push(id: number): Promise<Outcome<Notices>>;
-  land(id: number): Promise<Outcome<Landed>>;
+  land(id: number, body?: LandBody): Promise<Outcome<Landed>>;
   interrupt(id: number): Promise<Outcome<Interrupted>>;
   message(id: number): Promise<Outcome<Message>>;
   turns(id: number, query?: Partial<TurnsParams>): Promise<Outcome<Turns>>;
@@ -945,7 +950,7 @@ export function createClient(t: Transport): Client {
     resume: (id) => t.send<Notices>("POST", `/api/v1/sessions/${id}/resume`, undefined, undefined),
     kill: (id) => t.send<Notices>("POST", `/api/v1/sessions/${id}/kill`, undefined, undefined),
     push: (id) => t.send<Notices>("POST", `/api/v1/sessions/${id}/push`, undefined, undefined),
-    land: (id) => t.send<Landed>("POST", `/api/v1/sessions/${id}/land`, undefined, undefined),
+    land: (id, body) => t.send<Landed>("POST", `/api/v1/sessions/${id}/land`, undefined, body),
     interrupt: (id) => t.send<Interrupted>("POST", `/api/v1/sessions/${id}/interrupt`, undefined, undefined),
     message: (id) => t.send<Message>("GET", `/api/v1/sessions/${id}/message`, undefined, undefined),
     turns: (id, query) => t.send<Turns>("GET", `/api/v1/sessions/${id}/turns`, queryOf(query), undefined),

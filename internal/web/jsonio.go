@@ -35,6 +35,18 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 // cap (guard's http.MaxBytesReader) are errors whose text can go back to the
 // client in a 400.
 func readJSON(r *http.Request, v any) error {
+	return readBody(r, v, false)
+}
+
+// readOptionalJSON is readJSON for a route whose body is optional
+// (spec.optionalBody): an empty or blank body leaves v as it is, and any
+// other is held to readJSON's rules.
+func readOptionalJSON(r *http.Request, v any) error {
+	return readBody(r, v, true)
+}
+
+// readBody is readJSON and readOptionalJSON; optional lets the body be empty.
+func readBody(r *http.Request, v any, optional bool) error {
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
 		var tooBig *http.MaxBytesError
@@ -44,6 +56,9 @@ func readJSON(r *http.Request, v any) error {
 		return fmt.Errorf("the body could not be read: %w", err)
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
+		if optional {
+			return nil
+		}
 		return errors.New("the body is empty")
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))

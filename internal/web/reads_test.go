@@ -358,11 +358,27 @@ func TestAPI_DiffIsTheWorktreesPatch(t *testing.T) {
 
 	got := env.readAnswer(fmt.Sprintf("/api/v1/sessions/%d/diff", env.ids["live"]))
 	require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
-	assert.JSONEq(t, `{"base": "`+base+`", "files": [{
+	assert.JSONEq(t, `{"base": "`+base+`", "head": "`+base+`", "files": [{
 		"path": "notes.md", "old_path": "", "status": "M", "binary": false, "added": 1, "removed": 0, "omitted": "",
 		"hunks": [{"header": "@@ -1 +1,2 @@", "lines": [" one", "+two"], "cut": []}]
 	}]}`, string(got.body))
 	assert.Contains(t, env.logged(), loggedAction{device: "phone", name: "diff", session: env.ids["live"], result: "200 ok"})
+}
+
+// TestAPI_DiffAnswersTheBranchsTipAsItsHead: the head Weaver sends back on a
+// land is the session branch's tip, not the base the diff is against.
+func TestAPI_DiffAnswersTheBranchsTipAsItsHead(t *testing.T) {
+	inst, _, tip := apiOnBranch(t, "live")
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst}})
+
+	got := env.readAnswer(fmt.Sprintf("/api/v1/sessions/%d/diff", env.ids["live"]))
+	require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
+	var p patchJSON
+	require.NoError(t, json.Unmarshal(got.body, &p))
+	assert.Equal(t, tip, p.Head)
+	assert.NotEqual(t, p.Base, p.Head)
+	require.Len(t, p.Files, 1)
+	assert.Equal(t, "landed.txt", p.Files[0].Path)
 }
 
 func TestAPI_CommandsListsTheSessionsCommands(t *testing.T) {

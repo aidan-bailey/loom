@@ -1971,6 +1971,97 @@ func TestAPI_LandFastForwardsTheBaseAndAnswersItsTip(t *testing.T) {
 	assert.Contains(t, string(got.body), `"already":true`, "a repeat finds the branch already on the base")
 }
 
+// TestAPI_ALandWithTheReviewedHeadLandsAsOneWithoutIt: the head the diff
+// answered, while it is still the branch's tip, lands as a land with no body
+// does; an empty body or head is no head at all.
+func TestAPI_ALandWithTheReviewedHeadLandsAsOneWithoutIt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body func(tip string) any
+	}{
+		{"the tip's head", func(tip string) any { return landBody{Head: tip} }},
+		{"an empty head", func(string) any { return `{"head":""}` }},
+		{"an empty object", func(string) any { return `{}` }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst, repo, tip := apiOnBranch(t, "live")
+			env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst}})
+
+			ch := env.async(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/land", env.ids["live"]), tc.body(tip))
+			job := env.heldJob()
+			env.finish(job())
+			got := env.answer(ch)
+
+			require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
+			var landed landedJSON
+			require.NoError(t, json.Unmarshal(got.body, &landed))
+			assert.Equal(t, landedJSON{Base: "main", Head: tip, Notices: []noticeJSON{}}, landed)
+			out, err := exec.Command("git", "-C", repo, "rev-parse", "refs/heads/main").Output()
+			require.NoError(t, err)
+			assert.Equal(t, tip, strings.TrimSpace(string(out)))
+		})
+	}
+}
+
+// TestAPI_ALandWhoseHeadIsNotTheTipIs409AndMovesNothing: the agent committed
+// after the owner read the diff, so the reviewed head is no longer the tip.
+func TestAPI_ALandWhoseHeadIsNotTheTipIs409AndMovesNothing(t *testing.T) {
+	inst, repo, reviewed := apiOnBranch(t, "live")
+	tree := inst.GetWorktreePath()
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "later.txt"), []byte("later\n"), 0o644))
+	for _, args := range [][]string{{"add", "later.txt"}, {"commit", "-qm", "later"}} {
+		c := exec.Command("git", append([]string{"-C", tree}, args...)...)
+		c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		out, err := c.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+	}
+	out, err := exec.Command("git", "-C", tree, "rev-parse", "HEAD").Output()
+	require.NoError(t, err)
+	tip := strings.TrimSpace(string(out))
+	out, err = exec.Command("git", "-C", repo, "rev-parse", "refs/heads/main").Output()
+	require.NoError(t, err)
+	before := strings.TrimSpace(string(out))
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst}})
+
+	ch := env.async(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/land", env.ids["live"]), landBody{Head: reviewed})
+	job := env.heldJob()
+	env.finish(job())
+	got := env.answer(ch)
+
+	require.Equal(t, http.StatusConflict, got.status, "body: %s", got.body)
+	assert.Equal(t, "land live: the branch moved since it was reviewed: its tip is "+tip[:12]+", not "+reviewed[:12], apiErrorOf(t, got.body))
+	out, err = exec.Command("git", "-C", repo, "rev-parse", "refs/heads/main").Output()
+	require.NoError(t, err)
+	assert.Equal(t, before, strings.TrimSpace(string(out)), "main did not move")
+}
+
+// TestAPI_ALandWithAHeadThatIsNoFullSHAIs400: Weaver sends the head the diff
+// answered, 40 or 64 lowercase hex characters; anything else never reaches
+// the model.
+func TestAPI_ALandWithAHeadThatIsNoFullSHAIs400(t *testing.T) {
+	sha1 := strings.Repeat("a", 40)
+	for _, tc := range []struct{ name, body, text string }{
+		{"abbreviated", `{"head":"abc1234"}`, "head: want the full SHA the diff answered, 40 or 64 lowercase hex characters"},
+		{"upper case", `{"head":"` + strings.ToUpper(sha1) + `"}`, "head: want the full SHA the diff answered, 40 or 64 lowercase hex characters"},
+		{"a 41st character", `{"head":"` + sha1 + `a"}`, "head: want the full SHA the diff answered, 40 or 64 lowercase hex characters"},
+		{"not hex", `{"head":"` + strings.Repeat("g", 40) + `"}`, "head: want the full SHA the diff answered, 40 or 64 lowercase hex characters"},
+		{"a ref", `{"head":"main"}`, "head: want the full SHA the diff answered, 40 or 64 lowercase hex characters"},
+		{"not a string", `{"head":5}`, "bad request: the body is not the JSON this route takes"},
+		{"a field land does not take", `{"head":"` + sha1 + `","force":true}`, "bad request: the body is not the JSON this route takes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst, _, _ := apiOnBranch(t, "live")
+			env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst}})
+
+			status, out := env.do(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/land", env.ids["live"]), tc.body)
+
+			assert.Equal(t, http.StatusBadRequest, status, "body: %s", out)
+			assert.Contains(t, apiErrorOf(t, out), tc.text)
+			assert.Empty(t, env.loop.JobsForTest(), "a refused body reaches no model")
+		})
+	}
+}
+
 func TestAPI_InterruptAsksTheModelAndAnswersItsRefusal(t *testing.T) {
 	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "idle", session.Running)}})
 	id := env.ids["idle"]

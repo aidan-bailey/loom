@@ -48,3 +48,46 @@ func TestReadPatch_AWorkspaceTerminalHasNoWorktree(t *testing.T) {
 	_, err = inst.ReadPatch()
 	assert.EqualError(t, err, "read the diff of term: the session has no worktree")
 }
+
+// patchRepo is a repository on main with one commit and an uncommitted
+// change to a.txt; it returns the repository and the base commit.
+func patchRepo(t *testing.T) (repo, base string) {
+	t.Helper()
+	repo = t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n"), 0o644))
+	runGit(t, repo, "add", "a.txt")
+	runGit(t, repo, "commit", "-qm", "init")
+	base = gitHead(t, repo)
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o644))
+	return repo, base
+}
+
+func gitHead(t *testing.T, dir string) string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+	require.NoError(t, err)
+	return strings.TrimSpace(string(out))
+}
+
+func patchInst(t *testing.T, repo, base string) *Instance {
+	t.Helper()
+	inst, err := NewInstance(InstanceOptions{Title: "t", Path: repo, Program: "claude"})
+	require.NoError(t, err)
+	inst.setStarted(true)
+	inst.setGitWorktree(git.NewGitWorktreeFromStorage(repo, repo, "t", "main", base, false, ""))
+	return inst
+}
+
+// TestReadPatch_CarriesTheBranchsTip: a land given the patch's Head lands
+// only the commit the reader saw.
+func TestReadPatch_CarriesTheBranchsTip(t *testing.T) {
+	repo, base := patchRepo(t)
+	runGit(t, repo, "commit", "-qam", "two")
+	inst := patchInst(t, repo, base)
+
+	p, err := inst.ReadPatch()
+	require.NoError(t, err)
+	assert.Equal(t, gitHead(t, repo), p.Head)
+	assert.NotEqual(t, base, p.Head)
+}

@@ -11,8 +11,11 @@ import (
 
 // Patch is a worktree's diff against its base commit, file by file.
 type Patch struct {
-	// Base is the base commit's SHA.
+	// Base is the base commit's SHA; Head the full SHA of the session
+	// branch's tip, read before the diff (ReviewPatch), which a land given
+	// it compares with the tip it lands (GitWorktree.Land).
 	Base  string
+	Head  string
 	Files []FilePatch
 }
 
@@ -83,6 +86,23 @@ func (g *GitWorktree) Patch() (string, error) {
 		return "", err
 	}
 	return g.runGitCore(env, gitTimeout, true, g.worktreePath, "--no-pager", "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base)
+}
+
+// ReviewPatch returns the session branch's tip (BranchTip) and the
+// worktree's patch (Patch), the tip read first: a commit made between the
+// two reads then shows in the patch but leaves head older, so a land given
+// head refuses it. Read after, head would vouch for a commit the reader
+// never saw.
+func (g *GitWorktree) ReviewPatch() (head, text string, err error) {
+	head, err = g.BranchTip()
+	if err != nil {
+		return "", "", err
+	}
+	text, err = g.Patch()
+	if err != nil {
+		return "", "", err
+	}
+	return head, text, nil
 }
 
 // SplitPatch splits a patch Patch returned into its files, in git's order.

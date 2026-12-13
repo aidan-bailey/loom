@@ -328,7 +328,22 @@ func TestE2E_Web_SessionLifecycleOverHTTP(t *testing.T) {
 		out, err := c.CombinedOutput()
 		require.NoError(t, err, "git %v: %s", args, out)
 	}
-	status, body = web.call(http.MethodPost, path+"land", nil)
+	// The diff names the branch's tip as its head; a land given another
+	// commit (main's, as if the agent had moved on since) is refused and
+	// moves nothing, and one given the diff's head lands it.
+	status, body = web.call(http.MethodGet, path+"diff", nil)
+	require.Equal(t, http.StatusOK, status, string(body))
+	var diff struct {
+		Head string `json:"head"`
+	}
+	require.NoError(t, json.Unmarshal(body, &diff))
+	assert.Equal(t, strings.TrimSpace(gitOut(t, detail.Worktree, "rev-parse", "HEAD")), diff.Head, "the diff's head is the branch's tip")
+	mainBefore := strings.TrimSpace(gitOut(t, sb.RepoDir(), "rev-parse", "refs/heads/main"))
+	status, body = web.call(http.MethodPost, path+"land", map[string]string{"head": mainBefore})
+	require.Equal(t, http.StatusConflict, status, string(body))
+	assert.Contains(t, string(body), "the branch moved since it was reviewed")
+	assert.Equal(t, mainBefore, strings.TrimSpace(gitOut(t, sb.RepoDir(), "rev-parse", "refs/heads/main")), "a refused land moves nothing")
+	status, body = web.call(http.MethodPost, path+"land", map[string]string{"head": diff.Head})
 	require.Equal(t, http.StatusOK, status, string(body))
 	var landed struct {
 		Base    string `json:"base"`
