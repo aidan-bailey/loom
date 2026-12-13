@@ -79,6 +79,7 @@ func (m *Model) viewOf(inst *session.Instance) InstanceView {
 	v := InstanceView{
 		ID:                  m.idOf(inst),
 		Title:               inst.Title,
+		CreatedAt:           inst.CreatedAt,
 		RepoPath:            inst.Path,
 		WorktreePath:        inst.GetWorktreePath(),
 		Branch:              inst.GetBranch(),
