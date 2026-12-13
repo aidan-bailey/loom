@@ -307,6 +307,59 @@ func TestCreate_AWorkspaceNoLongerLoadedIsRefused(t *testing.T) {
 	assert.ErrorContains(t, rs[0].Err, "not served")
 }
 
+// TestCreate_ATakenTitleIsRefused pins the model's own title check: two
+// creates that each passed a client's check (the web layer reads the views
+// before it sends) reach the model one after the other, and only the first
+// makes a session, whatever state it is in by then. A free title, and the
+// same title in another workspace, still create.
+func TestCreate_ATakenTitleIsRefused(t *testing.T) {
+	m := NewForTest(Options{})
+	ws, other := storedWorkspace(t, "a"), storedWorkspace(t, "b")
+	m.SetWorkspacesForTest(ws, other)
+	spec := func(title string) NewInstance {
+		return NewInstance{Title: title, Path: t.TempDir(), Program: "claude", Prompt: "hi", Start: true,
+			Launch: launch.Options{BranchPrefix: "me/"}, CreatedBy: "weaver"}
+	}
+
+	m.Create(m.wsIDOf(ws), spec("fix"), 3)
+	m.Create(m.wsIDOf(ws), spec("fix"), 4)
+	out := m.Drain()
+
+	rs := replies(out)
+	require.Len(t, rs, 2)
+	require.NoError(t, rs[0].Err)
+	assert.Zero(t, rs[1].ID)
+	assert.ErrorIs(t, rs[1].Err, ErrRefused)
+	assert.EqualError(t, rs[1].Err, `a already has a session titled "fix"`)
+	require.Len(t, ws.instances(), 1)
+	assert.Len(t, out.Jobs, 1, "the first create's start alone")
+	first := ws.instances()[0]
+
+	held := map[string]func(){
+		"loading": func() {},
+		"paused":  func() { require.NoError(t, first.TransitionTo(session.Paused)) },
+	}
+	for name, set := range held {
+		t.Run(name, func(t *testing.T) {
+			set()
+			m.Create(m.wsIDOf(ws), spec("fix"), 5)
+			rs := replies(m.Drain())
+			require.Len(t, rs, 1)
+			assert.EqualError(t, rs[0].Err, `a already has a session titled "fix"`)
+			assert.Equal(t, []*session.Instance{first}, ws.instances())
+		})
+	}
+
+	m.Create(m.wsIDOf(ws), spec("fix 2"), 6)
+	m.Create(m.wsIDOf(other), spec("fix"), 7)
+	rs = replies(m.Drain())
+	require.Len(t, rs, 2)
+	assert.NoError(t, rs[0].Err, "a free title")
+	assert.NoError(t, rs[1].Err, "the title in another workspace")
+	assert.Len(t, ws.instances(), 2)
+	assert.Len(t, other.instances(), 1)
+}
+
 func TestResumeWith_AppliesTheLaunchOptions(t *testing.T) {
 	m := NewForTest(Options{})
 	ws := storedWorkspace(t, "a")
@@ -1011,7 +1064,7 @@ func TestCreate_MCPServersRefuseAHeldName(t *testing.T) {
 
 		assert.False(t, ok)
 		require.Len(t, rs, 1)
-		assert.EqualError(t, rs[0].Err, clash)
+		assert.EqualError(t, rs[0].Err, `a already has a session titled "one"`, "the title check comes first")
 		after, err := os.ReadFile(path)
 		require.NoError(t, err)
 		assert.Equal(t, before, after, "the first file's bytes are unchanged")
