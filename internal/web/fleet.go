@@ -90,6 +90,8 @@ type usageJSON struct {
 // sessionJSON is one session as the app reads it. IDs are numbers: they fit
 // in 53 bits, exact in JavaScript. Since is an RFC 3339 time, "" when the
 // status was not entered in this process; PR is null without a known PR.
+// Head is the full SHA of Branch's tip, "" while the model does not know it
+// (core.InstanceView.Head).
 // Worktree and Tmux name what a kill removes, and are left out until the
 // instance has them.
 type sessionJSON struct {
@@ -97,6 +99,7 @@ type sessionJSON struct {
 	Workspace   core.WorkspaceID `json:"workspace"`
 	Title       string           `json:"title"`
 	Branch      string           `json:"branch"`
+	Head        string           `json:"head"`
 	Worktree    string           `json:"worktree,omitempty"`
 	Tmux        string           `json:"tmux,omitempty"`
 	Group       sessionGroup     `json:"group"`
@@ -388,6 +391,7 @@ func sessionOf(ws core.WorkspaceID, v core.InstanceView) sessionJSON {
 		Workspace:   ws,
 		Title:       v.Title,
 		Branch:      v.Branch,
+		Head:        v.Head,
 		Worktree:    v.WorktreePath,
 		Tmux:        v.TmuxSession,
 		Group:       group,

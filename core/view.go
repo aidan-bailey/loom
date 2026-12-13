@@ -114,6 +114,10 @@ type InstanceView struct {
 	Issue         int
 	Account       string
 	CreatedBy     string // the integration token that created the session, "" for every other
+	// Head is the full SHA of the session branch's tip
+	// (Instance.UpdateHead), "" while unknown: read on every health tick
+	// while the session runs, and once by the tick after it pauses.
+	Head string
 	// Conversation is Claude's ID of the session's conversation and
 	// TranscriptPath the file Claude writes it to, both from the launch's
 	// latest SessionStart and "" before one.

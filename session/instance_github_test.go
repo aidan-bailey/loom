@@ -1,6 +1,8 @@
 package session
 
 import (
+	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/aidan-bailey/loom/session/git"
@@ -101,4 +103,102 @@ func TestInstance_UpdateParitySkipsAndClears(t *testing.T) {
 		_, _, ok := inst.Parity()
 		assert.False(t, ok, "no worktree until started")
 	})
+}
+
+// newHeadCandidate is newParityCandidate on a real branch, "work", whose tip
+// BranchTip can resolve, with its first commit's SHA.
+func newHeadCandidate(t *testing.T) (*Instance, string) {
+	t.Helper()
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "work")
+	runGit(t, repo, "commit", "--allow-empty", "-qm", "init")
+	inst, err := NewInstance(InstanceOptions{Title: "t", Path: repo, Program: "claude"})
+	require.NoError(t, err)
+	inst.setStarted(true)
+	inst.setGitWorktree(git.NewGitWorktreeFromStorage(repo, repo, "t", "work", "", false, ""))
+	out, err := exec.Command("git", "-C", repo, "rev-parse", "work").Output()
+	require.NoError(t, err)
+	return inst, strings.TrimSpace(string(out))
+}
+
+func TestInstance_UpdateHeadReadsTheBranchsTip(t *testing.T) {
+	inst, tip := newHeadCandidate(t)
+	_, ok := inst.Head()
+	assert.False(t, ok, "unknown before a read")
+	inst.UpdateHead()
+	sha, ok := inst.Head()
+	assert.True(t, ok)
+	assert.Equal(t, tip, sha)
+	assert.Len(t, sha, 40, "the full SHA")
+}
+
+// UpdateHead's skip and failure paths clear the tip rather than leave a
+// stale one; each subtest starts from a read tip and flips one attribute.
+func TestInstance_UpdateHeadSkipsAndClears(t *testing.T) {
+	read := func(t *testing.T) *Instance {
+		inst, _ := newHeadCandidate(t)
+		inst.UpdateHead()
+		_, ok := inst.Head()
+		require.True(t, ok, "fixture precondition")
+		return inst
+	}
+	t.Run("workspace terminal", func(t *testing.T) {
+		inst := read(t)
+		inst.IsWorkspaceTerminal = true
+		inst.UpdateHead()
+		_, ok := inst.Head()
+		assert.False(t, ok)
+	})
+	t.Run("unstarted instance", func(t *testing.T) {
+		inst := read(t)
+		inst.setStarted(false)
+		inst.UpdateHead()
+		_, ok := inst.Head()
+		assert.False(t, ok)
+	})
+	t.Run("a branch that no longer resolves", func(t *testing.T) {
+		inst := read(t)
+		gw := inst.getGitWorktree()
+		inst.setGitWorktree(git.NewGitWorktreeFromStorage(gw.GetRepoPath(), gw.GetWorktreePath(), "t", "gone", "", false, ""))
+		inst.UpdateHead()
+		sha, ok := inst.Head()
+		assert.False(t, ok)
+		assert.Empty(t, sha)
+	})
+}
+
+func TestInstance_APauseClearsTheHead(t *testing.T) {
+	inst, _ := newHeadCandidate(t)
+	require.NoError(t, inst.TransitionTo(Running))
+	inst.UpdateHead()
+	_, ok := inst.Head()
+	require.True(t, ok, "fixture precondition")
+
+	require.NoError(t, inst.TransitionTo(Ready))
+	_, ok = inst.Head()
+	assert.True(t, ok, "only a pause clears it")
+	require.NoError(t, inst.TransitionTo(Paused))
+	_, ok = inst.Head()
+	assert.False(t, ok)
+}
+
+// A tip read before a pause and stored after it is dropped: the agent may
+// have committed in between, and the tick rereads a paused session's tip.
+func TestInstance_ATipReadBeforeAPauseIsNotKept(t *testing.T) {
+	inst, tip := newHeadCandidate(t)
+	require.NoError(t, inst.TransitionTo(Running))
+	require.NoError(t, inst.TransitionTo(Paused))
+	inst.storeHead(tip, Running)
+	_, ok := inst.Head()
+	assert.False(t, ok, "read while running, stored after the pause")
+
+	inst.storeHead(tip, Paused)
+	sha, ok := inst.Head()
+	assert.True(t, ok, "read while paused")
+	assert.Equal(t, tip, sha)
+
+	require.NoError(t, inst.TransitionTo(Running))
+	inst.storeHead(tip, Paused)
+	_, ok = inst.Head()
+	assert.True(t, ok, "read while paused and stored after a resume: the tick reads it again anyway")
 }

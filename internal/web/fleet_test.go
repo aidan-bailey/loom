@@ -150,6 +150,7 @@ func TestSessionOf_ProjectsEveryFactTheAppShows(t *testing.T) {
 		Ahead:         2,
 		Behind:        5,
 		ParityKnown:   true,
+		Head:          "0123456789abcdef0123456789abcdef01234567",
 		Account:       "work",
 		RemoteSession: "session_01AbC",
 		Started:       true,
@@ -164,6 +165,7 @@ func TestSessionOf_ProjectsEveryFactTheAppShows(t *testing.T) {
 	// path, the program and the diff body are not.
 	assert.JSONEq(t, `{
 		"id": 1234567, "workspace": 7, "title": "fix login", "branch": "loom/fix-login",
+		"head": "0123456789abcdef0123456789abcdef01234567",
 		"worktree": "/home/me/src/app/.loom/worktrees/fix-login", "tmux": "loom_fix-login",
 		"group": "needs_you", "label": "Needs you", "status": "Prompting",
 		"since": "2026-10-21T09:30:00Z",
@@ -211,6 +213,7 @@ func TestSessionOf_WithholdsWhatIsNotKnown(t *testing.T) {
 	assert.Contains(t, string(b), `"pr":null`)
 	assert.Contains(t, string(b), `"agents":[]`)
 	assert.Contains(t, string(b), `"since":""`)
+	assert.Contains(t, string(b), `"head":""`, "an unknown tip is empty, never absent")
 	assert.NotContains(t, string(b), `"worktree"`)
 	assert.NotContains(t, string(b), `"tmux"`)
 }

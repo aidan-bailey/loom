@@ -684,3 +684,4 @@ SessionMatch.id: number
 LandBody.head?: string
 POST /api/v1/sessions/{id}/land body?=LandBody resp=Landed ok=200
 Patch.head: string
+Session.head: string

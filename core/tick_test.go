@@ -477,3 +477,69 @@ func TestTick_AnUnopenedWorkspacesAgentsAreProbed(t *testing.T) {
 	}
 	assert.Contains(t, probed, agent)
 }
+
+// TestTick_ReadsTheBranchTip: the tick reads a running session's branch tip
+// on every probe, a paused one's once after the pause cleared it, and the
+// view carries what was read.
+func TestTick_ReadsTheBranchTip(t *testing.T) {
+	m := NewForTest(Options{})
+	m.SetGateForTest("github", true, time.Now())
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		out, err := c.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q", "-b", "work")
+	git("commit", "--allow-empty", "-qm", "one")
+	first := git("rev-parse", "HEAD")
+	inst, err := session.FromInstanceData(session.InstanceData{
+		Title: "a", Path: repo, Status: session.Paused, Program: "aider",
+		Worktree: session.GitWorktreeData{RepoPath: repo, WorktreePath: repo, SessionName: "a", BranchName: "work", BaseCommitSHA: first},
+	}, t.TempDir())
+	require.NoError(t, err)
+	hold(m, inst)
+	tick := func() {
+		t.Helper()
+		m.tickInst(nil)
+		out := m.Drain()
+		require.NotEmpty(t, out.Jobs)
+		// The probe is queued first; a running session's other jobs (the
+		// worktree's) are not run.
+		r, ok := out.Jobs[0]().(HealthResult)
+		require.True(t, ok, "the first job is the health probe")
+		m.Deliver(r)
+		m.Drain()
+	}
+	head := func() string {
+		t.Helper()
+		v, ok := m.View(m.idOf(inst))
+		require.True(t, ok)
+		return v.Head
+	}
+
+	assert.Empty(t, head(), "a session loaded paused has no tip until the tick reads it")
+	tick()
+	assert.Equal(t, first, head(), "the tick reads a paused session's tip")
+	git("commit", "--allow-empty", "-qm", "by hand")
+	tick()
+	assert.Equal(t, first, head(), "a paused session's tip is read once")
+
+	require.NoError(t, inst.TransitionTo(session.Running))
+	inst.SetTmuxSessionForTest(tmux.NewSessionWithDeps("a", "aider", fakePtyFactory{t: t}, aliveExec()))
+	tick()
+	second := git("rev-parse", "HEAD")
+	assert.Equal(t, second, head(), "a running session's tip is read on every tick")
+	git("commit", "--allow-empty", "-qm", "two")
+	tick()
+	third := git("rev-parse", "HEAD")
+	assert.Equal(t, third, head())
+
+	require.NoError(t, inst.TransitionTo(session.Paused))
+	assert.Empty(t, head(), "a pause clears the tip: the agent's last commits may postdate the read")
+	tick()
+	assert.Equal(t, third, head(), "and the next tick reads it again")
+}

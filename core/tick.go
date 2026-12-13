@@ -85,7 +85,7 @@ func (m *Model) tickInst(selected []*session.Instance) {
 	active := m.activeInstances()
 	// Fan out I/O off the model's goroutine. A stalled tmux or git process
 	// must not block it: the probe waits for its goroutines inside the job.
-	m.spawnBackground(probeJob(active, selected, m.takeDirty(), m.ghBases, m.ghAliases))
+	m.spawnBackground(probeJob(active, m.pausedWithoutHead(), selected, m.takeDirty(), m.ghBases, m.ghAliases))
 
 	// One `claude agents --json` for the whole fleet (~100ms, off the
 	// loop goroutine), on its OWN cadence rather than the tick's —
@@ -199,16 +199,29 @@ func (m *Model) selectedInstances() []*session.Instance {
 // agent, the git fan-out drops from about N subprocesses per tick to one.
 // On the snapshot path the TUI's status scan reports output through
 // MarkOutput, so a change it sees refreshes the diff on the next tick.
-func probeJob(active []*session.Instance, selected []*session.Instance, dirty map[string]bool, bases, aliases map[string]string) Job {
+//
+// unread are paused sessions whose branch tip is unknown (pausedWithoutHead):
+// the probe reads each one's tip once, as a paused agent commits nothing.
+func probeJob(active, unread []*session.Instance, selected []*session.Instance, dirty map[string]bool, bases, aliases map[string]string) Job {
 	return func() any {
 		results := make([]ProbeResult, len(active))
 		var wg sync.WaitGroup
+		for _, inst := range unread {
+			wg.Add(1)
+			go func(instance *session.Instance) {
+				defer wg.Done()
+				instance.UpdateHead()
+			}(inst)
+		}
 		for i, inst := range active {
 			wg.Add(1)
 			go func(idx int, instance *session.Instance) {
 				defer wg.Done()
 				r := &results[idx]
 				r.Instance = instance
+				// The branch tip, like parity, moves without pane output
+				// (a commit is quiet), so it is read on every tick.
+				instance.UpdateHead()
 				r.TmuxLive = instance.Pane().TmuxLiveness()
 				if r.TmuxLive != tmux.LivenessAlive {
 					return

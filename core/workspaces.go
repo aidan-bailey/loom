@@ -70,6 +70,24 @@ func (m *Model) activeInstances() []*session.Instance {
 	return active
 }
 
+// pausedWithoutHead returns the loaded paused sessions whose branch tip is
+// unknown (Instance.Head): one paused since the last read, or loaded paused.
+// Recoverable rows are not Paused and are left out.
+func (m *Model) pausedWithoutHead() []*session.Instance {
+	var out []*session.Instance
+	for _, ws := range m.Loaded() {
+		for _, inst := range ws.insts {
+			if inst.IsWorkspaceTerminal || !inst.Started() || !inst.Paused() {
+				continue
+			}
+			if _, ok := inst.Head(); !ok {
+				out = append(out, inst)
+			}
+		}
+	}
+	return out
+}
+
 // activeInstance reports whether the background jobs may touch inst (see
 // activeInstances).
 func activeInstance(inst *session.Instance) bool {

@@ -991,3 +991,31 @@ func TestIntegration_SessionCarriesUsage(t *testing.T) {
 	assert.Contains(t, other, "usage", "the key is always there")
 	assert.Nil(t, other["usage"], "a session with no figures answers null")
 }
+
+// TestIntegration_SessionCarriesItsBranchsHead: Weaver reads the commit a
+// session's branch is at from GET /api/v1/sessions/{id}, the same SHA the
+// diff answers as its head; a session whose tip is unknown answers "".
+func TestIntegration_SessionCarriesItsBranchsHead(t *testing.T) {
+	read, _ := apiWithWorktree(t, "read")
+	read.SetCreatedBy("weaver")
+	read.UpdateHead()
+	tip, ok := read.Head()
+	require.True(t, ok, "fixture precondition: the tip was read")
+	unread := ownedInstance(t, "unread", "weaver")
+	env, addr, tokens := integrationEnv(t, []*session.Instance{read, unread}, "weaver")
+
+	head := func(title string) any {
+		resp := integrationDo(t, addr, tokens["weaver"], http.MethodGet, fmt.Sprintf("/api/v1/sessions/%d", env.ids[title]), "")
+		status, body := answerOf(t, resp)
+		require.Equal(t, http.StatusOK, status, "%s", body)
+		var out map[string]any
+		require.NoError(t, json.Unmarshal(body, &out))
+		return out["head"]
+	}
+	assert.Equal(t, tip, head("read"))
+	assert.Equal(t, "", head("unread"))
+
+	diff, err := read.ReadPatch()
+	require.NoError(t, err)
+	assert.Equal(t, diff.Head, tip, "the session's head is the head a diff answers")
+}

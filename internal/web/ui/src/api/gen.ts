@@ -662,6 +662,7 @@ export interface Session {
   workspace: number;
   title: string;
   branch: string;
+  head: string;
   worktree?: string;
   tmux?: string;
   group: SessionGroup;

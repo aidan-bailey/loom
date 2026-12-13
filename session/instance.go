@@ -273,6 +273,12 @@ type Instance struct {
 	// count and after any failure. Transient.
 	ahead, behind int
 	hasParity     bool
+	// head is the session branch's tip (GitWorktree.BranchTip), valid
+	// when hasHead: false until the first successful read, after a failed
+	// one, and from a transition to Paused until the next read (the tick
+	// reads a paused session's tip once, see core's probeJob). Transient.
+	head    string
+	hasHead bool
 
 	// subagents, hookLaunchID and subagentWarm track the agents this
 	// session has spawned, from loom's hook events (see
@@ -610,6 +616,10 @@ func (i *Instance) TransitionTo(to Status) error {
 	i.Status = to
 	now := time.Now()
 	i.statusChangedAt = now
+	if to == Paused {
+		// The agent's last commits may have landed since the tick's read.
+		i.head, i.hasHead = "", false
+	}
 	if to == Running && from != Prompting {
 		i.turnStartedAt = now
 	}
@@ -2131,4 +2141,56 @@ func (i *Instance) UpdateParity(base string) {
 		return
 	}
 	i.setParity(ahead, behind, true)
+}
+
+// Head returns the full SHA of the session branch's tip as last read
+// (UpdateHead); ok is false before a read, after a failed one, and from the
+// moment the instance pauses until the next read.
+func (i *Instance) Head() (sha string, ok bool) {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.head, i.hasHead
+}
+
+func (i *Instance) setHead(sha string, ok bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.head, i.hasHead = sha, ok
+}
+
+// UpdateHead rereads the session branch's tip (GitWorktree.BranchTip: the
+// branch's ref, not the worktree's HEAD). A workspace terminal, an
+// unstarted instance, one without a worktree and a failed read leave it
+// unknown rather than stale. Runs one local git subprocess; call it from a
+// job, never from Update.
+func (i *Instance) UpdateHead() {
+	if i.IsWorkspaceTerminal || !i.isStarted() {
+		i.setHead("", false)
+		return
+	}
+	gw := i.getGitWorktree()
+	if gw == nil {
+		i.setHead("", false)
+		return
+	}
+	from := i.GetStatus()
+	sha, err := gw.BranchTip()
+	if err != nil {
+		i.getLogger().Debug("head.failed", "err", err.Error())
+		i.setHead("", false)
+		return
+	}
+	i.storeHead(sha, from)
+}
+
+// storeHead keeps sha, read while the instance was in status from, unless
+// the instance has paused since: the pause cleared the tip because the
+// agent's last commits may postdate the read, and the next tick rereads it.
+func (i *Instance) storeHead(sha string, from Status) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.Status == Paused && from != Paused {
+		return
+	}
+	i.head, i.hasHead = sha, true
 }
