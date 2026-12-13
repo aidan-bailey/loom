@@ -578,8 +578,9 @@ type NewInstance struct {
 // configures and starts it: the owner is stamped now, and the start's
 // completion is a StartResult as before. The Reply comes at once and names
 // the new instance. A ws the model does not serve (an unknown ID) is
-// refused, and so is one being reset, whose job removes every worktree. It
-// returns the new instance's ID, false when it refused.
+// refused, and so is one being reset, whose job removes every worktree, and
+// a title ws already holds. It returns the new instance's ID, false when it
+// refused.
 func (m *Model) createWS(ws *Workspace, spec NewInstance, req ReqID) (InstanceID, bool) {
 	if !m.isLoadedWS(ws) {
 		m.refuse(req, 0, fmt.Errorf("create %s: its workspace is not served", spec.Title))
@@ -587,6 +588,14 @@ func (m *Model) createWS(ws *Workspace, spec NewInstance, req ReqID) (InstanceID
 	}
 	if ws.resetting {
 		m.refuse(req, 0, fmt.Errorf("create %s: its workspace is being reset", spec.Title))
+		return 0, false
+	}
+	// Here, on the loop, and not only in a client: two creates can both pass
+	// a client's check of its views before either lands, and two sessions
+	// under one title share a tmux session name. Before the MCP check, so a
+	// second create of a title never touches the first's config file.
+	if ws.byTitle(spec.Title) != nil {
+		m.refuse(req, 0, fmt.Errorf("%s already has a session titled %q", ws.Label(), spec.Title))
 		return 0, false
 	}
 	cfgDir := ""

@@ -31,6 +31,9 @@ type InstanceID uint64
 type InstanceView struct {
 	ID    InstanceID
 	Title string
+	// CreatedAt is when the record was made (Instance.CreatedAt), which its
+	// ID hashes with its title and workspace.
+	CreatedAt time.Time
 	// RepoPath is the repository the session works in (Instance.Path).
 	RepoPath     string
 	WorktreePath string
