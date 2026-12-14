@@ -89,11 +89,12 @@ type stepJSON struct {
 
 // patchJSON is a session's diff (git.Patch) as the app reads it. Head is the
 // session branch's tip when it was read, which a land may name to land only
-// that commit.
+// that commit; Against is what the files diff the worktree against.
 type patchJSON struct {
-	Base  string     `json:"base"`
-	Head  string     `json:"head"`
-	Files []fileJSON `json:"files"`
+	Base    string      `json:"base"`
+	Head    string      `json:"head"`
+	Against diffAgainst `json:"against"`
+	Files   []fileJSON  `json:"files"`
 }
 
 type fileJSON struct {
@@ -171,7 +172,7 @@ func turnsOf(p transcript.Page) turnsJSON {
 
 // patchOf is a patch as the app reads it, with every list non-null.
 func patchOf(p git.Patch) patchJSON {
-	out := patchJSON{Base: p.Base, Head: p.Head, Files: make([]fileJSON, 0, len(p.Files))}
+	out := patchJSON{Base: p.Base, Head: p.Head, Against: diffAgainst(p.Against), Files: make([]fileJSON, 0, len(p.Files))}
 	for _, f := range p.Files {
 		fj := fileJSON{
 			Path: f.Path, OldPath: f.OldPath, Status: fileStatus(f.Status), Binary: f.Binary,
@@ -307,14 +308,28 @@ func turnsQuery(p turnsParams) (transcript.Query, error) {
 	return q, nil
 }
 
+// diffAgainst is what the diff route diffs the worktree against: base (also
+// "") or head (git.DiffAgainst).
+type diffAgainst string
+
+// diffParams is GET /api/v1/sessions/{id}/diff's query.
+type diffParams struct {
+	Against diffAgainst `query:"against"`
+}
+
 // readDiff answers GET /api/v1/sessions/{id}/diff: the session's worktree
-// diff against its base commit, file by file.
-func (l *Layer) readDiff(c *call, _ struct{}) (patchJSON, error) {
+// diff, file by file, against its base commit or, with against=head, its
+// branch's head. An against that is neither is 400 before the model is asked.
+func (l *Layer) readDiff(c *call, p diffParams) (patchJSON, error) {
 	id, err := c.readSession()
 	if err != nil {
 		return patchJSON{}, err
 	}
-	reply, err := c.read(func(req core.ReqID) { l.client.ReadDiff(id, req) })
+	against, ok := git.DiffAgainst(p.Against).Normal()
+	if !ok {
+		return patchJSON{}, &statusError{http.StatusBadRequest, fmt.Sprintf("against %q: want %s or %s", p.Against, git.AgainstBase, git.AgainstHead)}
+	}
+	reply, err := c.read(func(req core.ReqID) { l.client.ReadDiff(id, against, req) })
 	if err != nil {
 		return patchJSON{}, err
 	}

@@ -778,7 +778,7 @@ func TestRoutes_TheReadRoutesAreOnTheTable(t *testing.T) {
 	requireRows(t, []tableRow{
 		{http.MethodGet, "/api/v1/sessions/{id}/message", "message", http.StatusOK, nil, nil, reflect.TypeFor[messageJSON]()},
 		{http.MethodGet, "/api/v1/sessions/{id}/turns", "turns", http.StatusOK, reflect.TypeFor[turnsParams](), nil, reflect.TypeFor[turnsJSON]()},
-		{http.MethodGet, "/api/v1/sessions/{id}/diff", "diff", http.StatusOK, nil, nil, reflect.TypeFor[patchJSON]()},
+		{http.MethodGet, "/api/v1/sessions/{id}/diff", "diff", http.StatusOK, reflect.TypeFor[diffParams](), nil, reflect.TypeFor[patchJSON]()},
 		{http.MethodGet, "/api/v1/sessions/{id}/jobs/{job}/log", "jobLog", http.StatusOK, reflect.TypeFor[jobLogParams](), nil, reflect.TypeFor[jobLogJSON]()},
 		{http.MethodGet, "/api/v1/sessions/{id}/flow", "flow", http.StatusOK, reflect.TypeFor[flowParams](), nil, reflect.TypeFor[flowJSON]()},
 		{http.MethodGet, "/api/v1/sessions/{id}/flow/doc", "flowDoc", http.StatusOK, reflect.TypeFor[flowDocParams](), nil, reflect.TypeFor[flowDocJSON]()},

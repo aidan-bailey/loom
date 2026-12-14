@@ -8,6 +8,7 @@ import (
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/buildsweep"
+	"github.com/aidan-bailey/loom/session/git"
 	"github.com/aidan-bailey/loom/session/github"
 	"github.com/aidan-bailey/loom/session/launch"
 	"github.com/aidan-bailey/loom/session/transcript"
@@ -101,7 +102,8 @@ type Core interface {
 	FetchIssue(repo string, number int, req ReqID)
 	// A session's conversation, its worktree's diff and its brainstorm
 	// companion's page, read for the client that asks: the Reply's Turns
-	// (transcript.Read), Diff (Instance.ReadPatch) and Mockup
+	// (transcript.Read), Diff (Instance.ReadPatch, against the base commit
+	// or, with git.AgainstHead, the branch's head) and Mockup
 	// (mockup.Fetch).
 	ReadTurns(id InstanceID, query transcript.Query, req ReqID)
 	// A session's chats for a caller that copies them before the session
@@ -111,7 +113,7 @@ type Core interface {
 	// the Reply's ChatArchive (Instance.ExportChat).
 	ReadChats(id InstanceID, req ReqID)
 	ExportChats(id InstanceID, req ReqID)
-	ReadDiff(id InstanceID, req ReqID)
+	ReadDiff(id InstanceID, against git.DiffAgainst, req ReqID)
 	// The slash commands a session's Claude lists, each marked with whether a
 	// chat may run it (send's rules): the Reply's Commands.
 	ReadCommands(id InstanceID, req ReqID)

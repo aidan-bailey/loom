@@ -33,9 +33,10 @@ func TestReadPatch_LeavesTheCachedDiffAlone(t *testing.T) {
 	cached := &git.DiffStats{Added: 9, Removed: 9}
 	inst.setDiffStats(cached)
 
-	p, err := inst.ReadPatch()
+	p, err := inst.ReadPatch("")
 	require.NoError(t, err)
 	assert.Equal(t, base, p.Base)
+	assert.Equal(t, git.AgainstBase, p.Against, "no mode named is the base")
 	require.Len(t, p.Files, 1)
 	assert.Equal(t, "a.txt", p.Files[0].Path)
 	assert.Equal(t, 1, p.Files[0].Added)
@@ -45,7 +46,7 @@ func TestReadPatch_LeavesTheCachedDiffAlone(t *testing.T) {
 func TestReadPatch_AWorkspaceTerminalHasNoWorktree(t *testing.T) {
 	inst, err := NewInstance(InstanceOptions{Title: "term", Path: t.TempDir(), Program: "claude", IsWorkspaceTerminal: true})
 	require.NoError(t, err)
-	_, err = inst.ReadPatch()
+	_, err = inst.ReadPatch(git.AgainstHead)
 	assert.EqualError(t, err, "read the diff of term: the session has no worktree")
 }
 
@@ -86,8 +87,26 @@ func TestReadPatch_CarriesTheBranchsTip(t *testing.T) {
 	runGit(t, repo, "commit", "-qam", "two")
 	inst := patchInst(t, repo, base)
 
-	p, err := inst.ReadPatch()
+	p, err := inst.ReadPatch(git.AgainstBase)
 	require.NoError(t, err)
 	assert.Equal(t, gitHead(t, repo), p.Head)
 	assert.NotEqual(t, base, p.Head)
+}
+
+// TestReadPatch_AgainstHeadKeepsTheBaseAndSaysWhichItIs: against the head,
+// the patch holds only what is not committed, and still names the session's
+// base commit beside the head the changes sit on.
+func TestReadPatch_AgainstHeadKeepsTheBaseAndSaysWhichItIs(t *testing.T) {
+	repo, base := patchRepo(t)
+	runGit(t, repo, "commit", "-qam", "two")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\nthree\n"), 0o644))
+	inst := patchInst(t, repo, base)
+
+	p, err := inst.ReadPatch(git.AgainstHead)
+	require.NoError(t, err)
+	assert.Equal(t, base, p.Base)
+	assert.Equal(t, gitHead(t, repo), p.Head)
+	assert.Equal(t, git.AgainstHead, p.Against)
+	require.Len(t, p.Files, 1)
+	assert.Equal(t, [2]int{1, 0}, [2]int{p.Files[0].Added, p.Files[0].Removed}, "the uncommitted line only")
 }

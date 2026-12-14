@@ -139,6 +139,7 @@ func unions() map[reflect.Type]union {
 		reflect.TypeFor[agentPageState](): {"AgentPageState", []string{"running", "finished", "unknown"}},
 		reflect.TypeFor[fileStatus]():     {"FileStatus", []string{"A", "M", "D", "R", "C"}},
 		reflect.TypeFor[fileOmitted]():    {"FileOmitted", []string{"", "lines", "budget"}},
+		reflect.TypeFor[diffAgainst]():    {"DiffAgainst", []string{"base", "head", ""}},
 		reflect.TypeFor[commandSource]():  {"CommandSource", []string{"builtin", "plugin", "project", "user", "mcp"}},
 		reflect.TypeFor[commandArgs]():    {"CommandArgs", []string{"none", "optional", "required"}},
 		reflect.TypeFor[askKind]():        {"AskKind", []string{"question", "permission"}},

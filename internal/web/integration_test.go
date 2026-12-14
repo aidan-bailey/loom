@@ -18,6 +18,7 @@ import (
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/costs"
+	"github.com/aidan-bailey/loom/session/git"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1015,7 +1016,7 @@ func TestIntegration_SessionCarriesItsBranchsHead(t *testing.T) {
 	assert.Equal(t, tip, head("read"))
 	assert.Equal(t, "", head("unread"))
 
-	diff, err := read.ReadPatch()
+	diff, err := read.ReadPatch(git.AgainstBase)
 	require.NoError(t, err)
 	assert.Equal(t, diff.Head, tip, "the session's head is the head a diff answers")
 }

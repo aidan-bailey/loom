@@ -139,22 +139,23 @@ func (m *Model) ExportChats(id InstanceID, req ReqID) {
 	}))
 }
 
-// ReadDiff reads session id's worktree diff against its base commit
-// (Instance.ReadPatch) in a job, and answers with the Reply's Diff. Nothing
-// is cached: the patch is the requester's alone.
-func (m *Model) ReadDiff(id InstanceID, req ReqID) {
+// ReadDiff reads session id's worktree diff against its base commit or,
+// with git.AgainstHead, its branch's head (Instance.ReadPatch) in a job, and
+// answers with the Reply's Diff. Nothing is cached: the patch is the
+// requester's alone.
+func (m *Model) ReadDiff(id InstanceID, against git.DiffAgainst, req ReqID) {
 	inst, _, ok := m.admit(opReadDiff, id, req)
 	if !ok {
 		return
 	}
-	m.spawn(m.track(req, id, readDiffJob(inst)))
+	m.spawn(m.track(req, id, readDiffJob(inst, against)))
 }
 
 // readDiffJob is ReadDiff's job. It runs git off the loop through the
 // instance's own locks, as the tick's probe does.
-func readDiffJob(inst *session.Instance) Job {
+func readDiffJob(inst *session.Instance, against git.DiffAgainst) Job {
 	return func() any {
-		patch, err := inst.ReadPatch()
+		patch, err := inst.ReadPatch(against)
 		return diffResult{patch: patch, err: err}
 	}
 }

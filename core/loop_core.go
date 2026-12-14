@@ -8,6 +8,7 @@ import (
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/buildsweep"
+	"github.com/aidan-bailey/loom/session/git"
 	"github.com/aidan-bailey/loom/session/github"
 	"github.com/aidan-bailey/loom/session/launch"
 	"github.com/aidan-bailey/loom/session/transcript"
@@ -121,7 +122,9 @@ func (l *Loop) ReadChats(id InstanceID, req ReqID) { l.do(func(m *Model) { m.Rea
 func (l *Loop) ExportChats(id InstanceID, req ReqID) {
 	l.do(func(m *Model) { m.ExportChats(id, req) })
 }
-func (l *Loop) ReadDiff(id InstanceID, req ReqID) { l.do(func(m *Model) { m.ReadDiff(id, req) }) }
+func (l *Loop) ReadDiff(id InstanceID, against git.DiffAgainst, req ReqID) {
+	l.do(func(m *Model) { m.ReadDiff(id, against, req) })
+}
 func (l *Loop) ReadCommands(id InstanceID, req ReqID) {
 	l.do(func(m *Model) { m.ReadCommands(id, req) })
 }

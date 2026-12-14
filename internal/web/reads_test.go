@@ -358,7 +358,7 @@ func TestAPI_DiffIsTheWorktreesPatch(t *testing.T) {
 
 	got := env.readAnswer(fmt.Sprintf("/api/v1/sessions/%d/diff", env.ids["live"]))
 	require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
-	assert.JSONEq(t, `{"base": "`+base+`", "head": "`+base+`", "files": [{
+	assert.JSONEq(t, `{"base": "`+base+`", "head": "`+base+`", "against": "base", "files": [{
 		"path": "notes.md", "old_path": "", "status": "M", "binary": false, "added": 1, "removed": 0, "omitted": "",
 		"hunks": [{"header": "@@ -1 +1,2 @@", "lines": [" one", "+two"], "cut": []}]
 	}]}`, string(got.body))
@@ -379,6 +379,62 @@ func TestAPI_DiffAnswersTheBranchsTipAsItsHead(t *testing.T) {
 	assert.NotEqual(t, p.Base, p.Head)
 	require.Len(t, p.Files, 1)
 	assert.Equal(t, "landed.txt", p.Files[0].Path)
+}
+
+// TestAPI_DiffAgainstHeadIsWhatIsNotCommitted: against the head, the diff
+// holds only what the agent has not committed, untracked files included, on
+// the head it names; against the base, the committed work too. A clean tree
+// answers an empty list, never null.
+func TestAPI_DiffAgainstHeadIsWhatIsNotCommitted(t *testing.T) {
+	inst, repo, tip := apiOnBranch(t, "live")
+	clean, _, cleanTip := apiOnBranch(t, "clean")
+	require.NoError(t, os.WriteFile(filepath.Join(inst.GetWorktreePath(), "wip.txt"), []byte("wip\n"), 0o644))
+	out, err := exec.Command("git", "-C", repo, "rev-parse", "main").Output()
+	require.NoError(t, err)
+	base := strings.TrimSpace(string(out))
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst, clean}})
+	read := func(title, query string) (patchJSON, []byte) {
+		t.Helper()
+		got := env.readAnswer(fmt.Sprintf("/api/v1/sessions/%d/diff%s", env.ids[title], query))
+		require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
+		var p patchJSON
+		require.NoError(t, json.Unmarshal(got.body, &p))
+		return p, got.body
+	}
+	paths := func(p patchJSON) map[string]fileStatus {
+		out := map[string]fileStatus{}
+		for _, f := range p.Files {
+			out[f.Path] = f.Status
+		}
+		return out
+	}
+
+	p, _ := read("live", "?against=head")
+	assert.Equal(t, diffAgainst("head"), p.Against)
+	assert.Equal(t, tip, p.Head)
+	assert.Equal(t, base, p.Base, "base is the session's base commit in both modes")
+	assert.Equal(t, map[string]fileStatus{"wip.txt": "A"}, paths(p))
+
+	p, _ = read("live", "?against=base")
+	assert.Equal(t, diffAgainst("base"), p.Against)
+	assert.Equal(t, map[string]fileStatus{"landed.txt": "A", "wip.txt": "A"}, paths(p))
+
+	p, body := read("clean", "?against=head")
+	assert.Equal(t, cleanTip, p.Head)
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(body, &raw))
+	assert.JSONEq(t, `[]`, string(raw["files"]), "nothing uncommitted is an empty list")
+}
+
+func TestAPI_DiffAgainstAnythingElseIs400(t *testing.T) {
+	inst, _ := apiWithWorktree(t, "live")
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst}})
+	for _, v := range []string{"HEAD", "tip", "Base"} {
+		status, out := env.do(http.MethodGet, fmt.Sprintf("/api/v1/sessions/%d/diff?against=%s", env.ids["live"], v), nil)
+		assert.Equal(t, http.StatusBadRequest, status, v)
+		assert.Equal(t, fmt.Sprintf("against %q: want base or head", v), apiErrorOf(t, out), v)
+	}
+	assert.Empty(t, env.loop.JobsForTest(), "a refused query reaches no model")
 }
 
 func TestAPI_CommandsListsTheSessionsCommands(t *testing.T) {

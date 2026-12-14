@@ -40,6 +40,7 @@ func unionRows() []unionRow {
 		{reflect.TypeFor[sendMode](), "SendMode", []string{"when_finished", "next_step", "now", ""}},
 		{reflect.TypeFor[fileStatus](), "FileStatus", []string{"A", "M", "D", "R", "C"}},
 		{reflect.TypeFor[fileOmitted](), "FileOmitted", []string{"", "lines", "budget"}},
+		{reflect.TypeFor[diffAgainst](), "DiffAgainst", []string{"base", "head", ""}},
 		{reflect.TypeFor[commandSource](), "CommandSource", []string{"builtin", "plugin", "project", "user", "mcp"}},
 		{reflect.TypeFor[commandArgs](), "CommandArgs", []string{"none", "optional", "required"}},
 		{reflect.TypeFor[askKind](), "AskKind", []string{"question", "permission"}},
@@ -58,9 +59,9 @@ func unionRows() []unionRow {
 
 func TestUnions_EachTypeIsListedUnderItsName(t *testing.T) {
 	rows := unionRows()
-	require.Len(t, rows, 25)
+	require.Len(t, rows, 26)
 	got := unions()
-	assert.Len(t, got, 25)
+	assert.Len(t, got, 26)
 	for _, r := range rows {
 		u, ok := got[r.typ]
 		if assert.True(t, ok, r.typ.String()) {
@@ -94,6 +95,7 @@ func TestUnions_ValuesAreWhatTheCodeSends(t *testing.T) {
 		reflect.TypeFor[fileStatus](): {
 			git.StatusAdded, git.StatusModified, git.StatusDeleted, git.StatusRenamed, git.StatusCopied},
 		reflect.TypeFor[fileOmitted]():   {"", git.OmittedLines, git.OmittedBudget},
+		reflect.TypeFor[diffAgainst]():   {string(git.AgainstBase), string(git.AgainstHead), ""},
 		reflect.TypeFor[commandSource](): {"builtin", "plugin", "project", "user", "mcp"},
 		reflect.TypeFor[commandArgs]():   {"none", "optional", "required"},
 		reflect.TypeFor[askKind]():       {core.AskKindQuestion, core.AskKindPermission},
