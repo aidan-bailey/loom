@@ -1,6 +1,7 @@
 package git
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -53,10 +54,15 @@ func refuseBranch(kind BranchRefusalKind, format string, args ...any) *BranchRef
 // session can't start on (a *BranchRefusal) and fast-forwards a local copy
 // that is behind origin's; a branch only origin has is left for Setup to
 // track. Any other error is a check that failed. The checks run local ones
-// first, then the fetch, then the checked-out check right before the
-// comparison, so the window before the fast-forward stays small. Nothing is
+// first, then the fetch, then the checked-out check (checkoutWith, as Land
+// decides it) right before the comparison, so the window before the fast-forward stays small. Nothing is
 // changed on a refusal or a failure.
 func PrepareBranch(repoPath, branch, base string, runner CommandRunner) error {
+	if repoPath == "" {
+		// GitCommand would drop -C, and git would answer for whatever
+		// repository holds the daemon's own directory.
+		return errors.New("prepare branch: no repository to look in")
+	}
 	r := defaultRunner(runner)
 	if branch == "" || strings.HasPrefix(branch, "-") {
 		return refuseBranch(BranchInvalid, "branch: not a valid branch name")
@@ -85,7 +91,13 @@ func PrepareBranch(repoPath, branch, base string, runner CommandRunner) error {
 		return refuseBranch(BranchNotFound, "branch: no such branch locally or on origin")
 	}
 
-	path, err := checkedOutAt(repoPath, branch, r)
+	path, err := checkoutWith(func(dir string, args ...string) (string, error) {
+		return runGitOutput(dir, r, args...)
+	}, repoPath, branch)
+	var busy *branchBusyError
+	if errors.As(err, &busy) {
+		return refuseBranch(BranchCheckedOut, "branch %s is being rebased or bisected at %s", branch, busy.path)
+	}
 	if err != nil {
 		return err
 	}
@@ -156,25 +168,4 @@ func localCopy(repoPath, branch string, r CommandRunner) (string, error) {
 		return "", fmt.Errorf("look up branch %s: %w", branch, err)
 	}
 	return strings.TrimSpace(out), nil
-}
-
-// checkedOutAt is the path of the worktree, the repository's own checkout
-// included, that has branch checked out, or "" when none has.
-func checkedOutAt(repoPath, branch string, r CommandRunner) (string, error) {
-	out, err := runGitOutput(repoPath, r, "worktree", "list", "--porcelain")
-	if err != nil {
-		return "", fmt.Errorf("list worktrees: %w", err)
-	}
-	for _, block := range strings.Split(out, "\n\n") {
-		var path string
-		for _, line := range strings.Split(block, "\n") {
-			if p, ok := strings.CutPrefix(line, "worktree "); ok {
-				path = p
-			}
-			if line == "branch refs/heads/"+branch {
-				return path, nil
-			}
-		}
-	}
-	return "", nil
 }

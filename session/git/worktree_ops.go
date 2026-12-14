@@ -405,14 +405,26 @@ func (g *GitWorktree) setupFromExistingBranch(newSession bool) error {
 		return err
 	}
 
-	// Check if the local branch exists
-	_, localErr := g.runGitCommand(g.repoPath, "show-ref", "--verify", fmt.Sprintf("refs/heads/%s", g.branchName))
+	// Check if the local branch exists, else the remote-tracking one.
+	start := "refs/heads/" + g.branchName
+	_, localErr := g.runGitCommand(g.repoPath, "show-ref", "--verify", start)
 	if localErr != nil {
-		// Local branch doesn't exist — check if remote tracking branch exists
-		_, remoteErr := g.runGitCommand(g.repoPath, "show-ref", "--verify", fmt.Sprintf("refs/remotes/origin/%s", g.branchName))
-		if remoteErr != nil {
+		start = "refs/remotes/origin/" + g.branchName
+		if _, remoteErr := g.runGitCommand(g.repoPath, "show-ref", "--verify", start); remoteErr != nil {
 			return fmt.Errorf("%w: %s", ErrBranchGone, g.branchName)
 		}
+	}
+	// A new session's base is found before the worktree exists: the
+	// start's failure path cleans up nothing after a failed Setup, so a
+	// failure after the add would leave the branch checked out there.
+	base := ""
+	if newSession {
+		var err error
+		if base, err = g.existingBranchBase(start); err != nil {
+			return err
+		}
+	}
+	if localErr != nil {
 		// Create a local tracking branch via worktree add -b
 		if _, err := g.addWorktree("-b", g.branchName, g.worktreePath, fmt.Sprintf("origin/%s", g.branchName)); err != nil {
 			return fmt.Errorf("failed to create worktree from remote branch %s: %w", g.branchName, err)
@@ -426,10 +438,6 @@ func (g *GitWorktree) setupFromExistingBranch(newSession bool) error {
 	}
 
 	if newSession {
-		base, err := g.existingBranchBase()
-		if err != nil {
-			return err
-		}
 		g.setBaseCommitSHA(base)
 		return nil
 	}
@@ -445,13 +453,14 @@ func (g *GitWorktree) setupFromExistingBranch(newSession bool) error {
 }
 
 // existingBranchBase is the base commit of a new session on an existing
-// branch: `git merge-base` of the worktree's HEAD and the tip a new branch
-// would be cut from (ResolveBaseCommit). A branch sharing no history with the
-// base is based at its own HEAD, which Land then refuses as not cut from the
-// base. A base that can't be resolved, or a git that fails, is an error: a
-// guessed base would make the diff and Land disagree with the base.
-func (g *GitWorktree) existingBranchBase() (string, error) {
-	head, err := g.runGitStdout(g.worktreePath, "rev-parse", "--verify", "HEAD^{commit}")
+// branch, read before its worktree is added: `git merge-base` of start (the
+// ref the worktree will check out) and the tip a new branch would be cut from
+// (ResolveBaseCommit). A branch sharing no history with the base is based at
+// its own tip, which Land then refuses as not cut from the base. A base that
+// can't be resolved, or a git that fails, is an error: a guessed base would
+// make the diff and Land disagree with the base.
+func (g *GitWorktree) existingBranchBase(start string) (string, error) {
+	head, err := g.runGitStdout(g.repoPath, "rev-parse", "--verify", start+"^{commit}")
 	if err != nil {
 		return "", fmt.Errorf("read the tip of branch %s: %w", g.branchName, err)
 	}

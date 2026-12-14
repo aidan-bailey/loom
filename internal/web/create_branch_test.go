@@ -149,3 +149,20 @@ func TestIntegrationListener_CreatesASessionOnAnExistingBranch(t *testing.T) {
 	assert.Equal(t, "feat", got[0].Branch)
 	assert.Equal(t, "weaver", got[0].CreatedBy)
 }
+
+func TestAPI_CreateOnABranchInAWorkspaceWithNoRepositoryIs400(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	var global core.WorkspaceView
+	for _, w := range env.layer.client.Workspaces() {
+		if w.Name == "" {
+			global = w
+		}
+	}
+	require.NotZero(t, global.ID)
+	require.Empty(t, global.RepoPath, "the global workspace has no repository")
+
+	status, out := env.created(map[string]any{"workspace": global.ID, "title": "x", "branch": "feat"})
+
+	assert.Equal(t, http.StatusBadRequest, status, string(out))
+	assert.Equal(t, "branch: the workspace has no repository", apiErrorOf(t, out))
+}

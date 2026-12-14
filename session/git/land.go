@@ -178,7 +178,22 @@ func ancestorAnswer(ancestor, descendant string, err error) (bool, error) {
 // detached, yet the branch is spoken for there, and git itself refuses to move
 // it.
 func (g *GitWorktree) checkoutOf(name string) (string, error) {
-	out, err := g.runGitStdout(g.repoPath, "worktree", "list", "--porcelain")
+	return checkoutWith(g.runGitStdout, g.repoPath, name)
+}
+
+// branchBusyError is checkoutWith's refusal of a branch a detached worktree
+// is rebasing or bisecting.
+type branchBusyError struct{ name, path string }
+
+func (e *branchBusyError) Error() string {
+	return fmt.Sprintf("%s is being rebased or bisected at %s", e.name, e.path)
+}
+
+// checkoutWith is checkoutOf for any git runner (run takes a directory and
+// git's arguments and returns stdout), so PrepareBranch, which has no
+// GitWorktree, makes the same decision. A busy branch is a *branchBusyError.
+func checkoutWith(run func(dir string, args ...string) (string, error), repoPath, name string) (string, error) {
+	out, err := run(repoPath, "worktree", "list", "--porcelain")
 	if err != nil {
 		return "", fmt.Errorf("list worktrees: %w", err)
 	}
@@ -204,12 +219,12 @@ func (g *GitWorktree) checkoutOf(name string) (string, error) {
 		}
 	}
 	for _, p := range detached {
-		busy, err := g.rebasingOrBisecting(p, name)
+		busy, err := rebasingOrBisecting(run, p, name)
 		if err != nil {
 			return "", err
 		}
 		if busy {
-			return "", fmt.Errorf("%s is being rebased or bisected at %s", name, p)
+			return "", &branchBusyError{name: name, path: p}
 		}
 	}
 	return found, nil
@@ -217,13 +232,13 @@ func (g *GitWorktree) checkoutOf(name string) (string, error) {
 
 // rebasingOrBisecting reports whether the worktree at path is in the middle of
 // a rebase of branch name or a bisect started on it.
-func (g *GitWorktree) rebasingOrBisecting(path, name string) (bool, error) {
+func rebasingOrBisecting(run func(dir string, args ...string) (string, error), path, name string) (bool, error) {
 	files := []string{"rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"}
 	args := []string{"rev-parse"}
 	for _, f := range files {
 		args = append(args, "--git-path", f)
 	}
-	out, err := g.runGitStdout(path, args...)
+	out, err := run(path, args...)
 	if err != nil {
 		return false, fmt.Errorf("inspect the worktree at %s: %w", path, err)
 	}

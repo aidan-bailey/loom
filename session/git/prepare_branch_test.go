@@ -164,6 +164,33 @@ func TestPrepareBranch_RefusesABranchCheckedOutAnywhere(t *testing.T) {
 	})
 }
 
+func TestPrepareBranch_RefusesABranchBeingRebasedOrBisected(t *testing.T) {
+	repo := newRepo(t, "main")
+	branchWithCommits(t, repo, "main", "feat", 0)
+	tree := filepath.Join(t.TempDir(), "tree")
+	runGit(t, repo, "worktree", "add", tree, "feat")
+	commitFile(t, tree, "c.txt", "feat's")
+	commitFile(t, repo, "c.txt", "main's")
+	require.Error(t, exec.Command("git", "-C", tree, "rebase", "main").Run(), "the rebase must stop on its conflict")
+	tree, err := filepath.EvalSymlinks(tree)
+	require.NoError(t, err)
+	require.NotContains(t, gitOut(t, repo, "worktree", "list", "--porcelain"), "branch refs/heads/feat", "git lists the tree as detached")
+
+	r := refusalOf(t, PrepareBranch(repo, "feat", "", nil))
+
+	assert.Equal(t, BranchCheckedOut, r.Kind)
+	assert.Equal(t, "branch feat is being rebased or bisected at "+tree, r.Error())
+}
+
+func TestPrepareBranch_RefusesAnEmptyRepositoryPathBeforeAnyGit(t *testing.T) {
+	rec := &argRecorder{}
+
+	err := PrepareBranch("", "feat", "", rec.runner())
+
+	require.Error(t, err)
+	assert.Empty(t, rec.args, "git would run in the daemon's own directory")
+}
+
 func TestPrepareBranch_RefusesTheBaseBranch(t *testing.T) {
 	clone := newClone(t, "main", "develop")
 

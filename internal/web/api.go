@@ -332,10 +332,15 @@ type createBody struct {
 }
 
 // prepareBranch readies a create's existing branch in ws (git.PrepareBranch)
-// and answers its refusal: a bad or unknown name 400, a failed fetch 502, and
-// every other refusal 409, each with the refusal's own text, which holds no
-// git output. A check that failed is a fixed 500, its error in the log only.
+// and answers its refusal: a workspace with no repository, a bad name or an
+// unknown branch 400, a failed fetch 502, and every other refusal 409, each
+// with the refusal's own text, which holds no git output. A check that failed
+// is a fixed 500, its error in the log only.
 func prepareBranch(ws core.WorkspaceView, branch string) *statusError {
+	if ws.RepoPath == "" {
+		// The global workspace: no repository to find the branch in.
+		return &statusError{http.StatusBadRequest, "branch: the workspace has no repository"}
+	}
 	err := git.PrepareBranch(ws.RepoPath, branch, ws.Settings.GetBaseBranch(), nil)
 	if err == nil {
 		return nil

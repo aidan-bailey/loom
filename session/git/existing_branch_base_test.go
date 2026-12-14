@@ -77,10 +77,15 @@ func TestSetup_AnExistingBranchWhoseBaseCannotBeResolvedFailsTheStart(t *testing
 	writeConfig(t, configDir, `{"base_branch":"nope"}`)
 
 	g, err := startOnBranch(t, repo, "feat", configDir)
-	t.Cleanup(func() { _ = g.CleanupFailedStart() })
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `configured base branch "nope" not found`)
+	// The start's failure path runs no cleanup after a failed Setup, so
+	// the failure must come before the worktree exists: else feat stays
+	// checked out there and every retry on it is refused.
+	assert.NotContains(t, gitOut(t, repo, "worktree", "list", "--porcelain"), "branch refs/heads/feat", "no worktree holds feat")
+	assert.NoDirExists(t, g.GetWorktreePath())
+	assert.True(t, localBranchExists(t, repo, "feat"))
 }
 
 func TestSetup_ARebuildOfAnExistingBranchKeepsItsStoredBase(t *testing.T) {
