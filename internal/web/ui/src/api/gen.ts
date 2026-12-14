@@ -637,8 +637,22 @@ export interface Pr {
   url?: string;
 }
 
+export interface Push {
+  auto: boolean;
+  head: string;
+  at: string;
+  error: string;
+  error_at: string;
+}
+
 export interface PushKey {
   key: string;
+}
+
+export interface Pushed {
+  branch: string;
+  head: string;
+  notices: Notice[] | null;
 }
 
 export interface QuestionAnswerBody {
@@ -699,6 +713,7 @@ export interface Session {
   usage: SessionUsage | null;
   interrupted_at?: string;
   undelivered: Undelivered[] | null;
+  push: Push;
 }
 
 export interface SessionMatch {
@@ -907,7 +922,7 @@ export interface Client {
   pause(id: number): Promise<Outcome<Notices>>;
   resume(id: number): Promise<Outcome<Notices>>;
   kill(id: number): Promise<Outcome<Notices>>;
-  push(id: number): Promise<Outcome<Notices>>;
+  push(id: number): Promise<Outcome<Pushed>>;
   land(id: number, body?: LandBody): Promise<Outcome<Landed>>;
   interrupt(id: number): Promise<Outcome<Interrupted>>;
   message(id: number): Promise<Outcome<Message>>;
@@ -969,7 +984,7 @@ export function createClient(t: Transport): Client {
     pause: (id) => t.send<Notices>("POST", `/api/v1/sessions/${id}/pause`, undefined, undefined),
     resume: (id) => t.send<Notices>("POST", `/api/v1/sessions/${id}/resume`, undefined, undefined),
     kill: (id) => t.send<Notices>("POST", `/api/v1/sessions/${id}/kill`, undefined, undefined),
-    push: (id) => t.send<Notices>("POST", `/api/v1/sessions/${id}/push`, undefined, undefined),
+    push: (id) => t.send<Pushed>("POST", `/api/v1/sessions/${id}/push`, undefined, undefined),
     land: (id, body) => t.send<Landed>("POST", `/api/v1/sessions/${id}/land`, undefined, body),
     interrupt: (id) => t.send<Interrupted>("POST", `/api/v1/sessions/${id}/interrupt`, undefined, undefined),
     message: (id) => t.send<Message>("GET", `/api/v1/sessions/${id}/message`, undefined, undefined),

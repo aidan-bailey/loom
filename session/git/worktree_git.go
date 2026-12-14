@@ -229,11 +229,14 @@ const maxFailureOutput = 2048
 // halves around a count of the bytes dropped. Git's cause (a "fatal:" line)
 // sits at the start of a bare failure and at the end of combined output
 // that already printed stdout, so both ends are kept.
-func boundOutput(out string) string {
-	if len(out) <= maxFailureOutput {
+func boundOutput(out string) string { return boundTo(out, maxFailureOutput) }
+
+// boundTo is boundOutput's rule for a limit of n bytes.
+func boundTo(out string, n int) string {
+	if len(out) <= n {
 		return out
 	}
-	half := maxFailureOutput / 2
+	half := n / 2
 	head, tail := out[:half], out[len(out)-half:]
 	// Do not cut a multi-byte character in two.
 	if r, size := utf8.DecodeLastRuneInString(head); r == utf8.RuneError && size <= 1 {

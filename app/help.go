@@ -96,7 +96,7 @@ var (
 	}
 
 	generalHandoffEntries = []helpEntry{
-		{bindings: []keys.KeyName{keys.KeySubmit}, desc: "Commit and push branch to github"},
+		{bindings: []keys.KeyName{keys.KeySubmit}, desc: "Push the branch's commits to origin"},
 		{bindings: []keys.KeyName{keys.KeyStash}, desc: "Pause: stop the session's agent, keeping its worktree"},
 		{bindings: []keys.KeyName{keys.KeyResume}, desc: "Resume a paused session"},
 		{bindings: []keys.KeyName{keys.KeyRestartWithOptions}, desc: "Resume a paused session with different launch options"},
@@ -122,7 +122,7 @@ var (
 
 	instanceStartHandoffEntries = []helpEntry{
 		{bindings: []keys.KeyName{keys.KeyStash}, desc: "Pause this instance"},
-		{bindings: []keys.KeyName{keys.KeySubmit}, desc: "Push branch to GitHub to create a PR"},
+		{bindings: []keys.KeyName{keys.KeySubmit}, desc: "Push the branch's commits to origin"},
 	}
 
 	stashCommandEntries = []helpEntry{

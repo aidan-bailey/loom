@@ -90,10 +90,10 @@ func TestSettingsDrillsIntoClaudePreferences(t *testing.T) {
 	so := m.settingsOverlay()
 	require.NotNil(t, so)
 
-	// Claude Preferences is row 4: Default Program, Branch Prefix, Base
-	// Branch, Profiles, Claude Preferences. Bump this when inserting a row
-	// above it in settingsOverlay.go's settingsField enum.
-	for i := 0; i < 4; i++ {
+	// Claude Preferences is row 5: Default Program, Branch Prefix, Base
+	// Branch, Push on Commit, Profiles, Claude Preferences. Bump this when
+	// inserting a row above it in settingsOverlay.go's settingsField enum.
+	for i := 0; i < 5; i++ {
 		handleStateSettingsKey(m, tea.KeyPressMsg{Code: 'j', Text: "j"})
 	}
 	handleStateSettingsKey(m, tea.KeyPressMsg{Code: tea.KeyEnter}) // drill in

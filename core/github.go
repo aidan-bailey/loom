@@ -2,14 +2,12 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"time"
 
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
 	"github.com/aidan-bailey/loom/log"
-	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/git"
 	"github.com/aidan-bailey/loom/session/github"
 )
@@ -396,41 +394,4 @@ func (m *Model) WatchGitHub(repo string) {
 	if _, answered := m.ghState[key]; !answered && m.ghErrs[key] == nil {
 		m.ExpediteGitHub()
 	}
-}
-
-// pushResult is a push job's result (Push): err is the commit or push
-// failure, nil on success.
-type pushResult struct{ err error }
-
-// pushInst returns the job committing and pushing inst's worktree, reporting
-// a pushResult: an error becomes a notice, a success expedites the GitHub
-// poll so the PR badge follows.
-func (m *Model) pushInst(inst *session.Instance) Job {
-	selected := inst
-	return func() any {
-		commitMsg := fmt.Sprintf("[loom] update from '%s' on %s", selected.Title, time.Now().Format(time.RFC822))
-		worktree, err := selected.GetGitWorktree()
-		if err != nil {
-			return pushResult{err: err}
-		}
-		if worktree == nil {
-			// A started workspace terminal has none; a job must never
-			// panic.
-			return pushResult{err: fmt.Errorf("push: %s has no worktree", selected.Title)}
-		}
-		if err = worktree.PushChanges(commitMsg, true); err != nil {
-			return pushResult{err: err}
-		}
-		return pushResult{}
-	}
-}
-
-// deliverPush reports a failed push, or expedites the GitHub poll after
-// a successful one.
-func (m *Model) deliverPush(r pushResult) {
-	if r.err != nil {
-		m.notifyErr(r.err)
-		return
-	}
-	m.ExpediteGitHub()
 }

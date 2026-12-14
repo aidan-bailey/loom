@@ -98,8 +98,8 @@ defineCommand({
   when: offers("push"),
   confirm: (ctx) => ({
     title: "Push this branch?",
-    body: `This commits the session's uncommitted changes first, then pushes ${requireSession(ctx).branch}.`,
-    action: "Commit and push",
+    body: `This pushes ${requireSession(ctx).branch}'s commits to origin. It commits nothing.`,
+    action: "Push",
     destructive: false,
   }),
   run: async (ctx) => {
@@ -155,7 +155,7 @@ function killBody(session: Session): string {
     : "It force-removes the session's worktree";
   const paragraphs = [
     tmux,
-    `${tree}, discarding its uncommitted changes. Push first to keep them.`,
+    `${tree}, discarding its uncommitted changes. Commit first to keep them.`,
   ];
   if (session.status === "Paused") {
     paragraphs.push(

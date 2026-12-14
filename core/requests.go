@@ -132,8 +132,6 @@ func outcome(result any) (err, notice error) {
 		return r.Err, nil
 	case MergeResult:
 		return r.Err, nil
-	case pushResult:
-		return r.err, nil
 	case landResult:
 		return r.err, nil
 	case promptFailed:
@@ -511,16 +509,6 @@ func (m *Model) Merge(target, source InstanceID, req ReqID) {
 		return
 	}
 	m.spawn(m.track(req, target, m.mergeInst(t, s)))
-}
-
-// Push commits and pushes the session id's worktree (pushInst). Refused
-// for a workspace terminal and a busy session (precondition).
-func (m *Model) Push(id InstanceID, req ReqID) {
-	inst, _, ok := m.admit(opPush, id, req)
-	if !ok {
-		return
-	}
-	m.spawn(m.track(req, id, m.pushInst(inst)))
 }
 
 // Land lands the session id's branch on its local base branch (landInst),

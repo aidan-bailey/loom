@@ -282,6 +282,9 @@ type Reply struct {
 	// whether the branch was already on it; zero on every other reply and on a
 	// refusal.
 	Landing git.Landing
+	// Pushed is Push's answer: the branch and the full SHA pushed to origin;
+	// zero on every other reply, on a refusal and on a failed push.
+	Pushed git.Pushed
 	// Commands is ReadCommands' answer: the slash commands the session's
 	// Claude lists, each marked with whether a chat may run it; zero on every
 	// other reply and on a refusal.

@@ -63,13 +63,39 @@ func TestSettings_CloneSharesNothing(t *testing.T) {
 		ClaudeRemoteControl:  &on,
 		ClaudePermissionMode: &mode,
 	}
+	push := true
+	s.PushOnCommit = &push
 	c := s.Clone()
 	c.Profiles[0].Program = "y"
 	*c.ClaudeRemoteControl = false
 	*c.ClaudePermissionMode = "auto"
+	*c.PushOnCommit = false
 	assert.Equal(t, "x", s.Profiles[0].Program)
 	assert.True(t, *s.ClaudeRemoteControl)
 	assert.Equal(t, "plan", *s.ClaudePermissionMode)
+	assert.True(t, *s.PushOnCommit)
+}
+
+// TestSettings_PushOnCommitIsOffUntilSet: nothing is pushed until someone
+// turns it on, in the workspace's own config.json.
+func TestSettings_PushOnCommitIsOffUntilSet(t *testing.T) {
+	off, on := false, true
+	for _, tc := range []struct {
+		v    *bool
+		want bool
+	}{{nil, false}, {&off, false}, {&on, true}} {
+		s := Settings{PushOnCommit: tc.v}
+		assert.Equal(t, tc.want, s.PushOnCommitEnabled())
+		assert.Equal(t, tc.want, FromSettings(s).GetPushOnCommit())
+	}
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ConfigFileName), []byte(`{"push_on_commit": true}`), 0o644))
+	assert.True(t, LoadConfigFrom(dir).GetPushOnCommit())
+
+	b, err := json.Marshal(DefaultConfig())
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "push_on_commit", "a default config writes no key")
 }
 
 // TestConfig_SnapshotAndReplaceAreCopies: Snapshot hands out a copy the

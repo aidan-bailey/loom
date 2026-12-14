@@ -80,7 +80,7 @@ func TestHandleKeyPress_SettingsProfilesNameBurstNotScrambled(t *testing.T) {
 	m.setOverlay(so, overlaySettings)
 	m.state = stateSettings
 
-	for i := 0; i < int(3); i++ { // Profiles is row 3
+	for i := 0; i < int(4); i++ { // Profiles is row 4
 		handleStateSettingsKey(m, tea.KeyPressMsg{Code: 'j', Text: "j"})
 	}
 	handleStateSettingsKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})   // drill into Profiles

@@ -81,6 +81,13 @@ type Model struct {
 	// createWS refuses a create over a held path. Loop goroutine only.
 	mcpHeld map[string]int
 
+	// pushes is each session's push state (core/push.go), by identity:
+	// made by maybePush and Push, dropped by maybePush once no loaded
+	// workspace holds the instance. pushClock is the pusher's clock, nil
+	// for time.Now. Loop-goroutine only.
+	pushes    map[*session.Instance]*pushState
+	pushClock func() time.Time
+
 	// rcAuth is the default account's remote-control auth: detected at
 	// boot (Boot) and refreshed by the accounts refresh
 	// (deliverAccountsRefreshed), and read by every launch decision.

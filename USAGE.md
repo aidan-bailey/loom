@@ -322,7 +322,7 @@ Use the workspace terminal for work that needs unrestricted access to the root c
 | `m` | Merge another session's branch into the current one |
 | `r` | Resume a paused session / recover an orphaned (`⟲`) session |
 | `R` | Resume a paused session with different launch options |
-| `p` | Push branch to remote (with confirmation) |
+| `p` | Push the branch's commits to origin (with confirmation) |
 | `D` | Kill selected session (with confirmation); on an orphaned (`⟲`) session: discard its worktree, keeping the branch |
 | `d` | Toggle diff overlay |
 | `f` | File explorer: fuzzy-find a file in the selected session's worktree and open it in `$VISUAL`/`$EDITOR` (else `vi`) |
@@ -337,7 +337,7 @@ Use the workspace terminal for work that needs unrestricted access to the root c
 | `w` | Open the work view: the host's job queue (see [The Work Queue](#the-work-queue)) |
 | `F` | Open the feedback view: the notes sessions filed about loom (see [Feedback from Sessions](#feedback-from-sessions)) |
 | `A` | Answer the selected session's open flow question (the status line offers it while the selected session has one): a card shows what happened, the question, the manager's reading, its fix options (its pick marked), each word with what it does, any paths, and your discussion with the manager. A number key sends an option or a word (the options first, then the words, then the options of the manager's newest reply that proposed some); `Tab` switches to the text field, where `Enter` asks the manager (while it replies, Enter waits) and `ctrl+s` sends the text as your answer where the question takes one (on a card with no discussion, `Enter` sends the answer; once the discussion has had its turns, `Enter` sends nothing and `ctrl+s` answers); `PgUp`/`PgDn` scroll the discussion, and a reply shows without reopening the card; `Esc` closes. A pipeline's gate card (the skeleton to approve, the draft to start the run from) shows its longer body and, on the skeleton, takes a typed note to send it back; the ended and unreadable cards say so. Not available in overview mode |
-| `S` | Open settings (edit the workspace's config.json: Default Program, Branch Prefix, Base Branch, Profiles, Claude Preferences, Theme; Build Sweep, Job Borrowing and Web Terminal, which apply to all workspaces; Accounts) |
+| `S` | Open settings (edit the workspace's config.json: Default Program, Branch Prefix, Base Branch, Push on Commit, Profiles, Claude Preferences, Theme; Build Sweep, Job Borrowing and Web Terminal, which apply to all workspaces; Accounts) |
 | `{` / `l` | Previous workspace tab |
 | `}` / `;` | Next workspace tab |
 | `?` | Show help screen |
@@ -541,7 +541,20 @@ The agent is relaunched in the worktree and continues its conversation.
 Select session → p → y (confirm)
 ```
 
-Commits any pending changes with a timestamp message and pushes the branch to origin. You can then open a PR from the pushed branch.
+Pushes the session branch's committed tip to `origin` with a plain push of that exact commit. Nothing is committed first, so commit what you want to keep; nothing is forced, `gh` is not used and no browser opens. The workspace's base branch is never pushed. A push of the session already running is waited for, then pushed again from the current tip. You can then open a PR from the pushed branch. To push every commit as it is made, turn on [push on commit](#push-on-commit).
+
+### Push on Commit
+
+Settings (`S`) → **Push on Commit** turns it on for the workspace: `push_on_commit` in its own `<repo>/.loom/config.json`, off by default. With it on, loom pushes each session's branch to `origin` within seconds of a new commit, the same plain push as `p`:
+
+- every started session, a paused one included (its commits are pushed once, and a commit made by hand while it is paused once it is resumed); never the workspace's base branch, and never a branch with no commits of its own;
+- at most four pushes at once across all workspaces, and one at a time per session; a commit made during a push is pushed straight after it;
+- a failed push is retried after 30 s, doubling up to 30 min while the head stays the same; a new commit retries at once. The phone and the integration listener show the failure in the session's `push` (`error`, `error_at`);
+- a push is given 30 s, a `pre-push` hook included, and runs with no terminal prompt: a hook that runs a build or tests, or an SSH key whose passphrase is asked for, fails every push;
+- loom never force-pushes, so a branch rewritten after it was pushed (amend, rebase, reset) stays an error until origin's copy is sorted out by hand;
+- killing a session deletes only its local branch: origin keeps its copy.
+
+Turning it off stops new automatic pushes; a push already running finishes, and `p` still pushes.
 
 ### Kill a Session
 
@@ -839,10 +852,11 @@ and answers only phones you have paired.
   otherwise the card says Remote Control is off for it.
 - **Actions.** Kill, push and merge ask first, and the sheet names what
   happens (kill ends the tmux session, force-removes the worktree and
-  discards its uncommitted changes, so push first to keep them, and deletes
+  discards its uncommitted changes, so commit first to keep them, and deletes
   the branch unless the session checked out an existing one; for a session
   an older loom paused, which has no worktree, the stash it holds is dropped
-  too; push commits first; merge asks which session's branch to merge in).
+  too; push pushes the branch's commits and commits nothing; merge asks which
+  session's branch to merge in).
   Push and merge work on a paused session as well.
   Pause and resume do not ask. An action the daemon refuses shows the
   daemon's reason. A stash that kill or resume reports is always shown: it
@@ -1093,7 +1107,7 @@ It serves twenty-two routes, and every other path is a 404: `GET /api/v1/workspa
 - **Launch defaults.** `?workspace=` is an ID (all digits) or a registered name. It answers what a new session in that workspace would start with (`account`, `model`, `permission_mode`, `effort`), the choices (`accounts`, `models`, `permission_modes`, `efforts`), and each account's plan usage (`usage`, the stream's shape) with `usage_stale_after_s`, the age past which a sample is old.
 - **Create.** `workspace` is an ID or a registered name. `mcp_servers` (`{<name>: {command, args, env}}`, at most 8, a Claude workspace only) is written 0600 to the workspace's config dir under `mcp/` and removed with the session. `branch` names an existing branch, local or on origin, to continue instead of cutting a new one, such as a pull request's after its session closed. Origin's copy is fetched first, and a local copy behind it is fast-forwarded; a local copy ahead of it is used as it is. It is refused, before anything is created: 400 for a name git won't take, a branch neither has (send `feat`, not `origin/feat`) or the global workspace, which has no repository; 409 for the workspace's base branch, a base branch that can't be resolved, a branch checked out in any worktree (another session's included) or being rebased or bisected in one, and a local copy diverged from origin's; 502 when the fetch fails, its git error in `serve.log` only. A kill keeps the branch, and the session's diff and Land compare it with the workspace's base from where the branch leaves it.
 - **Weaver.** `PUT /api/v1/weaver` takes `{"url": "<Weaver's origin>", "api_key": "wvk_…"}`, which the daemon stores in `weaver.json` (mode 0600) and uses for memory sync: 204, or 400 with a text that quotes neither value. `DELETE /api/v1/weaver` forgets both and memory sync stops (204). The token that calls them needs no session of its own.
-- **Review and push.** A session's jobs (with their IDs) and its flows (with their `plan` paths) are on `GET /api/v1/sessions/{id}`; read a job's log, a flow's board or one of its documents with those. `push` commits every uncommitted change as `[loom] update from '<title>' on <time>` (hooks skipped), pushes the branch, and opens the branch's page in a browser on loom's host, as a push from the phone does.
+- **Review and push.** A session's jobs (with their IDs) and its flows (with their `plan` paths) are on `GET /api/v1/sessions/{id}`; read a job's log, a flow's board or one of its documents with those. `POST /api/v1/sessions/{id}/push` pushes the session branch's committed tip to `origin` now, as the phone's push and `p` do: no commit, no force, no browser, and never the workspace's base branch. It answers `{branch, head, notices}`, `head` the full SHA pushed; a refusal or a failed push is a 409 with the model's words. The session object's `push` is `{auto, head, at, error, error_at}`: whether its workspace [pushes on commit](#push-on-commit), the last SHA pushed since the daemon started and when (`""` for none), and the latest attempt's failure and when (`""` once a push succeeds).
 - **Diff.** `GET /api/v1/sessions/{id}/diff` answers `{base, head, against, files}`: the worktree's diff against the session's starting commit (`base`), and `head`, the full SHA of the session branch's tip, read just before the diff. The diff is of the worktree, so it can also show uncommitted changes beside the head's commits. `?against=head` diffs the worktree against `head` instead: only what is not committed yet, untracked files included, for a caller that shows the committed part from elsewhere. `against` in the answer says which it is (`base` or `head`); an older loom ignores the parameter and leaves the field out.
 - **Land.** `POST /api/v1/sessions/{id}/land` fast-forwards the workspace's base branch (the one sessions are cut from) to the session's branch in the local repository, where it is checked out or, if nowhere, by moving the ref. Nothing is pushed, but where the base is checked out the repository's `post-merge` hook runs in that checkout, as after any merge there. To land only what you reviewed, send the diff's `head` back as `{"head": "<full sha>"}`: if the agent committed since, the land is refused with a 409 (`the branch moved since it was reviewed`) and nothing changes; read the diff again. The commit compared is the one landed, so a commit made while the land runs stays off the base. A session cut from `origin/<base>` while it was ahead of the local base lands the same way: the fast-forward takes the local base past origin's commits to the session's tip. No body, `{}` or an empty `head` lands whatever the tip is, and a `head` that is not 40 or 64 lowercase hex characters is a 400. It answers `{base, head, already, notices}`, and a repeat answers `already: true`; `head` is where the base is after the landing. It refuses, changing nothing: a session that is paused, not started or busy, uncommitted or untracked files in the session's worktree, a branch with no commits, a session not cut from the base (its starting commit is on neither the local base nor `origin/<base>`), a base that moved since the session branched (merge it into the session first), a base checked out with uncommitted changes, a base being rebased or bisected in a checkout, and a base that exists only on origin. A retry while the first land is still running fails safe, with a dirty-checkout or lock message.
 - **Interrupt.** `POST /api/v1/sessions/{id}/interrupt` ends the session's running main turn as Esc does: its work is kept, the session stays alive, and messages waiting for it are delivered next. It answers `{interrupted, notices}`, with `interrupted: false` when no turn ran. It is refused with a 409 while the session has an ask or dialog open, and the session object's `interrupted_at` records when loom last cut a turn.
@@ -1604,6 +1618,7 @@ Configuration is stored in `~/.loom/config.json` for the global workspace, and i
 | `default_program` | string | `"claude"` | Program to run in new sessions. Can be a profile name. |
 | `branch_prefix` | string | `"{username}/"` | Prefix for auto-generated branch names |
 | `base_branch` | string | `""` | Branch new sessions are cut from. Empty auto-detects. |
+| `push_on_commit` | bool | `false` | In a workspace's own `<repo>/.loom/config.json`: whether loom pushes each session's branch to `origin` when it gets a new commit. Set it in Settings (`S`) → Push on Commit (see [Push on Commit](#push-on-commit)). |
 | `watch` | bool | `false` | In a workspace's own `<repo>/.loom/config.json`: whether the issue watcher runs for it. Set it with `loom watch on` and `loom watch off`, not by hand (see [Watch Labelled Issues](#watch-labelled-issues-the-issue-watcher)). |
 | `theme` | string | `"afterglow"` | UI color theme (`"afterglow"` or `"legacy"`) |
 | `profiles` | array | `[]` | Named program configurations |

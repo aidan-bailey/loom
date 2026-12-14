@@ -62,12 +62,12 @@ The kill request of the session: 200 with its notices, 409 with the model's own 
 
 ### `POST /api/v1/sessions/{id}/push`
 
-The push request of the session: 200 with its notices, 409 with the model's own words when it refuses, and 202 `{"pending": true}` when it is still running after 30 s, its outcome then arriving on the stream.
+Pushes the session branch's committed tip to `origin` with a plain push of that exact commit, never committing, forcing or opening a browser; refused for the workspace's base branch. `{branch, head, notices}`, `head` the full SHA pushed. A push of the session already running is waited for, then one fresh push answers. A refusal or a failed push is 409 with the model's words. Past 30 s it is 202 `{"pending": true}` for a phone and 503 for a token.
 
 - Auth: the device cookie
 - Success: 200
 - Client: `push`
-- Response: `Notices`
+- Response: `Pushed`
 
 ### `POST /api/v1/sessions/{id}/land`
 
@@ -271,7 +271,7 @@ A control of one of the session's jobs (the job controls spec): `action` is `sta
 
 ### `GET /api/v1/sessions/{id}`
 
-The `Session` object the stream's snapshot carries for that session, with its jobs; `head` is its branch's tip as a full SHA, read every 3 s while it runs and once after a pause, `""` while unknown. Its `usage` is the session's spend, `{account, usd, usd_thinking, unpriced, tokens, by_model, plan, at}`: `usd` and `usd_thinking` are at API list prices, not a bill; `plan` is an estimate, in percentage points over the session's whole life, of its share of `five_hour` and `seven_day` (it can pass 100); `usage` is null for a session that is not Claude, has no transcript yet, or has one loom could not read. An unknown session or a workspace terminal is 404.
+The `Session` object the stream's snapshot carries, with its jobs. `head` is its branch's tip, a full SHA read every 3 s while it runs and once after a pause, `""` while unknown. `usage` is its spend, `{account, usd, usd_thinking, unpriced, tokens, by_model, plan, at}`, at API list prices (not a bill), `plan` an estimate in percentage points of its lifetime share of `five_hour` and `seven_day`; null for no Claude or no readable transcript. `push` is `{auto, head, at, error, error_at}`: whether its workspace pushes on commit, the last SHA pushed since the daemon started and when, and the latest failure (`""` once one succeeds) and when. An unknown session or a workspace terminal is 404.
 
 - Auth: the device cookie
 - Success: 200
@@ -1027,9 +1027,23 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `checks`: `PrChecks`
 - `url?`: `string`
 
+### `Push`
+
+- `auto`: `boolean`
+- `head`: `string`
+- `at`: `string`
+- `error`: `string`
+- `error_at`: `string`
+
 ### `PushKey`
 
 - `key`: `string`
+
+### `Pushed`
+
+- `branch`: `string`
+- `head`: `string`
+- `notices`: `Notice[] | null`
 
 ### `QuestionAnswerBody`
 
@@ -1090,6 +1104,7 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `usage`: `SessionUsage | null`
 - `interrupted_at?`: `string`
 - `undelivered`: `Undelivered[] | null`
+- `push`: `Push`
 
 ### `SessionMatch`
 

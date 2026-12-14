@@ -290,6 +290,8 @@ func (m *Model) deliverHealth(r HealthResult) {
 	m.emit(StatusesChanged{})
 	m.emit(Alive{IDs: aliveIDs, Source: string(fromTick)})
 	m.emit(HealthChecked{})
+	// The probe has just read every session's head (Instance.UpdateHead).
+	m.maybePush()
 }
 
 // verifyDeadInst returns the probe a pane's Dead event asks for, on inst's
