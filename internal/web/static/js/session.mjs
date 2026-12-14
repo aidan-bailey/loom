@@ -301,7 +301,7 @@ export function Info({ snap, stale, route, go, act, toast, pending }) {
             danger=${true}
             body=${html`<div>
               <p>${s.tmux ? html`It ends tmux session <code>${s.tmux}</code>.` : "It ends the session's tmux session."}</p>
-              <p>${s.worktree ? html`It force-removes worktree <code>${s.worktree}</code>` : "It force-removes the session's worktree"}, discarding its uncommitted changes. Push first to keep them.</p>
+              <p>${s.worktree ? html`It force-removes worktree <code>${s.worktree}</code>` : "It force-removes the session's worktree"}, discarding its uncommitted changes. Commit first to keep them.</p>
               ${s.status === "Paused"
                 ? html`<p>If an older loom paused it, its worktree is gone and its changes may be in a stash, which Kill drops.</p>`
                 : null}
@@ -314,8 +314,8 @@ export function Info({ snap, stale, route, go, act, toast, pending }) {
       ${sheet === "push"
         ? html`<${ConfirmSheet}
             title="Push this branch?"
-            confirm="Commit and push"
-            body=${html`<p>This commits the session's uncommitted changes first, then pushes <code>${s.branch}</code>.</p>`}
+            confirm="Push"
+            body=${html`<p>This pushes <code>${s.branch}</code>'s commits to origin. It commits nothing.</p>`}
             onConfirm=${pushBranch}
             onCancel=${() => setSheet("")}
           />`

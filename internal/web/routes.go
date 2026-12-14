@@ -318,8 +318,8 @@ func (l *Layer) routes() []route {
 		}, l.sessionOp(core.Core.Kill)),
 		typed(l, spec{
 			method: http.MethodPost, path: "/api/v1/sessions/{id}/push", integration: true, log: "push", client: "push", ok: http.StatusOK,
-			doc: lifecycleDoc("push"),
-		}, l.sessionOp(core.Core.Push)),
+			doc: "Pushes the session branch's committed tip to `origin` with a plain push of that exact commit, never committing, forcing or opening a browser; refused for the workspace's base branch. `{branch, head, notices}`, `head` the full SHA pushed. A push of the session already running is waited for, then one fresh push answers. A refusal or a failed push is 409 with the model's words. Past " + strconv.Itoa(int(replyWait/time.Second)) + " s it is 202 `{\"pending\": true}` for a phone and 503 for a token.",
+		}, l.pushSession),
 		typed(l, spec{
 			method: http.MethodPost, path: "/api/v1/sessions/{id}/land", integration: true, log: "land", client: "land", ok: http.StatusOK, optionalBody: true,
 			doc: "Fast-forwards the workspace's local base branch to the session branch's tip, pushing nothing; a checked-out base runs its post-merge hook. An optional `{head}` (the diff's `head`) lands only that commit, 400 unless 40 or 64 lowercase hex; no body or an empty `head` lands any tip. `{base, head, already, notices}`, `already` if the branch was on it before. Refused with the model's 409 and its words, changing nothing: a tip other than `head`, a paused, unstarted or busy session, uncommitted files in either tree, a branch with no commits or not cut from the base, a base that moved, being rebased or bisected, or none local. Past " + strconv.Itoa(int(replyWait/time.Second)) + " s it is 202 `{\"pending\": true}` for a phone and 503 for a token.",
@@ -406,7 +406,7 @@ func (l *Layer) routes() []route {
 		}, l.listWorkspaces),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/sessions/{id}", log: "session", client: "session", ok: http.StatusOK, integration: true,
-			doc: "The `Session` object the stream's snapshot carries for that session, with its jobs; `head` is its branch's tip as a full SHA, read every 3 s while it runs and once after a pause, `\"\"` while unknown. Its `usage` is the session's spend, `{account, usd, usd_thinking, unpriced, tokens, by_model, plan, at}`: `usd` and `usd_thinking` are at API list prices, not a bill; `plan` is an estimate, in percentage points over the session's whole life, of its share of `five_hour` and `seven_day` (it can pass 100); `usage` is null for a session that is not Claude, has no transcript yet, or has one loom could not read. An unknown session or a workspace terminal is 404.",
+			doc: "The `Session` object the stream's snapshot carries, with its jobs. `head` is its branch's tip, a full SHA read every 3 s while it runs and once after a pause, `\"\"` while unknown. `usage` is its spend, `{account, usd, usd_thinking, unpriced, tokens, by_model, plan, at}`, at API list prices (not a bill), `plan` an estimate in percentage points of its lifetime share of `five_hour` and `seven_day`; null for no Claude or no readable transcript. `push` is `{auto, head, at, error, error_at}`: whether its workspace pushes on commit, the last SHA pushed since the daemon started and when, and the latest failure (`\"\"` once one succeeds) and when. An unknown session or a workspace terminal is 404.",
 		}, l.getSession),
 		typed(l, spec{
 			method: http.MethodPut, path: "/api/v1/weaver", log: "weaver", client: "putWeaver", ok: http.StatusNoContent, integration: true,

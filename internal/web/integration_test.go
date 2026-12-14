@@ -1019,3 +1019,20 @@ func TestIntegration_SessionCarriesItsBranchsHead(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, diff.Head, tip, "the session's head is the head a diff answers")
 }
+
+// TestIntegration_SessionCarriesItsPushState: Weaver reads a session's push
+// state from GET /api/v1/sessions/{id}, always as an object with every key,
+// auto false in a workspace that does not push on commit.
+func TestIntegration_SessionCarriesItsPushState(t *testing.T) {
+	inst := ownedInstance(t, "x", "weaver")
+	env, addr, tokens := integrationEnv(t, []*session.Instance{inst}, "weaver")
+
+	resp := integrationDo(t, addr, tokens["weaver"], http.MethodGet, fmt.Sprintf("/api/v1/sessions/%d", env.ids["x"]), "")
+	status, body := answerOf(t, resp)
+	require.Equal(t, http.StatusOK, status, "%s", body)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal(body, &out))
+	push, ok := out["push"].(map[string]any)
+	require.True(t, ok, "push is an object: %s", body)
+	assert.Equal(t, map[string]any{"auto": false, "head": "", "at": "", "error": "", "error_at": ""}, push)
+}

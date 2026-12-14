@@ -22,6 +22,7 @@
         "workspace": 1,
         "title": "fix-pane-cursor",
         "branch": "aidanb/fix-pane-cursor",
+        "head": "",
         "worktree": "/work/loom/fix-pane-cursor",
         "tmux": "loom_fix-pane-cursor",
         "group": "working",
@@ -175,13 +176,21 @@
         "usage": null,
         "undelivered": [],
         "asks": [],
-        "flows": []
+        "flows": [],
+        "push": {
+          "auto": false,
+          "head": "",
+          "at": "",
+          "error": "",
+          "error_at": ""
+        }
       },
       {
         "id": 2,
         "workspace": 1,
         "title": "sandbox-ask",
         "branch": "aidanb/sandbox-ask",
+        "head": "",
         "group": "needs_you",
         "label": "Needs you",
         "status": "Prompting",
@@ -284,13 +293,21 @@
             ]
           }
         ],
-        "flows": []
+        "flows": [],
+        "push": {
+          "auto": false,
+          "head": "",
+          "at": "",
+          "error": "",
+          "error_at": ""
+        }
       },
       {
         "id": 3,
         "workspace": 1,
         "title": "plain-shell",
         "branch": "aidanb/plain-shell",
+        "head": "",
         "group": "working",
         "label": "Working",
         "status": "Loading",
@@ -319,13 +336,21 @@
         "usage": null,
         "undelivered": [],
         "asks": [],
-        "flows": []
+        "flows": [],
+        "push": {
+          "auto": false,
+          "head": "",
+          "at": "",
+          "error": "",
+          "error_at": ""
+        }
       },
       {
         "id": 7,
         "workspace": 1,
         "title": "a-very-long-session-title-that-will-not-fit-on-one-line",
         "branch": "aidanb/a-very-long-session-title-that-will-not-fit-on-one-line",
+        "head": "",
         "group": "your_turn",
         "label": "Your turn",
         "status": "Ready",
@@ -358,7 +383,14 @@
         "usage": null,
         "undelivered": [],
         "asks": [],
-        "flows": []
+        "flows": [],
+        "push": {
+          "auto": false,
+          "head": "",
+          "at": "",
+          "error": "",
+          "error_at": ""
+        }
       }
     ],
     "2": [
@@ -367,6 +399,7 @@
         "workspace": 2,
         "title": "flow-docs",
         "branch": "aidanb/flow-docs",
+        "head": "",
         "group": "needs_you",
         "label": "Needs you",
         "status": "Prompting",
@@ -395,13 +428,21 @@
         "usage": null,
         "undelivered": [],
         "asks": [],
-        "flows": []
+        "flows": [],
+        "push": {
+          "auto": false,
+          "head": "",
+          "at": "",
+          "error": "",
+          "error_at": ""
+        }
       },
       {
         "id": 5,
         "workspace": 2,
         "title": "flow-old",
         "branch": "aidanb/flow-old",
+        "head": "",
         "group": "paused",
         "label": "Paused",
         "status": "Paused",
@@ -430,13 +471,21 @@
         "usage": null,
         "undelivered": [],
         "asks": [],
-        "flows": []
+        "flows": [],
+        "push": {
+          "auto": false,
+          "head": "",
+          "at": "",
+          "error": "",
+          "error_at": ""
+        }
       },
       {
         "id": 6,
         "workspace": 2,
         "title": "flow-run",
         "branch": "aidanb/flow-run",
+        "head": "",
         "group": "working",
         "label": "Working",
         "status": "Running",
@@ -510,7 +559,14 @@
             "part": ""
           }
         ],
-        "asks": []
+        "asks": [],
+        "push": {
+          "auto": false,
+          "head": "",
+          "at": "",
+          "error": "",
+          "error_at": ""
+        }
       }
     ]
   },

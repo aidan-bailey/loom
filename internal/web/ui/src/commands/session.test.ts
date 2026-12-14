@@ -13,6 +13,7 @@ import {
   context,
   makeSession,
   noticesOk,
+  pushedOk,
   resetFleet,
   seed,
   sendOk,
@@ -207,18 +208,18 @@ describe("session.pause and session.resume", () => {
 });
 
 describe("session.push", () => {
-  it("asks first, in the classic words, and pushes on a yes", async () => {
+  it("asks first, saying it commits nothing, and pushes on a yes", async () => {
     const session = makeSession({ branch: "feat/login" });
     seed([session]);
     vi.mocked(askConfirm).mockResolvedValue("");
-    const push = vi.spyOn(api, "push").mockResolvedValue(noticesOk());
+    const push = vi.spyOn(api, "push").mockResolvedValue(pushedOk());
 
     await runCommand(command("session.push"), context(session), undefined);
 
     expect(askedSheet()).toEqual({
       title: "Push this branch?",
-      body: "This commits the session's uncommitted changes first, then pushes feat/login.",
-      action: "Commit and push",
+      body: "This pushes feat/login's commits to origin. It commits nothing.",
+      action: "Push",
       destructive: false,
     });
     expect(push).toHaveBeenCalledOnce();
@@ -229,7 +230,7 @@ describe("session.push", () => {
     const session = makeSession();
     seed([session]);
     vi.mocked(askConfirm).mockResolvedValue(null);
-    const push = vi.spyOn(api, "push").mockResolvedValue(noticesOk());
+    const push = vi.spyOn(api, "push").mockResolvedValue(pushedOk());
 
     await runCommand(command("session.push"), context(session), undefined);
 
@@ -255,7 +256,7 @@ describe("session.kill", () => {
       title: "Kill this session?",
       body: [
         "It ends tmux session loom_login.",
-        "It force-removes worktree /work/login, discarding its uncommitted changes. Push first to keep them.",
+        "It force-removes worktree /work/login, discarding its uncommitted changes. Commit first to keep them.",
         "It deletes branch feat/login unless the session checked out an existing branch.",
       ].join("\n\n"),
       action: "Kill",
@@ -273,7 +274,7 @@ describe("session.kill", () => {
     expect(askedSheet().body).toBe(
       [
         "It ends the session's tmux session.",
-        "It force-removes the session's worktree, discarding its uncommitted changes. Push first to keep them.",
+        "It force-removes the session's worktree, discarding its uncommitted changes. Commit first to keep them.",
         "It deletes branch feat/login unless the session checked out an existing branch.",
       ].join("\n\n"),
     );

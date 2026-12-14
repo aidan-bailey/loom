@@ -156,6 +156,7 @@ func TestSessionOf_ProjectsEveryFactTheAppShows(t *testing.T) {
 		Started:       true,
 		Bell:          true,
 		Mockup:        core.MockupView{Screen: "layout.html", Changed: time.Date(2026, 10, 21, 9, 29, 0, 0, time.UTC), Fresh: true},
+		Push:          core.PushView{Auto: true, Head: "0123456789abcdef0123456789abcdef01234567", At: time.Date(2026, 10, 21, 9, 28, 0, 0, time.UTC)},
 	}
 
 	got, err := json.Marshal(sessionOf(7, v))
@@ -183,7 +184,8 @@ func TestSessionOf_ProjectsEveryFactTheAppShows(t *testing.T) {
 		"remote_url": "https://claude.ai/code/session_01AbC",
 		"claude": true,
 		"mockup": {"screen": "layout.html", "changed": "2026-10-21T09:29:00Z", "fresh": true},
-		"jobs": [], "jobs_label": "", "jobs_focus": 0, "flows": [], "usage": null, "undelivered": []
+		"jobs": [], "jobs_label": "", "jobs_focus": 0, "flows": [], "usage": null, "undelivered": [],
+		"push": {"auto": true, "head": "0123456789abcdef0123456789abcdef01234567", "at": "2026-10-21T09:28:00Z", "error": "", "error_at": ""}
 	}`, string(got))
 }
 
@@ -745,4 +747,15 @@ func TestFleet_ASessionListsItsUndeliveredMessages(t *testing.T) {
 	raw, err = json.Marshal(sessionOf(1, fleetView(2, "b", session.Running)))
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), `"undelivered":[]`, "always a list, never null")
+}
+
+// TestSessionOf_CarriesThePushState: the session object says whether its
+// workspace pushes on commit, what was last pushed and the latest failure,
+// with "" for every time and SHA it does not know.
+func TestSessionOf_CarriesThePushState(t *testing.T) {
+	t0 := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Minute)
+	v := core.InstanceView{ID: 1, Push: core.PushView{Auto: true, Head: "abc", At: t0, Err: "boom", ErrAt: t1}}
+	assert.Equal(t, pushJSON{Auto: true, Head: "abc", At: "2026-12-14T09:00:00Z", Error: "boom", ErrorAt: "2026-12-14T09:01:00Z"}, sessionOf(1, v).Push)
+	assert.Equal(t, pushJSON{}, sessionOf(1, core.InstanceView{ID: 1}).Push)
 }

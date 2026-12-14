@@ -1985,6 +1985,43 @@ func TestAPI_LandFastForwardsTheBaseAndAnswersItsTip(t *testing.T) {
 	assert.Contains(t, string(got.body), `"already":true`, "a repeat finds the branch already on the base")
 }
 
+// TestAPI_PushPushesTheTipAndAnswersIt: push now pushes the branch's
+// committed tip to origin and answers what it pushed; with no origin to push
+// to it is 409 with the model's words.
+func TestAPI_PushPushesTheTipAndAnswersIt(t *testing.T) {
+	inst, repo, tip := apiOnBranch(t, "live")
+	origin := t.TempDir()
+	for _, args := range [][]string{{"-C", origin, "init", "-q", "--bare"}, {"-C", repo, "remote", "add", "origin", origin}} {
+		out, err := exec.Command("git", args...).CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+	}
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst}})
+	id := env.ids["live"]
+	path := fmt.Sprintf("/api/v1/sessions/%d/push", id)
+
+	ch := env.async(http.MethodPost, path, nil)
+	job := env.heldJob()
+	env.finish(job())
+	got := env.answer(ch)
+
+	require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
+	var pushed pushedJSON
+	require.NoError(t, json.Unmarshal(got.body, &pushed))
+	assert.Equal(t, pushedJSON{Branch: "b-live", Head: tip, Notices: []noticeJSON{}}, pushed)
+	out, err := exec.Command("git", "-C", origin, "rev-parse", "refs/heads/b-live").Output()
+	require.NoError(t, err)
+	assert.Equal(t, tip, strings.TrimSpace(string(out)), "origin has the branch's tip")
+
+	out, err = exec.Command("git", "-C", repo, "remote", "remove", "origin").CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	ch = env.async(http.MethodPost, path, nil)
+	job = env.heldJob()
+	env.finish(job())
+	got = env.answer(ch)
+	require.Equal(t, http.StatusConflict, got.status, "body: %s", got.body)
+	assert.True(t, strings.HasPrefix(apiErrorOf(t, got.body), "push b-live: "), "the model's words: %s", got.body)
+}
+
 // TestAPI_ALandWithTheReviewedHeadLandsAsOneWithoutIt: the head the diff
 // answered, while it is still the branch's tip, lands as a land with no body
 // does; an empty body or head is no head at all.

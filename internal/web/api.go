@@ -222,6 +222,28 @@ func (l *Layer) landSession(c *call, body landBody) (landedJSON, error) {
 	return landedJSON{Base: reply.Landing.Base, Head: reply.Landing.Head, Already: reply.Landing.Already, Notices: notes}, nil
 }
 
+// pushedJSON is a push now's answer: the branch and the full SHA pushed to
+// origin, with the request's notices.
+type pushedJSON struct {
+	Branch  string       `json:"branch"`
+	Head    string       `json:"head"`
+	Notices []noticeJSON `json:"notices"`
+}
+
+// pushSession pushes the session branch's committed tip to origin (push
+// now), answering what it pushed.
+func (l *Layer) pushSession(c *call, _ struct{}) (pushedJSON, error) {
+	id, err := c.session()
+	if err != nil {
+		return pushedJSON{}, err
+	}
+	notes, reply, err := c.request(func(req core.ReqID) { l.client.Push(id, req) })
+	if err != nil {
+		return pushedJSON{}, err
+	}
+	return pushedJSON{Branch: reply.Pushed.Branch, Head: reply.Pushed.Head, Notices: notes}, nil
+}
+
 // interruptedJSON is an interrupt's answer: whether a turn was cut, with the
 // request's notices.
 type interruptedJSON struct {

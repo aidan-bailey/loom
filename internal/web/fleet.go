@@ -152,6 +152,20 @@ type sessionJSON struct {
 	// Undelivered are the messages sent to the session that have not reached
 	// its Claude yet, or failed to, oldest first; an empty list for none.
 	Undelivered []undeliveredJSON `json:"undelivered"`
+	// Push is the session's push state (core.PushView), always present.
+	Push pushJSON `json:"push"`
+}
+
+// pushJSON is a session's push state: Auto whether its workspace pushes on
+// commit, Head the last full SHA pushed since the daemon started and At
+// when, Error the latest attempt's failure ("" once a push succeeds) and
+// ErrorAt when. Times are RFC 3339 UTC, "" when there is none.
+type pushJSON struct {
+	Auto    bool   `json:"auto"`
+	Head    string `json:"head"`
+	At      string `json:"at"`
+	Error   string `json:"error"`
+	ErrorAt string `json:"error_at"`
 }
 
 // undeliveredJSON is one message sent to a session that has not reached its
@@ -408,6 +422,7 @@ func sessionOf(ws core.WorkspaceID, v core.InstanceView) sessionJSON {
 		Flows:       flowsOfView(v),
 		Usage:       sessionUsageOf(v.Usage),
 		Undelivered: undeliveredOf(v),
+		Push:        pushJSON{Auto: v.Push.Auto, Head: v.Push.Head, At: stamp(v.Push.At), Error: v.Push.Err, ErrorAt: stamp(v.Push.ErrAt)},
 	}
 	if !v.StatusSince.IsZero() {
 		s.Since = v.StatusSince.UTC().Format(time.RFC3339)

@@ -227,7 +227,6 @@ POST /api/v1/sessions/{id}/jobs/{job}/{action} resp=Notices ok=200
 POST /api/v1/sessions/{id}/kill resp=Notices ok=200
 POST /api/v1/sessions/{id}/merge body=MergeBody resp=Notices ok=200
 POST /api/v1/sessions/{id}/pause resp=Notices ok=200
-POST /api/v1/sessions/{id}/push resp=Notices ok=200
 POST /api/v1/sessions/{id}/resume resp=Notices ok=200
 PUT /api/v1/device body=DeviceBody resp=Device ok=200
 PUT /api/v1/quick-replies body=QuickRepliesBody resp=QuickReplies ok=200
@@ -686,3 +685,13 @@ POST /api/v1/sessions/{id}/land body?=LandBody resp=Landed ok=200
 Patch.head: string
 Session.head: string
 CreateBody.branch?: string
+POST /api/v1/sessions/{id}/push resp=Pushed ok=200
+Push.at: string
+Push.auto: boolean
+Push.error: string
+Push.error_at: string
+Push.head: string
+Pushed.branch: string
+Pushed.head: string
+Pushed.notices: Notice[] | null
+Session.push: Push
