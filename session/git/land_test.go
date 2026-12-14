@@ -519,3 +519,76 @@ func TestLand_TheMergeNeverAutostashes(t *testing.T) {
 	require.Len(t, rec.merges, 1)
 	assert.Contains(t, rec.merges[0], "--no-autostash")
 }
+
+// originAheadSession is a clone whose origin/main a push from another
+// worktree left ahead of local main (checked out in the clone), and a new
+// session cut there through Setup, as Instance.Start cuts one, with one
+// commit of its own. It returns the session, the clone and the pushed
+// commit.
+func originAheadSession(t *testing.T) (g *GitWorktree, clone, pushed string) {
+	t.Helper()
+	clone = newClone(t, "main")
+	pushed = pushToOrigin(t, clone, "main", "landed.txt")
+	g, _, err := NewGitWorktree(clone, "s", filepath.Join(t.TempDir(), "config"))
+	require.NoError(t, err)
+	require.NoError(t, g.Setup())
+	t.Cleanup(func() { _ = g.Cleanup() })
+	require.Equal(t, pushed, g.GetBaseCommitSHA(), "precondition: cut from origin's main")
+	commitFile(t, g.GetWorktreePath(), "a.txt", "a")
+	return g, clone, pushed
+}
+
+// TestLand_LandsASessionCutFromOriginAheadOfTheLocalBase: the session came
+// from main's history, origin's copy of it, and local main is behind it, so
+// the fast-forward takes local main past origin's commits to the session's
+// tip.
+func TestLand_LandsASessionCutFromOriginAheadOfTheLocalBase(t *testing.T) {
+	g, clone, _ := originAheadSession(t)
+	tip := revParse(t, g.GetWorktreePath(), "HEAD")
+
+	got, err := g.Land(tip)
+
+	require.NoError(t, err)
+	assert.Equal(t, Landing{Base: "main", Head: tip}, got)
+	assert.Equal(t, tip, revParse(t, clone, "refs/heads/main"))
+	assert.FileExists(t, filepath.Join(clone, "landed.txt"), "origin's commit came along")
+	assert.FileExists(t, filepath.Join(clone, "a.txt"))
+}
+
+// TestLand_ASessionCutFromOriginIsBehindALocalBaseThatDivergedFromIt: the
+// owner committed on local main after the cut, so no fast-forward exists,
+// and the refusal says what to do rather than that the session came from
+// elsewhere.
+func TestLand_ASessionCutFromOriginIsBehindALocalBaseThatDivergedFromIt(t *testing.T) {
+	g, clone, _ := originAheadSession(t)
+	commitFile(t, clone, "owner.txt", "owner")
+	before := revParse(t, clone, "refs/heads/main")
+
+	_, err := g.Land("")
+
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "the branch is behind main: merge main into the session first")
+	unchanged(t, clone, before)
+}
+
+// TestLand_RefusesASessionCutFromNeitherTheLocalBaseNorOrigins: with origin
+// present, a start on neither main is still a session from elsewhere.
+func TestLand_RefusesASessionCutFromNeitherTheLocalBaseNorOrigins(t *testing.T) {
+	clone := newClone(t, "main")
+	pushToOrigin(t, clone, "main", "landed.txt")
+	runGit(t, clone, "checkout", "-q", "-b", "elsewhere")
+	commitFile(t, clone, "e.txt", "e")
+	cutFrom := revParse(t, clone, "HEAD")
+	runGit(t, clone, "checkout", "-q", "main")
+	tree := filepath.Join(t.TempDir(), "tree")
+	runGit(t, clone, "worktree", "add", "-b", "s", tree, "elsewhere")
+	commitFile(t, tree, "a.txt", "a")
+	before := revParse(t, clone, "refs/heads/main")
+	g := NewGitWorktreeFromStorage(clone, tree, "s", "s", cutFrom, false, t.TempDir())
+
+	_, err := g.Land("")
+
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "the session was not cut from main")
+	unchanged(t, clone, before)
+}

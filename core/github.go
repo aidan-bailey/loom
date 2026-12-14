@@ -284,10 +284,16 @@ func ghPollJob(req ghPollRequest, r internalexec.Executor) Job {
 		}
 		for _, repo := range roots {
 			p := byRoot[repo]
-			if _, name, err := git.ResolveBaseCommit(repo, p.configured, r); err == nil {
-				msg.bases[repo] = name
-				if ferr := git.FetchRef(repo, name, r); ferr != nil {
-					log.For("github").Debug("base.fetch_failed", "repo", repo, "err", ferr.Error())
+			// Parity counts against the base new sessions are cut from,
+			// which is origin's when it is ahead. Only a base with no local
+			// branch is fetched, to keep its parity current: a fetch of one
+			// that has would move where new sessions are cut from.
+			if b, err := git.ResolveBase(repo, p.configured, r); err == nil {
+				msg.bases[repo] = b.Name
+				if b.Local == "" {
+					if ferr := git.FetchRef(repo, b.Name, r); ferr != nil {
+						log.For("github").Debug("base.fetch_failed", "repo", repo, "err", ferr.Error())
+					}
 				}
 			}
 			if !msg.available.ok {

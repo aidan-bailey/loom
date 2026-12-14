@@ -131,3 +131,20 @@ func TestCleanup_KeepsTheExistingBranchASessionStartedOn(t *testing.T) {
 		assert.True(t, localBranchExists(t, repo, "feat"), "%s: the kill keeps feat", name)
 	}
 }
+
+// TestSetup_AnExistingBranchIsBasedWhereItLeavesOriginsBaseWhenThatIsAhead:
+// feat was cut from origin's main, which is ahead of the local one, so its
+// diff starts at origin's main and shows none of origin's commits.
+func TestSetup_AnExistingBranchIsBasedWhereItLeavesOriginsBaseWhenThatIsAhead(t *testing.T) {
+	clone := newClone(t, "main")
+	pushed := pushToOrigin(t, clone, "main", "landed.txt")
+	runGit(t, clone, "branch", "feat", pushed)
+	runGit(t, clone, "checkout", "-q", "feat")
+	commitFile(t, clone, "feat.txt", "feat")
+	runGit(t, clone, "checkout", "-q", "main")
+
+	g, err := startOnBranch(t, clone, "feat", t.TempDir())
+
+	require.NoError(t, err)
+	assert.Equal(t, pushed, g.GetBaseCommitSHA())
+}

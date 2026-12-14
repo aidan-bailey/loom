@@ -26,24 +26,30 @@ type Landing struct {
 // commit, stash, merge commit or reset, and every refusal leaves both trees
 // and every ref as they were.
 //
+// It lands on the local branch even when the session was cut from origin's
+// copy of the base, ahead of the local one at the cut (ResolveBase): that
+// session came from the same history, and the fast-forward takes the local
+// branch past origin's commits to the tip.
+//
 // A non-empty reviewed is the full SHA of the tip the owner read the diff at
 // (Patch.Head): Land refuses when the tip is another commit, and the tip it
 // compares is the one it fast-forwards to, so a commit made meanwhile never
 // lands with it. "" lands whatever the tip is.
 func (g *GitWorktree) Land(reviewed string) (Landing, error) {
-	baseTip, name, err := ResolveBaseCommit(g.repoPath, config.LoadConfigFrom(g.configDir).GetBaseBranch(), g.runner)
+	base, err := ResolveBase(g.repoPath, config.LoadConfigFrom(g.configDir).GetBaseBranch(), g.runner)
 	if err != nil {
 		return Landing{}, fmt.Errorf("resolve the base branch: %w", err)
 	}
-	if name == "HEAD" || strings.HasPrefix(name, "origin/") {
+	if base.Local == "" {
 		return Landing{}, fmt.Errorf("%s has no local base branch to land on", g.GetRepoName())
 	}
+	baseTip, name := base.Local, base.Branch
 
 	// A base the session was not cut from (origin/HEAD timed out and fell
 	// through to local main, or base_branch changed since): landing there
 	// would put the branch's history on a branch it never came from.
 	if start := g.GetBaseCommitSHA(); start != "" {
-		cut, err := g.isAncestor(start, baseTip)
+		cut, err := g.cutFromBase(start, base)
 		if err != nil {
 			return Landing{}, err
 		}
@@ -124,6 +130,16 @@ func (g *GitWorktree) Land(reviewed string) (Landing, error) {
 		return Landing{}, fmt.Errorf("read %s after landing: %w", name, err)
 	}
 	return Landing{Base: name, Head: strings.TrimSpace(head)}, nil
+}
+
+// cutFromBase reports whether start, the commit the session was cut from, is
+// on b's local branch or on origin's copy of it.
+func (g *GitWorktree) cutFromBase(start string, b Base) (bool, error) {
+	cut, err := g.isAncestor(start, b.Local)
+	if err != nil || cut || b.Origin == "" {
+		return cut, err
+	}
+	return g.isAncestor(start, b.Origin)
 }
 
 // BranchTip returns the full SHA of the session branch's tip, the commit
