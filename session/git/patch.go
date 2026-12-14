@@ -9,14 +9,44 @@ import (
 	"unicode/utf8"
 )
 
-// Patch is a worktree's diff against its base commit, file by file.
+// Patch is a worktree's diff, file by file, against its base commit or its
+// branch's head (Against).
 type Patch struct {
-	// Base is the base commit's SHA; Head the full SHA of the session
-	// branch's tip, read before the diff (ReviewPatch), which a land given
-	// it compares with the tip it lands (GitWorktree.Land).
-	Base  string
-	Head  string
-	Files []FilePatch
+	// Base is the base commit's SHA, whichever the diff is against; Head
+	// the full SHA of the session branch's tip, read before the diff
+	// (ReviewPatch), which a land given it compares with the tip it lands
+	// (GitWorktree.Land).
+	Base string
+	Head string
+	// Against is what Files diff the worktree against: AgainstBase or
+	// AgainstHead.
+	Against DiffAgainst
+	Files   []FilePatch
+}
+
+// DiffAgainst names what a patch diffs the worktree against; "" reads as
+// AgainstBase.
+type DiffAgainst string
+
+const (
+	// AgainstBase diffs against the session's base commit: everything the
+	// session changed, committed or not.
+	AgainstBase DiffAgainst = "base"
+	// AgainstHead diffs against the session branch's tip: only what is not
+	// committed, untracked files included.
+	AgainstHead DiffAgainst = "head"
+)
+
+// Normal is a's own value, with "" read as AgainstBase, and false for a
+// value that is neither.
+func (a DiffAgainst) Normal() (DiffAgainst, bool) {
+	switch a {
+	case "", AgainstBase:
+		return AgainstBase, true
+	case AgainstHead:
+		return AgainstHead, true
+	}
+	return a, false
 }
 
 // FilePatch is one file's part of a patch.
@@ -81,24 +111,40 @@ func (g *GitWorktree) Patch() (string, error) {
 	if base == "" {
 		return "", fmt.Errorf("base commit SHA not set")
 	}
+	return g.patchAgainst(base)
+}
+
+// patchAgainst is the worktree's diff against commit, untracked files
+// included, run as Patch describes.
+func (g *GitWorktree) patchAgainst(commit string) (string, error) {
 	env, err := g.prepareProbe(time.Now)
 	if err != nil {
 		return "", err
 	}
-	return g.runGitCore(env, gitTimeout, true, g.worktreePath, "--no-pager", "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base)
+	return g.runGitCore(env, gitTimeout, true, g.worktreePath, "--no-pager", "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", commit)
 }
 
 // ReviewPatch returns the session branch's tip (BranchTip) and the
-// worktree's patch (Patch), the tip read first: a commit made between the
-// two reads then shows in the patch but leaves head older, so a land given
-// head refuses it. Read after, head would vouch for a commit the reader
-// never saw.
-func (g *GitWorktree) ReviewPatch() (head, text string, err error) {
+// worktree's patch against what against names, the tip read first: a commit
+// made between the two reads then shows in the patch but leaves head older,
+// so a land given head refuses it. Read after, head would vouch for a commit
+// the reader never saw. Against the head, the patch is against that same
+// tip, never HEAD, so such a commit shows on top of the head reported rather
+// than hidden by a newer one; that needs no base commit.
+func (g *GitWorktree) ReviewPatch(against DiffAgainst) (head, text string, err error) {
+	mode, ok := against.Normal()
+	if !ok {
+		return "", "", fmt.Errorf("against %q: want %s or %s", against, AgainstBase, AgainstHead)
+	}
 	head, err = g.BranchTip()
 	if err != nil {
 		return "", "", err
 	}
-	text, err = g.Patch()
+	if mode == AgainstHead {
+		text, err = g.patchAgainst(head)
+	} else {
+		text, err = g.Patch()
+	}
 	if err != nil {
 		return "", "", err
 	}

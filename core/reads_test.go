@@ -9,6 +9,7 @@ import (
 
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/claudetmp"
+	"github.com/aidan-bailey/loom/session/git"
 	"github.com/aidan-bailey/loom/session/subagent"
 	"github.com/aidan-bailey/loom/session/transcript"
 	"github.com/stretchr/testify/assert"
@@ -169,17 +170,44 @@ func TestReadDiff_RepliesWithTheWorktreesPatch(t *testing.T) {
 	ws.add(inst)
 	m.SetWorkspacesForTest(ws)
 
-	m.ReadDiff(m.idOf(inst), 4)
+	m.ReadDiff(m.idOf(inst), "", 4)
 	rs := replies(run(m, m.Drain()))
 	require.Len(t, rs, 1)
 	require.NoError(t, rs[0].Err)
 	assert.Equal(t, base, rs[0].Diff.Base)
+	assert.Equal(t, git.AgainstBase, rs[0].Diff.Against)
 	require.Len(t, rs[0].Diff.Files, 1)
 	f := rs[0].Diff.Files[0]
 	assert.Equal(t, "f", f.Path)
 	assert.Equal(t, 2, f.Added)
 	assert.Equal(t, 1, f.Removed)
 	assert.Nil(t, inst.GetDiffStats(), "the read caches nothing the views publish")
+}
+
+func TestReadDiff_AgainstHeadRepliesWithWhatIsNotCommitted(t *testing.T) {
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	inst, base := worktreeInst(t, "live")
+	ws.add(inst)
+	m.SetWorkspacesForTest(ws)
+	tree := inst.GetWorktreePath()
+	runGit(t, tree, "commit", "-qam", "two")
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "f"), []byte("x\ntwo\nthree\n"), 0o644))
+	out, err := exec.Command("git", "-C", tree, "rev-parse", "HEAD").Output()
+	require.NoError(t, err)
+	tip := strings.TrimSpace(string(out))
+
+	m.ReadDiff(m.idOf(inst), git.AgainstHead, 4)
+	rs := replies(run(m, m.Drain()))
+	require.Len(t, rs, 1)
+	require.NoError(t, rs[0].Err)
+	assert.Equal(t, git.AgainstHead, rs[0].Diff.Against)
+	assert.Equal(t, base, rs[0].Diff.Base)
+	assert.Equal(t, tip, rs[0].Diff.Head)
+	require.Len(t, rs[0].Diff.Files, 1)
+	f := rs[0].Diff.Files[0]
+	assert.Equal(t, "f", f.Path)
+	assert.Equal(t, [2]int{1, 0}, [2]int{f.Added, f.Removed}, "the uncommitted line only")
 }
 
 const readsOther = "0b6c2f3a-4d5e-4c55-9d1e-6f1e0c2a2a4b"

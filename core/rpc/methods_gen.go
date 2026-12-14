@@ -13,6 +13,7 @@ import (
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/buildsweep"
+	"github.com/aidan-bailey/loom/session/git"
 	"github.com/aidan-bailey/loom/session/github"
 	"github.com/aidan-bailey/loom/session/launch"
 	"github.com/aidan-bailey/loom/session/transcript"
@@ -386,8 +387,9 @@ type ExportChatsResult struct {
 
 // ReadDiffParams are ReadDiff's parameters on the wire.
 type ReadDiffParams struct {
-	ID  core.InstanceID `json:"id"`
-	Req core.ReqID      `json:"req"`
+	ID      core.InstanceID `json:"id"`
+	Against git.DiffAgainst `json:"against"`
+	Req     core.ReqID      `json:"req"`
 }
 
 // ReadDiffResult is ReadDiff's result on the wire; an error travels in the reply.
@@ -1627,7 +1629,7 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		if err := tag(&p.Req); err != nil {
 			return nil, err, true
 		}
-		b.ReadDiff(p.ID, p.Req)
+		b.ReadDiff(p.ID, p.Against, p.Req)
 		return ReadDiffResult{}, nil, true
 	case "ReadCommands":
 		var p ReadCommandsParams
@@ -2502,9 +2504,9 @@ func (c *Client) ExportChats(id core.InstanceID, req core.ReqID) {
 }
 
 // ReadDiff is core.Core's ReadDiff (request).
-func (c *Client) ReadDiff(id core.InstanceID, req core.ReqID) {
+func (c *Client) ReadDiff(id core.InstanceID, against git.DiffAgainst, req core.ReqID) {
 	var r ReadDiffResult
-	c.noteRefused(c.requestNoErr("ReadDiff", ReadDiffParams{ID: id, Req: req}, &r), req)
+	c.noteRefused(c.requestNoErr("ReadDiff", ReadDiffParams{ID: id, Against: against, Req: req}, &r), req)
 }
 
 // ReadCommands is core.Core's ReadCommands (request).

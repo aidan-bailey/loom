@@ -260,11 +260,73 @@ func TestReviewPatch_ReadsTheTipBeforeTheDiff(t *testing.T) {
 	g := NewGitWorktreeFromStorage(repo, repo, "t", "main", base, false, "")
 	g.runner = &committingRunner{CommandRunner: g.runner, t: t, repo: repo}
 
-	head, text, err := g.ReviewPatch()
+	head, text, err := g.ReviewPatch(AgainstBase)
 	require.NoError(t, err)
 	assert.Equal(t, base, head)
 	assert.NotEqual(t, revParse(t, repo, "refs/heads/main"), head, "the late commit moved the tip after the head was read")
 	fileAt(t, SplitPatch(text), "late.txt")
+}
+
+// TestReviewPatch_HeadModeDiffsAgainstTheTipItRead: against the head, a
+// commit made while the patch is read still shows in it, on top of the head
+// the reader is told about. Diffing against HEAD, read after the commit,
+// would hide it.
+func TestReviewPatch_HeadModeDiffsAgainstTheTipItRead(t *testing.T) {
+	repo, base := patchRepo(t, map[string]string{"a.txt": "one\n"})
+	g := NewGitWorktreeFromStorage(repo, repo, "t", "main", base, false, "")
+	g.runner = &committingRunner{CommandRunner: g.runner, t: t, repo: repo}
+
+	head, text, err := g.ReviewPatch(AgainstHead)
+	require.NoError(t, err)
+	assert.Equal(t, base, head)
+	assert.NotEqual(t, revParse(t, repo, "refs/heads/main"), head, "the late commit moved the tip after the head was read")
+	assert.Equal(t, StatusAdded, fileAt(t, SplitPatch(text), "late.txt").Status)
+}
+
+// TestPatch_HeadModeIsWhatIsNotCommitted: against the head, the patch holds
+// staged, unstaged and untracked changes and nothing already committed;
+// against the base it holds both.
+func TestPatch_HeadModeIsWhatIsNotCommitted(t *testing.T) {
+	repo, base := patchRepo(t, map[string]string{"a.txt": "one\n", "b.txt": "bee\n"})
+	writeFile(t, repo, "a.txt", "one\ntwo\n")
+	runGit(t, repo, "commit", "-qam", "two")
+	writeFile(t, repo, "b.txt", "bee\nstaged\n")
+	runGit(t, repo, "add", "b.txt")
+	writeFile(t, repo, "a.txt", "one\ntwo\nthree\n")
+	writeFile(t, repo, "new.txt", "fresh\n")
+	g := NewGitWorktreeFromStorage(repo, repo, "t", "main", base, false, "")
+
+	head, text, err := g.ReviewPatch(AgainstHead)
+	require.NoError(t, err)
+	assert.Equal(t, revParse(t, repo, "refs/heads/main"), head)
+	files := SplitPatch(text)
+	require.Len(t, files, 3)
+	a := fileAt(t, files, "a.txt")
+	assert.Equal(t, [3]any{StatusModified, 1, 0}, [3]any{a.Status, a.Added, a.Removed}, "only the uncommitted line")
+	b := fileAt(t, files, "b.txt")
+	assert.Equal(t, [3]any{StatusModified, 1, 0}, [3]any{b.Status, b.Added, b.Removed}, "a staged change")
+	n := fileAt(t, files, "new.txt")
+	assert.Equal(t, [3]any{StatusAdded, 1, 0}, [3]any{n.Status, n.Added, n.Removed}, "an untracked file")
+
+	_, text, err = g.ReviewPatch(AgainstBase)
+	require.NoError(t, err)
+	assert.Equal(t, 2, fileAt(t, SplitPatch(text), "a.txt").Added, "against the base, the committed line too")
+}
+
+func TestReviewPatch_HeadModeNeedsNoBase(t *testing.T) {
+	repo, _ := patchRepo(t, map[string]string{"a.txt": "one\n"})
+	writeFile(t, repo, "a.txt", "one\ntwo\n")
+	g := NewGitWorktreeFromStorage(repo, repo, "t", "main", "", false, "")
+
+	_, text, err := g.ReviewPatch(AgainstHead)
+	require.NoError(t, err)
+	assert.Equal(t, 1, fileAt(t, SplitPatch(text), "a.txt").Added)
+}
+
+func TestReviewPatch_RefusesAnUnknownAgainst(t *testing.T) {
+	repo, base := patchRepo(t, map[string]string{"a.txt": "one\n"})
+	_, _, err := NewGitWorktreeFromStorage(repo, repo, "t", "main", base, false, "").ReviewPatch("tip")
+	assert.EqualError(t, err, `against "tip": want base or head`)
 }
 
 func TestReviewPatch_IsTheBranchsTipAndThePatch(t *testing.T) {
@@ -273,7 +335,7 @@ func TestReviewPatch_IsTheBranchsTipAndThePatch(t *testing.T) {
 	runGit(t, repo, "commit", "-qam", "two")
 	g := NewGitWorktreeFromStorage(repo, repo, "t", "main", base, false, "")
 
-	head, text, err := g.ReviewPatch()
+	head, text, err := g.ReviewPatch(AgainstBase)
 	require.NoError(t, err)
 	assert.Equal(t, revParse(t, repo, "refs/heads/main"), head)
 	want, err := g.Patch()

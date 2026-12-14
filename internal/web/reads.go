@@ -314,7 +314,7 @@ func (l *Layer) readDiff(c *call, _ struct{}) (patchJSON, error) {
 	if err != nil {
 		return patchJSON{}, err
 	}
-	reply, err := c.read(func(req core.ReqID) { l.client.ReadDiff(id, req) })
+	reply, err := c.read(func(req core.ReqID) { l.client.ReadDiff(id, "", req) })
 	if err != nil {
 		return patchJSON{}, err
 	}
