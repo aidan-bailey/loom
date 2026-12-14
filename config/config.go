@@ -185,6 +185,15 @@ func (c *Config) GetBaseBranch() string {
 	return c.Settings.GetBaseBranch()
 }
 
+// GetPushOnCommit returns PushOnCommitEnabled under the config lock: the
+// model reads it on every tick while the settings overlay's save replaces
+// the settings.
+func (c *Config) GetPushOnCommit() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Settings.PushOnCommitEnabled()
+}
+
 // GetTheme returns the configured UI theme name under the config lock
 // (the settings overlay mutates Config at runtime).
 func (c *Config) GetTheme() string {

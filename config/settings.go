@@ -58,6 +58,12 @@ type Settings struct {
 	// WatchEnabled), unlike Flow: nothing acts on a repository until
 	// someone says so. Stored in the workspace's own config.json.
 	Watch *bool `json:"watch,omitempty"`
+	// PushOnCommit switches push on commit on for this workspace: the
+	// daemon pushes each session's branch to origin whenever its head
+	// moves, a plain push of existing commits only (core's pusher). nil is
+	// off (read via PushOnCommitEnabled), like Watch: nothing is published
+	// until someone says so. Stored in the workspace's own config.json.
+	PushOnCommit *bool `json:"push_on_commit,omitempty"`
 	// ClaudePermissionMode is the --permission-mode value new Claude
 	// sessions launch with. Unlike ClaudeRemoteControl, DefaultConfig
 	// sets this explicitly to "default" rather than leaving it nil — nil
@@ -252,6 +258,7 @@ func (s Settings) Clone() Settings {
 	out.ClaudeSubagentTracking = clonePtr(s.ClaudeSubagentTracking)
 	out.Flow = clonePtr(s.Flow)
 	out.Watch = clonePtr(s.Watch)
+	out.PushOnCommit = clonePtr(s.PushOnCommit)
 	out.ClaudePermissionMode = clonePtr(s.ClaudePermissionMode)
 	out.HeadroomProxy = clonePtr(s.HeadroomProxy)
 	out.ClaudeModel = clonePtr(s.ClaudeModel)
@@ -394,6 +401,10 @@ func (s Settings) FlowEnabled() bool { return s.Flow == nil || *s.Flow }
 // WatchEnabled reports whether the issue watcher runs for this workspace.
 // nil (unset) is off.
 func (s Settings) WatchEnabled() bool { return s.Watch != nil && *s.Watch }
+
+// PushOnCommitEnabled reports whether the daemon pushes this workspace's
+// sessions' branches on every commit.
+func (s Settings) PushOnCommitEnabled() bool { return s.PushOnCommit != nil && *s.PushOnCommit }
 
 // GetWatchEnabled returns WatchEnabled under the config lock: the model's
 // health tick reads it while `loom watch on` writes it.

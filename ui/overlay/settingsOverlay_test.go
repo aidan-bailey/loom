@@ -1,6 +1,7 @@
 package overlay
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -283,4 +284,31 @@ func TestSettingsOverlay_WebTerminalRowSitsBetweenBorrowingAndAccounts(t *testin
 	}
 	assert.Less(t, index("Job Borrowing"), index("Web Terminal"))
 	assert.Less(t, index("Web Terminal"), index("Accounts"))
+}
+
+// TestSettingsOverlay_PushOnCommitTogglesTheWorkspacesSetting: the setting
+// is the workspace's own, so Enter flips it in the overlay's copy and
+// reports a change for the caller to save.
+func TestSettingsOverlay_PushOnCommitTogglesTheWorkspacesSetting(t *testing.T) {
+	cfg := newTestSettingsCfg()
+	so := NewSettingsOverlay(cfg, false, "")
+	value := func() string {
+		m := regexp.MustCompile(`Push on Commit\s+(on|off)\b`).FindStringSubmatch(rowLine(t, so, "Push on Commit"))
+		require.Len(t, m, 2, "the row shows on or off")
+		return m[1]
+	}
+	assert.Equal(t, "off", value())
+	assert.Equal(t, settingsFieldBaseBranch+1, settingsFieldPushOnCommit, "it sits with the workspace's own rows")
+
+	so.cursor = int(settingsFieldPushOnCommit)
+	closed, changed := so.HandleKeyPress(tea.KeyPressMsg{Code: tea.KeyEnter})
+	assert.False(t, closed)
+	assert.True(t, changed, "the workspace's settings are saved")
+	assert.True(t, cfg.GetPushOnCommit())
+	assert.Equal(t, "on", value())
+
+	_, changed = so.HandleKeyPress(tea.KeyPressMsg{Code: tea.KeyEnter})
+	assert.True(t, changed)
+	assert.False(t, cfg.GetPushOnCommit())
+	assert.Equal(t, "off", value())
 }

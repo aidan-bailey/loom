@@ -19,6 +19,7 @@ const (
 	settingsFieldDefaultProgram settingsField = iota
 	settingsFieldBranchPrefix
 	settingsFieldBaseBranch
+	settingsFieldPushOnCommit
 	settingsFieldProfiles
 	settingsFieldClaudePreferences
 	settingsFieldTheme
@@ -37,6 +38,8 @@ func (f settingsField) label() string {
 		return "Branch Prefix"
 	case settingsFieldBaseBranch:
 		return "Base Branch"
+	case settingsFieldPushOnCommit:
+		return "Push on Commit"
 	case settingsFieldProfiles:
 		return "Profiles"
 	case settingsFieldClaudePreferences:
@@ -188,6 +191,14 @@ func (s *SettingsOverlay) activateRow() (closed, changed bool) {
 		s.startTextEdit(settingsFieldBranchPrefix, "Branch Prefix", s.cfg.BranchPrefix)
 	case settingsFieldBaseBranch:
 		s.startTextEdit(settingsFieldBaseBranch, "Base Branch", s.cfg.BaseBranch)
+	case settingsFieldPushOnCommit:
+		// The workspace's own setting, saved with the rest: like Theme,
+		// it changes in place and reports the change at once.
+		s.cfg.Mutate(func(c *config.Config) {
+			on := !c.PushOnCommitEnabled()
+			c.PushOnCommit = &on
+		})
+		return false, true
 	case settingsFieldProfiles:
 		s.profiles = NewProfilesManager(s.cfg)
 		s.profiles.SetWidth(s.width)
@@ -475,6 +486,11 @@ func (s *SettingsOverlay) valueFor(f settingsField) string {
 		}
 		// Empty is the common case and means auto-detect, not "unset".
 		return "(auto)"
+	case settingsFieldPushOnCommit:
+		if s.cfg.GetPushOnCommit() {
+			return "on"
+		}
+		return "off"
 	case settingsFieldProfiles:
 		return fmt.Sprintf("(%d) →", len(s.cfg.Profiles))
 	case settingsFieldClaudePreferences:
