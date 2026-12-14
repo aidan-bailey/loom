@@ -1,151 +1,194 @@
 package git
 
 import (
-	"context"
 	"errors"
-	cmd_test "github.com/aidan-bailey/loom/cmd/cmd_test"
+	"os"
 	"os/exec"
-	"reflect"
+	"path/filepath"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// TestPushChanges_FallbackUsesFreshContext asserts that when the initial
-// `gh repo sync --source` fails, the fallback `git push -u origin <branch>`
-// runs under a freshly-minted context rather than the one already spent
-// on the failed gh sync.
-func TestPushChanges_FallbackUsesFreshContext(t *testing.T) {
-	// checkGHCLI calls exec.LookPath("gh") directly — outside the mocked
-	// CommandRunner — so environments without gh on PATH (e.g. the Nix
-	// build sandbox) fail the precondition before any mocked command
-	// runs. Skip rather than fail: this test exercises context plumbing,
-	// not gh availability.
-	if _, err := exec.LookPath("gh"); err != nil {
-		t.Skip("gh CLI not on PATH; skipping")
-	}
-	var mu sync.Mutex
-	var ghSyncSourceCtx context.Context
-	var gitPushCtx context.Context
-	var gitPushErrAtRun error
-	var gitPushDeadlineAtRun time.Time
-	ghSyncErr := errors.New("simulated gh sync failure")
-
-	mock := cmd_test.MockCmdExec{
-		RunFunc: func(c *exec.Cmd) error {
-			mu.Lock()
-			defer mu.Unlock()
-			switch classifyCmd(c) {
-			case "gh-auth":
-				return nil
-			case "gh-sync-source":
-				ghSyncSourceCtx = cmdContext(c)
-				return ghSyncErr
-			default:
-				t.Fatalf("unexpected Run cmd: %v", c.Args)
-				return nil
-			}
-		},
-		OutputFunc: func(c *exec.Cmd) ([]byte, error) {
-			t.Fatalf("unexpected Output cmd: %v", c.Args)
-			return nil, nil
-		},
-		CombinedOutputFunc: func(c *exec.Cmd) ([]byte, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			switch classifyCmd(c) {
-			case "git-status":
-				return nil, nil
-			case "git-push":
-				gitPushCtx = cmdContext(c)
-				// Snapshot ctx state while PushChanges is still running —
-				// after it returns, the deferred cancels fire and Err()
-				// would be misleading.
-				gitPushErrAtRun = gitPushCtx.Err()
-				if d, ok := gitPushCtx.Deadline(); ok {
-					gitPushDeadlineAtRun = d
-				}
-				return nil, nil
-			case "gh-sync":
-				return nil, nil
-			default:
-				t.Fatalf("unexpected CombinedOutput cmd: %v", c.Args)
-				return nil, nil
-			}
-		},
-	}
-
-	g := NewGitWorktreeFromStorageWithRunner(
-		"/fake/repo",
-		"/fake/worktree",
-		"session",
-		"user/branch",
-		"deadbeef",
-		false,
-		"",
-		mock,
-	)
-
-	err := g.PushChanges("msg", false)
-	require.NoError(t, err, "fallback push should succeed")
-
-	require.NotNil(t, ghSyncSourceCtx, "gh repo sync --source should have run")
-	require.NotNil(t, gitPushCtx, "fallback git push should have run")
-	assert.NotSame(t, ghSyncSourceCtx, gitPushCtx,
-		"fallback push must use a distinct context from the failed gh sync")
-	assert.NoError(t, gitPushErrAtRun,
-		"fallback context must not be canceled at the moment the push runs")
-	require.False(t, gitPushDeadlineAtRun.IsZero(), "fallback context must have a deadline")
-	assert.Greater(t, time.Until(gitPushDeadlineAtRun), 25*time.Second,
-		"fallback deadline should carry close to a full gitNetworkTimeout, got %v remaining",
-		time.Until(gitPushDeadlineAtRun))
+// pushRepo is a clone of a bare origin (both on main) with a worktree on a
+// new branch feat holding one commit of its own; it returns the clone, the
+// origin and the worktree.
+func pushRepo(t *testing.T) (clone, origin, tree string) {
+	t.Helper()
+	clone = newClone(t, "main")
+	origin = filepath.Join(filepath.Dir(clone), "origin.git")
+	tree = filepath.Join(t.TempDir(), "feat")
+	runGit(t, clone, "worktree", "add", "-q", "-b", "feat", tree)
+	commitFile(t, tree, "feat.txt", "feat")
+	return clone, origin, tree
 }
 
-// classifyCmd categorises a *exec.Cmd so test dispatch logic stays readable.
-// Matches on the command name (last path segment) and a key argument.
-func classifyCmd(c *exec.Cmd) string {
-	if len(c.Args) == 0 {
+// gitOutOrEmpty is git's trimmed stdout in dir, "" when the command fails.
+func gitOutOrEmpty(dir string, args ...string) string {
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
+	if err != nil {
 		return ""
 	}
-	bin := c.Args[0]
-	if i := strings.LastIndex(bin, "/"); i >= 0 {
-		bin = bin[i+1:]
-	}
-	joined := strings.Join(c.Args[1:], " ")
-	switch bin {
-	case "gh":
-		switch {
-		case strings.HasPrefix(joined, "auth status"):
-			return "gh-auth"
-		case strings.Contains(joined, "repo sync --source"):
-			return "gh-sync-source"
-		case strings.Contains(joined, "repo sync"):
-			return "gh-sync"
-		}
-	case "git":
-		switch {
-		case strings.Contains(joined, "status --porcelain"):
-			return "git-status"
-		case strings.Contains(joined, "push"):
-			return "git-push"
-		}
-	}
-	return ""
+	return strings.TrimSpace(string(out))
 }
 
-// cmdContext extracts the context.Context stored in an *exec.Cmd. exec.Cmd
-// keeps the context private (set via exec.CommandContext), so tests reach it
-// via reflection — acceptable because the field name has been stable since
-// the package's introduction and there is no public accessor.
-func cmdContext(c *exec.Cmd) context.Context {
-	v := reflect.ValueOf(c).Elem().FieldByName("ctx")
-	if !v.IsValid() {
-		return nil
+func TestPushBranch_PushesTheExactTipToOriginsBranch(t *testing.T) {
+	clone, origin, _ := pushRepo(t)
+	main := revParse(t, origin, "refs/heads/main")
+	tip := revParse(t, clone, "refs/heads/feat")
+
+	pushed, err := PushBranch(clone, "feat", "", nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, Pushed{Branch: "feat", Head: tip}, pushed)
+	assert.Equal(t, tip, revParse(t, origin, "refs/heads/feat"))
+	assert.Equal(t, main, revParse(t, origin, "refs/heads/main"), "origin's main is untouched")
+}
+
+// TestPushBranch_SetsTheUpstreamAndMovesOneTrackingMain: a branch whose
+// upstream is origin/main would have a bare `git push` update main.
+func TestPushBranch_SetsTheUpstreamAndMovesOneTrackingMain(t *testing.T) {
+	clone, origin, _ := pushRepo(t)
+	runGit(t, clone, "branch", "--set-upstream-to=origin/main", "feat")
+	main := revParse(t, origin, "refs/heads/main")
+
+	_, err := PushBranch(clone, "feat", "", nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, "origin", gitOutOrEmpty(clone, "config", "--get", "branch.feat.remote"))
+	assert.Equal(t, "refs/heads/feat", gitOutOrEmpty(clone, "config", "--get", "branch.feat.merge"))
+	assert.Equal(t, main, revParse(t, origin, "refs/heads/main"), "origin's main is untouched")
+}
+
+func TestPushBranch_AnUpToDatePushSucceeds(t *testing.T) {
+	clone, _, _ := pushRepo(t)
+	first, err := PushBranch(clone, "feat", "", nil)
+	require.NoError(t, err)
+
+	again, err := PushBranch(clone, "feat", "", nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, first, again)
+}
+
+func TestPushBranch_ANonFastForwardIsAnErrorAndOriginKeepsItsTip(t *testing.T) {
+	clone, origin, tree := pushRepo(t)
+	first, err := PushBranch(clone, "feat", "", nil)
+	require.NoError(t, err)
+	runGit(t, tree, "commit", "--amend", "-qm", "rewritten")
+	amended := revParse(t, clone, "refs/heads/feat")
+
+	pushed, err := PushBranch(clone, "feat", "", nil)
+
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "push feat: "), "got %q", err)
+	assert.Equal(t, amended, pushed.Head, "a failure still names the tip it tried")
+	assert.Equal(t, first.Head, revParse(t, origin, "refs/heads/feat"), "nothing is forced")
+}
+
+func TestPushBranch_NeverPushesTheBaseBranch(t *testing.T) {
+	clone, origin, _ := pushRepo(t)
+	commitFile(t, clone, "local.txt", "a local commit on main")
+	main := revParse(t, origin, "refs/heads/main")
+
+	_, err := PushBranch(clone, "main", "", nil)
+	require.Error(t, err)
+	assert.Equal(t, "branch main is the workspace's base branch; loom never pushes it", err.Error())
+	assert.Equal(t, main, revParse(t, origin, "refs/heads/main"))
+
+	_, err = PushBranch(clone, "feat", "nope", nil)
+	require.Error(t, err)
+	assert.True(t, strings.HasPrefix(err.Error(), "can't tell the workspace's base branch: "), "got %q", err)
+	assert.Empty(t, gitOutOrEmpty(origin, "rev-parse", "--verify", "-q", "refs/heads/feat"), "an unresolved base pushes nothing")
+}
+
+func TestPushBranch_TheErrorCarriesNoCredentialFromTheURL(t *testing.T) {
+	clone, _, _ := pushRepo(t)
+	runGit(t, clone, "remote", "set-url", "origin", "https://user:s3cret@127.0.0.1:1/x.git")
+
+	_, err := PushBranch(clone, "feat", "", nil)
+
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "s3cret")
+	assert.NotContains(t, err.Error(), "user:")
+}
+
+// TestRedactURLs_StripsEveryURLsUserinfo: git strips a credential from its
+// own messages, but a hook or a helper that prints the URL as configured
+// does not.
+func TestRedactURLs_StripsEveryURLsUserinfo(t *testing.T) {
+	for in, want := range map[string]string{
+		"fatal: unable to access 'https://user:s3cret@h/x.git/'":       "fatal: unable to access 'https://h/x.git/'",
+		"to https://x-access-token:ghp_abc@github.com/o/r.git refused": "to https://github.com/o/r.git refused",
+		"ssh://git@github.com/o/r and http://tok@h:8080/p":             "ssh://github.com/o/r and http://h:8080/p",
+		"git@github.com:o/r.git has no scheme and no secret":           "git@github.com:o/r.git has no scheme and no secret",
+	} {
+		assert.Equal(t, want, redactURLs(in), in)
 	}
-	return *(*context.Context)(unsafe.Pointer(v.UnsafeAddr()))
+}
+
+// TestPushBranch_ALongRefusalIsCut: a pre-push hook's refusal of any length
+// reaches the session object cut to maxPushError.
+func TestPushBranch_ALongRefusalIsCut(t *testing.T) {
+	clone, _, _ := pushRepo(t)
+	hook := filepath.Join(clone, ".git", "hooks", "pre-push")
+	script := "#!/bin/sh\necho 'refused by the hook'\nhead -c 4000 /dev/zero | tr '\\0' x\nexit 1\n"
+	require.NoError(t, os.WriteFile(hook, []byte(script), 0o755))
+
+	_, err := PushBranch(clone, "feat", "", nil)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "refused by the hook")
+	assert.LessOrEqual(t, len(err.Error()), len("push feat: ")+maxPushError+64, "bounded")
+}
+
+// pushRecorder runs every Output for real and records, then fails, every
+// CombinedOutput: the push.
+type pushRecorder struct{ pushes []*exec.Cmd }
+
+func (r *pushRecorder) Run(c *exec.Cmd) error              { return c.Run() }
+func (r *pushRecorder) Output(c *exec.Cmd) ([]byte, error) { return c.Output() }
+func (r *pushRecorder) CombinedOutput(c *exec.Cmd) ([]byte, error) {
+	r.pushes = append(r.pushes, c)
+	return []byte("refused"), errors.New("exit status 1")
+}
+
+func TestPushBranch_RunsWithNoPromptAndAWaitDelay(t *testing.T) {
+	clone, _, _ := pushRepo(t)
+	tip := revParse(t, clone, "refs/heads/feat")
+	r := &pushRecorder{}
+
+	_, err := PushBranch(clone, "feat", "", r)
+
+	require.Error(t, err)
+	require.Len(t, r.pushes, 1)
+	c := r.pushes[0]
+	assert.Contains(t, c.Env, "GIT_TERMINAL_PROMPT=0")
+	assert.Positive(t, c.WaitDelay)
+	want := []string{"push", "--porcelain", "origin", tip + ":refs/heads/feat"}
+	assert.Equal(t, want, c.Args[len(c.Args)-len(want):])
+	assert.False(t, slices.Contains(c.Args, "--force") || slices.Contains(c.Args, "--no-verify"))
+}
+
+// TestPushBranch_ATimedOutPushReturnsWhileAChildHoldsThePipe: a hook's
+// child (as ssh is git's) keeps the output pipe open after git is killed;
+// WaitDelay lets the push return anyway.
+func TestPushBranch_ATimedOutPushReturnsWhileAChildHoldsThePipe(t *testing.T) {
+	clone, _, _ := pushRepo(t)
+	hook := filepath.Join(clone, ".git", "hooks", "pre-push")
+	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nsleep 30 &\nsleep 30\n"), 0o755))
+	oldTimeout, oldDelay := gitPushTimeout, gitPushWaitDelay
+	gitPushTimeout, gitPushWaitDelay = 300*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { gitPushTimeout, gitPushWaitDelay = oldTimeout, oldDelay })
+
+	start := time.Now()
+	_, err := PushBranch(clone, "feat", "", nil)
+
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrTimeout), "got %v", err)
+	assert.Less(t, time.Since(start), 5*time.Second)
 }

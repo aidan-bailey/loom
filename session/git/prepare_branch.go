@@ -71,11 +71,11 @@ func PrepareBranch(repoPath, branch, base string, runner CommandRunner) error {
 		return refuseBranch(BranchInvalid, "branch: not a valid branch name")
 	}
 
-	_, baseName, err := ResolveBaseCommit(repoPath, base, r)
+	isBase, err := isBaseBranch(repoPath, branch, base, r)
 	if err != nil {
 		return refuseBranch(BranchBaseUnresolved, "branch: the workspace's base branch can't be resolved: %v", err)
 	}
-	if baseName != "HEAD" && strings.TrimPrefix(baseName, "origin/") == branch {
+	if isBase {
 		return refuseBranch(BranchIsBase, "branch %s is the workspace's base branch", branch)
 	}
 
