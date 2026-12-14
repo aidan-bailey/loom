@@ -142,7 +142,6 @@ Flows.past: PastRun[] | null
 GET /api/v1/flows resp=Flows ok=200
 GET /api/v1/launch-defaults query=LaunchDefaultsParams resp=LaunchDefaults ok=200
 GET /api/v1/push-key resp=PushKey ok=200
-GET /api/v1/sessions/{id}/diff resp=Patch ok=200
 GET /api/v1/sessions/{id}/flow query=FlowParams resp=Flow ok=200
 GET /api/v1/sessions/{id}/flow/doc query=FlowDocParams resp=FlowDoc ok=200
 GET /api/v1/sessions/{id}/jobs/{job}/log query=JobLogParams resp=JobLog ok=200
@@ -686,3 +685,9 @@ POST /api/v1/sessions/{id}/land body?=LandBody resp=Landed ok=200
 Patch.head: string
 Session.head: string
 CreateBody.branch?: string
+DiffParams.against: DiffAgainst
+GET /api/v1/sessions/{id}/diff query=DiffParams resp=Patch ok=200
+Patch.against: DiffAgainst
+union DiffAgainst ""
+union DiffAgainst "base"
+union DiffAgainst "head"

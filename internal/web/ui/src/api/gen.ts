@@ -9,6 +9,8 @@ export type CommandArgs = "none" | "optional" | "required";
 
 export type CommandSource = "builtin" | "plugin" | "project" | "user" | "mcp";
 
+export type DiffAgainst = "base" | "head" | "";
+
 export type FileOmitted = "" | "lines" | "budget";
 
 export type FileStatus = "A" | "M" | "D" | "R" | "C";
@@ -194,6 +196,10 @@ export interface DeviceBody {
 export interface Diff {
   added: number;
   removed: number;
+}
+
+export interface DiffParams {
+  against: DiffAgainst;
 }
 
 export interface Exit {
@@ -615,6 +621,7 @@ export interface PastRun {
 export interface Patch {
   base: string;
   head: string;
+  against: DiffAgainst;
   files: File[] | null;
 }
 
@@ -907,7 +914,7 @@ export interface Client {
   turns(id: number, query?: Partial<TurnsParams>): Promise<Outcome<Turns>>;
   chats(id: number): Promise<Outcome<Chats>>;
   chatsArchiveURL(id: number): string;
-  diff(id: number): Promise<Outcome<Patch>>;
+  diff(id: number, query?: Partial<DiffParams>): Promise<Outcome<Patch>>;
   commands(id: number): Promise<Outcome<Commands>>;
   jobLog(id: number, job: number, query?: Partial<JobLogParams>): Promise<Outcome<JobLog>>;
   flow(id: number, query?: Partial<FlowParams>): Promise<Outcome<Flow>>;
@@ -969,7 +976,7 @@ export function createClient(t: Transport): Client {
     turns: (id, query) => t.send<Turns>("GET", `/api/v1/sessions/${id}/turns`, queryOf(query), undefined),
     chats: (id) => t.send<Chats>("GET", `/api/v1/sessions/${id}/chats`, undefined, undefined),
     chatsArchiveURL: (id) => `/api/v1/sessions/${id}/chats/archive`,
-    diff: (id) => t.send<Patch>("GET", `/api/v1/sessions/${id}/diff`, undefined, undefined),
+    diff: (id, query) => t.send<Patch>("GET", `/api/v1/sessions/${id}/diff`, queryOf(query), undefined),
     commands: (id) => t.send<Commands>("GET", `/api/v1/sessions/${id}/commands`, undefined, undefined),
     jobLog: (id, job, query) => t.send<JobLog>("GET", `/api/v1/sessions/${id}/jobs/${job}/log`, queryOf(query), undefined),
     flow: (id, query) => t.send<Flow>("GET", `/api/v1/sessions/${id}/flow`, queryOf(query), undefined),

@@ -125,11 +125,12 @@ A download, not a page: the session's chat archive, every file of its Claude pro
 
 ### `GET /api/v1/sessions/{id}/diff`
 
-The session's worktree diff against its base commit: `{base, head, files}`, `head` the full SHA of the session branch's tip, read before the diff, a file `{path, old_path, status, binary, added, removed, hunks, omitted}`. A diff keeps at most 1 MiB of lines, 5,000 lines a file and 2,000 bytes a line; `omitted` is `lines` or `budget` when a file's hunks were dropped.
+The session's worktree diff: `{base, head, against, files}`. `against` is `base` (the default: committed and uncommitted work against the session's base commit) or `head` (only what is not committed, untracked files included, against `head`), else 400; an answer without `against` is from a loom that ignored it and diffed against the base. `base` is the base commit and `head` the full SHA of the branch's tip, read before the diff, in both. A file is `{path, old_path, status, binary, added, removed, hunks, omitted}`. A diff keeps at most 1 MiB of lines, 5,000 lines a file and 2,000 bytes a line; `omitted` is `lines` or `budget` when a file's hunks were dropped.
 
 - Auth: the device cookie
 - Success: 200
 - Client: `diff`
+- Query: `DiffParams`
 - Response: `Patch`
 
 ### `GET /api/v1/sessions/{id}/commands`
@@ -587,6 +588,10 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 - `added`: `number`
 - `removed`: `number`
 
+### `DiffParams`
+
+- `against`: `DiffAgainst`
+
 ### `Exit`
 
 - `code`: `number`
@@ -1007,6 +1012,7 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 
 - `base`: `string`
 - `head`: `string`
+- `against`: `DiffAgainst`
 - `files`: `File[] | null`
 
 ### `Plan`
@@ -1258,6 +1264,10 @@ A WebSocket upgrade, not a page: a worker's control channel of JSON text frames 
 ### `CommandSource`
 
 `"builtin"`, `"plugin"`, `"project"`, `"user"`, `"mcp"`
+
+### `DiffAgainst`
+
+`"base"`, `"head"`, `""`
 
 ### `FileOmitted`
 

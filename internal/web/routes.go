@@ -346,7 +346,7 @@ func (l *Layer) routes() []route {
 		}, l.readChatsArchive),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/sessions/{id}/diff", integration: true, log: "diff", client: "diff", ok: http.StatusOK,
-			doc: "The session's worktree diff against its base commit: `{base, head, files}`, `head` the full SHA of the session branch's tip, read before the diff, a file `{path, old_path, status, binary, added, removed, hunks, omitted}`. A diff keeps at most 1 MiB of lines, 5,000 lines a file and 2,000 bytes a line; `omitted` is `lines` or `budget` when a file's hunks were dropped.",
+			doc: "The session's worktree diff: `{base, head, against, files}`. `against` is `base` (the default: committed and uncommitted work against the session's base commit) or `head` (only what is not committed, untracked files included, against `head`), else 400; an answer without `against` is from a loom that ignored it and diffed against the base. `base` is the base commit and `head` the full SHA of the branch's tip, read before the diff, in both. A file is `{path, old_path, status, binary, added, removed, hunks, omitted}`. A diff keeps at most 1 MiB of lines, 5,000 lines a file and 2,000 bytes a line; `omitted` is `lines` or `budget` when a file's hunks were dropped.",
 		}, l.readDiff),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/sessions/{id}/commands", integration: true, log: "commands", client: "commands", ok: http.StatusOK,

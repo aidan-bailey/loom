@@ -81,6 +81,7 @@ function patchOf(...files: Partial<File>[]): Patch {
   return {
     base: "a1b2c3d4e5f6",
     head: "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5",
+    against: "base",
     files: files.map((over) => ({
       path: "a.go",
       old_path: "",
@@ -149,7 +150,12 @@ describe("Changes: the sub-line, loading and errors", () => {
 
   it("says no changes since the base for an empty patch", async () => {
     diff.mockResolvedValue(
-      ok({ base: "a1b2c3d4e5f6", head: "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5", files: [] }),
+      ok({
+        base: "a1b2c3d4e5f6",
+        head: "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5",
+        against: "base",
+        files: [],
+      }),
     );
     const view = draw(show());
     await settle();
@@ -158,7 +164,12 @@ describe("Changes: the sub-line, loading and errors", () => {
     queryClient.clear();
 
     diff.mockResolvedValue(
-      ok({ base: "a1b2c3d4e5f6", head: "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5", files: null }),
+      ok({
+        base: "a1b2c3d4e5f6",
+        head: "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5",
+        against: "base",
+        files: null,
+      }),
     );
     const second = draw(show());
     await settle();
@@ -167,7 +178,12 @@ describe("Changes: the sub-line, loading and errors", () => {
     queryClient.clear();
 
     diff.mockResolvedValue(
-      ok({ base: "", head: "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5", files: [] }),
+      ok({
+        base: "",
+        head: "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5",
+        against: "base",
+        files: [],
+      }),
     );
     draw(show());
     await settle();
@@ -473,6 +489,7 @@ describe("Changes: an open file", () => {
     await drawPatch({
       base: "a1b2c3d4e5f6",
       head: "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5",
+      against: "base",
       files: [pane],
     });
     expect(screen.getByText("@@ -88,9 +88,12 @@")).toBeTruthy();
