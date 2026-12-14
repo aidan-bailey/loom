@@ -149,6 +149,19 @@ func shortSHA(sha string) string {
 // status 1 is git's "no"; any other failure is an error, never a "no".
 func (g *GitWorktree) isAncestor(ancestor, descendant string) (bool, error) {
 	_, err := g.runGitStdout(g.repoPath, "merge-base", "--is-ancestor", ancestor, descendant)
+	return ancestorAnswer(ancestor, descendant, err)
+}
+
+// isAncestorIn is isAncestor for a repository with no GitWorktree, as
+// PrepareBranch has.
+func isAncestorIn(repoPath, ancestor, descendant string, r CommandRunner) (bool, error) {
+	_, err := runGitOutput(repoPath, defaultRunner(r), "merge-base", "--is-ancestor", ancestor, descendant)
+	return ancestorAnswer(ancestor, descendant, err)
+}
+
+// ancestorAnswer reads `merge-base --is-ancestor`'s outcome: exit status 1 is
+// git's "no", any other failure an error, never a "no".
+func ancestorAnswer(ancestor, descendant string, err error) (bool, error) {
 	if err == nil {
 		return true, nil
 	}

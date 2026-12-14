@@ -288,8 +288,11 @@ func NewGitWorktreeFromBranchWithRunner(repoPath string, branchName string, sess
 		branchName:       branchName,
 		worktreePath:     worktreePath,
 		isExistingBranch: true,
-		configDir:        configDir,
-		runner:           r,
+		// Called only at a session's first start, so its first Setup is a
+		// new session's (setupFromExistingBranch takes the base from it).
+		forNewSession: true,
+		configDir:     configDir,
+		runner:        r,
 	}, nil
 }
 

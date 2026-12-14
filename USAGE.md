@@ -505,7 +505,7 @@ N → type "add-validation" → Enter
   → Enter to submit → Enter (Session Launch Options)
 ```
 
-The agent starts with your prompt pre-loaded. If you selected an existing branch, the worktree is created from that branch instead of HEAD.
+The agent starts with your prompt pre-loaded. If you selected an existing branch, the worktree is created from that branch instead of HEAD, and the session's diff is everything that branch adds to the base branch (from where it leaves the base), not only what this session changes.
 
 ### Watch an Agent Work
 
@@ -1842,7 +1842,7 @@ Resolution reads local refs only — Loom never fetches for this, so it stays fa
 
 Because `config.json` lives in each workspace's own `.loom/` directory, `base_branch` is naturally per-repository — a `main` repo and a `master` repo can each hold the right value.
 
-This setting only affects sessions created on a **new** branch. Picking an existing branch in the `N` flow's branch picker starts from that branch instead, and resuming a paused session always returns to its own branch with its original diff baseline intact.
+A new branch is cut from this base. Picking an existing branch in the `N` flow's branch picker (or `loom session new --branch`, or the integration API's `branch`) starts on that branch instead, and the base still sets its diff baseline and what Land compares: the commit where the branch leaves the base (a branch sharing no history with it is compared with its own tip, and Land refuses it). Resuming a paused session always returns to its own branch with its original diff baseline intact.
 
 ### Environment Variables
 

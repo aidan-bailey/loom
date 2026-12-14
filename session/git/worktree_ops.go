@@ -9,6 +9,7 @@ import (
 	"github.com/aidan-bailey/loom/log"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -131,7 +132,7 @@ func (g *GitWorktree) Setup() (err error) {
 	newSession := g.takeNewSessionSetup()
 	switch {
 	case g.IsExistingBranch():
-		err = g.setupFromExistingBranch()
+		err = g.setupFromExistingBranch(newSession)
 	default:
 		// Check if branch exists using git CLI (much faster than go-git PlainOpen)
 		if _, refErr := g.runGitCommand(g.repoPath, "show-ref", "--verify", fmt.Sprintf("refs/heads/%s", g.branchName)); refErr == nil {
@@ -142,7 +143,7 @@ func (g *GitWorktree) Setup() (err error) {
 			if newSession {
 				g.markExistingBranch()
 			}
-			err = g.setupFromExistingBranch()
+			err = g.setupFromExistingBranch(newSession)
 		} else {
 			err = g.setupNewWorktree()
 		}
@@ -390,8 +391,12 @@ func freeOrphanPath(worktreePath string) (string, error) {
 	}
 }
 
-// setupFromExistingBranch creates a worktree from an existing branch
-func (g *GitWorktree) setupFromExistingBranch() error {
+// setupFromExistingBranch creates a worktree from an existing branch. A new
+// session's first Setup (newSession) takes as its base commit where the
+// branch leaves the workspace's base (existingBranchBase), so its diff is the
+// whole branch and Land can take it; a rebuild keeps the base its record
+// holds.
+func (g *GitWorktree) setupFromExistingBranch(newSession bool) error {
 	// Directory already created in Setup(), skip duplicate creation
 
 	// Free the path for `worktree add`, recovering from a half-removed
@@ -420,6 +425,15 @@ func (g *GitWorktree) setupFromExistingBranch() error {
 		}
 	}
 
+	if newSession {
+		base, err := g.existingBranchBase()
+		if err != nil {
+			return err
+		}
+		g.setBaseCommitSHA(base)
+		return nil
+	}
+
 	// Record the base commit SHA for diff calculations, but only if not already
 	// set (e.g. preserved from storage during a resume). Overwriting it would
 	// reset the diff baseline to the pause commit, hiding all pre-pause changes.
@@ -428,6 +442,34 @@ func (g *GitWorktree) setupFromExistingBranch() error {
 	}
 
 	return nil
+}
+
+// existingBranchBase is the base commit of a new session on an existing
+// branch: `git merge-base` of the worktree's HEAD and the tip a new branch
+// would be cut from (ResolveBaseCommit). A branch sharing no history with the
+// base is based at its own HEAD, which Land then refuses as not cut from the
+// base. A base that can't be resolved, or a git that fails, is an error: a
+// guessed base would make the diff and Land disagree with the base.
+func (g *GitWorktree) existingBranchBase() (string, error) {
+	head, err := g.runGitStdout(g.worktreePath, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("read the tip of branch %s: %w", g.branchName, err)
+	}
+	head = strings.TrimSpace(head)
+	baseTip, baseName, err := ResolveBaseCommit(g.repoPath, config.LoadConfigFrom(g.configDir).GetBaseBranch(), g.runner)
+	if err != nil {
+		return "", fmt.Errorf("resolve the workspace's base for branch %s: %w", g.branchName, err)
+	}
+	out, err := g.runGitStdout(g.repoPath, "merge-base", head, baseTip)
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+		return strings.TrimSpace(out), nil
+	case errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && strings.TrimSpace(out) == "":
+		return head, nil
+	default:
+		return "", fmt.Errorf("find where branch %s leaves %s: %w", g.branchName, baseName, err)
+	}
 }
 
 // EnsureBaseCommit records the worktree's HEAD as its base commit when none
