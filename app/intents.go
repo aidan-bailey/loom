@@ -174,7 +174,7 @@ func runKillSelectedNoConfirm(m *home) (tea.Model, tea.Cmd) {
 func runSubmitSelected(m *home) (tea.Model, tea.Cmd) {
 	selected := m.list.GetSelectedInstance()
 	id, title := selected.ID, selected.Title
-	message := fmt.Sprintf("[!] Push changes from session '%s'?", selected.Title)
+	message := fmt.Sprintf("[!] Push branch '%s' to origin?", selected.Branch)
 	return m, m.confirmTask(message, overlay.ConfirmationTask{
 		Sync: func() { m.core.Push(id, m.opReq("push", title)) },
 	})

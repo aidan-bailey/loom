@@ -122,7 +122,7 @@ var (
 
 	instanceStartHandoffEntries = []helpEntry{
 		{bindings: []keys.KeyName{keys.KeyStash}, desc: "Pause this instance"},
-		{bindings: []keys.KeyName{keys.KeySubmit}, desc: "Push branch to GitHub to create a PR"},
+		{bindings: []keys.KeyName{keys.KeySubmit}, desc: "Push the branch's commits to origin"},
 	}
 
 	stashCommandEntries = []helpEntry{
