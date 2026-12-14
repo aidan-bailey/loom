@@ -904,7 +904,9 @@ func (i *Instance) SetCrashRecovered(v bool) {
 // firstTimeSetup=true when the instance is newly created (initial
 // commit, copy user-supplied prompt) and false when loaded from
 // storage. Returns an error if setup fails, leaving the instance in
-// its prior status.
+// its prior status. A Notice alone (OnlyNotice) means it started and found
+// something the user must hear: a new worktree cut from a local base branch
+// that has diverged from origin's (git.GitWorktree.BaseNotice).
 func (i *Instance) Start(firstTimeSetup bool) (err error) {
 	lg := i.getLogger()
 	t0 := time.Now()
@@ -1032,6 +1034,13 @@ func (i *Instance) Start(firstTimeSetup bool) (err error) {
 
 	_ = i.TransitionTo(Running)
 
+	// The session runs: what its new worktree's Setup found about the base
+	// reaches the user as a Notice alone.
+	if firstTimeSetup && gw != nil {
+		if note := gw.BaseNotice(); note != nil {
+			return NewNotice(fmt.Errorf("%s: %w", i.Title, note))
+		}
+	}
 	return nil
 }
 
