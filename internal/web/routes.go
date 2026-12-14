@@ -390,7 +390,7 @@ func (l *Layer) routes() []route {
 		}, l.answerAsk),
 		typed(l, spec{
 			method: http.MethodPost, path: "/api/v1/sessions", integration: true, log: "create", client: "create", ok: http.StatusCreated,
-			doc: "`{workspace, title, prompt}` (`workspace` is an ID as a JSON number or a registered name as a JSON string) and the optional `account`, `model`, `permission_mode`, `effort` and `mcp_servers` (`{<name>: {command, args, env}}`, at most 8 servers, a Claude workspace only; the limits are `session.ValidateMCPServers`'s): creates and starts a session as `loom session new` does, owned by the integration token that asks; 201 `{id, notices}`. The prompt is at most 64 KiB; a bad override or `mcp_servers` is 400 with a text that quotes no value, and a full or read-only workspace, a taken title or remote control the login can't use is 409.",
+			doc: "`{workspace, title, prompt}` (`workspace` an ID as a JSON number or a registered name as a JSON string) and the optional `account`, `model`, `permission_mode`, `effort`, `mcp_servers` (`{<name>: {command, args, env}}`, at most 8, Claude only) and `branch`, an existing branch, local or on origin (fetched first), to start on: creates and starts a session as `loom session new` does, owned by the token that asks; 201 `{id, notices}`. A prompt over 64 KiB, a bad override, `mcp_servers` or branch name, or a branch nowhere is 400; a full or read-only workspace, a taken title, blocked remote control, the base branch, or a branch checked out or diverged is 409; a failed fetch is 502.",
 		}, l.createSession),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/sessions", integration: true, log: "find_sessions", client: "findSessions", ok: http.StatusOK,

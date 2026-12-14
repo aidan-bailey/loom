@@ -622,7 +622,7 @@ func TestAPI_CreateRefusesWhatLoomSessionNewRefuses(t *testing.T) {
 		{"an effort it lacks", map[string]any{"workspace": ws, "title": "x", "effort": "extreme"}, http.StatusBadRequest, `effort "extreme": want one of`},
 		{"an unregistered account", map[string]any{"workspace": ws, "title": "x", "account": "ghost"}, http.StatusBadRequest, `account "ghost" is not registered`},
 		{"a prompt over 64 KiB", map[string]any{"workspace": ws, "title": "x", "prompt": strings.Repeat("p", 64<<10+1)}, http.StatusBadRequest, "prompt: want at most"},
-		{"a field it does not know", map[string]any{"workspace": ws, "title": "x", "branch": "main"}, http.StatusBadRequest, "unknown field"},
+		{"a field it does not know", map[string]any{"workspace": ws, "title": "x", "base": "main"}, http.StatusBadRequest, "unknown field"},
 	} {
 		status, out := env.do(http.MethodPost, "/api/v1/sessions", c.body)
 		assert.Equal(t, c.status, status, c.name)

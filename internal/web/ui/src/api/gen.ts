@@ -171,6 +171,7 @@ export interface CreateBody {
   permission_mode?: string;
   effort?: string;
   mcp_servers?: Record<string, McpServer>;
+  branch?: string;
 }
 
 export interface Created {

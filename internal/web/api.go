@@ -17,6 +17,7 @@ import (
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/log"
 	"github.com/aidan-bailey/loom/session"
+	"github.com/aidan-bailey/loom/session/git"
 	"github.com/aidan-bailey/loom/session/launch"
 )
 
@@ -325,6 +326,33 @@ type createBody struct {
 	// MCPServers are the MCP servers of the session's Claude config: secrets,
 	// which no log, error or notice of this layer holds.
 	MCPServers map[string]mcpServerJSON `json:"mcp_servers,omitempty"`
+	// Branch is an existing branch, local or on origin, to start the session
+	// on instead of cutting a new one; "" cuts a new one (prepareBranch).
+	Branch string `json:"branch,omitempty"`
+}
+
+// prepareBranch readies a create's existing branch in ws (git.PrepareBranch)
+// and answers its refusal: a bad or unknown name 400, a failed fetch 502, and
+// every other refusal 409, each with the refusal's own text, which holds no
+// git output. A check that failed is a fixed 500, its error in the log only.
+func prepareBranch(ws core.WorkspaceView, branch string) *statusError {
+	err := git.PrepareBranch(ws.RepoPath, branch, ws.Settings.GetBaseBranch(), nil)
+	if err == nil {
+		return nil
+	}
+	var refusal *git.BranchRefusal
+	if !errors.As(err, &refusal) {
+		log.For("web").Warn("create.branch_check_failed", "workspace", ws.Label, "err", err)
+		return &statusError{http.StatusInternalServerError, "branch: the check failed (see serve.log)"}
+	}
+	switch refusal.Kind {
+	case git.BranchInvalid, git.BranchNotFound:
+		return &statusError{http.StatusBadRequest, refusal.Error()}
+	case git.BranchFetchFailed:
+		return &statusError{http.StatusBadGateway, refusal.Error()}
+	default:
+		return &statusError{http.StatusConflict, refusal.Error()}
+	}
 }
 
 // mcpServerJSON is one stdio MCP server of a create's mcp_servers.
@@ -444,6 +472,13 @@ func (l *Layer) createSession(c *call, body createBody) (createdJSON, error) {
 	if refused != nil {
 		return createdJSON{}, refused
 	}
+	// Last of the checks: it fetches from origin, and a refusal of an
+	// earlier one should not wait on the network.
+	if body.Branch != "" {
+		if refused := prepareBranch(ws, body.Branch); refused != nil {
+			return createdJSON{}, refused
+		}
+	}
 	if notice != "" {
 		c.notice(noticeOf(core.Notice{Info: notice}, l.now()))
 	}
@@ -452,7 +487,7 @@ func (l *Layer) createSession(c *call, body createBody) (createdJSON, error) {
 	owner, _ := callerToken(c.device)
 	return c.actCreated(func(req core.ReqID) {
 		l.client.Create(ws.ID, core.NewInstance{
-			Title: title, Path: ws.RepoPath, Program: program, Prompt: prompt, Launch: opts, Start: true,
+			Title: title, Path: ws.RepoPath, Program: program, Prompt: prompt, Branch: body.Branch, Launch: opts, Start: true,
 			CreatedBy: owner, MCPServers: servers,
 		}, req)
 	})
