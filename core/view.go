@@ -23,6 +23,20 @@ import (
 // free value). 0 is never assigned; the TUI uses it for a draft row.
 type InstanceID uint64
 
+// PushView is a session's push state (core/push.go). Auto is whether its
+// workspace has push_on_commit on, so a reader can tell "off" from "not
+// pushed yet". Head is the full SHA last pushed to origin and At when, ""
+// and zero before the first push since the daemon started; Head changes
+// only after a push succeeded. Err is the latest attempt's error, "" once a
+// push succeeds, and ErrAt when it happened.
+type PushView struct {
+	Auto  bool
+	Head  string
+	At    time.Time
+	Err   string
+	ErrAt time.Time
+}
+
 // InstanceView is an instance as a client sees it: a value copied out of the
 // model (viewOf) carrying everything the TUI renders or gates a key on, and
 // nothing that acts. Clients change an instance only through requests that
@@ -118,6 +132,10 @@ type InstanceView struct {
 	// (Instance.UpdateHead), "" while unknown: read on every health tick
 	// while the session runs, and once by the tick after it pauses.
 	Head string
+	// Push is the session's push state (core/push.go): what was last
+	// pushed to origin and the latest attempt's error. In memory only, so
+	// zero after a daemon restart until the first push.
+	Push PushView
 	// Conversation is Claude's ID of the session's conversation and
 	// TranscriptPath the file Claude writes it to, both from the launch's
 	// latest SessionStart and "" before one.

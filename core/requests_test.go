@@ -670,10 +670,6 @@ func TestInstJobs_ANilWorktreeIsAnErrorNotAPanic(t *testing.T) {
 	assert.EqualError(t, failed.Err, "instance term has no worktree")
 	assert.Equal(t, session.Running, failed.Previous)
 
-	var pushed any
-	require.NotPanics(t, func() { pushed = m.pushInst(term)() })
-	assert.Equal(t, pushResult{err: errors.New("push: term has no worktree")}, pushed)
-
 	var merged any
 	require.NotPanics(t, func() { merged = m.mergeInst(term, other)() })
 	assert.Equal(t, MergeResult{Err: errors.New("merge: term has no worktree")}, merged)
@@ -719,26 +715,6 @@ func TestSendPrompt_RepliesSuccessOnceSent(t *testing.T) {
 	assert.Empty(t, replies(out), "no reply before the send finishes")
 	require.Len(t, out.Jobs, 1)
 	assert.Equal(t, []Reply{{Req: 6, ID: id}}, replies(run(m, out)))
-}
-
-// TestPush_RepliesWithTheJobsError: an unstarted session has no worktree to
-// push (the TUI's gate admits it), so the job's error is the Reply's.
-func TestPush_RepliesWithTheJobsError(t *testing.T) {
-	m := NewForTest(Options{})
-	ws := storedWorkspace(t, "a")
-	inst := newInst(t, "x")
-	ws.add(inst)
-	m.SetWorkspacesForTest(ws)
-	id := m.idOf(inst)
-
-	m.Push(id, 4)
-	out := m.Drain()
-	assert.Empty(t, replies(out), "no reply before the push finishes")
-	rs := replies(run(m, out))
-	require.Len(t, rs, 1)
-	assert.Equal(t, ReqID(4), rs[0].Req)
-	assert.Equal(t, id, rs[0].ID)
-	assert.ErrorContains(t, rs[0].Err, "has not been started")
 }
 
 // TestMerge_RepliesWithTheOutcome: a merge of two real worktrees succeeds

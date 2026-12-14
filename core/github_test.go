@@ -13,6 +13,7 @@ import (
 
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/session"
+	"github.com/aidan-bailey/loom/session/git"
 	"github.com/aidan-bailey/loom/session/github"
 	"github.com/aidan-bailey/loom/session/tmux"
 	"github.com/stretchr/testify/assert"
@@ -509,26 +510,23 @@ func TestBaseFor_ReadsGHBases(t *testing.T) {
 	assert.Equal(t, "", m.baseFor("/other"))
 }
 
-// TestPush_ErrorPathReportsTheError: an unstarted instance has no
-// worktree, so the job reports the error; a success instead expedites the
-// GitHub poll (deliverPush). This pins that the two outcomes are
-// distinguishable.
-func TestPush_ErrorPathReportsTheError(t *testing.T) {
-	m := NewForTest(Options{})
-	inst := readyInst(t, m)
-	msg := m.pushInst(inst)()
-	r, isResult := msg.(pushResult)
-	assert.True(t, isResult && r.err != nil, "no worktree on a test instance: expected an error, got %#v", msg)
-}
-
-func TestDeliverPush_SuccessExpeditesGitHubAndAnErrorIsANotice(t *testing.T) {
+// TestDeliverPush_PushNowExpeditesGitHubAndAnAutomaticPushDoesNot: a push
+// now's success makes the next tick poll so the PR badge follows, and its
+// failure is a notice; an automatic push does neither.
+func TestDeliverPush_PushNowExpeditesGitHubAndAnAutomaticPushDoesNot(t *testing.T) {
 	m := NewForTest(Options{})
 	m.gate(gateGH).last = time.Now()
+	inst := newInst(t, "a")
 
-	m.Deliver(pushResult{})
-	assert.True(t, m.gateDue(gateGH, time.Now()), "a push makes the next tick poll")
+	m.Deliver(pushResult{inst: inst, pushed: git.Pushed{Branch: "b", Head: "h"}})
+	assert.False(t, m.gateDue(gateGH, time.Now()), "an automatic push expedites nothing")
+	m.Deliver(pushResult{inst: inst, pushed: git.Pushed{Branch: "b"}, err: errors.New("rejected")})
+	assert.Empty(t, m.Drain().Events, "an automatic failure raises no notice")
 
-	m.Deliver(pushResult{err: errors.New("rejected")})
+	m.Deliver(pushResult{inst: inst, manual: true, reqs: []ReqID{0}, pushed: git.Pushed{Branch: "b", Head: "h"}})
+	assert.True(t, m.gateDue(gateGH, time.Now()), "a push now makes the next tick poll")
+
+	m.Deliver(pushResult{inst: inst, manual: true, reqs: []ReqID{0}, err: errors.New("rejected")})
 	out := m.Drain()
 	require.Len(t, out.Events, 1)
 	assert.Equal(t, Notice{Err: errors.New("rejected")}, out.Events[0])

@@ -126,6 +126,7 @@ func (m *Model) viewOf(inst *session.Instance) InstanceView {
 	}
 	v.Ahead, v.Behind, v.ParityKnown = inst.Parity()
 	v.Head, _ = inst.Head()
+	v.Push = m.pushViewOf(inst)
 	return v
 }
 
