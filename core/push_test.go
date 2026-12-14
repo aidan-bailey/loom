@@ -55,13 +55,12 @@ func pushRig(t *testing.T, on bool) (m *Model, inst *session.Instance, id Instan
 	return m, inst, m.idOf(inst), origin, inst.GetWorktreePath()
 }
 
-// tick stands in for a health tick: it reads every served session's head,
-// as the probe does, and delivers the tick's result.
+// tick stands in for a health tick: it reads the heads the probe reads
+// (probeJob), every active session's and a paused one's only while it is
+// unknown, and delivers the tick's result.
 func tick(m *Model) {
-	for _, ws := range m.Loaded() {
-		for _, inst := range ws.instances() {
-			inst.UpdateHead()
-		}
+	for _, inst := range append(m.activeInstances(), m.pausedWithoutHead()...) {
+		inst.UpdateHead()
 	}
 	m.Deliver(HealthResult{})
 }
@@ -255,6 +254,60 @@ func TestPush_APausedSessionsCommitsArePushedOnce(t *testing.T) {
 
 	tick(m)
 	assert.Empty(t, m.Drain().Jobs)
+}
+
+// TestPush_APushNowOfAPausedSessionsNewCommitStartsNoLoop: a paused
+// session's head is read once, so after push now pushed a commit made since
+// (a hand commit, a merge into it), the head the model knows is older than
+// the one pushed. That head was covered by the push: no automatic push
+// follows, at the delivery or at any tick, and a failure backs off the same
+// way.
+func TestPush_APushNowOfAPausedSessionsNewCommitStartsNoLoop(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a push that works", true: "a push that fails"}[fail], func(t *testing.T) {
+			repo := gitRepo(t)
+			origin := withOrigin(t, repo)
+			inst := pausedWorktreeInst(t, repo, "p", "b-p")
+			tree := inst.GetWorktreePath()
+			commitIn(t, tree, "paused")
+			m := pushModel(t, repo, true, inst)
+			id := m.idOf(inst)
+			if fail {
+				runGit(t, tree, "remote", "set-url", "origin", "/nonexistent")
+			}
+			tick(m)
+			require.Len(t, run(m, m.Drain()).Jobs, 0)
+			assert.Equal(t, !fail, originHas(t, origin, "b-p") != "")
+
+			tip := commitIn(t, tree, "by hand")
+			m.Push(id, 7)
+			out := m.Drain()
+			require.Len(t, out.Jobs, 1)
+			after := run(m, out)
+			require.Len(t, replies(after), 1)
+			assert.Empty(t, after.Jobs, "the delivery starts no automatic push")
+			if !fail {
+				assert.Equal(t, tip, originHas(t, origin, "b-p"))
+			}
+
+			tick(m)
+			assert.Empty(t, m.Drain().Jobs, "nor does the next tick")
+		})
+	}
+}
+
+// TestPush_APushThatReadANewerTipCoversTheHeadTheTickRead: a running
+// session's push read a tip newer than the tick's; the next tick still knows
+// only the older head, which that push covered.
+func TestPush_APushThatReadANewerTipCoversTheHeadTheTickRead(t *testing.T) {
+	m, _, _, origin, tree := pushRig(t, true)
+	tick(m)
+	out := m.Drain()
+	require.Len(t, out.Jobs, 1)
+	newer := commitIn(t, tree, "during")
+	after := run(m, out)
+	assert.Equal(t, newer, originHas(t, origin, "b-x"), "the job read the tip when it ran")
+	assert.Empty(t, after.Jobs, "the head the model knows was covered: no second push")
 }
 
 func TestPush_AtMostFourAutomaticPushesAtOnce(t *testing.T) {

@@ -48,12 +48,17 @@ type pushState struct {
 	// push since the daemon started.
 	head string
 	at   time.Time
+	// tried and read are the heads the last delivered attempt answered
+	// for: the one the model knew when it started the job and the tip the
+	// job read. They differ when the branch moved after the model's last
+	// read, as a paused session's does (its head is read once), and either
+	// counts as done by a success or backing off after a failure.
+	tried, read string
 	// err is the latest attempt's error, "" once a push succeeds; errAt is
-	// when, failedOn the head it failed on, failures the consecutive
-	// failures and retryAt when an automatic retry of failedOn is due.
+	// when, failures the consecutive failures and retryAt when an
+	// automatic retry of the heads it answered for is due.
 	err      string
 	errAt    time.Time
-	failedOn string
 	failures int
 	retryAt  time.Time
 	// wanted is set by a push now that waits for the push in flight, and
@@ -65,8 +70,7 @@ type pushState struct {
 
 // pushResult is a push job's result: what it pushed (Branch always, Head
 // once the tip was read) or why it failed. manual is a push now's, which
-// answers reqs; tried is the head the model knew when it started the job,
-// the head a failure is charged to when the job read none.
+// answers reqs; tried is the head the model knew when it started the job.
 type pushResult struct {
 	inst   *session.Instance
 	id     InstanceID
@@ -142,7 +146,8 @@ func (m *Model) maybePush() {
 // autoPushDue reports whether inst's head should be pushed now: it is
 // started, not busy or Recoverable (Paused is fine), its head is known and
 // not yet pushed, it has commits of its own, nothing of it is in flight,
-// and it is not backing off a failure on that same head.
+// and the last attempt did not answer for that head already: one that
+// worked covered it, one that failed backs off.
 func autoPushDue(inst *session.Instance, st *pushState, now time.Time) bool {
 	if !st.auto || st.inFlight || inst.IsWorkspaceTerminal || !inst.Started() {
 		return false
@@ -159,7 +164,10 @@ func autoPushDue(inst *session.Instance, st *pushState, now time.Time) bool {
 	if err != nil || gw == nil || head == gw.GetBaseCommitSHA() {
 		return false
 	}
-	return st.err == "" || head != st.failedOn || !now.Before(st.retryAt)
+	if head != st.tried && head != st.read {
+		return true
+	}
+	return st.err != "" && !now.Before(st.retryAt)
 }
 
 // startPush queues inst's push: a push now's (manual) as a request's job,
@@ -225,15 +233,12 @@ func (m *Model) deliverPush(r pushResult) {
 	st := m.pushes[r.inst]
 	if st != nil {
 		st.inFlight, st.manual = false, false
+		st.tried, st.read = r.tried, r.pushed.Head
 		if r.err == nil {
 			st.head, st.at = r.pushed.Head, now
-			st.err, st.errAt, st.failedOn, st.failures, st.retryAt = "", time.Time{}, "", 0, time.Time{}
+			st.err, st.errAt, st.failures, st.retryAt = "", time.Time{}, 0, time.Time{}
 		} else {
 			st.err, st.errAt = r.err.Error(), now
-			st.failedOn = r.pushed.Head
-			if st.failedOn == "" {
-				st.failedOn = r.tried
-			}
 			st.failures++
 			st.retryAt = now.Add(pushBackoff(st.failures))
 		}
