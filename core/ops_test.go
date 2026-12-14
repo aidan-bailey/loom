@@ -39,6 +39,42 @@ func TestDeliverStart_FailureRemovesSavesAndKills(t *testing.T) {
 	assert.Len(t, out.Jobs, 1, "the failed instance is killed off the model's goroutine")
 }
 
+// TestDeliverStart_ANoticeAloneIsAStartThatTellsTheUser: the session runs
+// (its base diverged from origin's, say), so it stays, is saved and started,
+// and the notice reaches the user before Started.
+func TestDeliverStart_ANoticeAloneIsAStartThatTellsTheUser(t *testing.T) {
+	m := NewForTest(Options{})
+	ws := storedWorkspace(t, "a")
+	inst := newInst(t, "x")
+	ws.add(inst)
+	m.SetWorkspacesForTest(ws, storedWorkspace(t, "b"))
+	note := session.NewNotice(errors.New("x: main has diverged from origin/main"))
+
+	m.Deliver(StartResult{Instance: inst, Owner: ws, Notice: note})
+
+	out := m.Drain()
+	assert.True(t, ws.holds(inst), "a started session is kept")
+	assert.Empty(t, out.Jobs, "nothing is killed")
+	assert.Equal(t, []Event{
+		Notice{Err: note},
+		Started{ID: m.idOf(inst), Title: "x", Owner: m.wsIDOf(ws), OwnerLabel: "a"},
+	}, out.Events)
+}
+
+// TestStartOutcome_ANoticeAloneIsNoFailure pins both sides: Start's Notice
+// alone is a start with a notice, and anything else, a notice joined into a
+// failure included, is the failure.
+func TestStartOutcome_ANoticeAloneIsNoFailure(t *testing.T) {
+	inst := newInst(t, "x")
+	note := session.NewNotice(errors.New("diverged"))
+	boom := errors.New("boom")
+	failed := errors.Join(boom, note)
+
+	assert.Equal(t, StartResult{Instance: inst, Notice: note}, startOutcome(inst, nil, note))
+	assert.Equal(t, StartResult{Instance: inst, Err: failed}, startOutcome(inst, nil, failed))
+	assert.Equal(t, StartResult{Instance: inst}, startOutcome(inst, nil, nil))
+}
+
 // TestDeliverStart_SuccessSendsThePromptByJob: the N flow's prompt no
 // longer blocks the caller; it is cleared at once (a later save never
 // re-sends it) and typed by a job. The TUI hears of the start (Started)
