@@ -72,6 +72,10 @@ type GitWorktree struct {
 	// left behind by an earlier session with the same title, whose
 	// commits were never this session's. Never persisted.
 	branchCreated bool
+	// baseNotice is what a new session's Setup found about its base that
+	// the user must hear: a base branch that has diverged from origin's.
+	// Guarded by refMu. Never persisted.
+	baseNotice error
 	// stashRef is the commit SHA of the stash an older build's Pause
 	// created for this worktree's uncommitted changes, or "" if none is
 	// pending (Pause now keeps the worktree and stashes nothing). Set by
@@ -347,6 +351,22 @@ func (g *GitWorktree) GetBaseCommitSHA() string {
 	g.refMu.Lock()
 	defer g.refMu.Unlock()
 	return g.baseCommitSHA
+}
+
+// BaseNotice is what the first Setup of a new session found about the base
+// it cut the branch from that the user must hear, or nil: the local base
+// branch has diverged from origin's, so the branch was cut from the local
+// one and lacks origin's commits.
+func (g *GitWorktree) BaseNotice() error {
+	g.refMu.Lock()
+	defer g.refMu.Unlock()
+	return g.baseNotice
+}
+
+func (g *GitWorktree) setBaseNotice(err error) {
+	g.refMu.Lock()
+	defer g.refMu.Unlock()
+	g.baseNotice = err
 }
 
 // setBaseCommitSHA records the diff baseline for the worktree.

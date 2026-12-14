@@ -19,8 +19,8 @@ type Settings struct {
 	BranchPrefix string `json:"branch_prefix"`
 	// BaseBranch names the branch new session worktrees are cut from.
 	// Empty means auto-detect (origin/HEAD, then main, then master, then
-	// whatever the root repo currently has checked out) — see
-	// git.ResolveBaseCommit. DefaultConfig deliberately leaves it empty:
+	// whatever the root repo currently has checked out), cut from the local
+	// branch or origin's copy, whichever is ahead — see git.ResolveBase. DefaultConfig deliberately leaves it empty:
 	// unlike BranchPrefix there is no sensible universal literal, and
 	// auto-detect is correct for main/master/develop repos alike.
 	// Read through GetBaseBranch.

@@ -415,6 +415,51 @@ func TestGHPollJobResolvesPerRepoBaseAndBucketsErrors(t *testing.T) {
 	require.Error(t, msg.errs["/b"])
 }
 
+// TestGHPollJob_CountsParityAgainstTheBaseNewSessionsAreCutFrom: /a's
+// origin/main is ahead of its local main (a push from another worktree), so
+// parity counts against origin/main, where its sessions are cut from, and
+// nothing is fetched, as for any base with a local branch. /b has origin's
+// branch only, which is fetched to keep its parity current, as before.
+func TestGHPollJob_CountsParityAgainstTheBaseNewSessionsAreCutFrom(t *testing.T) {
+	fake := &ghFakeExec{answers: map[string][]ghFakeAnswer{
+		"/a": {
+			{substr: "rev-parse --show-toplevel", out: "/a\n"},
+			{substr: "symbolic-ref --short refs/remotes/origin/HEAD", out: "origin/main\n"},
+			{substr: "rev-parse --verify --quiet refs/heads/main", out: "shalocal\n"},
+			{substr: "rev-parse --verify --quiet refs/remotes/origin/main", out: "shaorigin\n"},
+			{substr: "merge-base --is-ancestor shalocal shaorigin", out: ""},
+			{substr: "pr list", out: "[]"},
+			{substr: "issue list", out: "[]"},
+		},
+		"/b": {
+			{substr: "rev-parse --show-toplevel", out: "/b\n"},
+			{substr: "symbolic-ref --short refs/remotes/origin/HEAD", out: "origin/main\n"},
+			{substr: "rev-parse --verify --quiet refs/heads/main", err: errors.New("absent")},
+			{substr: "rev-parse --verify --quiet refs/remotes/origin/main", out: "shaorigin\n"},
+			{substr: "fetch --quiet origin main", out: ""},
+			{substr: "pr list", out: "[]"},
+			{substr: "issue list", out: "[]"},
+		},
+	}}
+	req := ghPollRequest{
+		repos:      []string{"/a", "/b"},
+		linked:     map[string][]int{"/a": nil, "/b": nil},
+		configured: map[string]string{"/a": "", "/b": ""},
+	}
+
+	msg, ok := ghPollJob(req, fake)().(ghResult)
+	require.True(t, ok)
+
+	assert.Equal(t, map[string]string{"/a": "origin/main", "/b": "origin/main"}, msg.bases)
+	fetched := map[string]bool{}
+	for _, c := range fake.calls {
+		if strings.Contains(c.argv, " fetch ") {
+			fetched[c.repo] = true
+		}
+	}
+	assert.Equal(t, map[string]bool{"/b": true}, fetched, "only the base with no local branch is fetched")
+}
+
 // TestGHPollJob_PollsARepositoryOnceUnderItsTopLevel: a global session
 // in a subdirectory of an opened workspace's repository, or a picker
 // opened there, asks the poll for the subdirectory too. It is one

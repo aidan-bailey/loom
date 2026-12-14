@@ -537,13 +537,23 @@ func (g *GitWorktree) setupNewWorktree() error {
 
 // resolveNewBase returns the commit a new session's branch is cut from and
 // the name to log for it: baseRef when the caller named one, else
-// ResolveBaseCommit's answer for the configured base branch. A baseRef that
+// ResolveBase's answer for the configured base branch, whose divergence from
+// origin's it records for BaseNotice. A baseRef that
 // is not a full commit SHA, or names no commit here, is an error and never a
 // fallback: rooting a session somewhere other than where it was told to is
 // worse than refusing.
 func (g *GitWorktree) resolveNewBase() (sha, name string, err error) {
 	if g.baseRef == "" {
-		return ResolveBaseCommit(g.repoPath, config.LoadConfigFrom(g.configDir).GetBaseBranch(), g.runner)
+		b, err := ResolveBase(g.repoPath, config.LoadConfigFrom(g.configDir).GetBaseBranch(), g.runner)
+		if err != nil {
+			return "", "", err
+		}
+		if b.Diverged {
+			note := divergedNotice(g.repoPath, b, g.runner)
+			log.For("git").Warn("worktree.base_diverged", "branch", g.branchName, "base", b.Branch, "local", b.Local, "origin", b.Origin)
+			g.setBaseNotice(note)
+		}
+		return b.SHA, b.Name, nil
 	}
 	if !isFullSHA(g.baseRef) {
 		return "", "", fmt.Errorf("base ref %q is not a full commit SHA", g.baseRef)
@@ -553,6 +563,26 @@ func (g *GitWorktree) resolveNewBase() (sha, name string, err error) {
 		return "", "", fmt.Errorf("base ref %s is not a commit in %s", g.baseRef, g.repoPath)
 	}
 	return sha, g.baseRef, nil
+}
+
+// divergedNotice says that b's local branch has diverged from origin's and
+// the session was cut from the local one, counting each side's own commits
+// when git can (AheadBehind); the counts are only for the reader.
+func divergedNotice(repoPath string, b Base, r CommandRunner) error {
+	origin := "origin/" + b.Branch
+	here, there, err := AheadBehind(repoPath, b.Local, b.Origin, r)
+	if err != nil {
+		return fmt.Errorf("%s has diverged from %s: the session was cut from %s, without %s's own commits", b.Branch, origin, b.Branch, origin)
+	}
+	return fmt.Errorf("%s has diverged from %s (%s only here, %s only on origin): the session was cut from %s, without %s's %s", b.Branch, origin, commitCount(here), commitCount(there), b.Branch, origin, commitCount(there))
+}
+
+// commitCount is n with "commit" or "commits".
+func commitCount(n int) string {
+	if n == 1 {
+		return "1 commit"
+	}
+	return fmt.Sprintf("%d commits", n)
 }
 
 // isFullSHA reports whether s is a full object name in lower-case hex: 40

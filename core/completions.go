@@ -33,6 +33,9 @@ type StartResult struct {
 	Instance *session.Instance
 	Owner    *Workspace
 	Err      error
+	// Notice, set only on a start that succeeded, is what it found that the
+	// user must see: a base branch that has diverged from origin's.
+	Notice error
 }
 
 // ResumeResult is a resume that succeeded (resumeIfLoadingInst).
@@ -183,6 +186,7 @@ func (m *Model) deliverStart(r StartResult) {
 	}
 
 	m.watchLaunch(inst)
+	m.notifyErr(r.Notice)
 	if owner != nil {
 		if err := m.saveWS(owner); err != nil {
 			m.notifyErr(err)

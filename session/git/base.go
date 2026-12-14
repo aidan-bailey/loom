@@ -15,52 +15,117 @@ import (
 // the TUI when session creation fails.
 var ErrNoCommits = errors.New("this appears to be a brand new repository: please create an initial commit before creating an instance")
 
-// ResolveBaseCommit returns the commit SHA a new session worktree should be
-// cut from, along with the human-readable name of the ref it came from (for
-// the branch picker label and logs).
+// Base is a workspace's base as this repository's refs have it: the commit
+// new sessions are cut from, and the refs it was chosen between.
+type Base struct {
+	// SHA is the commit new sessions are cut from, and Name the ref it is:
+	// "main", "origin/main", or "HEAD" when no base branch resolved.
+	SHA, Name string
+	// Branch is the base branch's name, "" when HEAD stands in for it.
+	Branch string
+	// Local and Origin are the tips of refs/heads/<Branch> and
+	// refs/remotes/origin/<Branch>, each "" when there is no such ref.
+	Local, Origin string
+	// Diverged is set when both refs exist and each has commits the other
+	// lacks. SHA is then Local's.
+	Diverged bool
+}
+
+// ResolveBase finds the workspace's base branch and the commit a new session
+// worktree is cut from.
 //
-// configured is config.BaseBranch. When set, only that branch is considered —
-// locally first, then as a remote-tracking ref, mirroring how
-// setupFromExistingBranch resolves a branch that exists only on origin. A
-// configured branch that resolves nowhere is an error rather than a silent
-// fallback: quietly rooting a session somewhere other than where the user
-// asked is worse than refusing.
+// configured is config.BaseBranch. When set, only that branch is considered,
+// locally and as a remote-tracking ref, as setupFromExistingBranch resolves a
+// branch. A configured branch that resolves nowhere is an error rather than a
+// silent fallback: quietly rooting a session somewhere other than where the
+// user asked is worse than refusing.
 //
 // When configured is empty the repo's default branch is auto-detected:
 // origin/HEAD, then main, then master, then whatever is checked out. That
 // last rung is loom's historical behaviour, kept so repos with no remote and
 // no conventionally-named default branch keep working.
 //
-// All lookups read local refs only — no fetch, so this stays fast and works
-// offline. A stale origin/<branch> is the cost of that.
-func ResolveBaseCommit(repoPath, configured string, runner CommandRunner) (sha, name string, err error) {
+// Where the branch exists both locally and on origin, the one ahead is cut
+// from: origin's when the local branch is its ancestor (a merge agent pushed
+// from another worktree of the repository and left the owner's checkout
+// behind), else the local one. Refs that have diverged keep the local one,
+// with Diverged set. A comparison git can't answer is an error, never a
+// guess.
+//
+// All lookups read local refs only, with no fetch, so this stays fast and
+// works offline. A stale origin/<branch> is the cost of that.
+func ResolveBase(repoPath, configured string, runner CommandRunner) (Base, error) {
 	r := defaultRunner(runner)
 
 	if configured != "" {
-		if sha, ok := resolveRef(repoPath, "refs/heads/"+configured, r); ok {
-			return sha, configured, nil
+		b, ok, err := branchBase(repoPath, configured, r)
+		if err != nil || ok {
+			return b, err
 		}
-		if sha, ok := resolveRef(repoPath, "refs/remotes/origin/"+configured, r); ok {
-			return sha, "origin/" + configured, nil
-		}
-		return "", "", fmt.Errorf("configured base branch %q not found locally or on origin", configured)
+		return Base{}, fmt.Errorf("configured base branch %q not found locally or on origin", configured)
 	}
 
 	for _, candidate := range autoBaseCandidates(repoPath, r) {
-		if sha, ok := resolveRef(repoPath, "refs/heads/"+candidate, r); ok {
-			return sha, candidate, nil
-		}
-		if sha, ok := resolveRef(repoPath, "refs/remotes/origin/"+candidate, r); ok {
-			return sha, "origin/" + candidate, nil
+		b, ok, err := branchBase(repoPath, candidate, r)
+		if err != nil || ok {
+			return b, err
 		}
 	}
 
 	// Last resort: today's behaviour — whatever the root repo has checked out.
 	sha, ok := resolveRef(repoPath, "HEAD", r)
 	if !ok {
-		return "", "", ErrNoCommits
+		return Base{}, ErrNoCommits
 	}
-	return sha, "HEAD", nil
+	return Base{SHA: sha, Name: "HEAD"}, nil
+}
+
+// ResolveBaseCommit returns ResolveBase's commit and the name of the ref it
+// came from (for the branch picker label and logs).
+func ResolveBaseCommit(repoPath, configured string, runner CommandRunner) (sha, name string, err error) {
+	b, err := ResolveBase(repoPath, configured, runner)
+	if err != nil {
+		return "", "", err
+	}
+	return b.SHA, b.Name, nil
+}
+
+// branchBase is branch as a base: ok is false when neither its local ref nor
+// origin's exists.
+func branchBase(repoPath, branch string, r CommandRunner) (b Base, ok bool, err error) {
+	b = Base{Branch: branch}
+	b.Local, _ = resolveRef(repoPath, "refs/heads/"+branch, r)
+	b.Origin, _ = resolveRef(repoPath, "refs/remotes/origin/"+branch, r)
+	fromOrigin := false
+	switch {
+	case b.Local == "" && b.Origin == "":
+		return Base{}, false, nil
+	case b.Local == "":
+		fromOrigin = true
+	case b.Origin != "" && b.Origin != b.Local:
+		if fromOrigin, b.Diverged, err = originAhead(repoPath, b, r); err != nil {
+			return Base{}, false, fmt.Errorf("compare %s with origin/%s: %w", branch, branch, err)
+		}
+	}
+	if fromOrigin {
+		b.SHA, b.Name = b.Origin, "origin/"+branch
+	} else {
+		b.SHA, b.Name = b.Local, branch
+	}
+	return b, true, nil
+}
+
+// originAhead compares b's two distinct tips: ahead when the local one is an
+// ancestor of origin's, diverged when neither is an ancestor of the other.
+func originAhead(repoPath string, b Base, r CommandRunner) (ahead, diverged bool, err error) {
+	if ahead, err = isAncestorIn(repoPath, b.Local, b.Origin, r); err != nil || ahead {
+		return ahead, false, err
+	}
+	behind, err := isAncestorIn(repoPath, b.Origin, b.Local, r)
+	if err != nil {
+		return false, false, err
+	}
+	return false, !behind, nil
 }
 
 // autoBaseCandidates lists default-branch names to try, most authoritative

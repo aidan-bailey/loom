@@ -37,8 +37,18 @@ func (m *Model) startInst(inst *session.Instance, fallback *Workspace) Job {
 		// instance's next launch, which may run on the loop.
 		inst.SetMemoryLoadWait(memsync.LaunchWait)
 		defer inst.SetMemoryLoadWait(0)
-		return StartResult{Instance: inst, Owner: owner, Err: inst.Start(true)}
+		return startOutcome(inst, owner, inst.Start(true))
 	}
+}
+
+// startOutcome turns Start's error into its result. A Notice alone means the
+// session started with something to report, which deliverStart shows;
+// anything else failed.
+func startOutcome(inst *session.Instance, owner *Workspace, err error) StartResult {
+	if n, ok := session.OnlyNotice(err); ok {
+		return StartResult{Instance: inst, Owner: owner, Notice: n}
+	}
+	return StartResult{Instance: inst, Owner: owner, Err: err}
 }
 
 // killInst returns the (synchronous pre-step, job) pair Kill runs.

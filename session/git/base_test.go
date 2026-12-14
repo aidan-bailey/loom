@@ -1,6 +1,7 @@
 package git
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -288,4 +289,160 @@ func TestSetup_BaseRefMustNameACommit(t *testing.T) {
 			assert.False(t, ok, "no branch was created")
 		})
 	}
+}
+
+// pushToOrigin commits name on top of origin/<branch> in a detached worktree
+// of clone and pushes it, as a merge agent working in a worktree of the same
+// repository does: refs/remotes/origin/<branch> moves here and the local
+// branch stays behind. It returns the pushed commit.
+func pushToOrigin(t *testing.T, clone, branch, name string) string {
+	t.Helper()
+	wt := filepath.Join(t.TempDir(), "merge")
+	runGit(t, clone, "worktree", "add", "-q", "--detach", wt, "origin/"+branch)
+	commitFile(t, wt, name, name)
+	runGit(t, wt, "push", "-q", "origin", "HEAD:refs/heads/"+branch)
+	runGit(t, clone, "worktree", "remove", wt)
+	return revParse(t, clone, "refs/remotes/origin/"+branch)
+}
+
+// TestResolveBaseCommit_OriginAheadOfTheLocalBranchIsCutFrom: a push from
+// another worktree left local main behind origin's, and a new session must
+// start from origin's, the one ahead, whether the base is configured or
+// detected. Nothing is fetched and the local branch is not moved.
+func TestResolveBaseCommit_OriginAheadOfTheLocalBranchIsCutFrom(t *testing.T) {
+	for _, configured := range []string{"", "main"} {
+		t.Run("configured="+configured, func(t *testing.T) {
+			clone := newClone(t, "main")
+			local := revParse(t, clone, "refs/heads/main")
+			pushed := pushToOrigin(t, clone, "main", "landed.txt")
+			require.NotEqual(t, local, pushed, "precondition: origin/main is ahead")
+
+			sha, name, err := ResolveBaseCommit(clone, configured, nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, "origin/main", name)
+			assert.Equal(t, pushed, sha)
+			assert.Equal(t, local, revParse(t, clone, "refs/heads/main"), "the local branch stays where it was")
+		})
+	}
+}
+
+func TestResolveBaseCommit_ALocalBranchAheadOfOriginIsCutFrom(t *testing.T) {
+	clone := newClone(t, "main")
+	commitFile(t, clone, "unpushed.txt", "unpushed")
+	local := revParse(t, clone, "refs/heads/main")
+	require.NotEqual(t, revParse(t, clone, "refs/remotes/origin/main"), local)
+
+	sha, name, err := ResolveBaseCommit(clone, "", nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, "main", name)
+	assert.Equal(t, local, sha)
+}
+
+// TestResolveBase_ADivergedBaseKeepsTheLocalBranch: the owner has commits
+// origin lacks and origin has commits the owner lacks, so neither is ahead:
+// the local branch is kept, as before, and the divergence is reported.
+func TestResolveBase_ADivergedBaseKeepsTheLocalBranch(t *testing.T) {
+	clone := newClone(t, "main")
+	pushed := pushToOrigin(t, clone, "main", "landed.txt")
+	commitFile(t, clone, "unpushed.txt", "unpushed")
+	local := revParse(t, clone, "refs/heads/main")
+
+	b, err := ResolveBase(clone, "", nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, Base{SHA: local, Name: "main", Branch: "main", Local: local, Origin: pushed, Diverged: true}, b)
+}
+
+func TestResolveBase_EqualRefsAreTheLocalBranch(t *testing.T) {
+	clone := newClone(t, "main")
+	tip := revParse(t, clone, "refs/heads/main")
+
+	b, err := ResolveBase(clone, "", nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, Base{SHA: tip, Name: "main", Branch: "main", Local: tip, Origin: tip}, b)
+}
+
+func TestResolveBase_HEADStandsInForNoBranch(t *testing.T) {
+	repo := newRepo(t, "trunk")
+
+	b, err := ResolveBase(repo, "", nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, Base{SHA: revParse(t, repo, "HEAD"), Name: "HEAD"}, b)
+}
+
+// failingMergeBase fails every `git merge-base` the way a timeout does,
+// with an error that is not git's exit status 1.
+type failingMergeBase struct{ CommandRunner }
+
+func (r failingMergeBase) Output(c *exec.Cmd) ([]byte, error) {
+	if hasArgs(c, "merge-base") {
+		return nil, errors.New("signal: killed")
+	}
+	return r.CommandRunner.Output(c)
+}
+
+// TestResolveBaseCommit_AComparisonGitCannotAnswerIsAnError: with both refs
+// present and apart, a failed ancestry check is no answer, and guessing
+// either side would cut the session from a base nobody chose.
+func TestResolveBaseCommit_AComparisonGitCannotAnswerIsAnError(t *testing.T) {
+	clone := newClone(t, "main")
+	pushToOrigin(t, clone, "main", "landed.txt")
+
+	_, _, err := ResolveBaseCommit(clone, "", failingMergeBase{DefaultRunner()})
+
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "compare main with origin/main")
+}
+
+func TestSetup_CutsFromOriginWhenItIsAheadOfTheLocalBase(t *testing.T) {
+	clone := newClone(t, "main")
+	pushed := pushToOrigin(t, clone, "main", "landed.txt")
+
+	tree, _, err := NewGitWorktree(clone, "origin ahead", filepath.Join(t.TempDir(), "config"))
+	require.NoError(t, err)
+	require.NoError(t, tree.Setup())
+	t.Cleanup(func() { _ = tree.Cleanup() })
+
+	assert.Equal(t, pushed, tree.GetBaseCommitSHA(), "the diff baseline is origin's main")
+	assert.Equal(t, pushed, revParse(t, tree.GetWorktreePath(), "HEAD"))
+	assert.FileExists(t, filepath.Join(tree.GetWorktreePath(), "landed.txt"))
+	assert.NoError(t, tree.BaseNotice(), "nothing to report")
+}
+
+func TestSetup_ADivergedBaseKeepsTheLocalBranchAndSaysSo(t *testing.T) {
+	clone := newClone(t, "main")
+	pushToOrigin(t, clone, "main", "landed.txt")
+	pushToOrigin(t, clone, "main", "landed-too.txt")
+	commitFile(t, clone, "unpushed.txt", "unpushed")
+	local := revParse(t, clone, "refs/heads/main")
+
+	tree, _, err := NewGitWorktree(clone, "diverged", filepath.Join(t.TempDir(), "config"))
+	require.NoError(t, err)
+	require.NoError(t, tree.Setup())
+	t.Cleanup(func() { _ = tree.Cleanup() })
+
+	assert.Equal(t, local, tree.GetBaseCommitSHA(), "the local branch, as before")
+	assert.Equal(t, local, revParse(t, tree.GetWorktreePath(), "HEAD"))
+	note := tree.BaseNotice()
+	require.Error(t, note)
+	assert.Equal(t, "main has diverged from origin/main (1 commit only here, 2 commits only on origin): the session was cut from main, without origin/main's 2 commits", note.Error())
+}
+
+// TestSetup_ADivergedBaseSaysNothingForANamedBaseRef: the caller chose the
+// commit (the watcher's origin/<base>), so where main stands is not news.
+func TestSetup_ADivergedBaseSaysNothingForANamedBaseRef(t *testing.T) {
+	clone := newClone(t, "main")
+	pushed := pushToOrigin(t, clone, "main", "landed.txt")
+	commitFile(t, clone, "unpushed.txt", "unpushed")
+
+	tree, _ := newBaseRefTree(t, clone, pushed)
+	require.NoError(t, tree.Setup())
+	t.Cleanup(func() { _ = tree.Cleanup() })
+
+	assert.Equal(t, pushed, tree.GetBaseCommitSHA())
+	assert.NoError(t, tree.BaseNotice())
 }
