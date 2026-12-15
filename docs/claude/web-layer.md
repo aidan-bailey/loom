@@ -191,6 +191,11 @@ What `internal/web/CLAUDE.md` once spelled out inside a rule, kept here so the r
 
 - **The guard:** a bare `localhost` or an IP is never an accepted Host because its cookie reaches every local port; the cross-site post `guard` refuses is a method but GET and HEAD without an accepted `Origin`.
 - **The mockup route:** it is only an iframe's `src`, so a JSON error would show as raw text in the app's frame; its failures are pages (`writePage`).
+- **The terminal page's policy:** `terminalCSP` loosens `style-src` for xterm.js, which sets inline styles; on any other page it would let inline styles in.
+- **The panic stop's report:** the `WebServing` and `IntegrationServing` reports of a panic become a notice for the next TUI.
+- **The integration listener's guard:** it checks no Host or Origin because no browser attaches a bearer, so a cross-site page can't make an authenticated request.
+- **An escalation's badge:** a push with a badge of 0 clears the Home Screen icon of the sessions still waiting, so the push carries the fleet-wide count (`badge()`).
+- **The push sender while the web is off:** nothing is pushed under an empty `listen` because a user who turned the web off expects quiet.
 - **The rebind:** every `ConfigureWeb` bumps `Rev` and nothing else does, so a disable and an enable that one `Sync` coalesces into a single `ModelChanged` (the settings already bound) still rebind, a retry with the very values that failed still binds, and the layer's own report does not end every open stream by rebinding.
 - **The panic stop:** `fail` returns at once and runs the one stop `Close` also runs, on a goroutine of its own, so a part may call it from the goroutine the stop waits for.
 - **The route table:** the adapter owns decoding, statuses and the log line of a typed handler.
