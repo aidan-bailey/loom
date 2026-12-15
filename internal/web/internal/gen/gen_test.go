@@ -467,6 +467,25 @@ func workerSample() web.ContractSpec {
 	}
 }
 
+// TestWebAPI_AnIntegrationRouteNamesTheBearerBesideTheCookie: a route the
+// integration listener serves too says so, and no other route does.
+func TestWebAPI_AnIntegrationRouteNamesTheBearerBesideTheCookie(t *testing.T) {
+	m, err := build(web.ContractSpec{
+		Routes: []web.ContractRoute{
+			{Method: "POST", Path: "/api/v1/b/{id}/go", Client: "goNow", OK: 204, Doc: "Both listeners.", Integration: true},
+			{Method: "POST", Path: "/api/v1/b/{id}/stay", Client: "stay", OK: 204, Doc: "The phone's only."},
+		},
+		Events: []web.ContractEvent{{Name: "notice", Data: reflect.TypeFor[noticeJSON]()}},
+	})
+	require.NoError(t, err)
+	out, err := m.webAPI()
+	require.NoError(t, err)
+	md := string(out)
+
+	assert.Contains(t, md, "### `POST /api/v1/b/{id}/go`\n\nBoth listeners.\n\n- Auth: the device cookie; on the integration listener, an integration token (`Authorization: Bearer`), which reaches only the sessions it created (404 for another's)\n- Success: 204\n")
+	assert.Contains(t, md, "### `POST /api/v1/b/{id}/stay`\n\nThe phone's only.\n\n- Auth: the device cookie\n- Success: 204\n")
+}
+
 func TestWebAPI_AWorkerRouteNamesItsCredentialNotTheCookie(t *testing.T) {
 	m, err := build(workerSample())
 	require.NoError(t, err)

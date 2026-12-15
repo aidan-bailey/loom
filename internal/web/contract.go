@@ -23,6 +23,9 @@ type ContractRoute struct {
 	Page   bool
 	// OptionalBody is spec.optionalBody: the route takes Body or none.
 	OptionalBody bool
+	// Integration is spec.integration: the integration listener serves the
+	// route too, behind an integration token's bearer.
+	Integration bool
 }
 
 // ContractEvent is one stream event: its SSE name and its payload's type.
@@ -71,6 +74,7 @@ func Contract() ContractSpec {
 			Page:   r.page,
 
 			OptionalBody: r.spec.optionalBody,
+			Integration:  r.spec.integration,
 		})
 	}
 	for _, e := range streamEvents() {

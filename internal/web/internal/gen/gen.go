@@ -790,6 +790,8 @@ func (m *model) webAPI() ([]byte, error) {
 			auth = "none (open)"
 		case r.Worker:
 			auth = "the worker's credential (`Authorization: Bearer`), never the cookie"
+		case r.Integration:
+			auth += "; on the integration listener, an integration token (`Authorization: Bearer`), which reaches only the sessions it created (404 for another's)"
 		}
 		fmt.Fprintf(&b, "- Auth: %s\n", auth)
 		switch {
