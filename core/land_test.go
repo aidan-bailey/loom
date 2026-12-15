@@ -1,12 +1,14 @@
 package core
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/aidan-bailey/loom/log"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/git"
 	"github.com/stretchr/testify/assert"
@@ -114,8 +116,38 @@ func TestLand_AHeadThatIsNotTheTipIsRefused(t *testing.T) {
 	assert.Equal(t, git.Landing{Base: "main", Head: tip}, rs[0].Landing)
 }
 
+// TestDeliverLand_ASuccessIsNoNotice: Deliver knows a landing (it logs no
+// unknown result for one), a success raises no notice, and a failure raises
+// its error.
 func TestDeliverLand_ASuccessIsNoNotice(t *testing.T) {
+	path := log.LogFilePath()
+	require.NotEmpty(t, path, "the test log")
+	var before int64
+	if fi, err := os.Stat(path); err == nil {
+		before = fi.Size()
+	}
 	m := NewForTest(Options{})
+
 	m.Deliver(landResult{landing: git.Landing{Base: "main", Head: "x"}})
 	assert.Empty(t, m.Drain().Events)
+
+	m.Deliver(landResult{err: errors.New("land x: refused")})
+	var notices []string
+	for _, ev := range m.Drain().Events {
+		if n, ok := ev.(Notice); ok && n.Err != nil {
+			notices = append(notices, n.Err.Error())
+		}
+	}
+	assert.Equal(t, []string{"land x: refused"}, notices, "a failed landing is a notice")
+
+	logged, err := os.ReadFile(path)
+	require.NoError(t, err)
+	if int64(len(logged)) >= before {
+		logged = logged[before:]
+	}
+	for _, line := range strings.Split(string(logged), "\n") {
+		if strings.Contains(line, "deliver.unknown_result") {
+			assert.NotContains(t, line, "landResult", "Deliver has a case for a landing")
+		}
+	}
 }
