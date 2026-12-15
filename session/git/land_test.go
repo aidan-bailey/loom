@@ -421,6 +421,91 @@ func TestLand_ReportsWhereTheBaseIsWhenItMovedPastTheTipMeanwhile(t *testing.T) 
 	assert.NotEqual(t, revParse(t, tree, "HEAD"), got.Head)
 }
 
+// casRacer moves main to a commit of the owner's just before Land's
+// update-ref runs, as a push or a commit elsewhere in the window would.
+type casRacer struct {
+	CommandRunner
+	t     *testing.T
+	repo  string
+	moved string
+}
+
+func (r *casRacer) race(c *exec.Cmd) {
+	if r.moved != "" || !hasArgs(c, "update-ref", "refs/heads/main") {
+		return
+	}
+	commitFile(r.t, r.repo, "owner.txt", "owner")
+	r.moved = revParse(r.t, r.repo, "HEAD")
+	runGit(r.t, r.repo, "update-ref", "refs/heads/main", r.moved)
+}
+
+func (r *casRacer) Output(c *exec.Cmd) ([]byte, error) {
+	r.race(c)
+	return r.CommandRunner.Output(c)
+}
+
+func (r *casRacer) CombinedOutput(c *exec.Cmd) ([]byte, error) {
+	r.race(c)
+	return r.CommandRunner.CombinedOutput(c)
+}
+
+// TestLand_RefusesWhenTheBaseMovesBeforeItsRefIsWritten: with the base
+// checked out nowhere, the update-ref names the tip Land read, so a base
+// moved since fails the compare-and-swap and stays where its mover put it.
+func TestLand_RefusesWhenTheBaseMovesBeforeItsRefIsWritten(t *testing.T) {
+	g, repo, tree := landFixture(t)
+	runGit(t, repo, "checkout", "-q", "--detach")
+	tip := revParse(t, tree, "HEAD")
+	racer := &casRacer{CommandRunner: g.runner, t: t, repo: repo}
+	g.runner = racer
+
+	_, err := g.Land("")
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "move main: ")
+	require.NotEmpty(t, racer.moved, "the race ran")
+	unchanged(t, repo, racer.moved)
+	assert.Equal(t, racer.moved, revParse(t, repo, "HEAD"), "the owner's checkout is where they left it")
+	assert.Equal(t, tip, revParse(t, repo, "refs/heads/s"), "the session's branch is where it was")
+	assert.NoFileExists(t, filepath.Join(repo, "a.txt"))
+	assert.Empty(t, gitOut(t, tree, "status", "--porcelain"))
+}
+
+// brokenAncestry answers every `merge-base --is-ancestor` as git does for a
+// revision it can't read: exit status 128, which is no answer.
+type brokenAncestry struct {
+	CommandRunner
+	repo string
+}
+
+func (r *brokenAncestry) Output(c *exec.Cmd) ([]byte, error) {
+	if hasArgs(c, "merge-base", "--is-ancestor") {
+		c = exec.Command("git", "-C", r.repo, "merge-base", "--is-ancestor", "no-such-revision", "HEAD")
+	}
+	return r.CommandRunner.Output(c)
+}
+
+// TestLand_AnAncestryCheckGitCannotAnswerIsAnErrorNotANo: only exit status 1
+// is git's "not an ancestor"; any other failure refuses the landing with the
+// comparison it could not make, never as "behind" or "already landed".
+func TestLand_AnAncestryCheckGitCannotAnswerIsAnErrorNotANo(t *testing.T) {
+	g, repo, tree := landFixture(t)
+	before := revParse(t, repo, "refs/heads/main")
+	tip := revParse(t, tree, "HEAD")
+	g.runner = &brokenAncestry{CommandRunner: g.runner, repo: repo}
+
+	got, err := g.Land("")
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "compare ", "the comparison git could not make")
+	assert.ErrorContains(t, err, "exit status 128")
+	assert.NotContains(t, err.Error(), "behind")
+	assert.Equal(t, Landing{}, got)
+	unchanged(t, repo, before)
+	assert.Equal(t, tip, revParse(t, repo, "refs/heads/s"), "the session's branch is where it was")
+	assert.NoFileExists(t, filepath.Join(repo, "a.txt"))
+	assert.Empty(t, gitOut(t, repo, "status", "--porcelain"))
+	assert.Empty(t, gitOut(t, tree, "status", "--porcelain"))
+}
+
 func TestLand_RefusesWhenTheBaseIsNoLongerCheckedOut(t *testing.T) {
 	g, repo, _ := landFixture(t)
 	before := revParse(t, repo, "refs/heads/main")
