@@ -15,7 +15,7 @@ The daemon's web layer: what `loom serve` starts so a phone can see the fleet an
 | `markdown.go` | the message tree: `buildTree` parses a text item of the conversation (and the last message, whose route no screen draws now) with goldmark into the plain nodes the app draws (`mdNode`), with raw HTML as text and only `http(s)` links (`safeHref`) |
 | `integration_stream.go` | the integration stream: `feed` (the part and sink), its watcher of transcripts, the `/api/v1/integration/stream` handler, `integrationStreamEvents()` (its event table) |
 | `stream.go` | the hub (`publish`, `sendTo`, `closeDevice`), the `/api/v1/stream` handler, recent notices, `streamEvents()` (the event table) |
-| `api.go`, `reqs.go` | the lifecycle handlers on the route table (`POST …/push` and `POST …/land` among them, on the integration listener; `landSession` takes an optional `landBody` (`spec.optionalBody`, read by `readOptionalJSON`) whose `head`, the diff's, `isFullSHA` checks before core's `Land` compares it with the tip, and answers `landedJSON`, the base branch and its tip after the session lands on it; `pushSession` is push now, answering `pushedJSON`, the branch and the full SHA pushed to `origin`), among them `createSession` (its `workspace` is a served ID as a JSON number or a registered name as a JSON string: `workspaceOf`, `resolveWorkspace`, `servedFor`; its `mcp_servers` is checked by `mcpServersOf` and the caller's token name becomes `NewInstance.CreatedBy`), and `launchDefaults` (its `?workspace=` goes to `workspaceOf` through `queryWorkspace`, all digits as an ID and anything else as a name; `usageNow` adds every account's usage from the replica in the stream's shape), and `findSessions` (`GET /api/v1/sessions?workspace=&title=`, a workspace's sessions under a title for a caller whose create got no answer, a token's own only; its `?workspace=` goes through `lookupWorkspace`, which tries a registered name first (`registeredWorkspace`) so an all-digit name resolves as create's JSON string does, and refuses digits that are one workspace's name and another's ID); `reqs`, which makes the layer's request IDs and waits for each `Reply` |
+| `api.go`, `reqs.go` | the lifecycle handlers on the route table, each described under [The lifecycle handlers](#the-lifecycle-handlers); `reqs`, which makes the layer's request IDs and waits for each `Reply` |
 | `routes.go` | the route table: `spec`, `route`, `typed`, `page`, `call` and its helpers, `readQuery`, `routes()` and `registerRoutes` |
 | `unions.go` | the typed string types of the fixed-value fields and `unions()` |
 | `contract.go` | `Contract()`, the tables as the generator reads them, and the `go:generate` line |
@@ -40,6 +40,17 @@ The daemon's web layer: what `loom serve` starts so a phone can see the fleet an
 | `dist/` | its built bundle, committed and embedded; `THIRD_PARTY.txt` holds its licences |
 | `testmain_test.go` | isolates the loom dirs and tmux for the package's tests |
 | `e2e/web_test.go` | a sandbox daemon with the web enabled: pair, stream, create, pause, resume and kill over HTTP |
+
+## The lifecycle handlers
+
+`api.go` holds the handlers of the routes that change a session, and the reads a create needs:
+
+- `createSession`: its `workspace` is a served ID as a JSON number or a registered name as a JSON string (`workspaceOf`, `resolveWorkspace`, `servedFor`); its `mcp_servers` is checked by `mcpServersOf`, and the caller's token name becomes `NewInstance.CreatedBy`.
+- `launchDefaults`: its `?workspace=` goes to `workspaceOf` through `queryWorkspace`, all digits as an ID and anything else as a name; `usageNow` adds every account's usage from the replica in the stream's shape.
+- `findSessions` (`GET /api/v1/sessions?workspace=&title=`): a workspace's sessions under a title, for a caller whose create got no answer, a token's own only. Its `?workspace=` goes through `lookupWorkspace`, which tries a registered name first (`registeredWorkspace`) so an all-digit name resolves as create's JSON string does, and refuses digits that are one workspace's name and another's ID.
+- `landSession` (`POST …/land`, on the integration listener too): it takes an optional `landBody` (`spec.optionalBody`, read by `readOptionalJSON`) whose `head`, the diff's, `isFullSHA` checks before core's `Land` compares it with the tip, and answers `landedJSON`, the base branch and its tip after the session lands on it.
+- `pushSession` (`POST …/push`, on the integration listener too): push now, answering `pushedJSON`, the branch and the full SHA pushed to `origin`.
+
 
 ## How it runs
 
