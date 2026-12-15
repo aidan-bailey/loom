@@ -428,6 +428,10 @@ func TestGuard_AHandlerBehindItCanFlushToTheClient(t *testing.T) {
 	assert.Equal(t, "event: ping\n", line)
 }
 
+// ptr is a pointer to v, for the optional fields of a body or a view. It
+// lives here with the other helpers the package's tests share.
+func ptr[T any](v T) *T { return &v }
+
 // deadMachine is a machine with no live tmux session and no claude: every
 // command fails, every output is empty.
 func deadMachine() cmd_test.MockCmdExec {

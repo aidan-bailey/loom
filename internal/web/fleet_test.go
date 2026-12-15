@@ -652,8 +652,6 @@ func TestSessionOf_AnUnknownStatusIsSentAsItsString(t *testing.T) {
 	assert.Equal(t, groupPaused, got.Group)
 }
 
-func ptr[T any](v T) *T { return &v }
-
 func TestSessionOf_CarriesTheUsageBlock(t *testing.T) {
 	at := time.Date(2026, 12, 10, 21, 15, 0, 0, time.FixedZone("EET", 2*3600))
 	in := &costs.SessionUsage{
