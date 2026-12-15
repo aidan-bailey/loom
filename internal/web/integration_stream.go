@@ -144,10 +144,8 @@ type feed struct {
 	// sent is what the streams were last told, so a flush sends only what
 	// differs from it.
 	sent map[core.InstanceID]feedSent
-	// tokens are the published tokens with their minting times; known says a
-	// published list has been read.
+	// tokens are the published tokens with their minting times.
 	tokens map[string]time.Time
-	known  bool
 	// ends is the cursor the streams were last told for each session the
 	// watcher looks at, which is each one a token with an open stream owns.
 	ends map[core.InstanceID]feedCursorJSON
@@ -256,7 +254,7 @@ func (f *feed) applyTokensLocked(tokens []core.IntegrationToken) {
 	for _, t := range tokens {
 		known[t.Name] = t.Created
 	}
-	f.tokens, f.known = known, true
+	f.tokens = known
 	for sub := range f.subs {
 		if created, ok := known[sub.token]; !ok || !created.Equal(sub.created) {
 			f.dropLocked(sub)
