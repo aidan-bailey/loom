@@ -297,16 +297,16 @@ func (h *queueHost) queueNextStep(id, text, context string) {
 	h.add(core.ModMessage{ID: id, Text: text, Mode: "next_step", Context: context})
 }
 
-// log is a copy of the events reported so far, in order.
-func (h *queueHost) log() []core.ModEvent {
+// reported is a copy of the events reported so far, in order.
+func (h *queueHost) reported() []core.ModEvent {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]core.ModEvent(nil), h.events...)
 }
 
-// index is the position of the first event after from that satisfies ok, or
-// -1.
-func index(events []core.ModEvent, from int, ok func(core.ModEvent) bool) int {
+// eventIndex is the position of the first event after from that satisfies
+// ok, or -1.
+func eventIndex(events []core.ModEvent, from int, ok func(core.ModEvent) bool) int {
 	for i := from; i < len(events); i++ {
 		if ok(events[i]) {
 			return i
@@ -315,11 +315,11 @@ func index(events []core.ModEvent, from int, ok func(core.ModEvent) bool) int {
 	return -1
 }
 
-func turnEvent(busy bool) func(core.ModEvent) bool {
+func isTurnEvent(busy bool) func(core.ModEvent) bool {
 	return func(ev core.ModEvent) bool { return ev.Kind == "turn" && ev.Busy == busy }
 }
 
-func messageEvent(kind, id string) func(core.ModEvent) bool {
+func isMessageEvent(kind, id string) func(core.ModEvent) bool {
 	return func(ev core.ModEvent) bool { return ev.Kind == kind && ev.ID == id }
 }
 
@@ -583,7 +583,7 @@ func TestRealClaude_ANextStepMessageReachesTheRunningTurn(t *testing.T) {
 
 	p.typeLine("Run this exact bash command: mkdir made-by-test. Then reply DONE.")
 	p.waitFor("the permission dialog", 90*time.Second, func() bool { return strings.Contains(p.screen(), "Do you want to proceed?") })
-	require.NotEqual(t, -1, index(host.log(), 0, turnEvent(true)), "the mod reported the turn busy")
+	require.NotEqual(t, -1, eventIndex(host.reported(), 0, isTurnEvent(true)), "the mod reported the turn busy")
 	host.queueNextStep("n1", "Reply with exactly the word SUBMITTEDTEXT.",
 		"The person sent this while you were working:\n\nPlease end your final reply with the single word "+marker+".")
 	p.waitFor("n1 queued", 30*time.Second, func() bool { _, ok := host.event("queued", "n1"); return ok })
@@ -601,14 +601,14 @@ func TestRealClaude_ANextStepMessageReachesTheRunningTurn(t *testing.T) {
 	assert.Contains(t, complete.Text, marker, "the model read the context the tool result carried")
 	t.Logf("the model obeyed the context: %v", strings.HasSuffix(strings.TrimRight(strings.TrimSpace(complete.Text), ".!"), marker))
 	assert.NotContains(t, complete.Text, "SUBMITTEDTEXT", "the message's own text was not submitted")
-	log := host.log()
-	queued := index(log, 0, messageEvent("queued", "n1"))
-	started := index(log, 0, messageEvent("started", "n1"))
-	done := index(log, 0, messageEvent("complete", "n1"))
+	log := host.reported()
+	queued := eventIndex(log, 0, isMessageEvent("queued", "n1"))
+	started := eventIndex(log, 0, isMessageEvent("started", "n1"))
+	done := eventIndex(log, 0, isMessageEvent("complete", "n1"))
 	require.True(t, queued >= 0 && queued < started && started < done, "queued, started, complete in order: %s", host.said())
-	busy := index(log, 0, turnEvent(true))
-	assert.Equal(t, -1, index(log, busy+1, turnEvent(true)), "the message rode the running turn: no second turn began: %s", host.said())
-	assert.Greater(t, index(log, queued, turnEvent(false)), started, "it started before the turn ended")
+	busy := eventIndex(log, 0, isTurnEvent(true))
+	assert.Equal(t, -1, eventIndex(log, busy+1, isTurnEvent(true)), "the message rode the running turn: no second turn began: %s", host.said())
+	assert.Greater(t, eventIndex(log, queued, isTurnEvent(false)), started, "it started before the turn ended")
 	t.Log(host.said())
 }
 
@@ -622,18 +622,18 @@ func TestRealClaude_ANextStepMessageSubmitsAsTheTurnEnds(t *testing.T) {
 	const marker = "FLUSHMARKER"
 
 	p.typeLine("Without using any tools, write the numbers from 1 to 60, one per line, each followed by a short sentence about the tide.")
-	p.waitFor("the turn reported busy", 60*time.Second, func() bool { return index(host.log(), 0, turnEvent(true)) >= 0 })
+	p.waitFor("the turn reported busy", 60*time.Second, func() bool { return eventIndex(host.reported(), 0, isTurnEvent(true)) >= 0 })
 	host.queueNextStep("n2", "Reply with exactly the word "+marker+".", "CONTEXTNOTUSED")
 	p.waitFor("n2's turn to complete", 120*time.Second, func() bool { _, ok := host.event("complete", "n2"); return ok })
 
 	complete, _ := host.event("complete", "n2")
 	assert.Contains(t, complete.Text, marker, "the module submitted the message's text")
 	assert.NotContains(t, complete.Text, "CONTEXTNOTUSED")
-	log := host.log()
-	busy := index(log, 0, turnEvent(true))
-	queued := index(log, 0, messageEvent("queued", "n2"))
-	idle := index(log, busy, turnEvent(false))
-	started := index(log, 0, messageEvent("started", "n2"))
+	log := host.reported()
+	busy := eventIndex(log, 0, isTurnEvent(true))
+	queued := eventIndex(log, 0, isMessageEvent("queued", "n2"))
+	idle := eventIndex(log, busy, isTurnEvent(false))
+	started := eventIndex(log, 0, isMessageEvent("started", "n2"))
 	require.True(t, busy < queued && queued < idle, "n2 was offered and kept while the first turn ran: %s", host.said())
 	assert.Greater(t, started, idle, "n2's turn began after the first turn ended: %s", host.said())
 	t.Log(host.said())
@@ -831,7 +831,7 @@ func TestRealClaude_InterruptsATurn(t *testing.T) {
 		return started && !done && strings.Contains(p.screen(), "echo WAITB")
 	})
 	var busyTurn int64
-	for _, ev := range host.log() {
+	for _, ev := range host.reported() {
 		if ev.Kind == "turn" && ev.Turn > busyTurn {
 			busyTurn = ev.Turn
 		}
@@ -841,7 +841,7 @@ func TestRealClaude_InterruptsATurn(t *testing.T) {
 	a3, _ := host.event("complete", "a3")
 	require.Equal(t, "aborted", a3.Reason, host.said())
 	p.waitFor("the idle report after m3's aborted turn", 15*time.Second, func() bool {
-		for _, ev := range host.log() {
+		for _, ev := range host.reported() {
 			if ev.Kind == "turn" && !ev.Busy && ev.Turn > busyTurn {
 				return true
 			}

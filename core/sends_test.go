@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// undeliveredOf is inst's undelivered list as a client sees it.
-func undeliveredOf(t *testing.T, m *Model, inst *session.Instance) []UndeliveredView {
+// listOf is inst's undelivered list as a client sees it.
+func listOf(t *testing.T, m *Model, inst *session.Instance) []UndeliveredView {
 	t.Helper()
 	v, ok := m.View(m.idOf(inst))
 	require.True(t, ok)
@@ -25,8 +25,8 @@ func busyLink(t *testing.T, m *Model, poller string) {
 	m.Drain()
 }
 
-// keepFailed sets f as the one failed entry m keeps for the instance id.
-func keepFailed(m *Model, id InstanceID, f failedSend) {
+// seedFailed sets f as the one failed entry m keeps for the instance id.
+func seedFailed(m *Model, id InstanceID, f failedSend) {
 	if m.failedSends == nil {
 		m.failedSends = map[InstanceID][]failedSend{}
 	}
@@ -58,18 +58,18 @@ func TestUndelivered_ListsAMessageUntilItsTurnStarts(t *testing.T) {
 	msg := outboxOf(m, inst)[0]
 	want := []UndeliveredView{{ID: msg.id, Text: "hi", Mode: SendNextStep, Queued: msg.queued}}
 	require.False(t, msg.queued.IsZero())
-	assert.Equal(t, want, undeliveredOf(t, m, inst))
+	assert.Equal(t, want, listOf(t, m, inst))
 
 	msgs, _, err := m.ModInbox("L1", "")
 	require.NoError(t, err)
 	require.Len(t, msgs, 1)
-	assert.Equal(t, want, undeliveredOf(t, m, inst), "offered, still unread")
+	assert.Equal(t, want, listOf(t, m, inst), "offered, still unread")
 	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "queued", ID: msg.id}}))
-	assert.Equal(t, want, undeliveredOf(t, m, inst), "queued, still unread")
+	assert.Equal(t, want, listOf(t, m, inst), "queued, still unread")
 
 	m.sendsMoved = false
 	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "started", ID: msg.id, TurnID: "t1"}}))
-	assert.Nil(t, undeliveredOf(t, m, inst), "its turn started: Claude has it")
+	assert.Nil(t, listOf(t, m, inst), "its turn started: Claude has it")
 	assert.True(t, m.sendsMoved, "the list moved, so clients wake")
 }
 
@@ -84,11 +84,11 @@ func TestUndelivered_ACompleteTakesAMessageOff(t *testing.T) {
 	msgs, _, err := m.ModInbox("L1", "")
 	require.NoError(t, err)
 	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "queued", ID: msgs[0].ID}}))
-	require.Len(t, undeliveredOf(t, m, inst), 1)
+	require.Len(t, listOf(t, m, inst), 1)
 
 	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "complete", ID: msgs[0].ID, Text: "done"}}))
 
-	assert.Nil(t, undeliveredOf(t, m, inst))
+	assert.Nil(t, listOf(t, m, inst))
 }
 
 // A when_finished message is listed as held while the main turn runs, and
@@ -100,7 +100,7 @@ func TestUndelivered_AHeldMessageSaysHeld(t *testing.T) {
 	busyLink(t, m, "")
 
 	m.Send(m.idOf(inst), Message{Text: "later", Origin: OriginWeb}, 5)
-	got := undeliveredOf(t, m, inst)
+	got := listOf(t, m, inst)
 	require.Len(t, got, 1)
 	assert.True(t, got[0].Held)
 	assert.Equal(t, SendWhenFinished, got[0].Mode)
@@ -108,7 +108,7 @@ func TestUndelivered_AHeldMessageSaysHeld(t *testing.T) {
 
 	require.NoError(t, m.ModTurn("L1", "", false, 2))
 
-	got = undeliveredOf(t, m, inst)
+	got = listOf(t, m, inst)
 	require.Len(t, got, 1)
 	assert.False(t, got[0].Held, "the turn ended: it goes now")
 }
@@ -131,7 +131,7 @@ func TestUndelivered_ASlashCommandAndAJobNoticeAreNotListed(t *testing.T) {
 	m.Send(m.idOf(inst), Message{Text: "second", Origin: OriginWeb}, 7)
 	require.Len(t, outboxOf(m, inst), 5, "fixture: all five wait for the mod")
 
-	got := undeliveredOf(t, m, inst)
+	got := listOf(t, m, inst)
 	require.Len(t, got, 2)
 	assert.Equal(t, "first", got[0].Text, "as the sender wrote it, oldest first")
 	assert.Equal(t, "second", got[1].Text)
@@ -149,7 +149,7 @@ func TestUndelivered_AStoppedSessionMarksWhatItHeldFailed(t *testing.T) {
 	m.Send(m.idOf(inst), Message{Text: "hi", Origin: OriginWeb}, 5)
 	m.Send(m.idOf(inst), Message{Text: "and wait", Origin: OriginCLI, Wait: true}, 6)
 	require.Len(t, replies(m.Drain()), 2, "fixture: both held, both answered")
-	held := undeliveredOf(t, m, inst)
+	held := listOf(t, m, inst)
 	require.Len(t, held, 2)
 
 	require.NoError(t, inst.TransitionTo(session.Paused))
@@ -163,22 +163,22 @@ func TestUndelivered_AStoppedSessionMarksWhatItHeldFailed(t *testing.T) {
 	assert.Equal(t, 1, noticesFor(out.Events, 6), "the waiting sender hears once")
 	want := held[0]
 	want.Held, want.Failed = false, "the session stopped before the message reached it"
-	got := undeliveredOf(t, m, inst)
+	got := listOf(t, m, inst)
 	require.Len(t, got, 2)
 	assert.Equal(t, want, got[0])
 	assert.Empty(t, outboxOf(m, inst), "never delivered later")
 
 	m.modTick(time.Now().Add(failedKeep - time.Second))
-	assert.Len(t, undeliveredOf(t, m, inst), 2, "kept for failedKeep")
+	assert.Len(t, listOf(t, m, inst), 2, "kept for failedKeep")
 	m.noWake = true
 	m.modTick(time.Now().Add(failedKeep + time.Second))
-	assert.Nil(t, undeliveredOf(t, m, inst), "then dropped")
+	assert.Nil(t, listOf(t, m, inst), "then dropped")
 	assert.False(t, m.noWake, "a dropped entry wakes the clients")
 
 	require.Empty(t, m.mods, "fixture: no link is left")
-	keepFailed(m, m.idOf(inst), failedSend{view: UndeliveredView{ID: "old", Failed: "gone"}, at: time.Now().Add(-failedKeep - time.Second)})
+	seedFailed(m, m.idOf(inst), failedSend{view: UndeliveredView{ID: "old", Failed: "gone"}, at: time.Now().Add(-failedKeep - time.Second)})
 	m.HookTick()
-	assert.Nil(t, undeliveredOf(t, m, inst), "the hook timer drops it with no link left")
+	assert.Nil(t, listOf(t, m, inst), "the hook timer drops it with no link left")
 }
 
 // A mod that goes away (silent past ModPollTimeout) fails what it held and
@@ -204,7 +204,7 @@ func TestUndelivered_AModThatGoesMarksWhatItHeldFailed(t *testing.T) {
 	require.True(t, ok)
 	assertWebWords(t, n.Err, "send to x: the loom mod stopped answering")
 	assert.Equal(t, 1, noticesFor(out.Events, 4), "the waiter of the queued one hears once")
-	got := undeliveredOf(t, m, inst)
+	got := listOf(t, m, inst)
 	require.Len(t, got, 2)
 	assert.Equal(t, "the loom mod stopped answering before its turn ended", got[0].Failed)
 	assert.Equal(t, "the loom mod stopped answering", got[1].Failed)
@@ -231,7 +231,7 @@ func TestUndelivered_AFailedReportMarksTheMessageFailed(t *testing.T) {
 		{Kind: "failed", ID: msgs[1].ID, Error: "dropped: a Stop stands"},
 	}))
 
-	got := undeliveredOf(t, m, inst)
+	got := listOf(t, m, inst)
 	require.Len(t, got, 2)
 	assert.Equal(t, "the loom mod could not submit it: no", got[0].Failed)
 	assert.Equal(t, "Claude dropped a message loom delivered: dropped: a Stop stands", got[1].Failed)
@@ -254,19 +254,19 @@ func TestUndelivered_AnEntryNoTurnCarriedIsLost(t *testing.T) {
 
 	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "turn", Busy: false, Turn: 2}}))
 	m.modTick(l.turnEnded.Add(2 * lostAfter))
-	require.Len(t, undeliveredOf(t, m, inst), 1)
-	assert.Empty(t, undeliveredOf(t, m, inst)[0].Failed, "the turn it was queued in carries it to its end")
+	require.Len(t, listOf(t, m, inst), 1)
+	assert.Empty(t, listOf(t, m, inst)[0].Failed, "the turn it was queued in carries it to its end")
 
 	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "turn", Busy: true, Turn: 3}, {Kind: "turn", Busy: false, Turn: 4}}))
 	m.Drain()
 	m.modTick(l.turnEnded.Add(lostAfter - time.Millisecond))
-	assert.Empty(t, undeliveredOf(t, m, inst)[0].Failed, "not before lostAfter")
+	assert.Empty(t, listOf(t, m, inst)[0].Failed, "not before lostAfter")
 	assert.True(t, m.Drain().Empty())
 
 	m.noWake = true
 	m.modTick(l.turnEnded.Add(lostAfter))
 
-	got := undeliveredOf(t, m, inst)
+	got := listOf(t, m, inst)
 	require.Len(t, got, 1)
 	assert.Equal(t, "loom lost track of it", got[0].Failed)
 	out := m.Drain()
@@ -316,7 +316,7 @@ func TestUndelivered_AReloadedModsKeptMessageIsLostAfterTheNextTurn(t *testing.T
 
 			require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Poller: "b", Turns: true, Busy: c.busy, Turn: 1}))
 			m.modTick(reloaded.Add(2 * lostAfter))
-			for _, u := range undeliveredOf(t, m, inst) {
+			for _, u := range listOf(t, m, inst) {
 				assert.Empty(t, u.Failed, "the reload ends no turn: %s", u.Text)
 			}
 
@@ -329,7 +329,7 @@ func TestUndelivered_AReloadedModsKeptMessageIsLostAfterTheNextTurn(t *testing.T
 				require.NoError(t, m.ModTurn("L1", "b", true, 3))
 				require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "started", ID: behind, TurnID: "t9"}}))
 				m.modTick(l.turnEnded.Add(2 * lostAfter))
-				got := undeliveredOf(t, m, inst)
+				got := listOf(t, m, inst)
 				require.Len(t, got, 1)
 				assert.Empty(t, got[0].Failed, "kept waits for a turn the new instance saw start")
 				seq = 3
@@ -342,7 +342,7 @@ func TestUndelivered_AReloadedModsKeptMessageIsLostAfterTheNextTurn(t *testing.T
 			m.Drain()
 			m.modTick(l.turnEnded.Add(lostAfter))
 
-			got := undeliveredOf(t, m, inst)
+			got := listOf(t, m, inst)
 			require.Len(t, got, 1)
 			assert.Equal(t, "kept", got[0].Text)
 			assert.Equal(t, "loom lost track of it", got[0].Failed)
@@ -383,7 +383,7 @@ func TestCancelMessage_TakesAHeldMessageOut(t *testing.T) {
 	assert.Equal(t, []Reply{{Req: 10, ID: m.idOf(inst)}}, replies(out))
 	_, ok = noticeFor(out.Events, 5)
 	assert.False(t, ok, "a sender that does not wait has nothing more to hear")
-	assert.Nil(t, undeliveredOf(t, m, inst), "gone at once, not failed")
+	assert.Nil(t, listOf(t, m, inst), "gone at once, not failed")
 
 	require.NoError(t, m.ModTurn("L1", "", false, 2))
 	msgs, _, err := m.ModInbox("L1", "")
@@ -406,8 +406,8 @@ func TestCancelMessage_RefusesWhatIsNoLongerHeld(t *testing.T) {
 	require.Len(t, msgs, 2)
 	require.NoError(t, m.ModEvents("L1", []ModEvent{{Kind: "queued", ID: msgs[1].ID}, {Kind: "turn", Busy: true, Turn: 1}}))
 	m.Drain()
-	keepFailed(m, m.idOf(inst), failedSend{view: UndeliveredView{ID: "f00d", Text: "lost", Failed: "gone"}, at: time.Now()})
-	before := undeliveredOf(t, m, inst)
+	seedFailed(m, m.idOf(inst), failedSend{view: UndeliveredView{ID: "f00d", Text: "lost", Failed: "gone"}, at: time.Now()})
+	before := listOf(t, m, inst)
 	require.Len(t, before, 3)
 
 	for _, c := range []struct{ id, want string }{
@@ -422,7 +422,7 @@ func TestCancelMessage_RefusesWhatIsNoLongerHeld(t *testing.T) {
 		assert.ErrorIs(t, rs[0].Err, ErrRefused)
 		assertWebWords(t, rs[0].Err, c.want)
 	}
-	assert.Equal(t, before, undeliveredOf(t, m, inst), "the list is unchanged, nothing failed")
+	assert.Equal(t, before, listOf(t, m, inst), "the list is unchanged, nothing failed")
 	assert.Len(t, outboxOf(m, inst), 1, "the offered one still waits for its report")
 }
 
@@ -441,5 +441,6 @@ func TestCancelMessage_RefusesAMessageThatGoesAtOnce(t *testing.T) {
 	rs := replies(m.Drain())
 	require.Len(t, rs, 1)
 	assertWebWords(t, rs[0].Err, "cancel a message to x: only a message waiting for the turn to end can be cancelled")
+	assert.ErrorIs(t, rs[0].Err, ErrRefused)
 	assert.Len(t, outboxOf(m, inst), 1)
 }
