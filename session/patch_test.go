@@ -50,6 +50,16 @@ func TestReadPatch_AWorkspaceTerminalHasNoWorktree(t *testing.T) {
 	assert.EqualError(t, err, "read the diff of term: the session has no worktree")
 }
 
+// TestReadPatch_AnAgainstThatIsNeitherIsAnError: the instance refuses the
+// mode itself, for a client that reaches it past the web layer's check, and
+// before it runs git.
+func TestReadPatch_AnAgainstThatIsNeitherIsAnError(t *testing.T) {
+	repo, base := patchRepo(t)
+	inst := patchInst(t, repo, base)
+	_, err := inst.ReadPatch(git.DiffAgainst("tip"))
+	assert.EqualError(t, err, `read the diff of t: against "tip": want base or head`)
+}
+
 // patchRepo is a repository on main with one commit and an uncommitted
 // change to a.txt; it returns the repository and the base commit.
 func patchRepo(t *testing.T) (repo, base string) {

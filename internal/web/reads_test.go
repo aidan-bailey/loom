@@ -437,6 +437,18 @@ func TestAPI_DiffAgainstAnythingElseIs400(t *testing.T) {
 	assert.Empty(t, env.loop.JobsForTest(), "a refused query reaches no model")
 }
 
+// TestAPI_DiffOfAnUnknownSessionIs404BeforeABadAgainstIs400: the route
+// resolves {id} before it decodes the query, as the turns route does, so a
+// caller naming no session of its own learns nothing of the query's rules.
+func TestAPI_DiffOfAnUnknownSessionIs404BeforeABadAgainstIs400(t *testing.T) {
+	inst, _ := apiWithWorktree(t, "live")
+	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst}})
+	status, out := env.do(http.MethodGet, "/api/v1/sessions/999999/diff?against=tip", nil)
+	assert.Equal(t, http.StatusNotFound, status)
+	assert.Equal(t, "no such session", apiErrorOf(t, out))
+	assert.Empty(t, env.loop.JobsForTest(), "a refused query reaches no model")
+}
+
 func TestAPI_CommandsListsTheSessionsCommands(t *testing.T) {
 	env := newAPIEnv(t, apiFixture{insts: []*session.Instance{apiInstance(t, "live", session.Running)}})
 	env.rb.commands = &core.CommandsView{
