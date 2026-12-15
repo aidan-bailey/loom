@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -720,6 +722,57 @@ func integrationEnv(t *testing.T, insts []*session.Instance, names ...string) (e
 func answerOf(t *testing.T, resp *http.Response) (int, []byte) {
 	t.Helper()
 	return resp.StatusCode, []byte(bodyText(t, resp))
+}
+
+// TestIntegrationListener_LandsTheTokensOwnSession: the token that created a
+// session lands it through the integration listener, and is answered the
+// landing as the phone is.
+func TestIntegrationListener_LandsTheTokensOwnSession(t *testing.T) {
+	inst, repo, tip := apiOnBranch(t, "mine")
+	inst.SetCreatedBy("weaver")
+	env, addr, tokens := integrationEnv(t, []*session.Instance{inst}, "weaver")
+	env.layer.reqs.timeout = replyWait // the land's job is held until the test runs it
+	id := env.ids["mine"]
+
+	type answer struct {
+		status int
+		body   []byte
+		err    error
+	}
+	ch := make(chan answer, 1)
+	go func() {
+		req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("http://%s/api/v1/sessions/%d/land", addr, id), nil)
+		if err != nil {
+			ch <- answer{err: err}
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+tokens["weaver"])
+		resp, err := httpClient().Do(req)
+		if err != nil {
+			ch <- answer{err: err}
+			return
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		ch <- answer{status: resp.StatusCode, body: body, err: err}
+	}()
+	job := env.heldJob()
+	env.finish(job())
+	var got answer
+	select {
+	case got = <-ch:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the land was never answered")
+	}
+
+	require.NoError(t, got.err)
+	require.Equal(t, http.StatusOK, got.status, "body: %s", got.body)
+	var landed landedJSON
+	require.NoError(t, json.Unmarshal(got.body, &landed))
+	assert.Equal(t, landedJSON{Base: "main", Head: tip, Already: false, Notices: []noticeJSON{}}, landed)
+	out, err := exec.Command("git", "-C", repo, "rev-parse", "refs/heads/main").Output()
+	require.NoError(t, err)
+	assert.Equal(t, tip, strings.TrimSpace(string(out)), "main moved to the branch's tip")
 }
 
 func TestIntegrationListener_ASessionAnotherCallerCreatedIs404OnEveryIDRoute(t *testing.T) {
