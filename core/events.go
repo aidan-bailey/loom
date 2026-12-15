@@ -226,8 +226,8 @@ func (ViewsChanged) coreEvent() {}
 // Sweep SweepBuilds' report, Terminal EnsureTerminal's shell (its tmux
 // name), Landing Land's result, Interrupted Interrupt's outcome. Job is
 // SubmitJob's new job (0 for every other request), whose Notice is the owner
-// warning. The notices the TUI shows for an operation
-// are emitted as usual; the Reply is for the requester that waits on it.
+// warning. The notices the TUI shows for an operation are emitted as usual;
+// the Reply is for the requester that waits on it.
 type Reply struct {
 	Req     ReqID
 	ID      InstanceID

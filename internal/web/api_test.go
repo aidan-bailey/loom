@@ -2124,11 +2124,7 @@ func TestAPI_InterruptAsksTheModelAndAnswersItsRefusal(t *testing.T) {
 	env.rb.mu.Lock()
 	assert.Equal(t, []core.InstanceID{id}, env.rb.interrupted)
 	env.rb.mu.Unlock()
-	var named bool
-	for _, a := range env.logged() {
-		named = named || (a.name == "interrupt" && a.session == id)
-	}
-	assert.True(t, named, "the action is logged: %v", env.logged())
+	assert.Equal(t, []loggedAction{{device: "phone", name: "interrupt", session: id, result: "409 interrupt idle: the session has not started"}}, env.logged())
 }
 
 func TestAPI_InterruptAnswersWhetherATurnWasCutWithItsNotices(t *testing.T) {

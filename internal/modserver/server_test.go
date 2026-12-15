@@ -328,9 +328,9 @@ func TestInbox_AnInterruptCarriesItsFlag(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(raw, &body))
 	require.Len(t, body.Messages, 1)
-	if text, ok := body.Messages[0]["text"]; ok {
-		assert.Equal(t, "", text, "an interrupt carries no text")
-	}
+	text, ok := body.Messages[0]["text"]
+	require.True(t, ok, "the text key is always sent")
+	assert.Equal(t, "", text, "an interrupt carries no text")
 }
 
 func TestInbox_AnUnknownLaunchIs404(t *testing.T) {
