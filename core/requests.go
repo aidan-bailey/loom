@@ -259,10 +259,10 @@ const (
 //     needs and the session lacks (flowCommand).
 //   - read the conversation and read the diff: no key reads them, so their
 //     gates are the model's own. A conversation is read for a Claude session
-//     that is not a workspace terminal; a diff or a land for a started worktree session
-//     neither busy nor Paused or Recoverable, whose tree may be gutted (an
-//     older loom's pause removed it), where git answers for the enclosing
-//     repository.
+//     that is not a workspace terminal; a diff or a land for a started
+//     worktree session neither busy nor Paused or Recoverable, whose tree
+//     may be gutted (an older loom's pause removed it), where git answers
+//     for the enclosing repository.
 //   - list the commands: send's, for a Claude session that is not a workspace
 //     terminal, started, and neither busy nor Paused or Recoverable: only a
 //     running Claude has a list to give, and the diff's refusals say why not.
