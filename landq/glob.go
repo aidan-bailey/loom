@@ -42,25 +42,30 @@ func MatchPath(pattern, path string) bool {
 	return matchSegments(strings.Split(pattern, "/"), strings.Split(path, "/"))
 }
 
+// matchSegments matches the pattern's segments against the path's by dynamic
+// programming over (pattern index, path index), so the cost is O(P*S) however
+// many "**" segments the pattern holds: ok[i][j] is whether pat[i:] matches
+// segs[j:].
 func matchSegments(pat, segs []string) bool {
-	for len(pat) > 0 {
-		if pat[0] == "**" {
-			if len(pat) == 1 {
-				return len(segs) > 0
-			}
-			for skip := 0; skip <= len(segs); skip++ {
-				if matchSegments(pat[1:], segs[skip:]) {
-					return true
-				}
-			}
-			return false
-		}
-		if len(segs) == 0 || !matchSegment(pat[0], segs[0]) {
-			return false
-		}
-		pat, segs = pat[1:], segs[1:]
+	p, s := len(pat), len(segs)
+	ok := make([][]bool, p+1)
+	for i := range ok {
+		ok[i] = make([]bool, s+1)
 	}
-	return len(segs) == 0
+	ok[p][s] = true
+	for i := p - 1; i >= 0; i-- {
+		for j := s; j >= 0; j-- {
+			switch {
+			case pat[i] == "**" && i == p-1:
+				ok[i][j] = j < s
+			case pat[i] == "**":
+				ok[i][j] = ok[i+1][j] || (j < s && ok[i][j+1])
+			default:
+				ok[i][j] = j < s && matchSegment(pat[i], segs[j]) && ok[i+1][j+1]
+			}
+		}
+	}
+	return ok[0][0]
 }
 
 // matchSegment matches one path segment against a pattern segment whose only
