@@ -76,7 +76,8 @@ type Model struct {
 	workspaces []*Workspace
 	booted     bool
 
-	// mcpHeld counts, per MCP config path, the failed starts whose removal
+	// mcpHeld counts, per MCP config path (the key for a title's
+	// instruction files too: titleFilesRefusal), the failed starts whose removal
 	// job is in flight (deliverStart adds, Deliver's mcpReleased subtracts).
 	// createWS refuses a create over a held path. Loop goroutine only.
 	mcpHeld map[string]int

@@ -552,6 +552,10 @@ type NewInstance struct {
 	// to a file at create (session/mcp_config.go). Their values are secrets,
 	// never logged; nil for no file.
 	MCPServers map[string]session.MCPServer
+	// Instructions is text put in the session's system prompt at every
+	// launch (session/instructions.go), written to a file at create; "" for
+	// none. Never logged, and no refusal quotes it.
+	Instructions string
 	// Launch is the Session Launch Options choice. Its account and branch
 	// prefix are recorded on the instance; the rest is composed onto
 	// Program with the account's remote-control auth (applyLaunch). Only
@@ -592,6 +596,12 @@ func (m *Model) createWS(ws *Workspace, spec NewInstance, req ReqID) (InstanceID
 	}
 	if len(spec.MCPServers) > 0 {
 		if err := m.mcpCreateRefusal(ws, cfgDir, spec); err != nil {
+			m.refuse(req, 0, err)
+			return 0, false
+		}
+	}
+	if spec.Instructions != "" {
+		if err := m.instructionsCreateRefusal(ws, cfgDir, spec); err != nil {
 			m.refuse(req, 0, err)
 			return 0, false
 		}
@@ -647,6 +657,22 @@ func (m *Model) createWS(ws *Workspace, spec NewInstance, req ReqID) (InstanceID
 			return 0, false
 		}
 	}
+	if spec.Instructions != "" {
+		// Last of the writes, so a refusal above leaves no file, and before
+		// ws.add, so no save records the field without its file.
+		if err := session.WriteInstructions(cfgDir, inst.Title, spec.Instructions); err != nil {
+			// The error names the step and the path, never the text.
+			log.For("core").Warn("create.instructions_write_failed", "title", spec.Title, "err", err)
+			if mcpPath != "" {
+				if err := os.Remove(mcpPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					log.For("core").Warn("create.mcp_remove_failed", "title", spec.Title, "err", err)
+				}
+			}
+			m.refuse(req, 0, errInstructionsWrite)
+			return 0, false
+		}
+		inst.SetInstructions(true)
+	}
 	ws.add(inst)
 	if spec.Issue != 0 {
 		m.applyGitHubState()
@@ -675,30 +701,63 @@ func (m *Model) mcpCreateRefusal(ws *Workspace, cfgDir string, spec NewInstance)
 	if !session.IsClaudeProgram(spec.Program) {
 		return errors.New("mcp_servers: the workspace's program is not Claude")
 	}
+	return m.titleFilesRefusal(ws, cfgDir, spec.Title, errMCPWrite, errMCPClash)
+}
+
+// titleFilesRefusal is the refusal of a create that writes files named after
+// its title (its MCP config, its instructions), decided before any is
+// written: writeErr for a workspace with no config dir or whose load failed,
+// clashErr for a title whose file names another record (started, paused,
+// starting or preserved) or a failed start's unfinished removal holds. Two
+// titles share their files exactly when they share an MCP config path, so
+// that path is the key for both kinds (Model.mcpHeld).
+func (m *Model) titleFilesRefusal(ws *Workspace, cfgDir, title string, writeErr, clashErr error) error {
 	if cfgDir == "" {
-		return errMCPWrite
+		return writeErr
 	}
 	// The clash check below reads the titles the storage holds, which a
 	// failed load leaves out: the file written could be an unreadable
-	// record's, so a latched workspace takes no MCP create.
+	// record's, so a latched workspace takes no such create.
 	if ws.loadErr != nil || (ws.storage != nil && ws.storage.WritesRefused()) {
-		return errMCPWrite
+		return writeErr
 	}
-	path := session.MCPConfigPath(cfgDir, spec.Title)
+	path := session.MCPConfigPath(cfgDir, title)
 	if m.mcpHeld[path] > 0 {
-		return errMCPClash
+		return clashErr
 	}
 	titles := make(map[string]bool)
 	claimTitles(titles, ws)
-	for title := range titles {
-		if session.MCPConfigPath(cfgDir, title) == path {
-			return errMCPClash
+	for held := range titles {
+		if session.MCPConfigPath(cfgDir, held) == path {
+			return clashErr
 		}
 	}
 	return nil
 }
 
 var errMCPClash = errors.New("mcp_servers: another session of the workspace holds this session's name")
+
+// errInstructionsWrite and errInstructionsClash are a create's refusals for
+// its instructions, as errMCPWrite and errMCPClash are for its MCP servers:
+// fixed text, since the real error may sit near the text.
+var (
+	errInstructionsWrite = errors.New("instructions: the file could not be written")
+	errInstructionsClash = errors.New("instructions: another session of the workspace holds this session's name")
+)
+
+// instructionsCreateRefusal is the refusal of a create that carries
+// instructions, decided from the spec before any file is written: a text
+// session.ValidateInstructions refuses, a program that is not Claude, or
+// titleFilesRefusal's.
+func (m *Model) instructionsCreateRefusal(ws *Workspace, cfgDir string, spec NewInstance) error {
+	if err := session.ValidateInstructions(spec.Instructions); err != nil {
+		return err
+	}
+	if !session.IsClaudeProgram(spec.Program) {
+		return errors.New("instructions: the workspace's program is not Claude")
+	}
+	return m.titleFilesRefusal(ws, cfgDir, spec.Title, errInstructionsWrite, errInstructionsClash)
+}
 
 // applyLaunch records chosen launch options on inst: the program composed
 // from base with the chosen account's remote-control auth, the env toggles,

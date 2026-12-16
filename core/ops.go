@@ -87,6 +87,7 @@ func (m *Model) killInst(ws *Workspace, selected *session.Instance) (pre func(),
 			// stay until the next load's sweep. The instance is still on the
 			// list until KillResult is delivered: no path reservation needed.
 			selected.RemoveUnstartedMCPConfig()
+			selected.RemoveUnstartedInstructions()
 			return KillResult{Instance: selected, Title: title}
 		}
 		worktree, err := selected.GetGitWorktree()
@@ -365,6 +366,7 @@ func killUnstarted(inst *session.Instance) Job {
 		}
 		if !started {
 			inst.RemoveUnstartedMCPConfig()
+			inst.RemoveUnstartedInstructions()
 		}
 		if inst.ConfigDir == "" {
 			return nil

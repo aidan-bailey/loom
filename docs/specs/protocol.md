@@ -200,7 +200,7 @@ Result: `{"value":{"ID":0,"Title":"","CreatedAt":"0001-01-01T00:00:00Z","RepoPat
 
 ### Create (request)
 
-Params: `{"id":0,"spec":{"Title":"","Path":"","Program":"","Prompt":"","Branch":"","Issue":0,"BaseRef":"","CreatedBy":"","MCPServers":null,"Launch":{"RemoteControl":false,"PermissionMode":"","Model":"","Context1M":false,"HeadroomProxy":false,"Effort":"","CacheTTL1h":false,"BranchPrefix":"","Account":""},"Start":false},"req":0}`
+Params: `{"id":0,"spec":{"Title":"","Path":"","Program":"","Prompt":"","Branch":"","Issue":0,"BaseRef":"","CreatedBy":"","MCPServers":null,"Instructions":"","Launch":{"RemoteControl":false,"PermissionMode":"","Model":"","Context1M":false,"HeadroomProxy":false,"Effort":"","CacheTTL1h":false,"BranchPrefix":"","Account":""},"Start":false},"req":0}`
 
 Result: `{}`
 

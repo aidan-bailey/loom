@@ -141,6 +141,10 @@ func (m *Model) reconcileOrphans(ws *Workspace, cfgDir, program string, cmdExec 
 		case session.DisposeReview:
 			data := session.InstanceDataFromOrphan(cand, program)
 			data.Status = session.Recoverable
+			// Nothing else on disk records that the session had
+			// instructions: its file does, and the sweep below spares it
+			// once the orphan is on the list.
+			data.Instructions = session.HasInstructionsFile(cfgDir, cand.Title)
 			inst, err := session.FromInstanceData(data, cfgDir)
 			if err != nil {
 				log.For("core").Warn("orphan_placeholder_failed", "title", cand.Title, "err", err)
@@ -171,6 +175,7 @@ func (m *Model) reconcileOrphans(ws *Workspace, cfgDir, program string, cmdExec 
 	claimTitles(claimed, ws)
 	session.SweepSubagentHooks(cfgDir, claimed, cmdExec)
 	session.SweepMCPConfigs(cfgDir, claimed, cmdExec)
+	session.SweepInstructions(cfgDir, claimed, cmdExec)
 	return summary
 }
 
