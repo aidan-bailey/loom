@@ -261,12 +261,15 @@ func pushRun(repoPath string) gitRun {
 // loom makes, and only the land queue calls it. It is a plain push of that
 // exact commit (`push --porcelain origin <sha>:refs/heads/<base>`), so a
 // base that moved is rejected and nothing is overwritten; the owner's local
-// branch is not touched. base must be the workspace's base branch and sha a
-// full SHA, both checked before any push. The answer is nil, ErrBaseMoved
+// branch is not touched. base is the branch name the caller resolved and
+// configured the workspace's configured base branch ("" auto-detects), as
+// PushBranch takes it: base must be that workspace's base branch and sha a
+// full SHA, both checked before any push, and a base that cannot be
+// resolved pushes nothing. The answer is nil, ErrBaseMoved
 // (origin rejected a non-fast-forward), a *PushRefusedError (origin refused
 // for another reason) or a plain error (nothing answered: unreachable, a
 // timeout).
-func PushBase(repoPath, base, sha string, runner CommandRunner) error {
+func PushBase(repoPath, base, configured, sha string, runner CommandRunner) error {
 	if repoPath == "" {
 		return errors.New("push: no repository to push from")
 	}
@@ -274,7 +277,7 @@ func PushBase(repoPath, base, sha string, runner CommandRunner) error {
 		return fmt.Errorf("push %s: %q is not a full commit SHA", base, sha)
 	}
 	r := defaultRunner(runner)
-	isBase, err := isBaseBranch(repoPath, base, "", r)
+	isBase, err := isBaseBranch(repoPath, base, configured, r)
 	if err != nil {
 		return fmt.Errorf("can't tell the workspace's base branch: %w", err)
 	}

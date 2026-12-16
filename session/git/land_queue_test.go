@@ -234,7 +234,7 @@ func TestPushBase_PushesTheExactCommitToOriginsBase(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, merged.SHA)
 
-	require.NoError(t, PushBase(f.clone, "main", merged.SHA, nil))
+	require.NoError(t, PushBase(f.clone, "main", "", merged.SHA, nil))
 
 	assert.Equal(t, merged.SHA, revParse(t, f.origin, "refs/heads/main"))
 	assert.Equal(t, f.base, revParse(t, f.clone, "refs/heads/main"), "the owner's local main did not move")
@@ -244,7 +244,7 @@ func TestPushBase_AMovedBaseIsErrBaseMovedAndOriginKeepsItsTip(t *testing.T) {
 	f := landQueueRepo(t)
 	theirs := movedOrigin(t, f)
 
-	err := PushBase(f.clone, "main", f.commit, nil)
+	err := PushBase(f.clone, "main", "", f.commit, nil)
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrBaseMoved)
@@ -258,7 +258,7 @@ func TestPushBase_AMovedBaseThatTheCloneHasFetchedIsErrBaseMovedToo(t *testing.T
 	movedOrigin(t, f)
 	runGit(t, f.clone, "fetch", "-q", "origin")
 
-	err := PushBase(f.clone, "main", f.commit, nil)
+	err := PushBase(f.clone, "main", "", f.commit, nil)
 
 	assert.ErrorIs(t, err, ErrBaseMoved)
 }
@@ -271,7 +271,7 @@ func TestPushBase_AHookRefusalIsAPushRefusedError(t *testing.T) {
 	hook := filepath.Join(f.origin, "hooks", "pre-receive")
 	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\necho 'declined by https://user:s3cret@example.com/x'\nexit 1\n"), 0o755))
 
-	err := PushBase(f.clone, "main", f.commit, nil)
+	err := PushBase(f.clone, "main", "", f.commit, nil)
 
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrBaseMoved)
@@ -287,7 +287,7 @@ func TestPushBase_AnUnreachableOriginIsNeitherOfThose(t *testing.T) {
 	f := landQueueRepo(t)
 	runGit(t, f.clone, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "nowhere.git"))
 
-	err := PushBase(f.clone, "main", f.commit, nil)
+	err := PushBase(f.clone, "main", "", f.commit, nil)
 
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrBaseMoved)
@@ -299,12 +299,40 @@ func TestPushBase_RefusesAShaThatIsNotFullOrABranchThatIsNotTheBase(t *testing.T
 	f := landQueueRepo(t)
 	rec := newRecorder()
 
-	assert.Error(t, PushBase(f.clone, "feat", f.commit, rec))
-	assert.Error(t, PushBase(f.clone, "main", "feat", rec))
-	assert.Error(t, PushBase(f.clone, "main", f.commit[:12], rec))
-	assert.Error(t, PushBase("", "main", f.commit, rec))
+	assert.Error(t, PushBase(f.clone, "feat", "", f.commit, rec))
+	assert.Error(t, PushBase(f.clone, "main", "", "feat", rec))
+	assert.Error(t, PushBase(f.clone, "main", "", f.commit[:12], rec))
+	assert.Error(t, PushBase("", "main", "", f.commit, rec))
 
 	assert.Empty(t, rec.with("push"), "no push was made")
+	assert.Equal(t, f.base, revParse(t, f.origin, "refs/heads/main"))
+}
+
+func TestPushBase_PushesAConfiguredBaseThatIsNotTheDefault(t *testing.T) {
+	clone := newClone(t, "main", "develop")
+	origin := filepath.Join(filepath.Dir(clone), "origin.git")
+	tree := filepath.Join(t.TempDir(), "work")
+	runGit(t, clone, "worktree", "add", "-q", "-b", "work", tree, "origin/develop")
+	commitFile(t, tree, "work.txt", "work")
+	sha := revParse(t, tree, "HEAD")
+	main := revParse(t, origin, "refs/heads/main")
+
+	require.NoError(t, PushBase(clone, "develop", "develop", sha, nil))
+	assert.Equal(t, sha, revParse(t, origin, "refs/heads/develop"))
+
+	err := PushBase(clone, "main", "develop", sha, nil)
+	require.Error(t, err)
+	assert.Equal(t, main, revParse(t, origin, "refs/heads/main"), "the default branch is not this workspace's base")
+}
+
+func TestPushBase_AnUnresolvableConfiguredBaseIsAnErrorAndPushesNothing(t *testing.T) {
+	f := landQueueRepo(t)
+	rec := newRecorder()
+
+	err := PushBase(f.clone, "main", "nope", f.commit, rec)
+
+	require.Error(t, err)
+	assert.Empty(t, rec.with("push"))
 	assert.Equal(t, f.base, revParse(t, f.origin, "refs/heads/main"))
 }
 
@@ -312,7 +340,7 @@ func TestPushBase_RunsWithNoPromptAndAWaitDelay(t *testing.T) {
 	f := landQueueRepo(t)
 	r := &pushRecorder{}
 
-	err := PushBase(f.clone, "main", f.commit, r)
+	err := PushBase(f.clone, "main", "", f.commit, r)
 
 	require.Error(t, err)
 	require.Len(t, r.pushes, 1)
