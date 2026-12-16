@@ -496,6 +496,9 @@ func (l *Layer) createSession(c *call, body createBody) (createdJSON, error) {
 	if instructions != "" && !session.IsClaudeProgram(program) {
 		return createdJSON{}, &statusError{http.StatusBadRequest, "instructions: the workspace's program is not Claude"}
 	}
+	if instructions != "" && session.HasPromptFileFlag(program) {
+		return createdJSON{}, &statusError{http.StatusBadRequest, "instructions: the workspace's program names its own system-prompt file"}
+	}
 	views := l.client.Views(ws.ID)
 	for _, check := range []error{core.CheckRoom(len(views)), core.CheckWritable(ws)} {
 		if check != nil {
@@ -703,7 +706,8 @@ type launchDefaultsJSON struct {
 	Usage            []usageJSON `json:"usage"`
 	UsageStaleAfterS int         `json:"usage_stale_after_s"`
 	// Instructions says a create in this workspace takes `instructions`:
-	// true exactly for a Claude program. A loom from before the field
+	// true exactly for a Claude program that names no system-prompt file
+	// of its own (session.TakesInstructions). A loom from before the field
 	// leaves it out, and answers 400 to a create that carries one.
 	Instructions bool `json:"instructions"`
 }
@@ -748,7 +752,7 @@ func (l *Layer) launchDefaults(_ *call, p launchDefaultsParams) (launchDefaultsJ
 		Effort:           opts.Effort,
 		Efforts:          slices.Clone(config.ClaudeEfforts),
 		UsageStaleAfterS: int(core.UsageStaleAfter / time.Second),
-		Instructions:     session.IsClaudeProgram(program),
+		Instructions:     session.TakesInstructions(program),
 	}
 	names := l.client.AccountNames()
 	if names.Present && session.IsClaudeProgram(program) {

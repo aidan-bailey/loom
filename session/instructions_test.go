@@ -324,3 +324,31 @@ func TestSweepInstructions_SparesClaimedAndLive(t *testing.T) {
 	assert.NoFileExists(t, deadS)
 	assert.NoFileExists(t, deadP)
 }
+
+func TestHasPromptFileFlag(t *testing.T) {
+	assert.False(t, HasPromptFileFlag("claude"))
+	assert.False(t, HasPromptFileFlag("claude --append-system-prompt hello"))
+	assert.False(t, HasPromptFileFlag("aider --append-system-prompt-file /x"), "only Claude has the flag")
+	assert.True(t, HasPromptFileFlag("claude --append-system-prompt-file /team.md"))
+	assert.True(t, HasPromptFileFlag("claude --model opus --append-system-prompt-file=/team.md"))
+}
+
+// Claude reads only the last prompt file, so a program that names its own
+// must not displace the session's instructions: loom's flag goes last.
+func TestLaunchProgram_InstructionsWinOverAProgramsOwnPromptFile(t *testing.T) {
+	inst := hooksInstance(t, "claude --append-system-prompt-file /team.md --model opus")
+	SetLoomContextEnabled(inst.ConfigDir, false)
+	_, prompt := withInstructions(t, inst, instructionsText)
+	le, err := inst.launchEnv(true)
+	require.NoError(t, err)
+
+	program, _ := inst.launchCommand(le, true)
+
+	assert.True(t, strings.HasSuffix(program, " "+promptFlag(prompt)), program)
+	assert.Greater(t, strings.LastIndex(program, promptFlag(prompt)), strings.LastIndex(program, "/team.md"), program)
+	assert.FileExists(t, prompt)
+
+	recovery, _, err := inst.recoveryLaunch()
+	require.NoError(t, err)
+	assert.Greater(t, strings.LastIndex(recovery, promptFlag(prompt)), strings.LastIndex(recovery, "/team.md"), recovery)
+}

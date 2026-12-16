@@ -27,6 +27,6 @@ A session's instructions therefore hold across a compaction because they are in 
 
 - **A changed file does not show at the next resume.** To see a recomposed prompt in a live check, compact the conversation first (above).
 
-- **A user's own `--append-system-prompt-file` in a workspace's program displaces loom's**, since loom inserts its flag right after the command and the user's comes later. Known and left alone.
+- **A user's own `--append-system-prompt-file` in a workspace's program displaces loom's context**, since loom inserts its flag right after the command and the user's comes later. Known and left alone for the context. For instructions it is not: a create refuses them for such a program (`session.HasPromptFileFlag`), `launch-defaults` answers `instructions: false`, and a session whose program gained the flag later gets loom's flag last, so the instructions win and the program's own file is dropped (logged as `instructions.displaces_program_prompt_file`).
 - **Asserting on the command line proves nothing about what Claude read.** To check a change here, ask a launched Claude for a marker word from each source.
 - **Subagents do not read the appended prompt.** Loom's context reaches them through the `SubagentStart` hook (`subagentBrief`); a session's instructions do not reach them at all, by design.

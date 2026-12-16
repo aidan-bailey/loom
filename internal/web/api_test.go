@@ -2256,3 +2256,18 @@ func TestAPI_LaunchDefaultsSaysInstructionsForClaudeOnly(t *testing.T) {
 	assert.Equal(t, "true", field(t, newAPIEnv(t, apiFixture{})))
 	assert.Equal(t, "false", field(t, newAPIEnv(t, apiFixture{workspaceConfig: `{"default_program":"aider"}`})), "sent, and false: a create there would be refused")
 }
+
+func TestAPI_AProgramWithItsOwnPromptFileTakesNoInstructions(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{workspaceConfig: `{"default_program":"claude --append-system-prompt-file /team.md"}`})
+
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "x", "instructions": "never merge"})
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Equal(t, "instructions: the workspace's program names its own system-prompt file", apiErrorOf(t, out))
+	assert.Empty(t, env.layer.client.Views(env.ws))
+
+	status, out = env.do(http.MethodGet, fmt.Sprintf("/api/v1/launch-defaults?workspace=%d", env.ws), nil)
+	require.Equal(t, http.StatusOK, status, string(out))
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(out, &raw))
+	assert.Equal(t, "false", string(raw["instructions"]), "Claude reads one prompt file, and the program's own would displace the session's")
+}

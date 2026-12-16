@@ -747,7 +747,8 @@ var (
 
 // instructionsCreateRefusal is the refusal of a create that carries
 // instructions, decided from the spec before any file is written: a text
-// session.ValidateInstructions refuses, a program that is not Claude, or
+// session.ValidateInstructions refuses, a program that is not Claude or
+// that names a system-prompt file of its own (Claude reads only one), or
 // titleFilesRefusal's.
 func (m *Model) instructionsCreateRefusal(ws *Workspace, cfgDir string, spec NewInstance) error {
 	if err := session.ValidateInstructions(spec.Instructions); err != nil {
@@ -755,6 +756,9 @@ func (m *Model) instructionsCreateRefusal(ws *Workspace, cfgDir string, spec New
 	}
 	if !session.IsClaudeProgram(spec.Program) {
 		return errors.New("instructions: the workspace's program is not Claude")
+	}
+	if session.HasPromptFileFlag(spec.Program) {
+		return errors.New("instructions: the workspace's program names its own system-prompt file")
 	}
 	return m.titleFilesRefusal(ws, cfgDir, spec.Title, errInstructionsWrite, errInstructionsClash)
 }

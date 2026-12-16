@@ -57,6 +57,7 @@ func TestCreate_InstructionsRefusals(t *testing.T) {
 		want    string
 	}{
 		{"a non-Claude program", "aider", instructionsFixture, nil, "instructions: the workspace's program is not Claude"},
+		{"a program naming its own prompt file", "claude --append-system-prompt-file /team.md", instructionsFixture, nil, "instructions: the workspace's program names its own system-prompt file"},
 		{"over the limit", "claude", strings.Repeat("a", session.MaxInstructionsBytes+1), nil, "instructions: want at most 65536 bytes"},
 		{"a NUL", "claude", "a\x00b", nil, "instructions: want valid UTF-8 text with no NUL"},
 		{"a load error", "claude", instructionsFixture, func(_ *testing.T, _ *Model, ws *Workspace) {

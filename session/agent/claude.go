@@ -226,7 +226,8 @@ func (claudeAdapter) ApplyEffortFlag(program, effort string) string {
 // fragment — a different user-supplied --append-system-prompt-file is
 // left untouched and loom's is still added, but Claude reads only the
 // last one of several (checked on 2.1.345), so the user's, which comes
-// later, displaces loom's. Loom itself therefore adds exactly one.
+// later, displaces loom's. Loom itself therefore adds exactly one, and for a
+// session with instructions puts it last (session.instructionsProgram).
 func (claudeAdapter) ApplyLoomContextFlag(program, filePath string) string {
 	if filePath == "" {
 		return program

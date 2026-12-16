@@ -46,6 +46,32 @@ func ValidateInstructions(text string) error {
 	return nil
 }
 
+// promptFileFlag is Claude's flag naming a file appended to its system
+// prompt. Claude reads only the last one on its command line.
+const promptFileFlag = "--append-system-prompt-file"
+
+// HasPromptFileFlag reports whether program is a Claude program that names
+// a system-prompt file of its own. A create refuses instructions for such a
+// program: one of the two files would be dropped without a word.
+func HasPromptFileFlag(program string) bool {
+	if !IsClaudeProgram(program) {
+		return false
+	}
+	for _, p := range strings.Fields(program)[1:] {
+		if p == promptFileFlag || strings.HasPrefix(p, promptFileFlag+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+// TakesInstructions reports whether a session running program can be given
+// instructions: a Claude program that names no system-prompt file of its
+// own.
+func TakesInstructions(program string) bool {
+	return IsClaudeProgram(program) && !HasPromptFileFlag(program)
+}
+
 // InstructionsPath is the file holding the instructions of the session
 // titled title as its create gave them: one path segment under
 // <configDir>/instructions/, named as its hooks folder is.
@@ -119,14 +145,20 @@ func (i *Instance) SetInstructions(on bool) {
 // instructionsProgram is program with the flag of the session's composed
 // prompt, and whether the session gets one: it has instructions, a config
 // dir and a Claude program. A real launch (launching) composes the file
-// first; a reattach runs no program and writes nothing.
+// first; a reattach runs no program and writes nothing. A program that
+// names a prompt file of its own gets loom's flag last, so it wins.
 //
 // It fails closed. When the instructions cannot be read or the prompt
 // written, the prompt file is removed and the flag still names it, so
 // Claude refuses to start ("Append system prompt file not found") and the
 // session never runs without them; the cause is logged, by path.
 func (i *Instance) instructionsProgram(program string, launching bool) (string, bool) {
-	if i.ConfigDir == "" || !i.HasInstructions() || !IsClaudeProgram(program) {
+	if !i.HasInstructions() {
+		return "", false
+	}
+	if i.ConfigDir == "" || !IsClaudeProgram(program) {
+		// A create refuses both; only a program changed since reaches here.
+		i.getLogger().Error("instructions.not_carried", "claude", IsClaudeProgram(program), "config_dir", i.ConfigDir != "")
 		return "", false
 	}
 	prompt := InstructionsPromptPath(i.ConfigDir, i.Title)
@@ -137,6 +169,14 @@ func (i *Instance) instructionsProgram(program string, launching bool) (string, 
 				i.getLogger().Error("instructions.stale_prompt_kept", "prompt", prompt, "err", rmErr.Error())
 			}
 		}
+	}
+	if HasPromptFileFlag(program) {
+		// A create refuses such a program, so it gained the flag since.
+		// Claude reads the last file only: loom's goes last, so the
+		// session keeps its instructions and the program's own file is the
+		// one dropped.
+		i.getLogger().Warn("instructions.displaces_program_prompt_file", "prompt", prompt)
+		return strings.TrimSpace(program) + " " + promptFileFlag + " '" + prompt + "'", true
 	}
 	return BuildLoomContextCommand(program, prompt), true
 }
