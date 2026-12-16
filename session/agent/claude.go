@@ -224,7 +224,9 @@ func (claudeAdapter) ApplyEffortFlag(program, effort string) string {
 // loom's config-dir paths are assumed free of single quotes. filePath ==
 // "" or an empty program is a no-op. Idempotent on loom's own flag+path
 // fragment — a different user-supplied --append-system-prompt-file is
-// left untouched and loom's is still added, so both coexist.
+// left untouched and loom's is still added, but Claude reads only the
+// last one of several (checked on 2.1.345), so the user's, which comes
+// later, displaces loom's. Loom itself therefore adds exactly one.
 func (claudeAdapter) ApplyLoomContextFlag(program, filePath string) string {
 	if filePath == "" {
 		return program

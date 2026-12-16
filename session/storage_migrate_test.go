@@ -225,7 +225,6 @@ func TestMigrate_V8UpgradesToNoOwner(t *testing.T) {
 	data, err := Migrate(raw)
 	require.NoError(t, err)
 	assert.Equal(t, CurrentSchemaVersion, data.SchemaVersion)
-	assert.Equal(t, 9, data.SchemaVersion)
 	assert.Equal(t, "", data.CreatedBy, "absent means not created through the integration listener")
 }
 

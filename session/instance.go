@@ -154,6 +154,10 @@ type Instance struct {
 	// instance, "" for every session not made through the integration
 	// listener. Persisted (InstanceData v9).
 	createdBy string
+	// instructions says the session has an instructions file
+	// (InstructionsPath) that every launch composes into its system
+	// prompt. Guarded by mu.
+	instructions bool
 	// Height is the height of the instance.
 	Height int
 	// Width is the width of the instance.
@@ -349,6 +353,7 @@ func (i *Instance) Snapshot() InstanceData {
 		Issue:               i.issue,
 		Account:             i.account,
 		CreatedBy:           i.createdBy,
+		Instructions:        i.instructions,
 
 		ClaudeSessionID:      i.claude.sessionID,
 		ClaudeTranscriptPath: i.claude.transcriptPath,
@@ -417,6 +422,7 @@ func FromInstanceData(data InstanceData, configDir string) (*Instance, error) {
 		issue:               data.Issue,
 		account:             acctName,
 		createdBy:           data.CreatedBy,
+		instructions:        data.Instructions,
 		claude:              claudeState{sessionID: data.ClaudeSessionID, transcriptPath: data.ClaudeTranscriptPath},
 		logger:              log.For("instance", "title", data.Title),
 	}
@@ -1063,6 +1069,7 @@ func (i *Instance) failedStartCleanup(ts *tmux.Session, gw *git.GitWorktree, sta
 		// would otherwise keep it, and the load's sweep spare it, for as long
 		// as that session runs.
 		i.removeMCPConfig()
+		i.removeInstructions()
 	}
 	if !errors.Is(startErr, tmux.ErrSessionExists) && ts.SessionLiveness() != tmux.LivenessDead {
 		i.getLogger().Warn("instance.start.cleanup_skipped", "worktree", gw.GetWorktreePath(), "err", startErr.Error())
@@ -1255,6 +1262,7 @@ func (i *Instance) Kill() (err error) {
 	// a session started elsewhere under the name keeps it.
 	if !nameHeld {
 		i.removeMCPConfig()
+		i.removeInstructions()
 	}
 	return NewNotice(notices...)
 }

@@ -82,6 +82,11 @@ func Migrate(raw []byte) (InstanceData, error) {
 			// integration listener) is the correct default for pre-existing
 			// records — version stamp only.
 			data.SchemaVersion = 9
+		case 9:
+			// v9 → v10: Instructions added. False (no instructions file)
+			// is the correct default for pre-existing records — version
+			// stamp only.
+			data.SchemaVersion = 10
 		default:
 			return InstanceData{}, fmt.Errorf("no upgrade path from schema version %d", data.SchemaVersion)
 		}

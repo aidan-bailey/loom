@@ -31,7 +31,7 @@ var ErrStorageLoadFailed = errors.New("instance storage could not be read; refus
 // CurrentSchemaVersion is the schema version written by the current
 // binary. Any on-disk InstanceData with a lower SchemaVersion is routed
 // through storage_migrate.go's Migrate before use.
-const CurrentSchemaVersion = 9
+const CurrentSchemaVersion = 10
 
 // InstanceData represents the serializable data of an Instance.
 //
@@ -73,6 +73,10 @@ type InstanceData struct {
 	// for every session not made through the integration listener. Added in
 	// schema v9.
 	CreatedBy string `json:"created_by,omitempty"`
+	// Instructions says the session has instructions of its own: a file
+	// (InstructionsPath) every launch composes into its system prompt. The
+	// text is never stored here. Added in schema v10.
+	Instructions bool `json:"instructions,omitempty"`
 }
 
 // GitWorktreeData represents the serializable data of a GitWorktree

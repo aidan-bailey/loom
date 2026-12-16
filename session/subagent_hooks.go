@@ -83,7 +83,8 @@ func subagentLive(s Status) bool {
 }
 
 // launchProgram composes the command for env's new tmux session: loom's
-// context flag and, when launching is true, loom's subagent hooks (with
+// context flag (for a session with instructions, the flag of its composed
+// prompt instead: instructionsProgram) and, when launching is true, loom's subagent hooks (with
 // the subagents' cut of that context, subagentBrief, and on an account
 // its memory dir: accountMemoryDir).
 // launching is false only for Start(false), which reattaches to a live
@@ -94,7 +95,10 @@ func subagentLive(s Status) bool {
 // (tracking turned off, program no longer Claude, etc.) never keeps a
 // stale row, a stale launch ID or the old hooks folder around.
 func (i *Instance) launchProgram(env LaunchEnv, launching bool) string {
-	program := loomContextProgram(env.Program, i.ConfigDir, i.IsWorkspaceTerminal)
+	program, ok := i.instructionsProgram(env.Program, launching)
+	if !ok {
+		program = loomContextProgram(env.Program, i.ConfigDir, i.IsWorkspaceTerminal)
+	}
 	if launching {
 		i.mu.Lock()
 		i.launches++

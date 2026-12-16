@@ -113,7 +113,8 @@ type Adapter interface {
 	// Idempotent on loom's own path: if the exact flag+path is already
 	// present the input is returned unchanged, but a different
 	// user-supplied --append-system-prompt-file is left in place and
-	// loom's is still added. Returns the input unchanged for agents
+	// loom's is still added, though Claude reads only the last of
+	// several. Returns the input unchanged for agents
 	// without a system-prompt-file concept.
 	ApplyLoomContextFlag(program, filePath string) string
 	// ApplySettingsFlag returns the program string with "--settings

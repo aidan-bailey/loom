@@ -48,6 +48,7 @@ type migrationInstance struct {
 	ClaudeTranscriptPath string `json:"claude_transcript_path,omitempty"`
 	Account              string `json:"account,omitempty"`
 	CreatedBy            string `json:"created_by,omitempty"`
+	Instructions         bool   `json:"instructions,omitempty"`
 }
 
 type migrationWorktreeData struct {

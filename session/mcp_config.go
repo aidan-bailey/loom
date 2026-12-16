@@ -199,14 +199,24 @@ func SweepMCPConfigs(configDir string, claimedTitles map[string]bool, cmdExec in
 	if configDir == "" {
 		return
 	}
-	root := filepath.Join(configDir, "mcp")
+	sweepTitleFiles(filepath.Join(configDir, "mcp"), []string{".json"}, claimedTitles, cmdExec, "mcp_config.sweep_failed")
+}
+
+// sweepTitleFiles removes the regular files in root that are not a claimed
+// title's or a running tmux session's: a file is one of theirs when its name
+// is the title's folder name (hooksFolderName) plus one of exts. If tmux
+// cannot be queried nothing is removed. failed names the log record of a
+// removal that failed.
+func sweepTitleFiles(root string, exts []string, claimedTitles map[string]bool, cmdExec internalexec.Executor, failed string) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
 	}
-	claimed := make(map[string]bool, len(claimedTitles))
+	claimed := make(map[string]bool, len(claimedTitles)*len(exts))
 	for title := range claimedTitles {
-		claimed[hooksFolderName(title)+".json"] = true
+		for _, ext := range exts {
+			claimed[hooksFolderName(title)+ext] = true
+		}
 	}
 	var unclaimed []string
 	for _, e := range entries {
@@ -226,7 +236,9 @@ func SweepMCPConfigs(configDir string, claimedTitles map[string]bool, cmdExec in
 	alive := map[string]bool{}
 	for _, line := range strings.Split(string(out), "\n") {
 		if name := strings.TrimSpace(line); name != "" {
-			alive[url.PathEscape(name)+".json"] = true
+			for _, ext := range exts {
+				alive[url.PathEscape(name)+ext] = true
+			}
 		}
 	}
 	for _, name := range unclaimed {
@@ -234,7 +246,7 @@ func SweepMCPConfigs(configDir string, claimedTitles map[string]bool, cmdExec in
 			continue
 		}
 		if err := os.Remove(filepath.Join(root, name)); err != nil {
-			log.For("session").Debug("mcp_config.sweep_failed", "file", name, "err", err)
+			log.For("session").Debug(failed, "file", name, "err", err)
 		}
 	}
 }
