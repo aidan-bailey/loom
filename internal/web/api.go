@@ -351,6 +351,10 @@ type createBody struct {
 	// Branch is an existing branch, local or on origin, to start the session
 	// on instead of cutting a new one; "" cuts a new one (prepareBranch).
 	Branch string `json:"branch,omitempty"`
+	// Instructions is text loom puts in the session's system prompt at every
+	// launch, for a Claude program only; "" for none. No log, error or
+	// notice of this layer holds it.
+	Instructions string `json:"instructions,omitempty"`
 }
 
 // prepareBranch readies a create's existing branch in ws (git.PrepareBranch)
@@ -483,6 +487,15 @@ func (l *Layer) createSession(c *call, body createBody) (createdJSON, error) {
 	if len(servers) > 0 && !session.IsClaudeProgram(program) {
 		return createdJSON{}, &statusError{http.StatusBadRequest, "mcp_servers: the workspace's program is not Claude"}
 	}
+	// Trimmed as the prompt is, and under the prompt's limit
+	// (session.MaxInstructionsBytes is maxPromptBytes).
+	instructions := strings.TrimRight(body.Instructions, " \t\r\n")
+	if err := session.ValidateInstructions(instructions); err != nil {
+		return createdJSON{}, &statusError{http.StatusBadRequest, err.Error()}
+	}
+	if instructions != "" && !session.IsClaudeProgram(program) {
+		return createdJSON{}, &statusError{http.StatusBadRequest, "instructions: the workspace's program is not Claude"}
+	}
 	views := l.client.Views(ws.ID)
 	for _, check := range []error{core.CheckRoom(len(views)), core.CheckWritable(ws)} {
 		if check != nil {
@@ -515,7 +528,7 @@ func (l *Layer) createSession(c *call, body createBody) (createdJSON, error) {
 	return c.actCreated(func(req core.ReqID) {
 		l.client.Create(ws.ID, core.NewInstance{
 			Title: title, Path: ws.RepoPath, Program: program, Prompt: prompt, Branch: body.Branch, Launch: opts, Start: true,
-			CreatedBy: owner, MCPServers: servers,
+			CreatedBy: owner, MCPServers: servers, Instructions: instructions,
 		}, req)
 	})
 }
@@ -689,6 +702,10 @@ type launchDefaultsJSON struct {
 	// sample is old (core.UsageStaleAfter).
 	Usage            []usageJSON `json:"usage"`
 	UsageStaleAfterS int         `json:"usage_stale_after_s"`
+	// Instructions says a create in this workspace takes `instructions`:
+	// true exactly for a Claude program. A loom from before the field
+	// leaves it out, and answers 400 to a create that carries one.
+	Instructions bool `json:"instructions"`
 }
 
 // launchDefaultsParams is GET /api/v1/launch-defaults's query.
@@ -731,6 +748,7 @@ func (l *Layer) launchDefaults(_ *call, p launchDefaultsParams) (launchDefaultsJ
 		Effort:           opts.Effort,
 		Efforts:          slices.Clone(config.ClaudeEfforts),
 		UsageStaleAfterS: int(core.UsageStaleAfter / time.Second),
+		Instructions:     session.IsClaudeProgram(program),
 	}
 	names := l.client.AccountNames()
 	if names.Present && session.IsClaudeProgram(program) {

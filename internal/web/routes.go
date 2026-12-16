@@ -390,7 +390,7 @@ func (l *Layer) routes() []route {
 		}, l.answerAsk),
 		typed(l, spec{
 			method: http.MethodPost, path: "/api/v1/sessions", integration: true, log: "create", client: "create", ok: http.StatusCreated,
-			doc: "`{workspace, title, prompt}` (`workspace` an ID as a number or a registered name as a string) and the optional `account`, `model`, `permission_mode`, `effort`, `mcp_servers` (`{<name>: {command, args, env}}`, at most 8, Claude only) and `branch`, an existing branch, local or on origin (fetched first), to start on: creates and starts a session as `loom session new` does, owned by the token that asks; 201 `{id, notices}`. A prompt over 64 KiB, a bad override, `mcp_servers` or branch name, or a branch nowhere is 400; a full or read-only workspace, a taken title, blocked remote control, the base branch (or an unresolvable one), or a branch checked out or diverged is 409; a failed fetch is 502.",
+			doc: "`{workspace, title, prompt}` (`workspace` an ID number or a registered name string) and optional `account`, `model`, `permission_mode`, `effort`, `mcp_servers` (`{<name>: {command, args, env}}`, at most 8), `instructions` (system-prompt text; both Claude only) and `branch`, an existing branch, local or on origin (fetched first): creates and starts a session owned by the asking token; 201 `{id, notices}`. A prompt or `instructions` over 64 KiB, a bad override, `mcp_servers` or branch name, or a branch nowhere is 400; a full or read-only workspace, a taken title, blocked remote control, the base branch (or an unresolvable one), or a branch checked out or diverged is 409; a failed fetch is 502.",
 		}, l.createSession),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/sessions", integration: true, log: "find_sessions", client: "findSessions", ok: http.StatusOK,
@@ -398,7 +398,7 @@ func (l *Layer) routes() []route {
 		}, l.findSessions),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/launch-defaults", integration: true, log: "launch-defaults", client: "launchDefaults", ok: http.StatusOK,
-			doc: "`?workspace=<id or name>` (all digits is an ID, anything else a registered name): what the new-session sheet pre-fills (`account`, `model`, `permission_mode`, `effort`) and the choices it offers (`accounts`, `models`, `permission_modes`, `efforts`), from the account registry, `config.ClaudeModelAliases()`, `config.ClaudePermissionModes` and `config.ClaudeEfforts`, so the app hard-codes none; and every account's plan usage as the stream's snapshot carries it (`usage`, `usage_stale_after_s`). An unknown workspace is 400.",
+			doc: "`?workspace=<id or name>` (all digits is an ID, anything else a registered name): what the new-session sheet pre-fills (`account`, `model`, `permission_mode`, `effort`) and the choices it offers (`accounts`, `models`, `permission_modes`, `efforts`), from the account registry, `config.ClaudeModelAliases()`, `config.ClaudePermissionModes` and `config.ClaudeEfforts`, so the app hard-codes none; and every account's plan usage as the stream's snapshot carries it (`usage`, `usage_stale_after_s`); and `instructions`, true when a create in the workspace takes `instructions` (its program is Claude; a loom from before the field leaves it out). An unknown workspace is 400.",
 		}, l.launchDefaults),
 		typed(l, spec{
 			method: http.MethodGet, path: "/api/v1/workspaces", log: "workspaces", client: "workspaces", ok: http.StatusOK, integration: true,

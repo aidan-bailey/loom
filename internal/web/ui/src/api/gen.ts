@@ -174,6 +174,7 @@ export interface CreateBody {
   effort?: string;
   mcp_servers?: Record<string, McpServer>;
   branch?: string;
+  instructions?: string;
 }
 
 export interface Created {
@@ -519,6 +520,7 @@ export interface LaunchDefaults {
   efforts: string[] | null;
   usage: Usage[] | null;
   usage_stale_after_s: number;
+  instructions: boolean;
 }
 
 export interface LaunchDefaultsParams {

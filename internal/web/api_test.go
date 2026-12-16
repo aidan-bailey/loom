@@ -2178,3 +2178,81 @@ func TestAPI_ALandTheModelRefusesIs409WithItsText(t *testing.T) {
 	require.Equal(t, http.StatusConflict, got.status, "body: %s", got.body)
 	assert.Equal(t, "land live: the worktree has 1 uncommitted file: commit or push them first", apiErrorOf(t, got.body))
 }
+
+// instructionsSentinel is part of every instructions text the tests send:
+// no log, error or notice of the layer may hold it.
+const instructionsSentinel = "s3cret-rule"
+
+func TestAPI_CreatePassesInstructionsThrough(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	cfgDir := config.WorkspaceConfigDir(&env.def)
+
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "ruled", "instructions": "never merge " + instructionsSentinel + "\n\n \t"})
+	require.Equal(t, http.StatusCreated, status, string(out))
+	var got createdJSON
+	require.NoError(t, json.Unmarshal(out, &got))
+
+	data, err := os.ReadFile(session.InstructionsPath(cfgDir, "ruled"))
+	require.NoError(t, err)
+	assert.Equal(t, "never merge "+instructionsSentinel, string(data), "trailing whitespace is trimmed, as the prompt's is")
+	assert.Equal(t, []loggedAction{{device: "phone", name: "create", session: got.ID, result: "201 created"}}, env.logged())
+	assert.NotContains(t, string(out), instructionsSentinel)
+}
+
+func TestAPI_CreateRefusesBadInstructions(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+	dir := filepath.Join(config.WorkspaceConfigDir(&env.def), "instructions")
+	for name, tc := range map[string]struct{ text, want string }{
+		"over the limit": {instructionsSentinel + strings.Repeat("a", maxPromptBytes), "instructions: want at most 65536 bytes"},
+		"a NUL":          {instructionsSentinel + "\x00b", "instructions: want valid UTF-8 text with no NUL"},
+	} {
+		status, out := env.created(map[string]any{"workspace": env.ws, "title": "bad", "instructions": tc.text})
+		assert.Equal(t, http.StatusBadRequest, status, name)
+		assert.Equal(t, tc.want, apiErrorOf(t, out), name)
+		assert.NotContains(t, string(out), instructionsSentinel, name)
+		assert.Empty(t, env.layer.client.Views(env.ws), name)
+		assert.NoDirExists(t, dir, name)
+	}
+	assert.NotContains(t, fmt.Sprint(env.logged()), instructionsSentinel)
+
+	// The limit is counted after the trim, and exactly the limit is taken.
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "full", "instructions": strings.Repeat("a", maxPromptBytes) + "\n\n"})
+	assert.Equal(t, http.StatusCreated, status, string(out))
+}
+
+func TestAPI_CreateWithInstructionsOnANonClaudeWorkspaceIs400(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{workspaceConfig: `{"default_program":"aider"}`})
+
+	status, out := env.created(map[string]any{"workspace": env.ws, "title": "x", "instructions": "never merge"})
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Equal(t, "instructions: the workspace's program is not Claude", apiErrorOf(t, out))
+	assert.Empty(t, env.layer.client.Views(env.ws))
+
+	status, out = env.created(map[string]any{"workspace": env.ws, "title": "y", "instructions": " \n"})
+	assert.Equal(t, http.StatusCreated, status, string(out))
+}
+
+func TestAPI_CreateWithWhitespaceInstructionsIsACreateWithout(t *testing.T) {
+	env := newAPIEnv(t, apiFixture{})
+
+	for i, body := range []map[string]any{
+		{"workspace": env.ws, "title": "blank", "instructions": " \n\t\r\n"},
+		{"workspace": env.ws, "title": "absent"},
+	} {
+		status, out := env.created(body)
+		require.Equal(t, http.StatusCreated, status, "%d: %s", i, out)
+	}
+	assert.NoDirExists(t, filepath.Join(config.WorkspaceConfigDir(&env.def), "instructions"))
+}
+
+func TestAPI_LaunchDefaultsSaysInstructionsForClaudeOnly(t *testing.T) {
+	field := func(t *testing.T, env *apiEnv) string {
+		status, out := env.do(http.MethodGet, fmt.Sprintf("/api/v1/launch-defaults?workspace=%d", env.ws), nil)
+		require.Equal(t, http.StatusOK, status, string(out))
+		var raw map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(out, &raw))
+		return string(raw["instructions"])
+	}
+	assert.Equal(t, "true", field(t, newAPIEnv(t, apiFixture{})))
+	assert.Equal(t, "false", field(t, newAPIEnv(t, apiFixture{workspaceConfig: `{"default_program":"aider"}`})), "sent, and false: a create there would be refused")
+}
