@@ -497,8 +497,28 @@ func TestFastForwardBase_MovesTheRefWhenCheckedOutNowhere(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(repo, "a.txt"), "no checkout holds main, so none was written")
 }
 
+// twoLands is a repository with main checked out and, on branch s, two
+// --no-ff merges of a two-commit topic each: main is two lands behind s's
+// tip along the first parents, and six commits behind in all.
+func twoLands(t *testing.T) (repo, target string) {
+	t.Helper()
+	repo = newRepo(t, "main")
+	tree := filepath.Join(t.TempDir(), "tree")
+	runGit(t, repo, "worktree", "add", "-q", "-b", "s", tree)
+	for _, topic := range []string{"one", "two"} {
+		runGit(t, tree, "checkout", "-q", "-b", topic)
+		commitFile(t, tree, topic+"-a.txt", "a")
+		commitFile(t, tree, topic+"-b.txt", "b")
+		runGit(t, tree, "checkout", "-q", "s")
+		runGit(t, tree, "merge", "--no-ff", "-q", "-m", "land "+topic, topic)
+	}
+	target = revParse(t, tree, "HEAD")
+	require.Equal(t, "6", gitOut(t, repo, "rev-list", "--count", "main.."+target), "the plain count is not the lands")
+	return repo, target
+}
+
 func TestFastForwardBase_ADirtyCheckoutIsLeftAndCountsTheLandsBehind(t *testing.T) {
-	repo, _, target := ffFixture(t)
+	repo, target := twoLands(t)
 	before := revParse(t, repo, "refs/heads/main")
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "README.md"), []byte("edited"), 0o644))
 
@@ -511,7 +531,7 @@ func TestFastForwardBase_ADirtyCheckoutIsLeftAndCountsTheLandsBehind(t *testing.
 	assert.Equal(t, before, got.Head)
 	assert.Equal(t, "edited", readFile(t, filepath.Join(repo, "README.md")))
 	unchanged(t, repo, before)
-	assert.NoFileExists(t, filepath.Join(repo, "a.txt"))
+	assert.NoFileExists(t, filepath.Join(repo, "one-a.txt"))
 }
 
 func TestFastForwardBase_AnUntrackedFileAloneDoesNotMakeACheckoutDirty(t *testing.T) {
