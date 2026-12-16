@@ -99,37 +99,26 @@ func (g *GitWorktree) Land(reviewed string) (Landing, error) {
 		return Landing{}, fmt.Errorf("the branch is behind %s: merge %s into the session first", name, name)
 	}
 
-	path, err := g.checkoutOf(name)
+	// The tip compared above is the one moved to, and baseTip the local tip
+	// it was compared with: a base that moved meanwhile fails the swap or
+	// the merge instead of landing on top of what moved it.
+	ff, err := FastForwardBase(g.repoPath, name, baseTip, tip, g.runner)
 	if err != nil {
 		return Landing{}, err
 	}
-	if path != "" {
-		dirty, err := g.runGitCore([]string{noOptionalLocks}, gitTimeout, true, path, "status", "--porcelain", "--untracked-files=no")
-		if err != nil {
-			return Landing{}, fmt.Errorf("read the status of %s: %w", path, err)
-		}
-		if countLines(dirty) > 0 {
-			return Landing{}, fmt.Errorf("%s is checked out at %s with uncommitted changes", name, path)
-		}
-		// The owner may have switched branches since the listing: a
-		// fast-forward would move whichever branch is checked out now.
-		head, err := g.runGitStdout(path, "symbolic-ref", "-q", "HEAD")
-		if err != nil || strings.TrimSpace(head) != "refs/heads/"+name {
-			return Landing{}, fmt.Errorf("%s is no longer checked out at %s", name, path)
-		}
-		if _, err := g.runGitCommandTimeout(gitLandTimeout, path, "merge", "--ff-only", "--no-autostash", tip); err != nil {
-			return Landing{}, fmt.Errorf("fast-forward %s at %s: %w", name, path, err)
-		}
-	} else if _, err := g.runGitCommand(g.repoPath, "update-ref", "refs/heads/"+name, tip, baseTip); err != nil {
-		return Landing{}, fmt.Errorf("move %s: %w", name, err)
+	switch ff.Outcome {
+	case FFForwarded, FFRefMoved, FFUpToDate:
+		// Where the base is now, not where the branch was: a base that
+		// moved past the tip meanwhile makes the merge a no-op.
+		return Landing{Base: name, Head: ff.Head}, nil
+	case FFBehind:
+		return Landing{}, fmt.Errorf("%s is checked out at %s with uncommitted changes", name, ff.Path)
+	case FFBusy:
+		return Landing{}, errors.New(ff.Detail)
+	case FFNoLocal:
+		return Landing{}, fmt.Errorf("%s has no local base branch to land on", g.GetRepoName())
 	}
-	// Report where the base is now, not where the branch was: a base that
-	// moved past the tip meanwhile makes the merge a no-op.
-	head, err := g.runGitStdout(g.repoPath, "rev-parse", "--verify", "refs/heads/"+name+"^{commit}")
-	if err != nil {
-		return Landing{}, fmt.Errorf("read %s after landing: %w", name, err)
-	}
-	return Landing{Base: name, Head: strings.TrimSpace(head)}, nil
+	return Landing{}, fmt.Errorf("%s moved while landing: it holds %d commits the branch lacks", name, ff.N)
 }
 
 // cutFromBase reports whether start, the commit the session was cut from, is
@@ -188,15 +177,6 @@ func ancestorAnswer(ancestor, descendant string, err error) (bool, error) {
 	return false, fmt.Errorf("compare %s with %s: %w", ancestor, descendant, err)
 }
 
-// checkoutOf returns the path of the worktree that has the local branch name
-// checked out, or "" when none does. It refuses when a worktree on a detached
-// HEAD is rebasing or bisecting that branch: git shows such a worktree as
-// detached, yet the branch is spoken for there, and git itself refuses to move
-// it.
-func (g *GitWorktree) checkoutOf(name string) (string, error) {
-	return checkoutWith(g.runGitStdout, g.repoPath, name)
-}
-
 // branchBusyError is checkoutWith's refusal of a branch a detached worktree
 // is rebasing or bisecting.
 type branchBusyError struct{ name, path string }
@@ -205,9 +185,15 @@ func (e *branchBusyError) Error() string {
 	return fmt.Sprintf("%s is being rebased or bisected at %s", e.name, e.path)
 }
 
-// checkoutWith is checkoutOf for any git runner (run takes a directory and
-// git's arguments and returns stdout), so PrepareBranch, which has no
-// GitWorktree, makes the same decision. A busy branch is a *branchBusyError.
+// checkoutWith returns the path of the worktree that has the local branch
+// name checked out, or "" when none does. It refuses when a worktree on a
+// detached HEAD is rebasing or bisecting that branch: git shows such a
+// worktree as detached, yet the branch is spoken for there, and git itself
+// refuses to move it.
+//
+// run takes a directory and git's arguments and returns stdout, so
+// FastForwardBase and PrepareBranch, which have no GitWorktree, make the
+// same decision. A busy branch is a *branchBusyError.
 func checkoutWith(run func(dir string, args ...string) (string, error), repoPath, name string) (string, error) {
 	out, err := run(repoPath, "worktree", "list", "--porcelain")
 	if err != nil {
