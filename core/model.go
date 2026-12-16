@@ -612,6 +612,10 @@ func (m *Model) Deliver(msg any) {
 		m.deliverJobNotice(msg)
 	case watchActionResult:
 		m.deliverWatchAction(msg)
+	case landqPollResult:
+		m.deliverLandqPoll(msg)
+	case landqActionResult:
+		m.deliverLandqAction(msg)
 	case usageLimitRead:
 		m.deliverUsageLimit(msg)
 	case queuePassResult:

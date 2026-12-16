@@ -111,6 +111,11 @@ func (m *Model) tickInst(selected []*session.Instance) {
 	// poll is out.
 	m.maybeWatch()
 
+	// The land queue: a tick per workspace that has it switched on, on its
+	// own 15s cadence (see maybeLandQueue). Nothing when none is on, or its
+	// poll or action is out.
+	m.maybeLandQueue()
+
 	// accounts.json, which another loom or a `loom account` run may have
 	// changed: one stat per tick, a reread only when it moved.
 	m.maybeReloadAccounts()

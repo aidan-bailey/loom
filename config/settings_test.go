@@ -63,17 +63,42 @@ func TestSettings_CloneSharesNothing(t *testing.T) {
 		ClaudeRemoteControl:  &on,
 		ClaudePermissionMode: &mode,
 	}
-	push := true
+	push, land := true, true
 	s.PushOnCommit = &push
+	s.LandQueue = &land
 	c := s.Clone()
 	c.Profiles[0].Program = "y"
 	*c.ClaudeRemoteControl = false
 	*c.ClaudePermissionMode = "auto"
 	*c.PushOnCommit = false
+	*c.LandQueue = false
 	assert.Equal(t, "x", s.Profiles[0].Program)
 	assert.True(t, *s.ClaudeRemoteControl)
 	assert.Equal(t, "plan", *s.ClaudePermissionMode)
 	assert.True(t, *s.PushOnCommit)
+	assert.True(t, *s.LandQueue)
+}
+
+// TestSettings_LandQueueIsOffUntilSet: nothing is landed until someone turns
+// the land queue on, in the workspace's own config.json.
+func TestSettings_LandQueueIsOffUntilSet(t *testing.T) {
+	off, on := false, true
+	for _, tc := range []struct {
+		v    *bool
+		want bool
+	}{{nil, false}, {&off, false}, {&on, true}} {
+		s := Settings{LandQueue: tc.v}
+		assert.Equal(t, tc.want, s.LandQueueEnabled())
+		assert.Equal(t, tc.want, FromSettings(s).GetLandQueueEnabled())
+	}
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ConfigFileName), []byte(`{"land_queue": true}`), 0o644))
+	assert.True(t, LoadConfigFrom(dir).GetLandQueueEnabled())
+
+	b, err := json.Marshal(DefaultConfig())
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "land_queue", "a default config writes no key")
 }
 
 // TestSettings_PushOnCommitIsOffUntilSet: nothing is pushed until someone

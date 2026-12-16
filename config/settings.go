@@ -64,6 +64,13 @@ type Settings struct {
 	// off (read via PushOnCommitEnabled), like Watch: nothing is published
 	// until someone says so. Stored in the workspace's own config.json.
 	PushOnCommit *bool `json:"push_on_commit,omitempty"`
+	// LandQueue switches the land queue on for this workspace (`loom
+	// land-queue on`): the daemon lands queued commits as merges on
+	// origin's base branch once the checks in loom-land.json pass (core's
+	// landq). nil is off (read via LandQueueEnabled), like Watch: nothing
+	// is pushed to the base until someone says so. Stored in the
+	// workspace's own config.json.
+	LandQueue *bool `json:"land_queue,omitempty"`
 	// ClaudePermissionMode is the --permission-mode value new Claude
 	// sessions launch with. Unlike ClaudeRemoteControl, DefaultConfig
 	// sets this explicitly to "default" rather than leaving it nil — nil
@@ -259,6 +266,7 @@ func (s Settings) Clone() Settings {
 	out.Flow = clonePtr(s.Flow)
 	out.Watch = clonePtr(s.Watch)
 	out.PushOnCommit = clonePtr(s.PushOnCommit)
+	out.LandQueue = clonePtr(s.LandQueue)
 	out.ClaudePermissionMode = clonePtr(s.ClaudePermissionMode)
 	out.HeadroomProxy = clonePtr(s.HeadroomProxy)
 	out.ClaudeModel = clonePtr(s.ClaudeModel)
@@ -405,6 +413,18 @@ func (s Settings) WatchEnabled() bool { return s.Watch != nil && *s.Watch }
 // PushOnCommitEnabled reports whether the daemon pushes this workspace's
 // sessions' branches on every commit.
 func (s Settings) PushOnCommitEnabled() bool { return s.PushOnCommit != nil && *s.PushOnCommit }
+
+// LandQueueEnabled reports whether the land queue runs for this workspace.
+// nil (unset) is off.
+func (s Settings) LandQueueEnabled() bool { return s.LandQueue != nil && *s.LandQueue }
+
+// GetLandQueueEnabled returns LandQueueEnabled under the config lock: the
+// model's health tick reads it while `loom land-queue on` writes it.
+func (c *Config) GetLandQueueEnabled() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Settings.LandQueueEnabled()
+}
 
 // GetWatchEnabled returns WatchEnabled under the config lock: the model's
 // health tick reads it while `loom watch on` writes it.

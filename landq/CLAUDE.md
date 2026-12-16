@@ -16,4 +16,5 @@ The land queue's logic: the `loom-land.json` checks file and its globs, the `lan
 ## Pointers
 
 - [`README.md`](README.md) — the files, the entry's states and what each holds.
+- [`../docs/claude/land-queue.md`](../docs/claude/land-queue.md) — the rules for the model's side (`core/landq*.go`), which drives this package.
 - [`../docs/superpowers/specs/2026-12-15-land-queue-design.md`](../docs/superpowers/specs/2026-12-15-land-queue-design.md) — the design the package implements.
