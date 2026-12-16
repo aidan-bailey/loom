@@ -13,7 +13,19 @@
 - A session with instructions (`InstanceData.Instructions`, set by a create that carried `instructions`) gets `instructionsProgram` (`session/instructions.go`) instead: it writes `<configDir>/instructions/<name>.prompt.md` from loom's context (when on) and `<name>.md`, and points the one flag at it. It composes at every real launch, so a loom upgrade or a change of the switch reaches the session at its next launch.
 - It fails closed: when the text cannot be read or the prompt written, the prompt file is removed and the flag still names it, so Claude refuses to start. A session never runs without its instructions.
 
+## When Claude reads the file
+
+Claude Code records the system prompt once per conversation and sends that record on every later request and on every `--resume`, even when the relaunch names a file with different text, until the conversation is compacted (`--system-prompt-snapshot`, on by default; checked live on 2.1.345). So:
+
+- a resume after a pause or a crash runs on the prompt of the conversation's first request, whatever the file holds now;
+- a compaction renders the prompt again from the flag of the launch that is running, which is where a recomposed file (a loom upgrade's context, a changed switch) takes effect;
+- a new conversation (no `--resume`) reads the file at once.
+
+A session's instructions therefore hold across a compaction because they are in the system prompt, and across a resume both through the record and through the file loom composes for that launch.
+
 ## Traps
+
+- **A changed file does not show at the next resume.** To see a recomposed prompt in a live check, compact the conversation first (above).
 
 - **A user's own `--append-system-prompt-file` in a workspace's program displaces loom's**, since loom inserts its flag right after the command and the user's comes later. Known and left alone.
 - **Asserting on the command line proves nothing about what Claude read.** To check a change here, ask a launched Claude for a marker word from each source.
