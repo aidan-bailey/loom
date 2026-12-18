@@ -69,8 +69,9 @@ type pushFlag struct {
 // forbiddenPushFlags returns, for every call in file with the string literal
 // "push" among its arguments (or among the elements of a slice literal
 // argument), each argument that starts with a literal --force, -f,
-// --no-verify or --force-with-lease (bare, or with =<ref>:<sha>). An
-// argument built as "--force-with-lease="+x counts by its leading literal.
+// --no-verify, --force-with-lease (bare, or with =<ref>:<sha>),
+// --force-if-includes, --mirror or "+" (a forced refspec). An argument built
+// as "--force-with-lease="+x or "+"+x counts by its leading literal.
 func forbiddenPushFlags(file *ast.File) []pushFlag {
 	var found []pushFlag
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -100,7 +101,8 @@ func forbiddenPushFlags(file *ast.File) []pushFlag {
 			if !ok {
 				continue
 			}
-			if s == "--force" || s == "-f" || s == "--no-verify" || s == "--force-with-lease" || strings.HasPrefix(s, "--force-with-lease=") {
+			if s == "--force" || s == "-f" || s == "--no-verify" || s == "--force-with-lease" || strings.HasPrefix(s, "--force-with-lease=") ||
+				s == "--force-if-includes" || s == "--mirror" || strings.HasPrefix(s, "+") {
 				found = append(found, pushFlag{pos: a.Pos(), flag: s})
 			}
 		}
@@ -131,7 +133,8 @@ func leadingLiteral(e ast.Expr) (string, bool) {
 
 // TestNoPushIsForcedOrUnverified fails on any call in production source with
 // the literal "push" among its arguments that also carries a literal
-// --force, -f, --no-verify or a bare --force-with-lease: a forced push
+// --force, -f, --no-verify, a bare --force-with-lease, --force-if-includes,
+// --mirror or a "+" refspec: a forced push
 // overwrites what another session or the owner put on origin, and
 // --no-verify skips the pre-push hook the owner relies on. A
 // --force-with-lease=<ref>:<sha> is allowed in session/git/land_queue.go
@@ -167,7 +170,12 @@ func TestForbiddenPushFlags_Detection(t *testing.T) {
 		{"a bare lease", `c("push", "--force-with-lease", "origin")`, []string{"--force-with-lease"}},
 		{"a named lease", `c("push", "--force-with-lease=refs/heads/x:"+sha, "origin")`, []string{"--force-with-lease="}},
 		{"flags in a slice literal", `c(append([]string{"push", "--force"}, more...))`, []string{"--force"}},
+		{"a forced refspec", `c("push", "origin", "+refs/heads/x:refs/heads/x")`, []string{"+"}},
+		{"a forced refspec built by +", `c("push", "origin", "+"+sha+":refs/heads/x")`, []string{"+"}},
+		{"force-if-includes", `c("push", "--force-if-includes", "origin")`, []string{"--force-if-includes"}},
+		{"a mirror", `c("push", "--mirror", "origin")`, []string{"--mirror"}},
 		{"a plain push", `c("push", "--porcelain", "origin", sha+":refs/heads/x")`, nil},
+		{"a delete", `c("push", "--porcelain", "origin", ":refs/heads/x")`, nil},
 		{"force on a command that is no push", `c("worktree", "remove", "-f", "--force")`, nil},
 		{"push only as a flag's tail", `c("fetch", "--no-verify", "x"+"push")`, nil},
 		{"push held in a variable", `c(verb, "--force")`, nil},
@@ -180,6 +188,9 @@ func TestForbiddenPushFlags_Detection(t *testing.T) {
 				flag := f.flag
 				if strings.HasPrefix(flag, "--force-with-lease=") {
 					flag = "--force-with-lease="
+				}
+				if strings.HasPrefix(flag, "+") {
+					flag = "+"
 				}
 				got = append(got, flag)
 			}
