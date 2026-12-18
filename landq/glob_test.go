@@ -45,7 +45,7 @@ func TestMatchPath(t *testing.T) {
 }
 
 func TestValidGlob(t *testing.T) {
-	for _, ok := range []string{"go.mod", "flow/**", "**/*.md", "a/**/z", "**", strings.Repeat("a", 256)} {
+	for _, ok := range []string{"go.mod", "flow/**", "**/*.md", "a/**/z", "**", ".github/**", "a/..b", strings.Repeat("a", 256)} {
 		assert.NoError(t, ValidGlob(ok), ok)
 	}
 	for pattern, want := range map[string]string{
@@ -55,6 +55,12 @@ func TestValidGlob(t *testing.T) {
 		"**a/b":                  "whole segment",
 		"a/b**/c":                "whole segment",
 		strings.Repeat("a", 257): "257 bytes",
+		"flow/":                  `"flow/" has an empty segment`,
+		"a//b":                   `"a//b" has an empty segment`,
+		"./flow/**":              `"./flow/**" has a "." segment`,
+		"flow/./x":               `"flow/./x" has a "." segment`,
+		"../flow/**":             `"../flow/**" has a ".." segment`,
+		"a/../b":                 `"a/../b" has a ".." segment`,
 	} {
 		err := ValidGlob(pattern)
 		if assert.Error(t, err, pattern) {

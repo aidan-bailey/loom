@@ -108,6 +108,7 @@ func TestParseConfig_AnyFaultInvalidatesTheWholeFile(t *testing.T) {
 		{"when with both", withFile(file(check(map[string]any{"when": map[string]any{"paths": []string{"a"}, "paths_ignore": []string{"b"}}}))), "checks[0].when: want exactly one"},
 		{"when with an empty glob", withFile(file(check(map[string]any{"when": map[string]any{"paths": []string{"a", ""}}}))), "checks[0].when.paths[1]"},
 		{"when with a rooted glob", withFile(file(check(map[string]any{"when": map[string]any{"paths_ignore": []string{"/a"}}}))), "checks[0].when.paths_ignore[0]"},
+		{"when with a directory glob", withFile(file(check(map[string]any{"when": map[string]any{"paths": []string{"a/**", "flow/"}}}))), `checks[0].when.paths[1]: "flow/" has an empty segment`},
 		{"when with no globs", withFile(file(check(map[string]any{"when": map[string]any{"paths": []string{}}}))), "checks[0].when.paths: want 1 to 64"},
 
 		{"failure_pattern that does not compile", withFile(file(check(map[string]any{"failure_pattern": "("}))), "checks[0].failure_pattern"},

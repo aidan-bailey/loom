@@ -11,7 +11,9 @@ const maxGlobBytes = 256
 
 // ValidGlob reports why pattern is not a glob MatchPath understands: it is
 // empty, longer than 256 bytes, starts with "/" (paths are relative to the
-// repository root), or has a "**" that is not a whole segment ("a**").
+// repository root), has an empty segment ("flow/", "a//b"), a "." or ".."
+// segment, or a "**" that is not a whole segment ("a**"). Each of these is a
+// glob that can never match a changed path, so a paths check would never run.
 func ValidGlob(pattern string) error {
 	switch {
 	case pattern == "":
@@ -22,6 +24,12 @@ func ValidGlob(pattern string) error {
 		return fmt.Errorf("%q starts with \"/\": a glob is relative to the repository root", pattern)
 	}
 	for _, seg := range strings.Split(pattern, "/") {
+		switch seg {
+		case "":
+			return fmt.Errorf("%q has an empty segment (a trailing or doubled \"/\"): name what a directory holds with \"dir/**\"", pattern)
+		case ".", "..":
+			return fmt.Errorf("%q has a %q segment: a changed path never holds one", pattern, seg)
+		}
 		if seg != "**" && strings.Contains(seg, "**") {
 			return fmt.Errorf("%q has a \"**\" that is not a whole segment", pattern)
 		}
