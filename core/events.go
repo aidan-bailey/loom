@@ -255,6 +255,9 @@ type Reply struct {
 	FlowDoc FlowDocView
 	// Watch is ReadWatch's answer.
 	Watch WatchView
+	// LandQueue is the land queue requests' answer: ReadLandQueue's view, and
+	// with Entry and Existed an add's, retry's or cancel's.
+	LandQueue LandQueueView
 	// Terminal is EnsureTerminal's answer: the tmux name of the session's
 	// shell, tmux.ToLoomTmuxName(tmux.TerminalSessionName(title)); empty on
 	// every other reply and on a refusal.

@@ -612,6 +612,8 @@ func (m *Model) Deliver(msg any) {
 		m.deliverJobNotice(msg)
 	case watchActionResult:
 		m.deliverWatchAction(msg)
+	case landqAddChecked:
+		m.deliverLandqAdd(msg)
 	case landqPollResult:
 		m.deliverLandqPoll(msg)
 	case landqActionResult:

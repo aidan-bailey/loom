@@ -9,6 +9,7 @@ import (
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/feedback"
+	"github.com/aidan-bailey/loom/landq"
 	"github.com/aidan-bailey/loom/remote/wire"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
@@ -1188,6 +1189,60 @@ type ReadWatchParams struct {
 type ReadWatchResult struct {
 }
 
+// SetLandQueueParams are SetLandQueue's parameters on the wire.
+type SetLandQueueParams struct {
+	ID  core.WorkspaceID `json:"id"`
+	On  bool             `json:"on"`
+	Req core.ReqID       `json:"req"`
+}
+
+// SetLandQueueResult is SetLandQueue's result on the wire; an error travels in the reply.
+type SetLandQueueResult struct {
+}
+
+// ReadLandQueueParams are ReadLandQueue's parameters on the wire.
+type ReadLandQueueParams struct {
+	ID  core.WorkspaceID `json:"id"`
+	Req core.ReqID       `json:"req"`
+}
+
+// ReadLandQueueResult is ReadLandQueue's result on the wire; an error travels in the reply.
+type ReadLandQueueResult struct {
+}
+
+// AddLandQueueParams are AddLandQueue's parameters on the wire.
+type AddLandQueueParams struct {
+	ID  core.WorkspaceID `json:"id"`
+	Add landq.Add        `json:"add"`
+	Req core.ReqID       `json:"req"`
+}
+
+// AddLandQueueResult is AddLandQueue's result on the wire; an error travels in the reply.
+type AddLandQueueResult struct {
+}
+
+// RetryLandQueueParams are RetryLandQueue's parameters on the wire.
+type RetryLandQueueParams struct {
+	ID    core.WorkspaceID `json:"id"`
+	Entry int64            `json:"entry"`
+	Req   core.ReqID       `json:"req"`
+}
+
+// RetryLandQueueResult is RetryLandQueue's result on the wire; an error travels in the reply.
+type RetryLandQueueResult struct {
+}
+
+// CancelLandQueueParams are CancelLandQueue's parameters on the wire.
+type CancelLandQueueParams struct {
+	ID    core.WorkspaceID `json:"id"`
+	Entry int64            `json:"entry"`
+	Req   core.ReqID       `json:"req"`
+}
+
+// CancelLandQueueResult is CancelLandQueue's result on the wire; an error travels in the reply.
+type CancelLandQueueResult struct {
+}
+
 // methods are the Core methods the wire carries, in iface.go's order, with
 // how a client serves each (its line comment there).
 var methods = []methodInfo{
@@ -1308,6 +1363,11 @@ var methods = []methodInfo{
 	{Name: "FixThread", Kind: kindRequest, Params: FixThreadParams{}, Result: FixThreadResult{}},
 	{Name: "SetWatch", Kind: kindRequest, Params: SetWatchParams{}, Result: SetWatchResult{}},
 	{Name: "ReadWatch", Kind: kindRequest, Params: ReadWatchParams{}, Result: ReadWatchResult{}},
+	{Name: "SetLandQueue", Kind: kindRequest, Params: SetLandQueueParams{}, Result: SetLandQueueResult{}},
+	{Name: "ReadLandQueue", Kind: kindRequest, Params: ReadLandQueueParams{}, Result: ReadLandQueueResult{}},
+	{Name: "AddLandQueue", Kind: kindRequest, Params: AddLandQueueParams{}, Result: AddLandQueueResult{}},
+	{Name: "RetryLandQueue", Kind: kindRequest, Params: RetryLandQueueParams{}, Result: RetryLandQueueResult{}},
+	{Name: "CancelLandQueue", Kind: kindRequest, Params: CancelLandQueueParams{}, Result: CancelLandQueueResult{}},
 }
 
 // dispatch calls method on b with params decoded, returning its result
@@ -2271,6 +2331,56 @@ func dispatch(b core.Core, method string, params json.RawMessage, tag func(*core
 		}
 		b.ReadWatch(p.ID, p.DryRun, p.Req)
 		return ReadWatchResult{}, nil, true
+	case "SetLandQueue":
+		var p SetLandQueueParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.SetLandQueue(p.ID, p.On, p.Req)
+		return SetLandQueueResult{}, nil, true
+	case "ReadLandQueue":
+		var p ReadLandQueueParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.ReadLandQueue(p.ID, p.Req)
+		return ReadLandQueueResult{}, nil, true
+	case "AddLandQueue":
+		var p AddLandQueueParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.AddLandQueue(p.ID, p.Add, p.Req)
+		return AddLandQueueResult{}, nil, true
+	case "RetryLandQueue":
+		var p RetryLandQueueParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.RetryLandQueue(p.ID, p.Entry, p.Req)
+		return RetryLandQueueResult{}, nil, true
+	case "CancelLandQueue":
+		var p CancelLandQueueParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err, true
+		}
+		if err := tag(&p.Req); err != nil {
+			return nil, err, true
+		}
+		b.CancelLandQueue(p.ID, p.Entry, p.Req)
+		return CancelLandQueueResult{}, nil, true
 	}
 	return nil, nil, false
 }
@@ -3006,4 +3116,34 @@ func (c *Client) SetWatch(id core.WorkspaceID, on bool, req core.ReqID) {
 func (c *Client) ReadWatch(id core.WorkspaceID, dryRun bool, req core.ReqID) {
 	var r ReadWatchResult
 	c.noteRefused(c.requestNoErr("ReadWatch", ReadWatchParams{ID: id, DryRun: dryRun, Req: req}, &r), req)
+}
+
+// SetLandQueue is core.Core's SetLandQueue (request).
+func (c *Client) SetLandQueue(id core.WorkspaceID, on bool, req core.ReqID) {
+	var r SetLandQueueResult
+	c.noteRefused(c.requestNoErr("SetLandQueue", SetLandQueueParams{ID: id, On: on, Req: req}, &r), req)
+}
+
+// ReadLandQueue is core.Core's ReadLandQueue (request).
+func (c *Client) ReadLandQueue(id core.WorkspaceID, req core.ReqID) {
+	var r ReadLandQueueResult
+	c.noteRefused(c.requestNoErr("ReadLandQueue", ReadLandQueueParams{ID: id, Req: req}, &r), req)
+}
+
+// AddLandQueue is core.Core's AddLandQueue (request).
+func (c *Client) AddLandQueue(id core.WorkspaceID, add landq.Add, req core.ReqID) {
+	var r AddLandQueueResult
+	c.noteRefused(c.requestNoErr("AddLandQueue", AddLandQueueParams{ID: id, Add: add, Req: req}, &r), req)
+}
+
+// RetryLandQueue is core.Core's RetryLandQueue (request).
+func (c *Client) RetryLandQueue(id core.WorkspaceID, entry int64, req core.ReqID) {
+	var r RetryLandQueueResult
+	c.noteRefused(c.requestNoErr("RetryLandQueue", RetryLandQueueParams{ID: id, Entry: entry, Req: req}, &r), req)
+}
+
+// CancelLandQueue is core.Core's CancelLandQueue (request).
+func (c *Client) CancelLandQueue(id core.WorkspaceID, entry int64, req core.ReqID) {
+	var r CancelLandQueueResult
+	c.noteRefused(c.requestNoErr("CancelLandQueue", CancelLandQueueParams{ID: id, Entry: entry, Req: req}, &r), req)
 }

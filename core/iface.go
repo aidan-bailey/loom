@@ -4,6 +4,7 @@ import (
 	"github.com/aidan-bailey/loom/account"
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/feedback"
+	"github.com/aidan-bailey/loom/landq"
 	"github.com/aidan-bailey/loom/remote/wire"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
@@ -330,6 +331,15 @@ type Core interface {
 	// actions the next tick would take, none taken.
 	SetWatch(id WorkspaceID, on bool, req ReqID)
 	ReadWatch(id WorkspaceID, dryRun bool, req ReqID)
+
+	// The land queue (spec 2026-12-15-land-queue): the workspace's switch,
+	// a read of the queue, and an entry added, retried or cancelled. Each
+	// answers with the Reply's LandQueue.
+	SetLandQueue(id WorkspaceID, on bool, req ReqID)
+	ReadLandQueue(id WorkspaceID, req ReqID)
+	AddLandQueue(id WorkspaceID, add landq.Add, req ReqID)
+	RetryLandQueue(id WorkspaceID, entry int64, req ReqID)
+	CancelLandQueue(id WorkspaceID, entry int64, req ReqID)
 }
 
 var _ Core = (*Loop)(nil)

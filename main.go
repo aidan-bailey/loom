@@ -442,6 +442,7 @@ func init() {
 	rootCmd.AddCommand(cli.FeedbackCmd)
 	rootCmd.AddCommand(cli.FlowCmd)
 	rootCmd.AddCommand(cli.WatchCmd)
+	rootCmd.AddCommand(cli.LandQueueCmd)
 	rootCmd.AddCommand(cli.WorkerCmd)
 	rootCmd.AddCommand(cli.MemoryCmd)
 }

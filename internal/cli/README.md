@@ -1,6 +1,6 @@
 # internal/cli
 
-The `loom workspace`, `loom account`, `loom session`, `loom web`, `loom sweep`, `loom job` and `loom watch` subcommands, and the client half of `loom reset`: clients of the loom daemon. Each joins it as the TUI's startup join does, makes its request, prints the answer and exits. `core` imports `cmd`, so `cmd` cannot import the wire; these commands live here and `main.go` attaches them (`rootCmd.AddCommand(cli.WorkspaceCmd)`, `cli.AccountCmd`, `cli.SessionCmd`, `cli.WebCmd`, `cli.SweepCmd`, `cli.JobCmd`, `cli.WatchCmd`), with `workspace migrate` (`cmd.MigrateCmd`, direct under the lock) added under the workspace command.
+The `loom workspace`, `loom account`, `loom session`, `loom web`, `loom sweep`, `loom job`, `loom watch` and `loom land-queue` subcommands, and the client half of `loom reset`: clients of the loom daemon. Each joins it as the TUI's startup join does, makes its request, prints the answer and exits. `core` imports `cmd`, so `cmd` cannot import the wire; these commands live here and `main.go` attaches them (`rootCmd.AddCommand(cli.WorkspaceCmd)`, `cli.AccountCmd`, `cli.SessionCmd`, `cli.WebCmd`, `cli.SweepCmd`, `cli.JobCmd`, `cli.WatchCmd`, `cli.LandQueueCmd`), with `workspace migrate` (`cmd.MigrateCmd`, direct under the lock) added under the workspace command.
 
 ## Files
 
@@ -19,6 +19,7 @@ The `loom workspace`, `loom account`, `loom session`, `loom web`, `loom sweep`, 
 | `job_unix.go`, `job_windows.go` | `signalExit` (the name of the signal that killed a job to the exit code 128 + its number, through `unix.SignalNum`, or the n of a `SIG<n>` name; the Windows stub maps none) |
 | `sweep.go` | `SweepCmd` (built by `newSweepCmd`, with `--dry-run`, `--after` and `--verbose`) and `writeSweepReport` |
 | `watch.go` | `WatchCmd` (built by `newWatchCmd`) and `on`, `off`, `status`, `dry-run`; `writeWatchStatus`, `writeWatchDryRun`, `writeWatchJSON`, `describeWatchAction` |
+| `land_queue.go` | `LandQueueCmd` (built by `newLandQueueCmd`) and `on`, `off`, `add`, `list`, `show`, `retry`, `cancel`, `status`, `check`; `landQueueDo` (resolve the workspace, send, wait for the `Reply`'s `LandQueue` view), `writeLandQueueList`, `writeLandQueueStatus`, `writeLandQueueEntry` |
 | `reset.go` | `Reset`, the client half of `loom reset` while a daemon runs |
 
 ## How a command runs
@@ -76,6 +77,11 @@ The run engine's judge effects on `runFX` live in `flow_run_judge.go`. `Manager`
 | `watch on`, `off` | `ReloadRegistry`, then `SetWatch` and a wait for its `Reply` (`request`); prints `watch on: <workspace>` or `watch off: <workspace>` |
 | `watch status` | `ReloadRegistry`, then `ReadWatch` and a wait for its `Reply`, whose `Watch` view it prints (`--json` for the view itself) |
 | `watch dry-run` | `ReloadRegistry`, then `ReadWatch` with `dryRun`, then a wait for its `Reply`: the actions the next tick would take, none taken, the switch on or off (`--json` for the view) |
+| `land-queue on`, `off` | `ReloadRegistry`, then `SetLandQueue` and a wait for its `Reply`; prints `land-queue on: <workspace>` or `land-queue off: <workspace>` |
+| `land-queue add <commit> --branch <b>` | `AddLandQueue` (`--key`, `--pr`, `--packet <file>`, whose bytes go as they are once they parse as JSON); prints `queued entry N`, or `entry N already holds that commit` |
+| `land-queue list`, `show <id>`, `status` | `ReadLandQueue`, whose `LandQueue` view it prints (`--json` for the view; `show --json` the entry) |
+| `land-queue retry <id>`, `cancel <id>` | `RetryLandQueue`, `CancelLandQueue`; prints `retried entry N`, `cancelled entry N`, or `asked entry N to stop (it is <state>)` for the active one |
+| `land-queue check [file]` | no daemon: `landq.ParseConfig` on the file (default: `loom-land.json` at the root of the repository holding the working directory); prints `<file>: ok, N checks`, or the parser's error on stderr and exits 1 |
 | `worker enroll` | `EnrollWorker`, then a wait for its `Reply`, whose `Enrollment` it prints as `Enrollment token (single use, expires HH:MM): <token>` and `On the worker, as root: loom worker --daemon <origin> --join <token>` |
 
 `loom worker` itself joins no daemon over the rpc socket: it is the worker, a Linux-only client of the web layer over HTTPS and a WebSocket (`worker.Run`); off Linux it prints `workers run only on Linux` and exits 1, and without root (and without `--no-bootstrap`) it refuses with `run as root, or pass --no-bootstrap`.
