@@ -22,6 +22,7 @@
 - **A finished job's record goes after 50 newer ones.** `Observe` records a run's end the first tick it sees it, and a run whose record is gone is a failure, never a pass.
 - **`submitJob` may start the job before it returns** (its admission pass): read the record only after the delivery, and expect it running already.
 - **A merge made twice in one second on one base has the same SHA, and so the same job key.** `submitJob` answers a key with the job it already holds unless that one was cancelled, so a retried entry whose merge repeats gets its earlier, finished run back.
+- **Two daemons over one repository both run its land queue.** Nothing locks `land-queue.json` or `land-checkout/` across daemons, so a loomdev sandbox that registers the real repository merges in the same checkout and saves over the other daemon's queue; never register a real repository in a sandbox with the land queue on.
 - **An error waits for the next tick.** A delivery ticks the queue again at once only when `Apply` changed it with no error, so three errors in a row take three ticks (45 s), as the spec's "retried on the next tick" says.
 
 ## How it fits
