@@ -267,8 +267,9 @@ func pushRun(repoPath string) gitRun {
 // full SHA, both checked before any push, and a base that cannot be
 // resolved pushes nothing. The answer is nil, ErrBaseMoved
 // (origin rejected a non-fast-forward), a *PushRefusedError (origin refused
-// for another reason) or a plain error (nothing answered: unreachable, a
-// timeout).
+// it: "[remote rejected]", a hook or permissions) or a plain error (nothing
+// answered: unreachable, a timeout; or any other failed ref, such as
+// "[remote failure]", which may have applied).
 func PushBase(repoPath, base, configured, sha string, runner CommandRunner) error {
 	if repoPath == "" {
 		return errors.New("push: no repository to push from")
@@ -300,8 +301,12 @@ func PushBase(repoPath, base, configured, sha string, runner CommandRunner) erro
 		return fmt.Errorf("push %s: %s", base, text)
 	case strings.HasPrefix(rejected[0], "[rejected]"):
 		return fmt.Errorf("push %s: %w (%s)", base, ErrBaseMoved, redactURLs(rejected[0]))
+	case strings.HasPrefix(rejected[0], "[remote rejected]"):
+		return &PushRefusedError{Output: text}
 	}
-	return &PushRefusedError{Output: text}
+	// Any other "!" line ("[remote failure]") may be a push that applied:
+	// a plain error, so the next tick's look at origin decides.
+	return fmt.Errorf("push %s: %s", base, text)
 }
 
 // DeleteRemoteBranch deletes origin's branch while it is still at sha, a

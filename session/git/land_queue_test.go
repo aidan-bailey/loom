@@ -295,6 +295,46 @@ func TestPushBase_AnUnreachableOriginIsNeitherOfThose(t *testing.T) {
 	assert.False(t, errors.As(err, &refused), "%v", err)
 }
 
+// cannedPush runs every command for real but a push, which answers out and
+// fails, as git does when a ref line is flagged "!".
+type cannedPush struct {
+	CommandRunner
+	out string
+}
+
+func (c cannedPush) CombinedOutput(cmd *exec.Cmd) ([]byte, error) {
+	if hasArgs(cmd, "push") {
+		return []byte(c.out), errors.New("exit status 1")
+	}
+	return c.CommandRunner.CombinedOutput(cmd)
+}
+
+func TestPushBase_OnlyARemoteRejectionIsAPushRefusedError(t *testing.T) {
+	f := landQueueRepo(t)
+	ref := "!\t" + f.commit + ":refs/heads/main\t"
+	for _, tc := range []struct {
+		name, line string
+		refused    bool
+		moved      bool
+	}{
+		{"a hook declined it", "[remote rejected] (pre-receive hook declined)", true, false},
+		{"origin's base moved", "[rejected] (fetch first)", false, true},
+		{"the remote failed to report", "[remote failure] (remote failed to report status)", false, false},
+		{"a summary git may add later", "[something new] (who knows)", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := "To " + f.origin + "\n" + ref + tc.line + "\nDone\n"
+
+			err := PushBase(f.clone, "main", "", f.commit, cannedPush{CommandRunner: internalexec.Default{}, out: out})
+
+			require.Error(t, err)
+			var refused *PushRefusedError
+			assert.Equal(t, tc.refused, errors.As(err, &refused), "%v", err)
+			assert.Equal(t, tc.moved, errors.Is(err, ErrBaseMoved), "%v", err)
+		})
+	}
+}
+
 func TestPushBase_RefusesAShaThatIsNotFullOrABranchThatIsNotTheBase(t *testing.T) {
 	f := landQueueRepo(t)
 	rec := newRecorder()
