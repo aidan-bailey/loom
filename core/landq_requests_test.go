@@ -233,6 +233,17 @@ func TestAddLandQueue_AddsAndAsksForAnEarlyPoll(t *testing.T) {
 	assert.Len(t, e.Packet, 64, "the file keeps the packet")
 	assert.False(t, rig.st().fetched.IsZero(), "the add ticked the queue, which polled origin, with no tick from the test")
 	assert.Equal(t, "main", rig.st().base)
+
+	// The pump alone (the Drain/Deliver chain: poll, merge, checks selected,
+	// check job submitted; each delivery kicks the next step) took the entry
+	// off the queue with no tick forced by the test and the gate still not due.
+	e = rig.entry(1)
+	assert.Equal(t, landq.Checking, e.State, "the add's own kick drove the entry to its checks")
+	require.Len(t, e.Checks, 1)
+	assert.NotEmpty(t, e.Checks[0].Runs, "and its check job is submitted")
+	// The work queue runs the job and ticks bring the entry to its land.
+	rig.until("the land", finished(1))
+	assert.Equal(t, landq.Landed, rig.entry(1).State)
 }
 
 func TestAddLandQueue_RefusesWhileOffABranchThatIsTheBaseOrAnInvalidBranchName(t *testing.T) {
