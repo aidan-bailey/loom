@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/aidan-bailey/loom/config"
 )
@@ -369,6 +370,8 @@ func (q *Queue) Add(a Add, now time.Time) (e Entry, existing bool, err error) {
 		return Entry{}, false, errors.New("packet: not valid JSON")
 	case len(a.PullRequest) > maxOpaqueBytes:
 		return Entry{}, false, fmt.Errorf("pull_request: %d bytes, the limit is %d", len(a.PullRequest), maxOpaqueBytes)
+	case strings.ContainsFunc(a.PullRequest, unicode.IsControl):
+		return Entry{}, false, errors.New("pull_request: holds a control character, which would break the merge message's trailers")
 	case len(a.Owner) > maxOpaqueBytes:
 		return Entry{}, false, fmt.Errorf("owner: %d bytes, the limit is %d", len(a.Owner), maxOpaqueBytes)
 	}

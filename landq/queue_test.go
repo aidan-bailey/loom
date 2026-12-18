@@ -161,6 +161,10 @@ func TestAdd_Validates(t *testing.T) {
 		{"packet over 256 KiB", Add{Commit: sha(1), Branch: "b", Packet: big}, "packet"},
 		{"packet that is no JSON", Add{Commit: sha(1), Branch: "b", Packet: json.RawMessage(`{nope`)}, "not valid JSON"},
 		{"long pull_request", Add{Commit: sha(1), Branch: "b", PullRequest: strings.Repeat("p", 513)}, "pull_request"},
+		{"pull_request with a newline", Add{Commit: sha(1), Branch: "b", PullRequest: "#1\nSigned-off-by: x"}, "pull_request: holds a control character"},
+		{"pull_request with a carriage return", Add{Commit: sha(1), Branch: "b", PullRequest: "#1\r"}, "pull_request: holds a control character"},
+		{"pull_request with a tab", Add{Commit: sha(1), Branch: "b", PullRequest: "#1\t2"}, "pull_request: holds a control character"},
+		{"pull_request with a DEL", Add{Commit: sha(1), Branch: "b", PullRequest: "#1\x7f"}, "pull_request: holds a control character"},
 		{"long owner", Add{Commit: sha(1), Branch: "b", Owner: strings.Repeat("o", 513)}, "owner"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -176,7 +180,7 @@ func TestAdd_Validates(t *testing.T) {
 	q := newQueue()
 	edge := json.RawMessage(`"` + strings.Repeat("a", 256<<10-2) + `"`)
 	e, _, err := q.Add(Add{Commit: sha(1), Branch: "b", Key: "A1-0", Packet: edge,
-		PullRequest: strings.Repeat("p", 512), Owner: strings.Repeat("o", 512)}, t0)
+		PullRequest: strings.Repeat("p", 510) + "é", Owner: strings.Repeat("o", 512)}, t0)
 	require.NoError(t, err)
 	assert.Equal(t, 256<<10, e.PacketSize)
 }
