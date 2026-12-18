@@ -1,6 +1,6 @@
 # landq
 
-The land queue's logic, with no state of its own: `core` imports this package ([spec](../docs/superpowers/specs/2026-12-15-land-queue-design.md)). The rules for changing it are in [`CLAUDE.md`](CLAUDE.md).
+The land queue's logic, with no state of its own: `core` imports this package ([design](../docs/superpowers/specs/2026-12-15-land-queue-design.md)). The rules for changing it are in [`CLAUDE.md`](CLAUDE.md); the reference for `loom-land.json`, an entry's states and what a land does is [`docs/specs/land-queue.md`](../docs/specs/land-queue.md).
 
 ## Files
 
@@ -13,6 +13,7 @@ The land queue's logic, with no state of its own: `core` imports this package ([
 | `apply.go` | `Observe` (the work queue's jobs into the active entry's runs), `Begin` (marks `merging` and `pushing` before the action runs) and `Apply` (what an action's result does to its entry: rules 10, 11, 17 and 18, the error count, and `Prune`) |
 | `message.go` | `MergeMessages`: the values of the merge's `-m` arguments, the subject and one paragraph of trailers |
 | `doc.go` | the package comment |
+| `repo_config_test.go` | `TestRepoConfig_LoomsOwnChecksFileParses`: loom's own `loom-land.json` at the repository root parses, with the five checks `race`, `lint`, `docs`, `web` and `flow`, and every `script/` or `flow/` file its commands name exists |
 
 ## The rule table
 
@@ -27,3 +28,7 @@ Four pure functions, with the model doing the I/O between them: each tick it run
 `queued` → `merging` → `checking` → `pushing` → `landed`. `conflict` and `failed` are stops: the entry waits there, out of the line, until `Retry` puts it at the front or `Cancel` ends it. `cancelled` is an end, and an active entry (`merging`, `checking`, `pushing`) is asked to stop with `CancelAsked` instead. A `landed` entry is active until its two after-steps (the owner's checkout and the branch) are recorded, and finished after; finished entries are pruned after 14 days, keeping at most 200.
 
 `Add` of a commit that already has an entry in any state but `cancelled` returns that entry. A selected check is stored whole on the entry, so a later edit of `loom-land.json` never changes a land in flight.
+
+## Loom's own checks file
+
+`loom-land.json` at the repository root is loom's own, and the example the schema is copied from. `race`, `lint` and `docs` run on every land; `web` runs when `internal/web/ui/**`, `internal/web/dist/**` or `tools/webshot/**` change, and `flow` when `flow/**` changes. Three checks are scripts that mirror a CI workflow, run from the check's checkout root: `script/land-race.sh` (`.github/workflows/race.yml`: `go test -race`, with `CGO_ENABLED=1` and `CC=clang` where gcc is absent, since a check's `command` carries no environment), `script/land-lint.sh` (the formatting step of `.github/workflows/lint.yml`, then `go vet`; golangci-lint is left to CI because the dev shell's v2 rejects the repo's config) and `script/land-web.sh` (`.github/workflows/web.yml`: pnpm's frozen install, `check`, `dist:check`, and webshot at `iphone15`, `desktop` and `desktop-narrow`). Each check's `mem` is its measured peak in GB, rounded up, plus 1.

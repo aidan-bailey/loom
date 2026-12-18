@@ -1220,6 +1220,41 @@ loom watch status -w myrepo     # what it sees and why it waits
 
 Every key, the rules each tick applies, the nudges and the hook's JSON are in [`docs/specs/watch.md`](docs/specs/watch.md).
 
+### Land Reviewed Commits (the Land Queue)
+
+The land queue is a part of the daemon that lands a commit on origin's base branch once the repository's checks pass on it. It works in checkouts of its own, never yours, and runs no LLM. You (or a tool such as Weaver, through the Core requests) add a commit; the queue merges it onto the latest `origin/<base>` with `--no-ff`, runs the checks on that merge, pushes the merge if every check passed, fast-forwards your checkout of the base when it is clean, and deletes the branch from origin. One entry lands at a time per repository, and a stopped entry does not hold up the line.
+
+Add a `loom-land.json` to the repository root and merge it to the base branch. It lists the checks, each with the command to run and the memory (`mem`, in whole GB) its job claims:
+
+```json
+{
+  "version": 1,
+  "checks": [
+    { "name": "docs", "command": ["go", "test", "./tools/claudemd/"], "mem": 2 },
+    { "name": "web", "command": ["bash", "script/land-web.sh"], "mem": 4,
+      "when": { "paths": ["internal/web/ui/**"] } }
+  ]
+}
+```
+
+Validate it, then switch the queue on for the workspace and queue a commit:
+
+```
+loom land-queue check                       # validate the repository's loom-land.json
+loom land-queue on -w myrepo
+loom land-queue add <40-char sha> --branch my-branch --key ADEVT-1164 -w myrepo
+loom land-queue status -w myrepo            # what it is doing and why it waits
+```
+
+- **Checks run on the merge, in parallel,** each as a job in the host's work queue, in a detached checkout of its own under `<repo>/.loom/land-checks/<name>`. A check that fails is run once more; a pass on the retry is recorded, with the tests that failed first when its `failure_pattern` names them. A check that fails twice stops the entry as `failed`; a merge that conflicts stops it as `conflict`. A stopped entry waits until `loom land-queue retry <id>` (it goes to the front) or `cancel <id>`.
+- **Nothing lands red.** The merge is pushed only when every selected check passed on that exact merge commit, as a plain push (never forced), so the base never holds an untested tree. If origin's base moves while the checks run, they are cancelled and the land starts again on the new base, up to 5 times.
+- **Where the file is read.** Always from `origin/<base>`, never from a working tree or the branch, so a branch cannot change its own checks. A missing or invalid file makes the queue wait, and `status` says why; a land whose merge leaves the file invalid fails.
+- **Your checkout** of the base branch is fast-forwarded when it is clean and on the base. When it has uncommitted changes the queue leaves it alone and reports how many lands behind it is; when it holds commits origin lacks it reports how far it diverged and never pushes them. Loom raises a notice when an entry stops or lands.
+- **Off by default.** `loom land-queue off` stops the queue; entries stay queued.
+- **Files.** The queue is `<repo>/.loom/land-queue.json`; the merge is made in `<repo>/.loom/land-checkout`.
+
+Every key, the states of an entry, the steps of a land and what the queue calls are in [`docs/specs/land-queue.md`](docs/specs/land-queue.md).
+
 ### Feedback from Sessions
 
 Loom's session agents use loom's own tooling (`loom session`, `loom job`, the daemon) and are the first to hit its rough edges. Loom's Claude context asks every agent, subagents included, to file a note when loom's tooling fails, surprises it, contradicts what the context says, or lacks something it needed:
@@ -1437,6 +1472,7 @@ loom [command]
 | `job` | Submit, follow, list and cancel jobs in the host's work queue (see below, and [The Work Queue](#the-work-queue)); a client of the daemon too |
 | `feedback` | File, list, show, fix, publish and close notes about loom that its session agents write (see below, and [Feedback from Sessions](#feedback-from-sessions)); `feedback scan` checks a draft for private text before it is posted; a client of the daemon too |
 | `watch` | Switch the issue watcher on or off for a workspace, show what it knows, or print what its next tick would do (see below, and [Watch Labelled Issues](#watch-labelled-issues-the-issue-watcher)); a client of the daemon too |
+| `land-queue` | Switch the land queue on or off for a workspace, queue a commit to land, and see or change the queue (see below, and [Land Reviewed Commits](#land-reviewed-commits-the-land-queue)); a client of the daemon too |
 | `flow` | The agent flow's tools: plans, profiles, gates and the git guard (see below, and [Supervised Plans](#supervised-plans-the-agent-flow)); runs without the daemon |
 
 ### Workspace Subcommands
@@ -1519,6 +1555,20 @@ A job's command follows `--`. The claim flags are `--cpus <n>`, `--mem <gb>`, `-
 | `watch off [-w <workspace>]` | Switch it off; prints `watch off: <workspace>`. The sessions it started keep running |
 | `watch status [-w <workspace>] [--json]` | Each issue the watcher knows: its state, session, open PR, the nudges sent, whether it is escalated, why it waits, what the last tick decided for it, an action that failed or was refused, and any config, memory or hook error. `--json` prints the same view as JSON |
 | `watch dry-run [-w <workspace>] [--json]` | The actions the next tick would take, then the issues that wait and why and the actions that failed or were refused; none taken. Works with the watcher off, to check a workspace before `watch on` |
+
+### Land-queue Subcommands
+
+| Command | Description |
+|---------|-------------|
+| `land-queue on [-w <workspace>]` | Switch the land queue on for the workspace (default: the current repository's); prints `land-queue on: <workspace>` |
+| `land-queue off [-w <workspace>]` | Switch it off; prints `land-queue off: <workspace>`. Entries stay queued and running checks carry on |
+| `land-queue add <commit> --branch <b> [--key KEY-N] [--pr <ref>] [--packet <file>] [-w <workspace>]` | Queue a commit, given as its full 40-character SHA, with the branch it is on (not the base branch). `--key` is the issue key put in the merge's subject, `--pr` an opaque pull request reference put in its trailers, `--packet` a JSON file the queue stores with the entry. Refused while the queue is off. A commit that already has an entry (any state but cancelled) gets that entry back, so a repeated add is safe |
+| `land-queue list [-w <workspace>] [--json]` | One line an entry: its ID, state, key or branch and commit |
+| `land-queue show <id> [-w <workspace>] [--json]` | One entry in full: its commit, merge, checks and their runs, why it stopped, what became of your checkout and the branch, and its notes |
+| `land-queue retry <id> [-w <workspace>]` | Put a `conflict` or `failed` entry back in the queue, at the front |
+| `land-queue cancel <id> [-w <workspace>]` | Cancel a queued, `conflict` or `failed` entry at once; ask the active one to stop |
+| `land-queue status [-w <workspace>] [--json]` | The switch, the queue file's fault, the base, the active entry, why the queue waits (one reason at a time: a wait reason, else the failed fetch, else the checks file's fault) and the entry counts |
+| `land-queue check [file]` | Validate a `loom-land.json` with loom's own parser; default: the repository's. Exit 0 and `<file>: ok, N checks`, or exit 1 and the fault. Needs no daemon |
 
 ### Flow Subcommands
 
@@ -1628,6 +1678,7 @@ Configuration is stored in `~/.loom/config.json` for the global workspace, and i
 | `base_branch` | string | `""` | Branch new sessions are cut from. Empty auto-detects. |
 | `push_on_commit` | bool | `false` | In a workspace's own `<repo>/.loom/config.json`: whether loom pushes each session's branch to `origin` when it gets a new commit. Set it in Settings (`S`) → Push on Commit (see [Push on Commit](#push-on-commit)). |
 | `watch` | bool | `false` | In a workspace's own `<repo>/.loom/config.json`: whether the issue watcher runs for it. Set it with `loom watch on` and `loom watch off`, not by hand (see [Watch Labelled Issues](#watch-labelled-issues-the-issue-watcher)). |
+| `land_queue` | bool | `false` | In a workspace's own `<repo>/.loom/config.json`: whether the land queue runs for it. Set it with `loom land-queue on` and `loom land-queue off`, not by hand (see [Land Reviewed Commits](#land-reviewed-commits-the-land-queue)). |
 | `theme` | string | `"afterglow"` | UI color theme (`"afterglow"` or `"legacy"`) |
 | `profiles` | array | `[]` | Named program configurations |
 | `claude_remote_control` | bool | `true` | Launch Claude sessions with `--remote-control`, named after the session title |

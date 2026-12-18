@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "checks": [
+    { "name": "race",
+      "command": ["bash", "script/land-race.sh"],
+      "mem": 3, "timeout": "45m",
+      "failure_pattern": "^\\s*--- FAIL: (\\S+)" },
+    { "name": "lint", "command": ["bash", "script/land-lint.sh"], "mem": 2 },
+    { "name": "docs", "command": ["env", "CGO_ENABLED=0", "go", "test", "./tools/claudemd/"], "mem": 2 },
+    { "name": "web", "command": ["bash", "script/land-web.sh"], "mem": 4,
+      "when": { "paths": ["internal/web/ui/**", "internal/web/dist/**", "tools/webshot/**"] } },
+    { "name": "flow", "command": ["bash", "flow/lib/test.sh"], "mem": 2,
+      "when": { "paths": ["flow/**"] } }
+  ]
+}
