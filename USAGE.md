@@ -1566,7 +1566,7 @@ A job's command follows `--`. The claim flags are `--cpus <n>`, `--mem <gb>`, `-
 | `land-queue list [-w <workspace>] [--json]` | One line an entry: its ID, state, key or branch and commit |
 | `land-queue show <id> [-w <workspace>] [--json]` | One entry in full: its commit, merge, checks and their runs, why it stopped, what became of your checkout and the branch, and its notes |
 | `land-queue retry <id> [-w <workspace>]` | Put a `conflict` or `failed` entry back in the queue, at the front |
-| `land-queue cancel <id> [-w <workspace>]` | Cancel a queued, `conflict` or `failed` entry at once; ask the active one to stop |
+| `land-queue cancel <id> [-w <workspace>]` | Cancel a queued, `conflict` or `failed` entry at once; ask the active one to stop. That waits while the queue is off, the fetch of origin's base fails or origin's `loom-land.json` is invalid, and an entry whose push already reached origin is landed, not cancelled |
 | `land-queue status [-w <workspace>] [--json]` | The switch, the queue file's fault, the base, the active entry, why the queue waits (one reason at a time: a wait reason, else the failed fetch, else the checks file's fault) and the entry counts |
 | `land-queue check [file]` | Validate a `loom-land.json` with loom's own parser; default: the repository's. Exit 0 and `<file>: ok, N checks`, or exit 1 and the fault. Needs no daemon |
 

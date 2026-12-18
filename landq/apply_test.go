@@ -116,6 +116,8 @@ func TestWantsFetch(t *testing.T) {
 	landed := Entry{ID: 1, State: Landed}
 	pushing := checking(1, baseA, mergeM)
 	pushing.State = Pushing
+	pushingCancelAsked := pushing
+	pushingCancelAsked.CancelAsked = true
 	merging := queued(1)
 	merging.State = Merging
 
@@ -131,6 +133,7 @@ func TestWantsFetch(t *testing.T) {
 		{"queued", entryQueue(queued(1)), t0, true},
 		{"merging", entryQueue(merging), t0, true},
 		{"pushing", entryQueue(pushing), t0, true},
+		{"pushing, a cancel asked, fetched a moment ago", entryQueue(pushingCancelAsked), t0, true},
 		{"checking, all passed, fetched a moment ago", entryQueue(checking(1, baseA, mergeM, passed)), t0, true},
 		{"checking, no checks selected", entryQueue(checking(1, baseA, mergeM)), t0, true},
 		{"checking, one still running, fetched 30 s ago", entryQueue(checking(1, baseA, mergeM, passed, running)), t0.Add(-30 * time.Second), false},

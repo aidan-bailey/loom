@@ -90,7 +90,8 @@ type Result struct {
 const maxRestarts = 5
 
 // WantsFetch reports whether this tick needs origin's base fetched: for an
-// entry about to merge or push, always; while its checks run, at most once a
+// entry about to merge or push, always (a pushing entry's cancel included,
+// which Decide makes only on a fetched base); while its checks run, at most once a
 // minute, and at once when every check has passed (the push needs the base as
 // it is). A landed entry's after-steps and an empty queue never fetch.
 func WantsFetch(q Queue, lastFetch, now time.Time) bool {
@@ -157,14 +158,19 @@ func Decide(s Snapshot, q Queue) []Action {
 	if s.ConfigErr != "" {
 		return waitFor("loom-land.json is not usable on origin's main: " + s.ConfigErr)
 	}
-	// rule 6
-	if e.CancelAsked {
-		return []Action{{Kind: ActCancel, Entry: e.ID}}
-	}
 	// A crash between the push and its record: origin's main already holds
-	// the merge.
+	// the merge. Before rule 6, so a cancel never records a push that landed
+	// as cancelled.
 	if e.Merge != "" && s.MergeOnOrigin && (e.State == Checking || e.State == Pushing) {
 		return []Action{{Kind: ActLanded, Entry: e.ID, Reason: "the push had already landed"}}
+	}
+	// rule 6: a pushing entry's push may have reached origin, so its cancel
+	// waits for a tick whose fetch found the merge not on origin's main.
+	if e.CancelAsked {
+		if e.State == Pushing && s.OriginBase == "" {
+			return waitFor("the cancel waits for a fetch of origin's main: the push may have landed")
+		}
+		return []Action{{Kind: ActCancel, Entry: e.ID}}
 	}
 	// rule 7
 	if (e.State == Checking || e.State == Pushing) && s.OriginBase != "" && s.OriginBase != e.Base {

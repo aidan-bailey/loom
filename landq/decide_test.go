@@ -61,6 +61,8 @@ func TestDecide_TheFirstRuleThatMatchesDecides(t *testing.T) {
 
 	pushing := checking(1, baseA, mergeM, checkRun("a", run(5, mergeM, RunPassed)))
 	pushing.State = Pushing
+	pushingCancelAsked := pushing
+	pushingCancelAsked.CancelAsked = true
 
 	exhausted := queued(1)
 	exhausted.Restarts = 5
@@ -99,6 +101,13 @@ func TestDecide_TheFirstRuleThatMatchesDecides(t *testing.T) {
 		{"5 the checks file is invalid", with(func(s *Snapshot) { s.ConfigErr = "checks[0].mem: required" }), entryQueue(queued(1)), wait("loom-land.json is not usable on origin's main: checks[0].mem: required")},
 		{"4 beats 5", with(func(s *Snapshot) { s.FetchErr = "no network"; s.ConfigErr = "x" }), entryQueue(queued(1)), wait("the fetch of origin's main failed: no network")},
 		{"6 a cancel was asked", ready(), entryQueue(cancelAsked), []Action{{Kind: ActCancel, Entry: 1}}},
+		{"6 a checking entry's cancel needs no fetch", noFetch(ready()), entryQueue(cancelAsked), []Action{{Kind: ActCancel, Entry: 1}}},
+		{"6 a pushing entry's cancel, its merge not on origin", ready(), entryQueue(pushingCancelAsked), []Action{{Kind: ActCancel, Entry: 1}}},
+		{"6 a pushing entry's cancel, its merge not on origin, origin moved", with(func(s *Snapshot) { s.OriginBase = baseB }), entryQueue(pushingCancelAsked), []Action{{Kind: ActCancel, Entry: 1}}},
+		{"6 a pushing entry's cancel waits for a fetch", noFetch(ready()), entryQueue(pushingCancelAsked), wait("the cancel waits for a fetch of origin's main: the push may have landed")},
+		{"4 beats a pushing entry's cancel", with(func(s *Snapshot) { s.FetchErr = "no network" }), entryQueue(pushingCancelAsked), wait("the fetch of origin's main failed: no network")},
+		{"restart beats 6: pushing, a cancel asked, and the merge already on origin", withMergeOnOrigin(ready()), entryQueue(pushingCancelAsked), []Action{{Kind: ActLanded, Entry: 1, Reason: "the push had already landed"}}},
+		{"restart beats 6: checking, a cancel asked, and the merge already on origin", withMergeOnOrigin(ready()), entryQueue(cancelAsked), []Action{{Kind: ActLanded, Entry: 1, Reason: "the push had already landed"}}},
 		{"restart: the merge is already on origin", withMergeOnOrigin(ready()), entryQueue(checking(1, baseA, mergeM, checkRun("a"))), []Action{{Kind: ActLanded, Entry: 1, Reason: "the push had already landed"}}},
 		{"restart: pushing, and the merge is already on origin", withMergeOnOrigin(ready()), entryQueue(pushing), []Action{{Kind: ActLanded, Entry: 1, Reason: "the push had already landed"}}},
 		{"restart: no merge, nothing to have landed", withMergeOnOrigin(ready()), entryQueue(queued(1)), []Action{{Kind: ActMerge, Entry: 1, Base: baseA}}},
