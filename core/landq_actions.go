@@ -114,11 +114,12 @@ func (m *Model) landqRun(ws *Workspace, st *landqState, a landq.Action) {
 
 // landqChecksBusy reports whether any unfinished job of the work queue runs
 // in a check's checkout under configDir: a sync would change the files under
-// it.
+// it. A queue not ready, or whose file did not load, can't say, so it is
+// busy.
 func (m *Model) landqChecksBusy(configDir string) bool {
 	q := m.queue
-	if !q.ready() {
-		return false
+	if !q.ready() || q.loadErr != nil {
+		return true
 	}
 	root := filepath.Join(configDir, landqChecksDir) + string(filepath.Separator)
 	for _, rec := range q.store.Jobs {

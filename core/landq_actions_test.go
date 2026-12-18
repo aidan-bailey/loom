@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -101,4 +102,17 @@ func TestLandqChecksBusy_OnlyAnUnfinishedJobInACheckoutHoldsTheSync(t *testing.T
 		m.queue.store.Jobs = append(m.queue.store.Jobs[:4], job(5, state, landqCheckDir(configDir, "race")))
 		assert.True(t, m.landqChecksBusy(configDir), "a %s job in a check's checkout", state)
 	}
+}
+
+func TestLandqChecksBusy_AWorkQueueItCannotSeeHoldsTheSync(t *testing.T) {
+	configDir := t.TempDir()
+
+	m := wqModel(t)
+	require.False(t, m.landqChecksBusy(configDir), "a loaded, empty queue holds nothing")
+	m.queue.loadErr = errors.New("jobs.json: unexpected end of JSON input")
+	assert.True(t, m.landqChecksBusy(configDir), "a queue whose file did not load may hide a running check")
+
+	unready := wqModel(t)
+	unready.queue.dir = ""
+	assert.True(t, unready.landqChecksBusy(configDir), "a queue not ready yet may hide a running check")
 }
