@@ -16,6 +16,26 @@ import (
 // of the TUI's response needs a job result or a piece of state the model
 // keeps unexported. Production code never calls them.
 
+// WaitJobsForTest waits, up to timeout, until every job goroutine l started
+// has returned, background ones included, and reports whether they all did.
+// Call it after Stop, which drops a background job's result but does not
+// wait for the job: a test whose TempDir holds a repository waits here
+// before the dir is removed, since a job's git (a land queue poll's fetch)
+// still writes there.
+func (l *Loop) WaitJobsForTest(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		l.jobs.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
 // RosterResultForTest is a finished roster query's result, for Deliver:
 // entries is the default account's roster, err its failure, at when the
 // query started.
