@@ -124,6 +124,37 @@ func TestMergeNoFF_AConflictNamesThePathsAndLeavesNoMergeBehind(t *testing.T) {
 	assert.Error(t, err, "no MERGE_HEAD, got %q", out)
 }
 
+// A user's rerere, with autoUpdate, would resolve a conflict it has seen
+// before and stage it, which reads as a refusal with no conflicted path, and
+// would write the repository's shared rr-cache. The land merge runs with
+// rerere off.
+func TestMergeNoFF_AUsersRerereChangesNothing(t *testing.T) {
+	f := landQueueRepo(t)
+	base := f.conflictingBase(t)
+	runGit(t, f.clone, "config", "rerere.enabled", "true")
+	runGit(t, f.clone, "config", "rerere.autoUpdate", "true")
+	// Resolve the same conflict once in the owner's checkout, so rerere
+	// records it, then undo that merge.
+	out, err := exec.Command("git", "-C", f.clone, "merge", "--no-edit", "feat").CombinedOutput()
+	require.Error(t, err, "the merge conflicts: %s", out)
+	require.NoError(t, os.WriteFile(filepath.Join(f.clone, "feat.txt"), []byte("resolved\n"), 0o644))
+	runGit(t, f.clone, "add", "feat.txt")
+	runGit(t, f.clone, "commit", "-q", "--no-edit")
+	runGit(t, f.clone, "reset", "-q", "--hard", base)
+	cache := filepath.Join(f.clone, ".git", "rr-cache")
+	before, err := os.ReadDir(cache)
+	require.NoError(t, err)
+	require.NotEmpty(t, before, "rerere recorded the resolution")
+
+	got, err := MergeNoFF(f.clone, f.checkout, base, f.commit, landMessages, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, Merged{Conflicts: []string{"feat.txt"}}, got)
+	after, err := os.ReadDir(cache)
+	require.NoError(t, err)
+	assert.Equal(t, len(before), len(after), "the rr-cache is left as it was")
+}
+
 func TestMergeNoFF_AHookThatRefusesIsARefusalWithItsOutput(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a POSIX shell hook")
@@ -191,6 +222,7 @@ func TestMergeNoFF_RunsWithNoEditorNoPromptAndNoNoVerify(t *testing.T) {
 	c := merges[0]
 	assert.NotContains(t, c.Args, "--no-verify")
 	assert.Contains(t, c.Args, f.commit)
+	assert.Equal(t, []string{"-c", "rerere.enabled=false", "merge"}, c.Args[3:6], "a user's rerere never resolves or records the land's merge")
 	assert.Contains(t, c.Env, "GIT_EDITOR=:")
 	assert.Contains(t, c.Env, "GIT_TERMINAL_PROMPT=0")
 	var ms []string

@@ -47,7 +47,7 @@ func (g gitRun) run(r CommandRunner, args ...string) (out string, err error) {
 		raw, err = r.Output(c)
 	}
 	if ctx.Err() == context.DeadlineExceeded {
-		return "", fmt.Errorf("git %s: did not answer in %s: %w", args[0], g.timeout, ErrTimeout)
+		return "", fmt.Errorf("git %s: did not answer in %s: %w", gitVerb(args), g.timeout, ErrTimeout)
 	}
 	if err == nil {
 		return string(raw), nil
@@ -57,7 +57,15 @@ func (g gitRun) run(r CommandRunner, args ...string) (out string, err error) {
 		raw = exitErr.Stderr
 	}
 	text := strings.TrimSpace(string(raw))
-	return text, fmt.Errorf("git %s: %s (%w)", args[0], boundOutput(redactURLs(text)), err)
+	return text, fmt.Errorf("git %s: %s (%w)", gitVerb(args), boundOutput(redactURLs(text)), err)
+}
+
+// gitVerb is the git command args run, past any leading "-c <key>=<value>".
+func gitVerb(args []string) string {
+	for len(args) > 2 && args[0] == "-c" {
+		args = args[2:]
+	}
+	return args[0]
 }
 
 // stdoutOf is a read-only git run in dir for checkoutWith and its kin.
@@ -108,7 +116,9 @@ func MergeNoFF(repoPath, checkout, base, commit string, messages []string, runne
 		return Merged{}, err
 	}
 
-	args := []string{"merge", "--no-ff", "--no-autostash"}
+	// rerere off: a user's recorded resolution would stage a conflict
+	// (read as a refusal) and the merge would write the shared rr-cache.
+	args := []string{"-c", "rerere.enabled=false", "merge", "--no-ff", "--no-autostash"}
 	for _, m := range messages {
 		args = append(args, "-m", m)
 	}
