@@ -448,7 +448,7 @@ func writeLandQueueEntry(w io.Writer, e landq.Entry) error {
 		fmt.Fprintf(w, "Skipped: %s\n", strings.Join(e.Skipped, ", "))
 	}
 	if r := e.OwnerCheckout; r != nil {
-		fmt.Fprintf(w, "Owner checkout: %s %s\n", r.Outcome, r.Detail)
+		fmt.Fprintf(w, "Owner checkout: %s\n", landQueueCheckout(*r))
 	}
 	if r := e.BranchResult; r != nil {
 		fmt.Fprintf(w, "Branch deleted: %t %s\n", r.Deleted, r.Why)
@@ -460,6 +460,22 @@ func writeLandQueueEntry(w io.Writer, e landq.Entry) error {
 		}
 	}
 	return nil
+}
+
+// landQueueCheckout is the owner-checkout outcome as show prints it, with its
+// count where it has one ("behind 2 lands", "diverged by 1 commit").
+func landQueueCheckout(r landq.CheckoutResult) string {
+	out := r.Outcome
+	switch r.Outcome {
+	case "behind":
+		out = "behind " + plural(r.N, "land")
+	case "diverged":
+		out = "diverged by " + plural(r.N, "commit")
+	}
+	if r.Detail != "" {
+		out += ": " + r.Detail
+	}
+	return out
 }
 
 // landQueueRuns is a check's runs on one line: each attempt's state and job.

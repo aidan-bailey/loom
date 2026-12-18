@@ -252,6 +252,28 @@ func TestWriteLandQueueEntry_ShowsItsChecksRunsAndStop(t *testing.T) {
 	assert.Contains(t, got, "  2026-12-16T09:30:00Z  added\n")
 }
 
+func TestWriteLandQueueEntry_ShowsTheOwnerCheckoutWithItsN(t *testing.T) {
+	for _, tc := range []struct {
+		result landq.CheckoutResult
+		want   string
+	}{
+		{landq.CheckoutResult{Outcome: "behind", N: 3}, "Owner checkout: behind 3 lands\n"},
+		{landq.CheckoutResult{Outcome: "behind", N: 1}, "Owner checkout: behind 1 land\n"},
+		{landq.CheckoutResult{Outcome: "diverged", N: 2}, "Owner checkout: diverged by 2 commits\n"},
+		{landq.CheckoutResult{Outcome: "diverged", N: 1}, "Owner checkout: diverged by 1 commit\n"},
+		{landq.CheckoutResult{Outcome: "fast_forwarded"}, "Owner checkout: fast_forwarded\n"},
+		{landq.CheckoutResult{Outcome: "busy", Detail: "a rebase is in progress"}, "Owner checkout: busy: a rebase is in progress\n"},
+	} {
+		r := tc.result
+		e := landq.Entry{ID: 4, State: landq.Landed, Commit: landQueueSHA, Branch: "feat", OwnerCheckout: &r}
+		var out bytes.Buffer
+
+		require.NoError(t, writeLandQueueEntry(&out, e))
+
+		assert.Contains(t, out.String(), tc.want)
+	}
+}
+
 func TestLandQueueRetryAndCancel_NameTheEntry(t *testing.T) {
 	seed := &landq.Queue{}
 	q, err := landq.LoadQueue(filepath.Join(t.TempDir(), "none.json"))
