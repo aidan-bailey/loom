@@ -36,6 +36,10 @@ type Loop struct {
 	heldMu sync.Mutex
 	held   []Job
 
+	// jobs counts the job goroutines startJobs started that have not
+	// returned, background ones included (WaitJobsForTest).
+	jobs sync.WaitGroup
+
 	// interval is the health tick's period; 0 never ticks on its own
 	// (StartForTest: TickForTest).
 	interval time.Duration
@@ -267,9 +271,11 @@ func (l *Loop) startJobs() {
 	}
 	for _, j := range fg {
 		l.pending++
+		l.jobs.Add(1)
 		go l.runJob(j, true)
 	}
 	for _, j := range bg {
+		l.jobs.Add(1)
 		go l.runJob(j, false)
 	}
 }
@@ -278,6 +284,7 @@ func (l *Loop) startJobs() {
 // loop. A background job's nil result is not posted; a foreground job's is,
 // so the loop counts it landed.
 func (l *Loop) runJob(j Job, fg bool) {
+	defer l.jobs.Done()
 	defer func() {
 		if r := recover(); r != nil {
 			l.post(jobPanicked{p: newLoopPanic(r), fg: fg})

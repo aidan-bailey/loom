@@ -40,6 +40,8 @@ func (m *Model) SaveSettings(id WorkspaceID, s config.Settings) error {
 	s.BuildSweepAfterHours = ws.cfg.Snapshot().BuildSweepAfterHours
 	// The watcher's switch is SetWatch's to change, for the same reason.
 	s.Watch = ws.cfg.Snapshot().Watch
+	// And the land queue's.
+	s.LandQueue = ws.cfg.Snapshot().LandQueue
 	if isGlobalWS(ws) {
 		block, err := diskSchedulerBlock(ws.configDir())
 		if err != nil {

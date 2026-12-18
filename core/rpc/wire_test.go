@@ -201,8 +201,9 @@ func compact(t *testing.T, v any) string {
 }
 
 var (
-	timeType  = reflect.TypeOf(time.Time{})
-	errorType = reflect.TypeOf((*error)(nil)).Elem()
+	timeType       = reflect.TypeOf(time.Time{})
+	errorType      = reflect.TypeOf((*error)(nil)).Elem()
+	rawMessageType = reflect.TypeOf(json.RawMessage(nil))
 )
 
 // normalize deep-copies v for comparing a value that crossed the wire with
@@ -292,6 +293,9 @@ func fill(t *testing.T, v reflect.Value, path string, depth int) {
 	switch {
 	case typ == timeType:
 		v.Set(reflect.ValueOf(time.Unix(1e9, 0)))
+		return
+	case typ == rawMessageType:
+		v.Set(reflect.ValueOf(json.RawMessage("1"))) // bytes of 1 are not JSON; a packet is
 		return
 	case typ == errorType:
 		v.Set(reflect.ValueOf(errors.New("e")))

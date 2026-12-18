@@ -209,6 +209,27 @@ func TestLoop_StopEndsCallsAndDropsLateResults(t *testing.T) {
 	}
 }
 
+// TestLoop_WaitJobsForTestWaitsForABackgroundJobPastStop: Stop does not
+// wait for a background job (its result is dropped), and WaitJobsForTest
+// returns only once that job's goroutine has.
+func TestLoop_WaitJobsForTestWaitsForABackgroundJobPastStop(t *testing.T) {
+	l := startLoop(NewForTest(Options{}), false, 0)
+	release, started := make(chan struct{}), make(chan struct{})
+	l.do(func(m *Model) {
+		m.spawnBackground(func() any {
+			close(started)
+			<-release
+			return nil
+		})
+	})
+	<-started
+	l.Stop()
+
+	assert.False(t, l.WaitJobsForTest(20*time.Millisecond), "the job still runs after Stop")
+	close(release)
+	assert.True(t, l.WaitJobsForTest(5*time.Second), "and is waited for once it ends")
+}
+
 // TestLoop_BeginArmsTheTickOnce: Begin starts the tick; a second Begin
 // does not start another.
 func TestLoop_BeginArmsTheTickOnce(t *testing.T) {

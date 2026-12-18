@@ -34,6 +34,9 @@ func TestGateIntervalsUseEachJobsInterval(t *testing.T) {
 	assert.Equal(t, costsInterval, gateIntervals[gateCosts])
 	assert.Equal(t, 30*time.Second, costsInterval)
 	assert.Equal(t, "costs", gateCosts.String())
+	assert.Equal(t, landQueueInterval, gateIntervals[gateLandQueue])
+	assert.Equal(t, 15*time.Second, landQueueInterval)
+	assert.Equal(t, "land_queue", gateLandQueue.String())
 	assert.Zero(t, gateIntervals[gateAccountsRefresh], "account refreshes run on events, not a cadence")
 }
 

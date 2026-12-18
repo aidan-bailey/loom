@@ -44,6 +44,9 @@ type Workspace struct {
 	// watch is the issue watcher's state for this workspace (watchFor),
 	// nil until first use. Loop-goroutine only.
 	watch *watchState
+	// landq is the land queue's state for this workspace (landqFor), nil
+	// until first use. Loop-goroutine only.
+	landq *landqState
 }
 
 // WorkspaceParts are a workspace's fixed handles. Any may be nil, as in a

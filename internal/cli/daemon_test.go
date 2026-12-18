@@ -118,6 +118,12 @@ func serveDaemonOn(t *testing.T, program string, ex cmd.Executor) *testDaemon {
 		c.Close()
 		srv.Close()
 		loop.Stop()
+		// Stop drops a background job's result but not the job: a land
+		// queue poll's git fetch, say, still writes into the test's
+		// repository, and the TempDir cleanup would race it.
+		if !loop.WaitJobsForTest(10 * time.Second) {
+			t.Log("the daemon's off-loop jobs were still running 10 s after its stop")
+		}
 		awaitJobShims(jobsDir)
 	})
 	return &testDaemon{loop: loop, client: c, srv: srv}

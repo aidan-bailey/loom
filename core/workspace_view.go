@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/landq"
 	"github.com/aidan-bailey/loom/watch"
 )
 
@@ -87,6 +88,23 @@ type WatchView struct {
 	Issues       []WatchIssueView  `json:"issues"`
 	Actions      []watch.Action    `json:"actions"`
 	Escalations  []WatchEscalation `json:"escalations"`
+}
+
+// LandQueueView is the land queue's state for one workspace as ReadLandQueue
+// answers it (the Reply's LandQueue; `loom land-queue status --json` prints
+// it), and what an add, retry or cancel answers with. Every entry's packet is
+// left out (its PacketSize stays). On is the workspace's switch, which a
+// queue read answers whether or not it is on.
+type LandQueueView struct {
+	On      bool           `json:"on"`
+	Err     string         `json:"err,omitempty"`     // why the queue file did not load
+	Waiting string         `json:"waiting,omitempty"` // why the queue waits: the fetch's or the checks file's fault
+	Base    string         `json:"base,omitempty"`    // the base branch's name
+	Active  int64          `json:"active,omitempty"`  // the active entry
+	Entry   int64          `json:"entry,omitempty"`   // the entry an add, retry or cancel answered with
+	Existed bool           `json:"existed,omitempty"` // AddLandQueue: the commit already had that entry
+	Entries []landq.Entry  `json:"entries"`           // every entry, packets left out
+	Actions []landq.Action `json:"actions,omitempty"` // the last tick's decisions
 }
 
 // WatchIssueView is one issue in a WatchView. State is "open" or "closed"

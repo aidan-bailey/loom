@@ -4,6 +4,7 @@ import (
 	"github.com/aidan-bailey/loom/account"
 	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/feedback"
+	"github.com/aidan-bailey/loom/landq"
 	"github.com/aidan-bailey/loom/remote/wire"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
@@ -412,4 +413,29 @@ func (l *Loop) SetWatch(id WorkspaceID, on bool, req ReqID) {
 // ReadWatch runs Model.ReadWatch on the loop.
 func (l *Loop) ReadWatch(id WorkspaceID, dryRun bool, req ReqID) {
 	l.do(func(m *Model) { m.ReadWatch(id, dryRun, req) })
+}
+
+// SetLandQueue runs Model.SetLandQueue on the loop.
+func (l *Loop) SetLandQueue(id WorkspaceID, on bool, req ReqID) {
+	l.do(func(m *Model) { m.SetLandQueue(id, on, req) })
+}
+
+// ReadLandQueue runs Model.ReadLandQueue on the loop.
+func (l *Loop) ReadLandQueue(id WorkspaceID, req ReqID) {
+	l.do(func(m *Model) { m.ReadLandQueue(id, req) })
+}
+
+// AddLandQueue runs Model.AddLandQueue on the loop.
+func (l *Loop) AddLandQueue(id WorkspaceID, add landq.Add, req ReqID) {
+	l.do(func(m *Model) { m.AddLandQueue(id, add, req) })
+}
+
+// RetryLandQueue runs Model.RetryLandQueue on the loop.
+func (l *Loop) RetryLandQueue(id WorkspaceID, entry int64, req ReqID) {
+	l.do(func(m *Model) { m.RetryLandQueue(id, entry, req) })
+}
+
+// CancelLandQueue runs Model.CancelLandQueue on the loop.
+func (l *Loop) CancelLandQueue(id WorkspaceID, entry int64, req ReqID) {
+	l.do(func(m *Model) { m.CancelLandQueue(id, entry, req) })
 }

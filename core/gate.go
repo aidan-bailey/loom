@@ -45,6 +45,10 @@ const (
 	// gateCosts throttles the cost pass over Claude sessions' transcripts
 	// (maybeSessionCosts).
 	gateCosts
+	// gateLandQueue spaces the land queue's ticks (maybeLandQueue). It is a
+	// cadence only, as gateWatch is: each workspace's landqState.polling
+	// and acting are its in-flight bits, cleared by every delivery.
+	gateLandQueue
 
 	numGateKinds
 )
@@ -78,6 +82,8 @@ func (k gateKind) String() string {
 		return "archive_probe"
 	case gateCosts:
 		return "costs"
+	case gateLandQueue:
+		return "land_queue"
 	}
 	return "unknown"
 }
@@ -100,6 +106,8 @@ var gateIntervals = [numGateKinds]time.Duration{
 	gateArchiveProbe: archiveProbeInterval,
 	// gateCosts prices the Claude sessions every 30 seconds.
 	gateCosts: costsInterval,
+	// gateLandQueue ticks each switched-on workspace's land queue every 15 seconds.
+	gateLandQueue: landQueueInterval,
 	// gateAccountsRefresh stays 0: refreshes run on events (an account
 	// appeared, a login, a probe losing access), never on a cadence.
 	// gateClaudeTmp stays 0 too: sweeps run when a workspace loads.
