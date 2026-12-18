@@ -26,9 +26,9 @@ The file is tracked at the repository root and is always read with `git show` at
   "checks": [
     { "name": "race",
       "command": ["bash", "script/land-race.sh"],
-      "mem": 4, "timeout": "45m",
+      "mem": 3, "timeout": "45m",
       "failure_pattern": "^\\s*--- FAIL: (\\S+)" },
-    { "name": "lint", "command": ["bash", "script/land-lint.sh"], "mem": 3 },
+    { "name": "lint", "command": ["bash", "script/land-lint.sh"], "mem": 2 },
     { "name": "docs", "command": ["env", "CGO_ENABLED=0", "go", "test", "./tools/claudemd/"], "mem": 2 },
     { "name": "web", "command": ["bash", "script/land-web.sh"], "mem": 4,
       "when": { "paths": ["internal/web/ui/**", "internal/web/dist/**", "tools/webshot/**"] } },
@@ -38,7 +38,7 @@ The file is tracked at the repository root and is always read with `git show` at
 }
 ```
 
-That is loom's own file (its `mem` values are the measured peak plus 1 GB; see the commit that added it). Validate a file with `loom land-queue check [file]`, which uses the queue's own parser and, with no file, reads the repository's.
+That is loom's own file. Its `mem` values are each check's measured peak in GB, rounded up, plus 1, except `web`'s: that is the design's value (4), kept because webshot could not run on the host the others were measured on, so its measured run reached only the pnpm steps. Validate a file with `loom land-queue check [file]`, which uses the queue's own parser and, with no file, reads the repository's.
 
 | Key | Required | Meaning and bounds |
 |---|---|---|
@@ -58,9 +58,9 @@ Durations are Go duration strings (`"45m"`). The file is read strictly: an unkno
 **`when`** holds exactly one of two keys, each 1 to 64 globs:
 
 - `{"paths": [globs]}` runs the check when any changed path matches a glob.
-- `{"paths_ignore": [globs]}` runs the check unless every changed path matches a glob (and always when no path changed).
+- `{"paths_ignore": [globs]}` runs the check unless every changed path matches a glob.
 
-The **changed paths** are `git diff --name-only <base> <merge>`, where `<base>` is origin's base as fetched and `<merge>` is the merge commit. A glob is relative to the repository root and written with `/`. `*` matches any run of characters within one path segment. A segment of `**` matches zero or more whole segments, except at the end of a glob, where it matches one or more: `flow/**` is everything under `flow/` and not `flow` itself. There is no `?`, character class or escape; every other character matches itself. A glob is 1 to 256 bytes, does not start with `/`, and has no `**` that is not a whole segment (`a**` is refused). `paths_ignore: ["docs/**", "**/*.md"]` is the usual way to skip a check for a docs-only land.
+A land with no changed path (an empty diff) runs only the checks that have no `when`: a `paths` check and a `paths_ignore` check both stay out. The **changed paths** are `git diff --name-only <base> <merge>`, where `<base>` is origin's base as fetched and `<merge>` is the merge commit. A glob is relative to the repository root and written with `/`. `*` matches any run of characters within one path segment. A segment of `**` matches zero or more whole segments, except at the end of a glob, where it matches one or more: `flow/**` is everything under `flow/` and not `flow` itself. There is no `?`, character class or escape; every other character matches itself. A glob is 1 to 256 bytes, does not start with `/`, and has no `**` that is not a whole segment (`a**` is refused). `paths_ignore: ["docs/**", "**/*.md"]` is the usual way to skip a check for a docs-only land.
 
 A land whose changes select no check goes straight to the push, and records "no checks selected".
 
