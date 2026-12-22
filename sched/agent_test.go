@@ -119,6 +119,8 @@ func TestAgentHints_OnlyTheJobAndSccache(t *testing.T) {
 	}
 	got = AgentHints([]string{"SCCACHE_CLIENT_SIDE=0"}, 8)
 	assert.Equal(t, []string{"SCCACHE_CLIENT_SIDE=0", "LOOM_JOB=8"}, got, "the submitter's own setting stays")
+	got = AgentHints([]string{"A=1", "LOOM_JOB_CPUS=4"}, 9)
+	assert.Equal(t, []string{"A=1", "SCCACHE_CLIENT_SIDE=1", "LOOM_JOB=9"}, got, "an outer job's core claim is not this job's, which has none")
 }
 
 func TestResolve_AgentJobs(t *testing.T) {

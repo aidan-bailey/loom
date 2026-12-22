@@ -10,7 +10,7 @@ The work scheduler's agent ([spec](../../docs/superpowers/specs/2026-11-05-smart
 - `request.go` — `PriorRequest` and `ReconcileRequest`, the JSON the call reads on stdin: the job (argv, normalized command, description, repo, folder, the allowed environment), the host (cores, RAM, caps, default claim), known beliefs (each with its signature's allowed pairs and, from `RecentRuns`, its last `MaxRecentRuns` runs: outcome, minutes ago, cores, wall time, peak, MiB written, and whether it ran in the job's checkout), and for a reconcile the runs, the prior, the surprising run and the log's last lines.
 - `prompt.go`, `prompt.md` — `SystemPrompt`.
 - `schema.go` — `PriorSchema` and `NoteSchema`, passed to `--json-schema`.
-- `answer.go` — `PriorAnswer`, `ParsePrior` (cores 1 to the default claim's, memory 1 to the cap, a duration of 1 s to a day, a `like` it was given) and `ParseNote`. `ParsePrior` drops quotes and spaces around a `like` first.
+- `answer.go` — `PriorAnswer`, `ParsePrior` (cores of 1 or more, held to the default claim's when above it; memory 1 to the cap, a duration of 1 s to a day, a `like` it was given) and `ParseNote`. `ParsePrior` drops quotes and spaces around a `like` first.
 - `run.go` — `Call`, `Run`, and `Result` with its `Usage` (the call's wall time and the CLI's model, turns, tokens, cost and denied tool uses).
 - `calllog.go` — `CallRecord`, `LoadCalls`, `SaveCalls`: the call log.
 

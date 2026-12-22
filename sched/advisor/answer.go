@@ -25,12 +25,15 @@ type PriorAnswer struct {
 	Note            string            `json:"note"`
 }
 
-// ParsePrior decodes a prior and checks it (spec §5.6): cores 1–maxCPUs
-// (the default claim's), memory 1–maxMemoryGB (the cap), a duration of
-// 1–86,400 s, and a like that is empty or a belief known says it was given.
-// Quotes and spaces around the like are dropped first: models write "no
-// like" as the literal string "". Any other answer is an error, and the call
-// counts as failed. The note is trimmed and cut to MaxNote characters.
+// ParsePrior decodes a prior and checks it (spec §5.6): cores of 1 or more,
+// memory 1–maxMemoryGB (the cap), a duration of 1–86,400 s, and a like that
+// is empty or a belief known says it was given. Quotes and spaces around the
+// like are dropped first: models write "no like" as the literal string "".
+// Any other answer is an error, and the call counts as failed. Cores above
+// maxCPUs (the default claim's) are held to it: they are the width the job
+// could use, and an unseen job starts no wider, while memory above the cap
+// is a need this host can't meet, which no smaller claim answers. The note
+// is trimmed and cut to MaxNote characters.
 func ParsePrior(raw []byte, maxCPUs, maxMemoryGB int, known func(sched.SignatureID) bool) (PriorAnswer, error) {
 	var a PriorAnswer
 	if err := json.Unmarshal(raw, &a); err != nil {
@@ -38,8 +41,8 @@ func ParsePrior(raw []byte, maxCPUs, maxMemoryGB int, known func(sched.Signature
 	}
 	a.Like = sched.SignatureID(strings.TrimFunc(string(a.Like), func(r rune) bool { return r == '"' || unicode.IsSpace(r) }))
 	switch {
-	case a.CPUs < 1 || a.CPUs > maxCPUs:
-		return PriorAnswer{}, fmt.Errorf("the agent's estimate claims %d cores: it must be 1–%d", a.CPUs, maxCPUs)
+	case a.CPUs < 1:
+		return PriorAnswer{}, fmt.Errorf("the agent's estimate claims %d cores: it must be at least 1", a.CPUs)
 	case a.MemoryGB < 1 || a.MemoryGB > maxMemoryGB:
 		return PriorAnswer{}, fmt.Errorf("the agent's estimate claims %d GB: it must be 1–%d", a.MemoryGB, maxMemoryGB)
 	case a.DurationSeconds < 1 || a.DurationSeconds > maxDurationSeconds:
@@ -47,6 +50,7 @@ func ParsePrior(raw []byte, maxCPUs, maxMemoryGB int, known func(sched.Signature
 	case a.Like != "" && !known(a.Like):
 		return PriorAnswer{}, fmt.Errorf("the agent's estimate is like belief %s, which it was not given", a.Like)
 	}
+	a.CPUs = min(a.CPUs, maxCPUs)
 	a.Note = cutNote(a.Note)
 	return a, nil
 }

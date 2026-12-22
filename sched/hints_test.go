@@ -22,10 +22,11 @@ func TestHints_AddsWhatTheEnvironmentLacks(t *testing.T) {
 		"CMAKE_BUILD_PARALLEL_LEVEL=4",
 		"GOFLAGS=-p=4",
 		"SCCACHE_CLIENT_SIDE=1",
+		"LOOM_JOB_CPUS=4",
 		"LOOM_JOB=14",
 	}, got)
 
-	assert.Len(t, Hints(nil, 2, 1), 9, "an empty environment gets the eight hints and LOOM_JOB")
+	assert.Len(t, Hints(nil, 2, 1), 10, "an empty environment gets the eight hints, LOOM_JOB_CPUS and LOOM_JOB")
 }
 
 // TestHints_KeepsWhatTheSubmitterSet: a variable the submitter's environment
@@ -44,8 +45,20 @@ func TestHints_KeepsWhatTheSubmitterSet(t *testing.T) {
 		"NEXTEST_TEST_THREADS=8",
 		"NIX_BUILD_CORES=8",
 		"CMAKE_BUILD_PARALLEL_LEVEL=8",
+		"LOOM_JOB_CPUS=8",
 		"LOOM_JOB=3",
 	}, got)
+}
+
+// TestHints_ReplacesAnInheritedLoomJobCPUs: LOOM_JOB_CPUS is the job's own
+// core claim (feedback thread 73: Playwright, vitest and tsc read none of the
+// tool variables), so a job submitted from inside a job gets its own, never
+// the outer job's.
+func TestHints_ReplacesAnInheritedLoomJobCPUs(t *testing.T) {
+	got := Hints([]string{"A=1", "LOOM_JOB_CPUS=16", "LOOM_JOB_CPUS_EXTRA=1"}, 2, 10)
+	assert.Equal(t, []string{"A=1", "LOOM_JOB_CPUS_EXTRA=1"}, got[:2], "a name that only starts like it stays")
+	assert.Contains(t, got, "LOOM_JOB_CPUS=2")
+	assert.NotContains(t, got, "LOOM_JOB_CPUS=16")
 }
 
 // TestHints_ReplacesAnInheritedLoomJob: a job submitted from inside a job

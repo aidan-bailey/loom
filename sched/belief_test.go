@@ -103,6 +103,50 @@ func TestBeliefs_EnsureDropsTheLeastRecentlySeenPastTheLimit(t *testing.T) {
 	assert.NotNil(t, bs.Find(newSig.ID()))
 }
 
+// fullRegistry is a registry at MaxBeliefs: its first learned beliefs have two
+// runs each and were seen first, in order; the rest have one run or none and
+// were seen after them, in order.
+func fullRegistry(learned int) Beliefs {
+	var bs Beliefs
+	for i := range MaxBeliefs {
+		b := bs.Ensure(NewSignature("/r/.git", ".", []string{"job", fmt.Sprint(i)}), bt0.Add(time.Duration(i+1)*time.Minute))
+		if i%2 == 1 {
+			b.AddRun(Run{})
+		}
+		if i < learned {
+			b.Runs = []Run{{}, {}}
+		}
+	}
+	return bs
+}
+
+// TestBeliefs_EnsureDropsAOneOffBeforeACommandThatCameBack pins what
+// 2026-12-22 showed: 813 of the registry's 1,000 beliefs were first seen that
+// day, 810 had one run or none, and the commands run every few days lost their
+// runs and curves to them.
+func TestBeliefs_EnsureDropsAOneOffBeforeACommandThatCameBack(t *testing.T) {
+	bs := fullRegistry(MaxBeliefs - trialBeliefs - 1)
+	learned, oneOff := bs.Beliefs[0].ID, bs.Beliefs[MaxBeliefs-trialBeliefs-1].ID
+	newSig := NewSignature("/r/.git", ".", []string{"new"})
+	bs.Ensure(newSig, bt0.Add(48*time.Hour))
+	assert.Len(t, bs.Beliefs, MaxBeliefs)
+	assert.NotNil(t, bs.Find(learned), "the least recently seen of all has two runs: it stays")
+	assert.Nil(t, bs.Find(oneOff), "the least recently seen with fewer goes")
+	assert.NotNil(t, bs.Find(newSig.ID()))
+}
+
+// TestBeliefs_EnsureKeepsAQuarterForNewCommands: with one-offs down to a
+// quarter of the registry, the next to go is the least recently seen of all,
+// or a new command's belief would be dropped while its first job still waits.
+func TestBeliefs_EnsureKeepsAQuarterForNewCommands(t *testing.T) {
+	bs := fullRegistry(MaxBeliefs - trialBeliefs)
+	learned, oneOff := bs.Beliefs[0].ID, bs.Beliefs[MaxBeliefs-trialBeliefs].ID
+	bs.Ensure(NewSignature("/r/.git", ".", []string{"new"}), bt0.Add(48*time.Hour))
+	assert.Len(t, bs.Beliefs, MaxBeliefs)
+	assert.Nil(t, bs.Find(learned), "the least recently seen of all goes")
+	assert.NotNil(t, bs.Find(oneOff))
+}
+
 func TestBeliefsStore_RoundTripAndRefusals(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "jobs")
 	empty, err := LoadBeliefs(dir)

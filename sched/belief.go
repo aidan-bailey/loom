@@ -12,6 +12,14 @@ const (
 	MaxNotes   = 5
 )
 
+// What the registry drops first when it is full (Beliefs.Ensure): a belief
+// with fewer than learnedRuns runs is a one-off, and one-offs go first while
+// they number more than trialBeliefs.
+const (
+	learnedRuns  = 2
+	trialBeliefs = MaxBeliefs / 4
+)
+
 // Outcome is how a run ended, which decides what it teaches (spec §5.2).
 type Outcome string
 
@@ -209,7 +217,7 @@ func (bs *Beliefs) Find(id SignatureID) *Belief {
 }
 
 // Ensure finds sig's belief, or makes it, and marks it seen at now. Making
-// one past MaxBeliefs drops the belief least recently seen.
+// one past MaxBeliefs drops a belief first (stalest).
 func (bs *Beliefs) Ensure(sig Signature, now time.Time) *Belief {
 	id := sig.ID()
 	if b := bs.Find(id); b != nil {
@@ -217,17 +225,38 @@ func (bs *Beliefs) Ensure(sig Signature, now time.Time) *Belief {
 		return b
 	}
 	if len(bs.Beliefs) >= MaxBeliefs {
-		oldest := 0
-		for i := range bs.Beliefs {
-			if bs.Beliefs[i].LastSeen.Before(bs.Beliefs[oldest].LastSeen) {
-				oldest = i
-			}
-		}
-		bs.Beliefs = slices.Delete(bs.Beliefs, oldest, oldest+1)
+		drop := bs.stalest()
+		bs.Beliefs = slices.Delete(bs.Beliefs, drop, drop+1)
 	}
 	sig.Command, sig.Env = slices.Clone(sig.Command), slices.Clone(sig.Env)
 	bs.Beliefs = append(bs.Beliefs, Belief{ID: id, Signature: sig, FirstSeen: now, LastSeen: now})
 	return &bs.Beliefs[len(bs.Beliefs)-1]
+}
+
+// stalest is the index of the belief a full registry drops: the one-off
+// least recently seen while one-offs (fewer than learnedRuns runs) number
+// more than trialBeliefs, else the belief least recently seen. Most
+// signatures run once (a test filter, a script of one task), and dropped by
+// age alone they push out the commands that come back every few days, with
+// their runs and curves; the quarter kept for them is long enough for a new
+// command's first job to wait, run and be recorded in its belief.
+func (bs *Beliefs) stalest() int {
+	oneOffs := 0
+	for i := range bs.Beliefs {
+		if len(bs.Beliefs[i].Runs) < learnedRuns {
+			oneOffs++
+		}
+	}
+	drop := -1
+	for i := range bs.Beliefs {
+		if oneOffs > trialBeliefs && len(bs.Beliefs[i].Runs) >= learnedRuns {
+			continue
+		}
+		if drop < 0 || bs.Beliefs[i].LastSeen.Before(bs.Beliefs[drop].LastSeen) {
+			drop = i
+		}
+	}
+	return drop
 }
 
 // Forget drops id's belief, and reports whether there was one.
