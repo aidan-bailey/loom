@@ -1,6 +1,6 @@
 # Feedback batch 1: what is wrong on main today
 
-Epic ADEVT-1894, batch 1: ADEVT-1895, 1896, 1897, 1898 and 1904. Status: waiting for approval.
+Epic ADEVT-1894, batch 1: ADEVT-1895, 1896, 1897, 1898 and 1904. Status: approved 2026-12-22.
 
 ## Why
 
