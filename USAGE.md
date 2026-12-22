@@ -586,7 +586,7 @@ git update-ref -d <ref>
 - **For 30 days.** A kill that keeps something deletes the refs of kills over 30 days old.
 - **Not kept:** ignored files, and edits git was told to hide (`git update-index --assume-unchanged` or `--skip-worktree`).
 - **A worktree can be left instead.** When the work can't be kept whole, the worktree and its branch stay, and the notice says why: more than 1 GiB of changed files, a nested repository, submodule or worktree with work of its own, or a git that doesn't answer. It comes back as a `⟲` entry the next time the workspace loads, and discarding that entry leaves it again for as long as the reason holds. To delete it for good, with what is in it: `git worktree remove --force <path>`. If git refuses because it can't read the worktree, delete the directory yourself and run `git worktree prune`.
-- **What comes back staged.** `stash apply --index` restores the content exactly, and staged changes as staged. When nothing was staged before the kill, it still brings new files and deletions back as staged; `git -C <path> reset` unstages them.
+- **What comes back staged.** `stash apply --index` restores the content exactly, and staged changes as staged. New files come back staged even when they were not before the kill; `git -C <path> reset` unstages everything.
 - **`git push --mirror` sends these refs** to the remote. An ordinary push, `--all` included, doesn't.
 
 ### The Loom Daemon
