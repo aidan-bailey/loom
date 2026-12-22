@@ -344,6 +344,47 @@ func TestKeepWork_AGuttedTree(t *testing.T) {
 	testTreeGitLetGo(t, func(f *keepFixture) { require.NoError(f.t, os.Remove(filepath.Join(f.wt, ".git"))) })
 }
 
+// TestKeepWork_AnAdminDirItCannotRead: git leaves a worktree whose gitdir file
+// it can't read out of its list, and prunes it, saying nothing.
+func TestKeepWork_AnAdminDirItCannotRead(t *testing.T) {
+	spoil := map[string]func(t *testing.T, gitdir string){
+		"unreadable": func(t *testing.T, gitdir string) {
+			skipAsRoot(t)
+			require.NoError(t, os.Chmod(gitdir, 0))
+		},
+		"empty": func(t *testing.T, gitdir string) { require.NoError(t, os.Truncate(gitdir, 0)) },
+	}
+	for name, spoil := range spoil {
+		t.Run(name+", the worktree's own", func(t *testing.T) {
+			f := newKeepFixture(t)
+			tip := f.commit("one")
+			spoil(t, filepath.Join(adminDir(t, f.wt), "gitdir"))
+			require.NoError(t, os.RemoveAll(f.wt))
+
+			got := f.g.KeepWork(keepNow)
+
+			assert.NoError(t, got.Left)
+			assert.ErrorContains(t, got.BranchStays, "admin dir")
+			assert.Equal(t, []KeptRef{{killedDevX, tip, KeptCommits}}, got.Refs, "what it can keep, it keeps")
+		})
+
+		t.Run(name+", another's", func(t *testing.T) {
+			f := newKeepFixture(t)
+			tip := f.commit("one")
+			other := filepath.Join(filepath.Dir(f.wt), "a_other") // read before the worktree's own
+			runGit(t, f.repo, "worktree", "add", "-q", "--detach", other)
+			admin := adminDir(t, other)
+			spoil(t, filepath.Join(admin, "gitdir"))
+			require.NoError(t, os.RemoveAll(f.wt))
+			logged := loggedSince(t)
+
+			f.requireKept(f.g.KeepWork(keepNow), KeptRef{killedDevX, tip, KeptCommits})
+			assert.Contains(t, logged(), "kill.admin_dir_unread")
+			assert.Contains(t, logged(), filepath.Base(admin))
+		})
+	}
+}
+
 // testTreeGitLetGo is what KeepWork keeps once letGo has taken the tree, or
 // its .git, away.
 func testTreeGitLetGo(t *testing.T, letGo func(f *keepFixture)) {

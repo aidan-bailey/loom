@@ -517,7 +517,9 @@ func (k *keeper) recordedHead() (string, error) {
 }
 
 // recordedAside is setAside for a worktree that is gone, from the admin dir
-// the repository still has for it.
+// the repository still has for it. When no admin dir names the worktree but
+// one can't be read, that one may be its own: git lists no such worktree, so
+// its HEAD is unknown too, and the answer is an error.
 func (k *keeper) recordedAside() ([]string, error) {
 	out, err := k.git(nil, k.g.repoPath, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
@@ -532,13 +534,22 @@ func (k *keeper) recordedAside() ([]string, error) {
 		return nil, fmt.Errorf("look for the worktree's admin dir: %w", err)
 	}
 	want := resolvedAbsent(k.g.worktreePath)
+	var unread error
 	for _, entry := range entries {
 		admin := filepath.Join(admins, entry.Name())
 		back, err := os.ReadFile(filepath.Join(admin, "gitdir"))
-		if err != nil {
+		if isAbsent(err) {
 			continue
 		}
 		gitFile := strings.TrimSpace(string(back))
+		if err == nil && gitFile == "" {
+			err = errors.New("its gitdir file is empty")
+		}
+		if err != nil {
+			log.For("git").Warn("kill.admin_dir_unread", "dir", admin, "err", err.Error())
+			unread = fmt.Errorf("%s may be the worktree's admin dir: %w", admin, err)
+			continue
+		}
 		if !filepath.IsAbs(gitFile) {
 			gitFile = filepath.Join(admin, gitFile)
 		}
@@ -546,7 +557,7 @@ func (k *keeper) recordedAside() ([]string, error) {
 			return k.setAside(admin)
 		}
 	}
-	return nil, nil
+	return nil, unread
 }
 
 // killedRefs lists the refs under killedPrefix.
