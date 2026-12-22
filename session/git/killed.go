@@ -112,10 +112,16 @@ type KeptRef struct {
 // not disown. In every other case a failure, a timeout included, is
 // BranchStays: the rest may go but the branch must not. Refs made before a
 // failure are named beside it.
+//
+// Beside BranchStays, Unkept is the commits that were neither kept nor are on
+// that branch, and EntryNeeded says that git's entry for the worktree may be
+// all that names a commit: Unkept isn't empty, or the entry could not be read.
 type Kept struct {
 	Refs        []KeptRef
 	Left        error
 	BranchStays error
+	Unkept      []string
+	EntryNeeded bool
 }
 
 // KeepWork puts the work that deleting this worktree and its branch would
@@ -313,7 +319,10 @@ func (k *keeper) keepWithoutTree() error {
 	for _, sha := range strays {
 		errs = append(errs, k.keepCommit(sha))
 	}
-	return firstError(append(errs, k.putAutostashes(aside))...)
+	err := firstError(append(errs, k.putAutostashes(aside))...)
+	k.kept.Unkept = slices.DeleteFunc(k.kept.Unkept, func(sha string) bool { return k.isHeld(sha, tip) })
+	k.kept.EntryNeeded = headErr != nil || asideErr != nil || len(k.kept.Unkept) > 0
+	return err
 }
 
 // firstError is the first of errs that isn't nil.
@@ -624,6 +633,7 @@ func (k *keeper) put(kind KeptKind, sha string) error {
 	if name == "" {
 		var err error
 		if name, err = k.createRef(sha); err != nil {
+			k.kept.Unkept = append(k.kept.Unkept, sha)
 			return err
 		}
 	}

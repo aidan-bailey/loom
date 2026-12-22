@@ -574,7 +574,7 @@ A kill puts the work that only the session held under a private git ref in the r
 git for-each-ref refs/loom/killed/
 
 # Uncommitted work, and stashes: into a new worktree, on the commit it was made on
-git worktree add --detach <path> <ref>^1 && git -C <path> stash apply --index <ref>
+git worktree add --detach <path> '<ref>^1' && git -C <path> stash apply --index <ref>
 
 # Commits: as a new branch
 git branch <new name> <ref>
@@ -587,6 +587,7 @@ git update-ref -d <ref>
 - **Not kept:** ignored files, and edits git was told to hide (`git update-index --assume-unchanged` or `--skip-worktree`).
 - **A worktree can be left instead.** When the work can't be kept whole, the worktree and its branch stay, and the notice says why: more than 1 GiB of changed files, a nested repository, submodule or worktree with work of its own, or a git that doesn't answer. It comes back as a `⟲` entry the next time the workspace loads, and discarding that entry leaves it again for as long as the reason holds. To delete it for good, with what is in it: `git worktree remove --force <path>`. If git refuses because it can't read the worktree, delete the directory yourself and run `git worktree prune`.
 - **What comes back staged.** `stash apply --index` restores the content exactly, and staged changes as staged. New files come back staged even when they were not before the kill; `git -C <path> reset` unstages everything.
+- **A commit that couldn't be kept.** When the worktree was already gone and no ref could be made, the branch stays, and the notice names each commit the branch doesn't hold. Git's entry for the worktree still names them, so loom locks it: get them back with `git branch <new name> <commit>`, then drop the entry with `git worktree unlock <path> && git worktree prune`.
 - **`git push --mirror` sends these refs** to the remote. An ordinary push, `--all` included, doesn't.
 
 ### The Loom Daemon

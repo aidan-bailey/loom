@@ -207,6 +207,13 @@ type Instance struct {
 	tmuxSession *tmux.Session
 	// gitWorktree is the git worktree for the instance.
 	gitWorktree *git.GitWorktree
+	// killKept is the work that kills of this session which then failed put
+	// under refs, for the kill that succeeds to name as well: a retry can no
+	// longer find all of it (the tree is gone, the stash is off the list).
+	// Only the running Kill uses it, and there is one at a time (started).
+	// It is not saved: after a daemon restart the retry names what it finds,
+	// and the log has the rest (kill.kept).
+	killKept []killKept
 	// restartFailureCount counts consecutive metadata ticks that observed
 	// this workspace terminal's tmux dead right after a Restart — i.e.
 	// Restart "succeeded" (no error) but the session died again before the

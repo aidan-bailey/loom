@@ -91,8 +91,8 @@ func TestKill_UndroppableStashIsANotice(t *testing.T) {
 	lines := noticeLines(t, err)
 	require.Len(t, lines, 3)
 	assert.Contains(t, lines[0], "kept pause-test's paused stash as refs/loom/killed/")
-	assert.Contains(t, lines[1], "killed pause-test, but could not drop its paused stash "+sha+" from `git stash list`: ")
-	assert.Contains(t, lines[2], "kept pause-test's uncommitted work as refs/loom/killed/")
+	assert.Contains(t, lines[1], "kept pause-test's uncommitted work as refs/loom/killed/")
+	assert.Contains(t, lines[2], "could not drop pause-test's paused stash "+sha+" from `git stash list`: ")
 	assert.False(t, inst.Started(), "the kill itself went through")
 	assert.NoDirExists(t, dir)
 }

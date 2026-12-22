@@ -22,17 +22,17 @@ Pause follows the same shape: once the agent is stopped and its files archived, 
 
 ## What a kill keeps
 
-`Instance.Kill` runs its git half, `removeWorktree` (`session/instance_kill_keep.go`), after the agent's session and the terminal pane's shell are closed, so that nothing of the session's own writes into the tree meanwhile. It holds the repository's lock (`git.LockForKill`) throughout, because core runs kills as separate jobs: two sessions sharing a commit nothing else holds would each find it on the other's branch, and then delete both (`TestKill_TwoAtOnceKeepACommitTheyShare`). Closing the agent comes before the lock and the archives after it, so kills in one repository wait only for each other's git work. The order is the point:
+`Instance.Kill` runs its git half, `removeWorktree` (`session/instance_kill_keep.go`), after the agent's session is closed, so that the agent writes nothing into the tree meanwhile. The terminal pane's shell is closed too, but a failure there is only logged (`closeOwnTerminal`), so a command still running in it can write files the snapshot misses. It holds the repository's lock (`git.LockForKill`) throughout, because core runs kills as separate jobs: two sessions sharing a commit nothing else holds would each find it on the other's branch, and then delete both (`TestKill_TwoAtOnceKeepACommitTheyShare`). Closing the agent comes before the lock and the archives after it, so kills in one repository wait only for each other's git work. The order is the point:
 
 1. `KeepStash`, then `DropStash`: the stash an older build's pause left goes under a killed ref before its entry goes. An entry the user dropped makes no ref; a ref that can't be made leaves the entry listed.
 2. `KeepWork` puts uncommitted changes, and commits nothing else holds, under `refs/loom/killed/`, or answers that something must stay.
 3. `Left`: the tree and the branch stay. Kill marks the tree (`MarkLeftTree`) and returns before `Cleanup`, the archives of Claude's files, and the removal of the MCP config and instructions, since the recovered session reads them. Without the marker the next load deletes a tree that reads clean, so a marker that can't be written is in the notice.
-4. `BranchStays`: `CleanupKeepingBranch`. There is no tree to leave, but the branch may be the only name its commits have.
+4. `BranchStays`: `CleanupKeepingBranch`. There is no tree to leave, but the branch may be the only name its commits have. Git's entry for the gone tree stays too, since it can be all that names a detached HEAD or a stopped rebase's set-aside edits. With `EntryNeeded` it is also locked (`LockEntry`), or the next prune, which the next kill in the repository runs, would take it (`TestKill_CommitsOnlyTheEntryNamesStay`).
 5. Otherwise `Cleanup`.
 
-`Refs` can come beside `Left` or `BranchStays`: report them all. A left tree has no row until its workspace loads again, and killing that row leaves it again while the reason holds (`TestKill_ALeftTreeComesBack`).
+`Refs` can come beside `Left` or `BranchStays`: report them all. A kill whose cleanup fails keeps its refs on the instance (`killKept`), because the retry can't find them again: the tree is gone, or half gone, and the stash is off the list (`TestKill_ARetryNamesWhatTheFailedKillKept`). A left tree has no row until its workspace loads again, and killing that row leaves it again while the reason holds (`TestKill_ALeftTreeComesBack`).
 
-Each notice is one line that puts what was kept and its ref first, because the TUI cuts it to the terminal's width. The ref and the path are quoted for a shell inside the commands only (`TestKill_CommandsSurviveASpaceInThePath`).
+Each notice is one line that puts what was kept and its ref first, and a left tree's line comes before the others, because the TUI cuts the whole to the terminal's width. A notice that can come beside a failed cleanup doesn't say "killed x". The ref and the path are quoted for a shell inside the commands only (`TestKill_CommandsSurviveASpaceInThePath`).
 
 A fixture with an uncommitted file, or a commit on no other branch, now gets a Notice from its kill: `require.NoError(t, inst.Kill())` fails on it.
 

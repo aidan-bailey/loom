@@ -150,7 +150,7 @@ func TestKill_KeepsUncommittedWork(t *testing.T) {
 	ref, _ := onlyRef(t, f.repo)
 	assert.True(t, strings.HasPrefix(ref, "refs/loom/killed/loom-test-x-"), ref)
 	assert.Equal(t, "kept x's uncommitted work as "+ref+" (ignored files are not kept); restore it with: "+
-		"git worktree add --detach <path> "+ref+"^1 && git -C <path> stash apply --index "+ref, lines[0])
+		"git worktree add --detach <path> '"+ref+"^1' && git -C <path> stash apply --index "+ref, lines[0])
 	assert.NoDirExists(t, f.wt)
 	assert.Empty(t, branchTip(t, f.repo, f.branch))
 
@@ -297,7 +297,8 @@ func TestKill_LeavesATreeItCannotKeep(t *testing.T) {
 		assert.DirExists(t, f.wt)
 	})
 
-	// A ref made before the failure is real, and reported beside the tree.
+	// A ref made before the failure is real, and reported beside the tree,
+	// after it: the TUI cuts the lines, and the tree holds everything.
 	t.Run("with a ref made first", func(t *testing.T) {
 		f := newKillFixture(t)
 		tip := f.commit(f.wt, "one.txt", "one\n")
@@ -310,8 +311,8 @@ func TestKill_LeavesATreeItCannotKeep(t *testing.T) {
 		ref, sha := onlyRef(t, f.repo)
 		assert.Equal(t, head, sha)
 		require.Len(t, lines, 2)
-		assert.Contains(t, lines[0], "kept x's commits as "+ref)
-		assert.Contains(t, lines[1], "killed x, but left its worktree "+f.wt)
+		assert.Contains(t, lines[0], "killed x, but left its worktree "+f.wt)
+		assert.Contains(t, lines[1], "kept x's commits as "+ref)
 		assert.Equal(t, tip, branchTip(t, f.repo, f.branch))
 	})
 }
@@ -374,11 +375,12 @@ func TestKill_CommitsThatCannotBeKeptKeepTheBranch(t *testing.T) {
 		lines := f.killNotice()
 
 		require.Len(t, lines, 1)
-		why, ok := strings.CutPrefix(lines[0], "killed x, but kept its branch "+f.branch+", because its commits could not be put under a ref: ")
+		why, ok := strings.CutPrefix(lines[0], "kept x's branch "+f.branch+", because its commits could not be put under a ref: ")
 		assert.True(t, ok, lines[0])
 		assert.NotEmpty(t, why)
 		assert.Equal(t, tip, branchTip(t, f.repo, f.branch))
-		assert.NotContains(t, gitIn(t, f.repo, "worktree", "list"), f.wt, "the rest is cleaned up")
+		gitIn(t, f.repo, "worktree", "prune")
+		assert.NotContains(t, gitIn(t, f.repo, "worktree", "list"), f.wt, "git's entry isn't locked: the branch holds all it names")
 	})
 
 	t.Run("a ref that can", func(t *testing.T) {
@@ -391,6 +393,7 @@ func TestKill_CommitsThatCannotBeKeptKeepTheBranch(t *testing.T) {
 		_, sha := onlyRef(t, f.repo)
 		assert.Equal(t, tip, sha)
 		assert.Empty(t, branchTip(t, f.repo, f.branch))
+		assert.NotContains(t, gitIn(t, f.repo, "worktree", "list"), f.wt, "nor is git's entry for the tree needed")
 	})
 }
 
@@ -414,7 +417,7 @@ func TestKill_AnOlderPausesStashMoves(t *testing.T) {
 		assert.Empty(t, gitIn(t, repo, "stash", "list"))
 		require.Len(t, lines, 1)
 		assert.Equal(t, "kept pause-test's paused stash as "+ref+"; restore it with: "+
-			"git worktree add --detach <path> "+ref+"^1 && git -C <path> stash apply --index "+ref, lines[0])
+			"git worktree add --detach <path> '"+ref+"^1' && git -C <path> stash apply --index "+ref, lines[0])
 		assert.Equal(t, "uncommitted\n", readFile(t, filepath.Join(restorePrinted(t, repo, lines[0]), "dirty.txt")))
 	})
 
@@ -434,7 +437,7 @@ func TestKill_AnOlderPausesStashMoves(t *testing.T) {
 		lines := noticeLines(t, inst.Kill())
 
 		require.Len(t, lines, 1)
-		assert.Contains(t, lines[0], "killed pause-test, but left its paused stash "+stash+" in `git stash list`, because it could not be put under a ref: ")
+		assert.Contains(t, lines[0], "left pause-test's paused stash "+stash+" in `git stash list`, because it could not be put under a ref: ")
 		assert.Equal(t, stash, gitIn(t, repo, "rev-parse", "refs/stash"), "the entry is still listed")
 	})
 
@@ -445,7 +448,7 @@ func TestKill_AnOlderPausesStashMoves(t *testing.T) {
 		lines := noticeLines(t, inst.Kill())
 
 		require.Len(t, lines, 1)
-		assert.Contains(t, lines[0], "killed pause-test, but could not tell whether its paused stash "+stash+" is still in `git stash list`, so it was not dropped: ")
+		assert.Contains(t, lines[0], "could not tell whether pause-test's paused stash "+stash+" is still in `git stash list`, so it was not dropped: ")
 		assert.Equal(t, stash, gitIn(t, repo, "rev-parse", "refs/stash"))
 		assert.Empty(t, killedRefs(t, repo))
 	})
@@ -529,4 +532,182 @@ func TestKill_CommandsSurviveASpaceInThePath(t *testing.T) {
 		assert.Contains(t, lines[0], "kept x's uncommitted work as "+ref+" (")
 		assert.Equal(t, "untracked\n", readFile(t, filepath.Join(restorePrinted(t, f.repo, lines[0]), "untracked.txt")))
 	})
+}
+
+// gitFailsOnce is the real git, but for the first command that has all of
+// args: do runs in its place, and it fails.
+type gitFailsOnce struct {
+	args   gitFailing
+	do     func()
+	failed bool
+}
+
+func (g *gitFailsOnce) fail(c *exec.Cmd) error {
+	if g.failed || !g.args.hit(c) {
+		return nil
+	}
+	g.failed = true
+	if g.do != nil {
+		g.do()
+	}
+	return errors.New("fatal: Unable to create 'packed-refs.lock': File exists.")
+}
+
+func (g *gitFailsOnce) Run(c *exec.Cmd) error {
+	if err := g.fail(c); err != nil {
+		return err
+	}
+	return c.Run()
+}
+
+func (g *gitFailsOnce) Output(c *exec.Cmd) ([]byte, error) {
+	if err := g.fail(c); err != nil {
+		return nil, err
+	}
+	return c.Output()
+}
+
+func (g *gitFailsOnce) CombinedOutput(c *exec.Cmd) ([]byte, error) {
+	if err := g.fail(c); err != nil {
+		return nil, err
+	}
+	return c.CombinedOutput()
+}
+
+// failedKill kills the session, whose cleanup must fail, and returns the
+// failure's text.
+func (f *killFixture) failedKill() string {
+	f.t.Helper()
+	err := f.inst.Kill()
+	require.Error(f.t, err)
+	_, only := OnlyNotice(err)
+	require.False(f.t, only, "fixture: the cleanup fails: %v", err)
+	require.True(f.t, f.inst.Started(), "ready for a retry")
+	return err.Error()
+}
+
+// TestKill_ARetryNamesWhatTheFailedKillKept: a kill that made its refs and
+// then failed to clean up is tried again. By then the tree is gone or half
+// gone and the stash off the list, so the retry finds nothing to keep, or
+// something worse, and said nothing of the first ref: the TUI had cut the
+// failure's text before it.
+func TestKill_ARetryNamesWhatTheFailedKillKept(t *testing.T) {
+	t.Run("uncommitted work, when the branch delete failed", func(t *testing.T) {
+		f := newKillFixture(t)
+		f.write("untracked.txt", "untracked\n")
+		f.recordOn(f.branch, &gitFailsOnce{args: gitFailing{"branch", "-D"}})
+
+		failure := f.failedKill()
+		ref, _ := onlyRef(t, f.repo)
+		assert.Contains(t, failure, "kept x's uncommitted work as "+ref+" (")
+		require.NoDirExists(t, f.wt, "fixture: the tree went first")
+
+		lines := f.killNotice()
+
+		require.Len(t, lines, 1)
+		assert.Contains(t, lines[0], "kept x's uncommitted work as "+ref+" (")
+		assert.Empty(t, branchTip(t, f.repo, f.branch))
+		assert.Equal(t, "untracked\n", readFile(t, filepath.Join(restorePrinted(t, f.repo, lines[0]), "untracked.txt")))
+	})
+
+	t.Run("a moved stash, when the branch delete failed", func(t *testing.T) {
+		f := newKillFixture(t)
+		f.write("README.md", "stashed\n")
+		stash, err := f.inst.getGitWorktree().StashChanges("[loom] stash from an older pause")
+		require.NoError(t, err)
+		gitIn(t, f.wt, "checkout", "--", ".")
+		f.recordOn(f.branch, &gitFailsOnce{args: gitFailing{"branch", "-D"}})
+		f.inst.getGitWorktree().SetStashRef(stash)
+
+		f.failedKill()
+		ref, sha := onlyRef(t, f.repo)
+		require.Equal(t, stash, sha)
+		require.Empty(t, gitIn(t, f.repo, "stash", "list"), "fixture: the stash is off the list")
+
+		lines := f.killNotice()
+
+		require.Len(t, lines, 1)
+		assert.Contains(t, lines[0], "kept x's paused stash as "+ref+";")
+	})
+
+	t.Run("a tree that was half removed", func(t *testing.T) {
+		f := newKillFixture(t)
+		f.write("untracked.txt", "untracked\n")
+		// A file where the trash would be, so git removes the tree.
+		require.NoError(t, os.WriteFile(filepath.Join(f.inst.ConfigDir, "worktree-trash"), nil, 0o644))
+		f.recordOn(f.branch, &gitFailsOnce{args: gitFailing{"worktree", "remove"}, do: func() {
+			assert.NoError(t, os.Remove(filepath.Join(f.wt, "untracked.txt")))
+			assert.NoError(t, os.Remove(filepath.Join(f.wt, "README.md")))
+		}})
+
+		f.failedKill()
+		whole, _ := onlyRef(t, f.repo)
+
+		lines := f.killNotice()
+
+		require.Len(t, lines, 2, "the half-deleted tree is a second piece of work")
+		assert.Contains(t, lines[0], "kept x's uncommitted work as "+whole+" (", "the whole one comes first")
+		assert.NotContains(t, lines[1], whole+" ")
+		assert.Equal(t, "untracked\n", readFile(t, filepath.Join(restorePrinted(t, f.repo, lines[0]), "untracked.txt")))
+		assert.NoDirExists(t, f.wt)
+	})
+}
+
+// TestKill_AFailedKillDoesNotSayKilled: a notice that comes with a failed
+// cleanup is read beside it, and the session is still there.
+func TestKill_AFailedKillDoesNotSayKilled(t *testing.T) {
+	f := newKillFixture(t)
+	f.write("README.md", "stashed\n")
+	stash, err := f.inst.getGitWorktree().StashChanges("[loom] stash from an older pause")
+	require.NoError(t, err)
+	gitIn(t, f.wt, "checkout", "--", ".")
+	blockKilledRefs(t, f.repo)
+	f.recordOn(f.branch, &gitFailsOnce{args: gitFailing{"branch", "-D"}})
+	f.inst.getGitWorktree().SetStashRef(stash)
+
+	failure := f.failedKill()
+
+	assert.Contains(t, failure, "left x's paused stash "+stash+" in `git stash list`, because it could not be put under a ref: ")
+	assert.NotContains(t, failure, "killed x")
+}
+
+// TestKill_CommitsOnlyTheEntryNamesStay: a worktree that went in the middle of
+// a rebase leaves its HEAD and the edits the rebase had set aside to git's
+// entry for it alone. When no ref can be made for them, the kill pruned that
+// entry and said only that the branch was kept.
+func TestKill_CommitsOnlyTheEntryNamesStay(t *testing.T) {
+	for name, letGo := range map[string]func(wt string) error{
+		"a tree that is gone": os.RemoveAll,
+		"a gutted tree":       func(wt string) error { return os.Remove(filepath.Join(wt, ".git")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newKillFixture(t)
+			f.commit(f.wt, "one.txt", "one\n")
+			tip := f.commit(f.wt, "both.txt", "ours\n")
+			f.commit(f.repo, "both.txt", "theirs\n")
+			f.write("README.md", "edited\n")
+			out, err := exec.Command("git", "-C", f.wt, "-c", "rebase.autoStash=true", "rebase", "main").CombinedOutput()
+			require.Error(t, err, "fixture: it stops on the conflict: %s", out)
+			head := gitIn(t, f.wt, "rev-parse", "HEAD")
+			asideFile := gitIn(t, f.wt, "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge/autostash")
+			aside := strings.TrimSpace(readFile(t, asideFile))
+			require.NoError(t, letGo(f.wt))
+			blockKilledRefs(t, f.repo)
+
+			lines := f.killNotice()
+
+			require.GreaterOrEqual(t, len(lines), 2)
+			assert.True(t, strings.HasPrefix(lines[0], "could not put x's commits "+head+", "+aside+" under a ref; get each back with: git branch <new name> <commit>; "), lines[0])
+			assert.Contains(t, lines[1], "kept x's branch "+f.branch+", because ")
+			assert.Equal(t, tip, branchTip(t, f.repo, f.branch))
+
+			gitIn(t, f.repo, "worktree", "prune") // as the next kill does
+			assert.NotContains(t, gitIn(t, f.repo, "fsck", "--unreachable", "--no-reflogs"), head, "the HEAD is still reachable")
+			assert.Equal(t, aside, strings.TrimSpace(readFile(t, asideFile)), "and the set-aside edits still named")
+
+			gitIn(t, f.repo, "branch", "edits", aside)
+			runPrinted(t, f.repo, lines[0], "; to drop it after that: ")
+			assert.NotContains(t, gitIn(t, f.repo, "worktree", "list"), f.wt)
+		})
+	}
 }
