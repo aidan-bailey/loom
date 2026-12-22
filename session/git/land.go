@@ -201,23 +201,12 @@ func checkoutWith(run func(dir string, args ...string) (string, error), repoPath
 	}
 	var found string
 	var detached []string
-	for _, block := range strings.Split(out, "\n\n") {
-		var p string
-		var isDetached, prunable bool
-		for _, line := range strings.Split(block, "\n") {
-			switch {
-			case strings.HasPrefix(line, "worktree "):
-				p = strings.TrimPrefix(line, "worktree ")
-			case line == "branch refs/heads/"+name:
-				found = p
-			case line == "detached":
-				isDetached = true
-			case line == "prunable" || strings.HasPrefix(line, "prunable "):
-				prunable = true
-			}
+	for _, e := range parseWorktreeList(out) {
+		if e.branch == "refs/heads/"+name {
+			found = e.path
 		}
-		if isDetached && !prunable && p != "" {
-			detached = append(detached, p)
+		if e.detached && !e.prunable && e.path != "" {
+			detached = append(detached, e.path)
 		}
 	}
 	for _, p := range detached {

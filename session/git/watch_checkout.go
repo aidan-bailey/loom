@@ -198,20 +198,10 @@ func isDetachedLinkedWorktree(repoPath, path string, r CommandRunner) (bool, err
 		return false, err
 	}
 	want := resolvedPath(path)
-	for n, block := range strings.Split(strings.TrimSpace(out), "\n\n") {
-		if n == 0 {
-			continue
+	for n, e := range parseWorktreeList(out) {
+		if n > 0 && resolvedPath(e.path) == want {
+			return e.detached, nil
 		}
-		lines := strings.Split(block, "\n")
-		if !strings.HasPrefix(lines[0], "worktree ") || resolvedPath(strings.TrimPrefix(lines[0], "worktree ")) != want {
-			continue
-		}
-		for _, l := range lines[1:] {
-			if l == "detached" {
-				return true, nil
-			}
-		}
-		return false, nil
 	}
 	return false, nil
 }

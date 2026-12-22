@@ -479,46 +479,19 @@ func (k *keeper) putAutostashes(shas []string) error {
 	return firstError(errs...)
 }
 
-// worktreeEntry is a worktree as the repository registers it. head is ""
-// when it has no commit yet.
-type worktreeEntry struct {
-	path, head string
-	detached   bool
-	// unread is set when git lists the worktree without being able to read
-	// its HEAD.
-	unread bool
-}
-
-// worktrees lists the repository's worktrees, the main checkout first.
+// worktrees lists the repository's worktrees, the main checkout first. It
+// fails when an entry can't be told for certain: that one may be the
+// session's own, or lie inside it.
 func (k *keeper) worktrees() ([]worktreeEntry, error) {
-	out, err := k.git(nil, k.g.repoPath, "worktree", "list", "--porcelain", "-z")
+	out, err := k.git(nil, k.g.repoPath, "worktree", "list", "--porcelain")
 	if err != nil {
 		return nil, fmt.Errorf("list the repository's worktrees: %w", err)
 	}
-	var trees []worktreeEntry
-	for _, block := range strings.Split(out, "\x00\x00") {
-		var e worktreeEntry
-		onBranch := false
-		for _, line := range strings.Split(block, "\x00") {
-			key, value, _ := strings.Cut(line, " ")
-			switch key {
-			case "worktree":
-				e.path = value
-			case "HEAD":
-				if strings.Trim(value, "0") != "" {
-					e.head = value
-				}
-			case "branch":
-				onBranch = true
-			case "detached":
-				e.detached = true
-			}
+	trees := parseWorktreeList(out)
+	for _, e := range trees {
+		if e.garbled {
+			return nil, fmt.Errorf("list the repository's worktrees: the path that starts with %q can't be read for certain", e.path)
 		}
-		if e.path == "" {
-			continue
-		}
-		e.unread = e.head == "" && !onBranch
-		trees = append(trees, e)
 	}
 	return trees, nil
 }

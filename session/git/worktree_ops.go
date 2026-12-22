@@ -828,16 +828,9 @@ func CleanupWorktrees(configDir string, runner CommandRunner) error {
 		// through another spelling than ours (a symlinked temp or home
 		// dir), and the paths only exist to be resolved until removed.
 		worktreeBranches := make(map[string]string)
-		var currentWorktree string
-		for _, line := range strings.Split(string(output), "\n") {
-			if strings.HasPrefix(line, "worktree ") {
-				currentWorktree = resolvedPath(strings.TrimPrefix(line, "worktree "))
-			} else if strings.HasPrefix(line, "branch ") {
-				branchPath := strings.TrimPrefix(line, "branch ")
-				branchName := strings.TrimPrefix(branchPath, "refs/heads/")
-				if currentWorktree != "" {
-					worktreeBranches[currentWorktree] = branchName
-				}
+		for _, e := range parseWorktreeList(string(output)) {
+			if e.branch != "" {
+				worktreeBranches[resolvedPath(e.path)] = strings.TrimPrefix(e.branch, "refs/heads/")
 			}
 		}
 

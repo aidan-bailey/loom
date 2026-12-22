@@ -575,8 +575,8 @@ type mainOnlyList struct{ hookRunner }
 func (r mainOnlyList) Output(c *exec.Cmd) ([]byte, error) {
 	out, err := c.Output()
 	if slices.Contains(c.Args, "worktree") && slices.Contains(c.Args, "list") {
-		main, _, _ := strings.Cut(string(out), "\x00\x00")
-		return []byte(main + "\x00\x00"), err
+		main, _, _ := strings.Cut(string(out), "\n\n")
+		return []byte(main + "\n\n"), err
 	}
 	return out, err
 }
