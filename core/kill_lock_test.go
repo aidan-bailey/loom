@@ -170,6 +170,7 @@ func TestKill_DiscardsARecoverableOrphanWhoseTmuxSessionIsGone(t *testing.T) {
 				t.Fatalf("the discard failed (%s): %v", failed.Op, failed.Err)
 			}
 			require.IsType(t, KillResult{}, res)
+			assert.False(t, res.(KillResult).Left)
 			assert.ErrorContains(t, res.(KillResult).Notice, "kept x's uncommitted work as refs/loom/killed/u-x-")
 			assert.NoDirExists(t, wt, "the worktree is removed")
 			out, err := exec.Command("git", "-C", repo, "branch", "--list", "u/x").Output()
@@ -255,6 +256,7 @@ func TestKill_ALeftTreeComesBack(t *testing.T) {
 				res, ok := job().(KillResult)
 				require.True(t, ok, "the kill finishes")
 				assert.ErrorContains(t, res.Notice, "killed x, but left its worktree "+wt+" and branch u/x, because ")
+				assert.True(t, res.Left)
 				assert.Empty(t, res.Trash)
 				m.Deliver(res)
 				assert.Empty(t, ws.instances(), "the row is gone until the next load")

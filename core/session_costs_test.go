@@ -533,6 +533,21 @@ func TestSessionCosts_AKillBeforeTheFirstPassStillReachesTheLedger(t *testing.T)
 	assert.InDelta(t, 20*sb/(sa+sb), *ub.Plan.FiveHour, 1e-9)
 }
 
+// A kill that left the worktree settles nothing: the tree comes back over the
+// same transcripts, and their spend would count twice.
+func TestSessionCosts_ALeftTreeIsNotSettled(t *testing.T) {
+	m, a, _ := twoSessions(t, "", "")
+	costPass(t, m)
+
+	m.Deliver(KillResult{Instance: a, Title: a.Title, Left: true})
+
+	assert.Empty(t, m.costs.ended)
+	costPass(t, m)
+	ended, err := m.costs.store.LoadEnded()
+	require.NoError(t, err)
+	assert.Empty(t, ended)
+}
+
 // A model that never booted its cost pass queues no kill: nothing would
 // ever settle it.
 func TestSessionCosts_AnUnbootedModelQueuesNoKill(t *testing.T) {

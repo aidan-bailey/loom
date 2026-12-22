@@ -71,6 +71,8 @@ type KillResult struct {
 	Instance *session.Instance
 	Title    string
 	Notice   error
+	// Left says that the worktree stays, for the next load to offer again.
+	Left bool
 	// Trash is where the kill moved the worktree for deliverKill to have
 	// deleted in the background (git.RemoveTrash); "" when git removed it.
 	Trash string
@@ -270,7 +272,9 @@ func (m *Model) deliverRecover(r RecoverResult) {
 // pane's shell was already ended inside the kill's job (Instance.Kill closes
 // it by name), and the TUI's prune after ClientsStale releases its client.
 func (m *Model) deliverKill(r KillResult) {
-	ended := m.endCosts(r.Instance)
+	// A left tree's transcripts are priced again once it is recovered, or
+	// settled when it goes: settled here as well, its spend would count twice.
+	ended := !r.Left && m.endCosts(r.Instance)
 	m.removeEverywhere(r.Instance)
 	if ended {
 		// After the removal, so the pass prices the survivors alone.

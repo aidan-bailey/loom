@@ -177,7 +177,8 @@ func (m *Model) killInst(ws *Workspace, selected *session.Instance) (pre func(),
 			}
 		}
 
-		return KillResult{Instance: selected, Title: title, Notice: notice, Trash: worktree.Trashed()}
+		var tree *session.LeftTreeError
+		return KillResult{Instance: selected, Title: title, Notice: notice, Left: errors.As(notice, &tree), Trash: worktree.Trashed()}
 	}
 
 	return preAction, killAction

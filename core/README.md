@@ -209,7 +209,7 @@ The estimate is a function of `<global dir>/usage/samples.jsonl`, `ended.jsonl` 
 - Claude deletes a transcript `cleanupPeriodDays` (30) after its last write. A session paused for longer loses those conversations' figures: its `usage` goes nil once every file is gone, and its spend leaves every interval's total, which raises its siblings' shares of those old intervals. A long-running session's oldest conversations go the same way, so its dollars can fall. Weaver keeps the last figures it stored when it reads null; a Resume's `claudetmp.Fill` brings the files back, and the figures with them.
 - Unregistering a workspace drops its sessions from the split with no ledger entry (they stay running, unserved); registering it again brings them back.
 - Kills still queued when the daemon stops (`costState.ended`, memory only: a pass or a probe was in flight) are lost: those sessions' spend never reaches the ledger, and after the restart the survivors absorb it.
-- A Recoverable session is not priced, so its spend leaves the totals until it is recovered (or discarded, which settles it into the ledger).
+- A Recoverable session is not priced, so its spend leaves the totals until it is recovered (or discarded, which settles it into the ledger). A kill that left the worktree (`KillResult.Left`) settles nothing, since that tree comes back Recoverable; one deleted by hand instead is never settled.
 - A restart gives the same plan figures up to float rounding once `Compact` has dropped ledger points (the prefix sums `SplitPlan` differences start from another base), and a held killed session's raw spend rounds differently from its settled, bucketed points.
 
 ## Orphans and Claude temp dirs
