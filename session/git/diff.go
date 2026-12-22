@@ -248,7 +248,7 @@ func DiffUncommitted(repoPath string, runner CommandRunner) *DiffStats {
 	cmd.Env = append(cmd.Env, noOptionalLocks)
 	output, err := r.CombinedOutput(cmd)
 	if err != nil {
-		stats.Error = fmt.Errorf("git diff failed: %s (%w)", output, err)
+		stats.Error = fmt.Errorf("git diff failed: %s (%w)", redactURLs(string(output)), err)
 		return stats
 	}
 
@@ -324,7 +324,7 @@ func DiffUncommittedShortStat(repoPath string, runner CommandRunner) *DiffStats 
 	cmd.Env = append(cmd.Env, noOptionalLocks)
 	output, err := r.CombinedOutput(cmd)
 	if err != nil {
-		stats.Error = fmt.Errorf("git diff --shortstat failed: %s (%w)", output, err)
+		stats.Error = fmt.Errorf("git diff --shortstat failed: %s (%w)", redactURLs(string(output)), err)
 		return stats
 	}
 	stats.Added, stats.Removed = parseShortStat(string(output))

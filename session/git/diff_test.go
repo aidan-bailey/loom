@@ -1,8 +1,11 @@
 package git
 
 import (
+	"errors"
+	"os/exec"
 	"testing"
 
+	"github.com/aidan-bailey/loom/cmd/cmd_test"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -26,4 +29,17 @@ func TestParseShortStat(t *testing.T) {
 			assert.Equal(t, tt.removed, removed)
 		})
 	}
+}
+
+// TestDiffUncommitted_AFailureQuotesNoURLsUser: in a partial clone a diff
+// fetches what it lacks, and git then quotes the remote's URL.
+func TestDiffUncommitted_AFailureQuotesNoURLsUser(t *testing.T) {
+	denied := cmd_test.MockCmdExec{CombinedOutputFunc: func(*exec.Cmd) ([]byte, error) {
+		return []byte("fatal: could not read Password for 'https://s3cret@github.com'"), errors.New("exit status 128")
+	}}
+
+	assert.EqualError(t, DiffUncommitted("/repo", denied).Error,
+		"git diff failed: fatal: could not read Password for 'https://github.com' (exit status 128)")
+	assert.EqualError(t, DiffUncommittedShortStat("/repo", denied).Error,
+		"git diff --shortstat failed: fatal: could not read Password for 'https://github.com' (exit status 128)")
 }
