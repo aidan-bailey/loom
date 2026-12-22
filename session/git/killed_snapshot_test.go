@@ -509,11 +509,26 @@ func TestKeepWork_ACommittedGitlink(t *testing.T) {
 		if err != nil { // git refuses to look at a submodule through a link
 			require.Contains(t, string(out), "vendor/lib")
 			f.requireLeft(got)
-			assert.ErrorContains(t, got.Left, "vendor/lib")
+			assert.ErrorContains(t, got.Left, strings.TrimSpace(string(out)), "and not for what lies behind the link")
 			return
 		}
 		ref := f.requireSnapshot(got)
 		assert.Contains(t, gitOut(t, f.repo, "ls-tree", ref, "vendor/lib"), "120000 blob", "the link itself")
+	})
+
+	t.Run("a directory that became a link to a repository elsewhere", func(t *testing.T) {
+		f := newKeepFixture(t)
+		require.NoError(t, os.Mkdir(filepath.Join(f.wt, "dir"), 0o755))
+		writeFile(t, f.wt, "dir/f", "f\n")
+		f.commit("one")
+		f.hold()
+		elsewhere := newRepo(t, "main") // its commit is on no remote
+		require.NoError(t, os.RemoveAll(filepath.Join(f.wt, "dir")))
+		require.NoError(t, os.Symlink(elsewhere, filepath.Join(f.wt, "dir")))
+
+		ref := f.requireSnapshot(f.g.KeepWork(keepNow))
+
+		assert.Contains(t, gitOut(t, f.repo, "ls-tree", ref, "dir"), "120000 blob", "the link itself")
 	})
 
 	t.Run("a repository git can't read", func(t *testing.T) {

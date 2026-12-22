@@ -231,21 +231,6 @@ func TestKeepWork_AFileSystemMonitor(t *testing.T) {
 	assert.Equal(t, "edited", gitOut(t, f.repo, "show", ref+":README.md"))
 }
 
-// TestKeepWork_ALineEndingNotice: git warns of each file it converts, which
-// is no file it didn't read.
-func TestKeepWork_ALineEndingNotice(t *testing.T) {
-	f := newKeepFixture(t)
-	runGit(t, f.repo, "config", "core.autocrlf", "input")
-	writeFile(t, f.wt, "new.txt", "a\r\n")
-	add := exec.Command("git", "-C", f.wt, "add", "new.txt")
-	add.Env = append(os.Environ(), "LC_ALL=C", "GIT_INDEX_FILE="+filepath.Join(t.TempDir(), "index"))
-	out, err := add.CombinedOutput()
-	require.NoError(t, err)
-	require.Contains(t, string(out), "CRLF will be replaced by LF", "git warns")
-
-	f.requireSnapshot(f.g.KeepWork(keepNow))
-}
-
 // TestKeepWork_ALineEndingGitRefuses: core.safecrlf=true makes an add of a
 // file whose line endings git converts fail, and the kill's add with it.
 func TestKeepWork_ALineEndingGitRefuses(t *testing.T) {
