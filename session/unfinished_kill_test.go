@@ -171,3 +171,37 @@ func TestKill_ATreeWhoseRepositoryIsGoneIsMarked(t *testing.T) {
 	assert.False(t, probeWorktreeDirty(f.wt), "it reads clean")
 	assert.Equal(t, DisposeReview, got.Disposition())
 }
+
+// TestKill_ATreeOfAnotherRepositoryIsMarked: the repository was moved, its
+// worktrees repaired, and a clone took its place. Git at the recorded path
+// disowns the tree, but the next start finds the moved repository by it, and
+// would delete a tree that reads clean with what git doesn't show in it.
+func TestKill_ATreeOfAnotherRepositoryIsMarked(t *testing.T) {
+	for name, cloned := range map[string]bool{"a clone in its place": true, "nothing in its place": false} {
+		t.Run(name, func(t *testing.T) {
+			isolateOrphanTmux(t)
+			f := newKillFixture(t)
+			moved := f.repo + ".old"
+			require.NoError(t, os.Rename(f.repo, moved))
+			if cloned {
+				gitIn(t, moved, "clone", "-q", moved, f.repo)
+			}
+			gitIn(t, moved, "worktree", "repair", f.wt)
+
+			lines := f.killNotice()
+
+			require.Len(t, lines, 1)
+			assert.Contains(t, lines[0], "check what is in it, then delete it")
+			mark, left := git.ReadLeftMark(f.wt)
+			require.True(t, left)
+			assert.NotEqual(t, unfinishedKill, mark.Why, "the real reason")
+			assert.Equal(t, moved, mark.Repo, "where the row can be recovered or discarded")
+			assert.False(t, probeWorktreeDirty(f.wt), "it reads clean")
+			got, found := f.nextStart()
+			require.True(t, found)
+			assert.Equal(t, DisposeReview, got.Disposition())
+			assert.Equal(t, moved, got.RepoPath)
+			assert.Equal(t, f.branch, got.BranchName)
+		})
+	}
+}

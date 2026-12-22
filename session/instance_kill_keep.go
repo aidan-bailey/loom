@@ -200,21 +200,32 @@ const unfinishedKill = "a kill of it did not finish"
 // (git.MarkLeftTree). HEAD is "" when unknown, as in a tree git can't read;
 // without a .git, git would answer for the repository around the directory.
 func markLeft(gw *git.GitWorktree, why string) error {
+	return markLeftOf(gw, gw.GetRepoPath(), why)
+}
+
+// markLeftOf is markLeft for a tree of another repository than gw's record
+// says.
+func markLeftOf(gw *git.GitWorktree, repo, why string) error {
 	path, head := gw.GetWorktreePath(), ""
 	if isGitWorktreeRoot(path) {
 		head, _ = readWorktreeHEAD(path)
 	}
-	return git.MarkLeftTree(path, git.LeftMark{Why: why, Repo: gw.GetRepoPath(), Branch: gw.GetBranchName(), Head: head})
+	return git.MarkLeftTree(path, git.LeftMark{Why: why, Repo: repo, Branch: gw.GetBranchName(), Head: head})
 }
 
 // settleLeftoverMark sets the marker of a directory the cleanup left on disk.
-// One whose repository is gone keeps it, with the reason: the repository may
-// come back, and the tree may then read clean. One that git disowns loses it.
+// It keeps one, with the reason, while a load could find a repository for the
+// tree and delete it: git may name another than the record, moved or cloned
+// since, and one that is gone may come back. A directory no git knows loses
+// its marker.
 func (i *Instance) settleLeftoverMark(gw *git.GitWorktree, why error) {
-	var err error
-	if gw.RepoGone() {
+	repo, _, err := probeWorktreeRepo(gw.GetWorktreePath())
+	switch {
+	case err == nil:
+		err = markLeftOf(gw, repo, oneLine(why))
+	case gw.RepoGone():
 		err = markLeft(gw, oneLine(why))
-	} else {
+	default:
 		err = git.UnmarkLeftTree(gw.GetWorktreePath())
 	}
 	if err != nil {
