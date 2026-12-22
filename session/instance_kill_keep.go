@@ -23,7 +23,8 @@ type killKept struct {
 }
 
 // LeftTreeError is the notice of a kill that left the worktree in place, for
-// the next load to offer again.
+// the next load of its workspace to offer again. That is the daemon's next
+// start: opening a workspace that is loaded already scans nothing.
 type LeftTreeError struct{ text string }
 
 // Error implements error.
@@ -233,11 +234,11 @@ func (i *Instance) leaveTree(gw *git.GitWorktree, why error) *LeftTreeError {
 		log.For("session").Error("kill.left_mark_failed", "title", i.Title, "worktree", path, "err", err.Error())
 		// The marker from the start of the kill protects it as well.
 		if mark, _ := git.ReadLeftMark(path); mark.Repo == "" {
-			return &LeftTreeError{fmt.Sprintf("killed %s, but left its worktree %s and branch %s, because %s: loom could not mark it (%s), so the next time the workspace loads it may be deleted: move what you need out of it first; to delete it for good: %s",
+			return &LeftTreeError{fmt.Sprintf("killed %s, but left its worktree %s and branch %s, because %s: loom could not mark it (%s), so the next time the loom daemon starts it may be deleted: move what you need out of it first; to delete it for good: %s",
 				i.Title, path, branch, reason, oneLine(err), remove)}
 		}
 	}
-	return &LeftTreeError{fmt.Sprintf("killed %s, but left its worktree %s and branch %s, because %s: it comes back as recoverable the next time the workspace loads; to delete it for good: %s",
+	return &LeftTreeError{fmt.Sprintf("killed %s, but left its worktree %s and branch %s, because %s: it comes back as recoverable the next time the loom daemon starts; to delete it for good: %s",
 		i.Title, path, branch, reason, remove)}
 }
 

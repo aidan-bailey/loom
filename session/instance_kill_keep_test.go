@@ -230,7 +230,7 @@ func TestKill_LeavesATreeItCannotKeep(t *testing.T) {
 		assert.Contains(t, mark.Why, "nested")
 		assert.Equal(t, git.LeftMark{Why: mark.Why, Repo: f.repo, Branch: f.branch, Head: tip}, mark)
 		assert.Equal(t, "killed x, but left its worktree "+f.wt+" and branch "+f.branch+", because "+mark.Why+
-			": it comes back as recoverable the next time the workspace loads; to delete it for good: git worktree remove --force "+f.wt, lines[0])
+			": it comes back as recoverable the next time the loom daemon starts; to delete it for good: git worktree remove --force "+f.wt, lines[0])
 
 		assert.FileExists(t, filepath.Join(f.wt, "nested", "own.txt"))
 		assert.Equal(t, tip, branchTip(t, f.repo, f.branch))
@@ -275,7 +275,7 @@ func TestKill_LeavesATreeItCannotKeep(t *testing.T) {
 
 		require.Len(t, lines, 1)
 		assert.Contains(t, lines[0], "loom could not mark it (")
-		assert.Contains(t, lines[0], "the next time the workspace loads it may be deleted")
+		assert.Contains(t, lines[0], "the next time the loom daemon starts it may be deleted")
 		assert.NotContains(t, lines[0], "comes back as recoverable")
 		assert.True(t, strings.HasSuffix(lines[0], "; to delete it for good: git worktree remove --force "+f.wt), lines[0])
 		assert.DirExists(t, f.wt)

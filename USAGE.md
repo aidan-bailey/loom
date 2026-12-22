@@ -277,7 +277,7 @@ A session an older loom paused (it removed the worktree on pause) is resumed by 
 5. Instance removed from storage
 6. Claude's temp dir is archived (a paused session's archive simply stays)
 
-A worktree whose work can't be kept stays, with its branch, and comes back as a recoverable entry at the next load. If the tmux session can't be ended, the kill fails and nothing is deleted. A directory git no longer tracks as a worktree, or one whose repository is gone, is left on disk and named in a notice, since it may hold the only copy of the work.
+A worktree whose work can't be kept stays, with its branch, and comes back as a recoverable entry the next time the loom daemon starts. If the tmux session can't be ended, the kill fails and nothing is deleted. A directory git no longer tracks as a worktree, or one whose repository is gone, is left on disk and named in a notice, since it may hold the only copy of the work.
 
 There is one more state that appears only after a crash or lost state
 file: **Recoverable** (`⟲`) — a worktree found on disk that Loom isn't
@@ -585,7 +585,7 @@ git update-ref -d <ref>
 
 - **For 30 days.** A kill that keeps something deletes the refs of kills over 30 days old.
 - **Not kept:** ignored files, and edits git was told to hide (`git update-index --assume-unchanged` or `--skip-worktree`).
-- **A worktree can be left instead.** When the work can't be kept whole, the worktree and its branch stay, and the notice says why: more than 1 GiB of changed files, a nested repository, submodule or worktree with work of its own, or a git that doesn't answer. It comes back as a `⟲` entry the next time the workspace loads, and discarding that entry leaves it again for as long as the reason holds. To delete it for good, with what is in it: `git worktree remove --force <path>`. If git refuses because it can't read the worktree, delete the directory yourself and run `git worktree prune`.
+- **A worktree can be left instead.** When the work can't be kept whole, the worktree and its branch stay, and the notice says why: more than 1 GiB of changed files, a nested repository, submodule or worktree with work of its own, or a git that doesn't answer. It comes back as a `⟲` entry the next time the loom daemon starts, and discarding that entry leaves it again for as long as the reason holds. To delete it for good, with what is in it: `git worktree remove --force <path>`. If git refuses because it can't read the worktree, delete the directory yourself and run `git worktree prune`.
 - **What comes back staged.** `stash apply --index` restores the content exactly, and staged changes as staged. New files come back staged even when they were not before the kill; `git -C <path> reset` unstages everything.
 - **A commit that may be another session's.** When git can't read which worktree one of its entries is of, a kill of a session whose worktree is gone keeps that entry's commit too, because git is about to drop it. The notice says so.
 - **A commit that couldn't be kept.** When the worktree was already gone and no ref could be made, the branch stays, and the notice names each commit the branch doesn't hold. Save each one soon with `git branch <new name> <commit>`: only git's entry for the worktree still names them, the next kill in the repository can drop it, and git may then delete the commits. If git says that the branch is still used by the worktree, run `git worktree prune` once they are saved.

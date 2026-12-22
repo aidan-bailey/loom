@@ -99,7 +99,7 @@ Statuses: `Ready` (initial), `Loading` (setup in progress), `Running` (agent act
 3. **Running**: the agent works in its worktree; the TUI shows its live output and diff stats.
 4. **Pause**: saves a checkpoint, kills the tmux session (and the terminal pane's), archives Claude's temp dir and copies its chats; the worktree and branch stay as they are. Paused.
 5. **Resume**: rebuilds the worktree from the branch only when it is absent or gutted (no `.git`; leftovers moved aside), restores the stash, and starts a new tmux session. An intact worktree is never rebuilt: the agent is relaunched in place with its recovery flag, and a live session is reattached (`session/resume_decision.go:decideResume`). Running.
-6. **Kill**: ends the tmux session, puts work nothing else holds under `refs/loom/killed/`, cleans up the worktree and the branch, and removes the instance from storage. A worktree whose work can't be kept stays, marked, and the next load offers it as Recoverable.
+6. **Kill**: ends the tmux session, puts work nothing else holds under `refs/loom/killed/`, cleans up the worktree and the branch, and removes the instance from storage. A worktree whose work can't be kept stays, marked, and the next daemon start offers it as Recoverable.
 
 The TUI starts each of these by a request naming the instance's `InstanceID` (`core/requests.go`: `Create` with `Start` for steps 1 and 2, `Pause`, `Resume` or `ResumeWith`, `Kill`, `Recover`); the model starts the job doing the blocking work (`core/ops.go`) and applies its result (`core/completions.go`).
 
