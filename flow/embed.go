@@ -120,6 +120,30 @@ func IsRoot(dir string) bool {
 	return true
 }
 
+// SameTools reports whether root's lib holds every tool this build ships, byte
+// for byte. Files of its own, a __pycache__, don't count; a tool that is
+// missing or can't be read makes it false.
+func SameTools(root string) bool {
+	err := fs.WalkDir(files, "lib", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || strings.HasSuffix(d.Name(), "_test.py") {
+			return err
+		}
+		want, err := files.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		got, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p)))
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(got, want) {
+			return fmt.Errorf("flow: %s differs", p)
+		}
+		return nil
+	})
+	return err == nil
+}
+
 // RosterID names the roster this build ships, as run records carry it:
 // "loom flow roster " and the first 12 hex digits of the SHA-256 over
 // plugin/'s files, each as its path, its length and its bytes, in path

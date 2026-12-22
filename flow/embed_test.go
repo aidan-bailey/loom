@@ -231,3 +231,24 @@ func TestPrices_IsTheShippedTable(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(want), string(Prices()))
 }
+
+func TestSameTools(t *testing.T) {
+	written := func() string {
+		dir := filepath.Join(t.TempDir(), "flow")
+		require.NoError(t, Write(dir))
+		return dir
+	}
+	dir := written()
+	assert.True(t, SameTools(dir), "a fresh copy")
+	cache := filepath.Join(dir, "lib", "__pycache__")
+	require.NoError(t, os.MkdirAll(cache, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(cache, "x.pyc"), []byte("x"), 0o600))
+	assert.True(t, SameTools(dir), "an extra file doesn't count")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "lib", "flowconf.py"), []byte("pass\n"), 0o600))
+	assert.False(t, SameTools(dir), "a changed script")
+
+	dir = written()
+	require.NoError(t, os.Remove(filepath.Join(dir, "lib", "flowconf.py")))
+	assert.False(t, SameTools(dir), "a missing script")
+}

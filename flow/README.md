@@ -14,7 +14,7 @@ Moved into loom from the private claude-flow repo at d937675 on 2026-11-05. Its 
 | `plugin/docs/` | `plugin/docs/dispatch.md`, `plugin/docs/design-session.md` (the design session's side of the supervised option), `plugin/docs/records.md` |
 | `lib/` | the Python and bash tools, their tests (`*_test.py`, `lib/test.sh`), `lib/guarded-agents.txt`, `lib/banned-tokens.txt`, `lib/prices.toml`, `lib/estimates.toml` (the mechanical form's code cap) |
 | `superpowers/` | loom's copy of superpowers, specialised for Claude Code: a squashed subtree of obra/superpowers; `superpowers/UPSTREAM.md` names the upstream version and lists every change loom made |
-| `embed.go` | the Go package: the embed, `Write`, `SuperpowersDir`, `RosterID`, `Guarded`, `GuardedMode`, `IsRoot` |
+| `embed.go` | the Go package: the embed, `Write`, `SuperpowersDir`, `RosterID`, `Guarded`, `GuardedMode`, `IsRoot`, `SameTools` |
 | `PROVENANCE.md` | pin changes from the move on |
 
 ## Names
@@ -48,6 +48,8 @@ Claude namespaces a plugin's names: the skills are `/flow:init`, `/flow:retro` a
 | `guard` | Go: the PreToolUse hook |
 | `path FILE` | Go: the absolute path of a file in this session's plugin (inside a session only) |
 | `import CHECKOUT` | Go: copy a claude-flow checkout's `records/` into `<global dir>/flow/records`, and say where its profiles go |
+
+The engines read a script's answer from its exit code and output. Where 1 is an answer (`check-plan`, `premises`, `conformance`, `join`, `doctor`), the script prints what it found to stdout first: Python exits 1 for an uncaught exception too, so an exit 1 with nothing on stdout, or with a traceback on stderr, stops the engine with the reason. A script that adds such an exit must keep to this. `SameTools` compares a root's `lib/` with the build's, and the error of a root that differs says to replace the copy.
 
 ## Data
 
