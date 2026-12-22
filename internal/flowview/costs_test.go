@@ -153,11 +153,34 @@ func TestComparison(t *testing.T) {
 	assert.Nil(t, CostsOf(boardOf(2, 0, false), p, "", nil, nil, "-k").Compare.This, "no story finished")
 }
 
-func TestDesignStageUSD_ReadsADraftRunLine(t *testing.T) {
+// The draft's figure is fixed in the plan, so its line alone still says which
+// models it left out once the run and the design session are fully priced.
+func TestCostsOf_NamesTheModelsTheDraftHadNoPriceFor(t *testing.T) {
+	const partial = "draft run p, a to b UTC: $12.40 logged (partial: no price for claude-y-9, claude-x-9), $15.00 with estimated thinking; budget $44."
+	for _, c := range []struct {
+		name, line string
+		run        []string
+		want       []string
+	}{
+		{"a partial draft", partial, nil, []string{"claude-x-9", "claude-y-9"}},
+		{"the run lacks one of them too", partial, []string{"claude-x-9", "claude-z-9"}, []string{"claude-x-9", "claude-y-9", "claude-z-9"}},
+		{"a priced draft", "draft run p, a to b UTC: $12.40 logged, $15.00 with estimated thinking (partial: no price for claude-x-9);", nil, []string{}},
+		{"no line", "", nil, []string{}},
+	} {
+		d := boardOf(1, 0, false)
+		d.Design = c.line
+		p := pricedRun(1.00)
+		p.UnpricedModels = c.run
+		costs := CostsOf(d, p, "", &DesignCost{USD: 3.14}, nil, "-k")
+		assert.Equal(t, c.want, costs.UnpricedModels, c.name)
+	}
+}
+
+func TestDesignStageCost_ReadsADraftRunLine(t *testing.T) {
 	const line = "draft run plan-draft, 2026-11-26T09:00:00Z to 2026-11-26T10:00:00Z UTC: $12.05 logged, $12.16 with estimated thinking; 5,225 plan lines, $2.31 per 1,000 lines; skeleton review $1.00; risk review $2.00; manager $1.20; budget $44; forms: full 2 stories $9.00; loom flow roster aaaaaaaaaaaa."
-	v, ok := designStageUSD(line)
+	v, ok := designStageCost(line)
 	assert.True(t, ok)
-	assert.InDelta(t, 12.05, v, 1e-9, "the logged figure, not the manager's or the budget")
+	assert.InDelta(t, 12.05, v.USD, 1e-9, "the logged figure, not the manager's or the budget")
 
 	d := boardOf(1, 0, false)
 	d.Design = line
@@ -167,14 +190,14 @@ func TestDesignStageUSD_ReadsADraftRunLine(t *testing.T) {
 	assert.Equal(t, 2, c.FlowParts, "the draft and the run count")
 }
 
-func TestDesignStageUSD(t *testing.T) {
-	v, ok := designStageUSD("/flow:draft session s1: $1,012.05 logged, $1,012.16 with estimated thinking")
+func TestDesignStageCost(t *testing.T) {
+	v, ok := designStageCost("/flow:draft session s1: $1,012.05 logged, $1,012.16 with estimated thinking")
 	assert.True(t, ok)
-	assert.InDelta(t, 1012.05, v, 1e-9)
-	v, ok = designStageUSD("draft run p, a to b UTC: $12.40 logged (partial: no price for claude-x-9), $15.00 with estimated thinking;")
+	assert.InDelta(t, 1012.05, v.USD, 1e-9)
+	v, ok = designStageCost("draft run p, a to b UTC: $12.40 logged (partial: no price for claude-x-9), $15.00 with estimated thinking;")
 	assert.True(t, ok)
-	assert.InDelta(t, 12.40, v, 1e-9)
-	_, ok = designStageUSD("/flow:draft session s1: not priced")
+	assert.InDelta(t, 12.40, v.USD, 1e-9)
+	_, ok = designStageCost("/flow:draft session s1: not priced")
 	assert.False(t, ok)
 }
 

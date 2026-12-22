@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 )
 
@@ -25,8 +26,8 @@ type Priced struct {
 	UnpricedModels []string `json:"unpriced_models"`
 }
 
-// DesignCost is the design session's figure and the models it has no price
-// for.
+// DesignCost is a design session's or a draft's figure and the models it has
+// no price for.
 type DesignCost struct {
 	USD            float64
 	UnpricedModels []string
@@ -64,8 +65,9 @@ type Costs struct {
 	ByAgent  map[string]float64 // agent run name
 	ByRole   map[string]float64 // role; the manager sessions as "manager"
 	Unpriced []string           // agent runs with no figure yet
-	// UnpricedModels is the models with no price, the design session's and
-	// the run's or draft's together, sorted, each once.
+	// UnpricedModels is the models with no price, the design session's, the
+	// run's or draft's and the **Design stage:** line's together, sorted, each
+	// once.
 	UnpricedModels []string
 	Design         *float64 // the design session's, nil when not priced
 	Draft          *float64 // the **Design stage:** line's, nil when the plan has none
@@ -95,10 +97,11 @@ func CostsOf(d FlowDetail, p *Priced, perr string, design *DesignCost, history [
 	if design != nil {
 		c.Design = &design.USD
 	}
-	if usd, ok := designStageUSD(d.Design); ok {
-		c.Draft = &usd
-	}
 	unpriced := []string{}
+	if draft, ok := designStageCost(d.Design); ok {
+		c.Draft = &draft.USD
+		unpriced = append(unpriced, draft.UnpricedModels...)
+	}
 	if design != nil {
 		unpriced = append(unpriced, design.UnpricedModels...)
 	}
@@ -247,13 +250,13 @@ func median(xs []float64) float64 {
 
 var loggedUSD = regexp.MustCompile(`\$([0-9][0-9,]*(?:\.[0-9]+)?) logged`)
 
-// designStageUSD reads the first "$N logged" of the **Design stage:** line, in either shape of it
-// (`/flow:draft session <ids>, …` and `draft run <id>, …`).
-func designStageUSD(line string) (float64, bool) {
-	m := loggedUSD.FindStringSubmatch(line)
+// designStageCost reads the first "$N logged" of the **Design stage:** line, in either shape of it
+// (`/flow:draft session <ids>, …` and `draft run <id>, …`), and the models the note right after it names.
+func designStageCost(line string) (DesignCost, bool) {
+	m := loggedUSD.FindStringSubmatchIndex(line)
 	if m == nil {
-		return 0, false
+		return DesignCost{}, false
 	}
-	v, err := strconv.ParseFloat(strings.ReplaceAll(m[1], ",", ""), 64)
-	return v, err == nil
+	usd, err := strconv.ParseFloat(strings.ReplaceAll(line[m[2]:m[3]], ",", ""), 64)
+	return DesignCost{USD: usd, UnpricedModels: flowcore.PartialModels(line[m[1]:])}, err == nil
 }
