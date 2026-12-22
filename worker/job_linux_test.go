@@ -242,7 +242,7 @@ func TestJobUser_CredentialOnlyForAnotherUser(t *testing.T) {
 func TestJobEnv_TheBaseThenTheOffersThenTheWorkersHints(t *testing.T) {
 	u := jobUser{Name: "loomjob", UID: 1001, GID: 1001, Home: "/home/loomjob"}
 	o := wire.Offer{Job: 12, Env: []string{
-		"CARGO_TERM_COLOR=never", "CARGO_BUILD_JOBS=99", "RUST_TEST_THREADS=1", "LOOM_JOB=5", "LANG=en_GB.UTF-8",
+		"CARGO_TERM_COLOR=never", "CARGO_BUILD_JOBS=99", "RUST_TEST_THREADS=1", "LOOM_JOB=5", "LOOM_JOB_CPUS=9", "LANG=en_GB.UTF-8",
 	}}
 
 	env := jobEnv(u, o, 4)
@@ -272,6 +272,8 @@ func TestJobEnv_TheBaseThenTheOffersThenTheWorkersHints(t *testing.T) {
 	assert.Contains(t, env, "NEXTEST_TEST_THREADS=4")
 	assert.Contains(t, env, "LOOM_JOB=12")
 	assert.NotContains(t, env, "LOOM_JOB=5", "the job's own ID replaces an inherited one")
+	assert.Contains(t, env, "LOOM_JOB_CPUS=4", "the cores this machine gives it")
+	assert.NotContains(t, env, "LOOM_JOB_CPUS=9", "never the submitting job's")
 }
 
 func TestLaunch_RunsTheArgvAndSpoolsBothStreams(t *testing.T) {
