@@ -418,3 +418,43 @@ func TestFeedbackScan_AllowDropsTheWordAndSaysSo(t *testing.T) {
 	assert.Equal(t, 0, code, "nothing left but what the owner named")
 	assert.Equal(t, "allowed 1:1 workspace: ws-b\nallowed 2:1 identity: scanuser\n", out)
 }
+
+// A linked repository path is one workspace under either spelling: the
+// registry keeps the spelling it was given, and the shell's working directory
+// may use the other one.
+func TestFeedbackScan_EitherSpellingOfTheOwnWorkspaceIsItsOwn(t *testing.T) {
+	for name, tc := range map[string]struct{ registerLink, chdirLink bool }{
+		"registered under the real path, run under the link": {chdirLink: true},
+		"registered under the link, run under the real path": {registerLink: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateWorkspaces(t)
+			isolateScan(t, "")
+			tmp, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			realRepo := gitRepoIn(t, filepath.Join(tmp, "real", "repo-a"))
+			linkRepo := filepath.Join(tmp, "link", "repo-a")
+			require.NoError(t, os.MkdirAll(filepath.Dir(linkRepo), 0o755))
+			require.NoError(t, os.Symlink(realRepo, linkRepo))
+			registered, cwd := realRepo, realRepo
+			if tc.registerLink {
+				registered = linkRepo
+			}
+			if tc.chdirLink {
+				cwd = linkRepo
+			}
+			registeredAt(t, "ws-a", registered, "")
+			registeredAt(t, "ws-b", gitRepoIn(t, filepath.Join(tmp, "repo-b")), "")
+			serveDaemon(t, "true")
+			t.Chdir(cwd)
+
+			out, code, msg := runScanCmd(t, "", draft(t, "repo-a is the repository of ws-a\n"))
+			assert.Equal(t, 0, code, "the own workspace's names are public: %s", msg)
+			assert.Empty(t, out)
+
+			out, code, _ = runScanCmd(t, "", draft(t, "ws-b\n"))
+			assert.Equal(t, 1, code, "another workspace's name is still a hit")
+			assert.Equal(t, "1:1 workspace: ws-b\n", out)
+		})
+	}
+}
