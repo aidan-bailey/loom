@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -709,6 +710,25 @@ func TestProbeWorktreeDirty_SeesPastGitsCaches(t *testing.T) {
 
 		assert.True(t, probeWorktreeDirty(wt))
 	})
+}
+
+// TestProbeWorktreeDirty_LeavesTheIndex: the probe runs over trees that
+// may be someone's work, so it must not write to them.
+func TestProbeWorktreeDirty_LeavesTheIndex(t *testing.T) {
+	f := newLeftTreeFixture(t)
+	wt := f.add(t, "x")
+	runGit(t, wt, "update-index", "--force-untracked-cache")
+	gitStatus(t, wt)
+	index := filepath.Join(filepath.Dir(worktreeLockFile(t, wt)), "index")
+	before, err := os.ReadFile(index)
+	require.NoError(t, err)
+	require.Contains(t, string(before), "UNTR", "fixture: the index has an untracked cache")
+
+	assert.False(t, probeWorktreeDirty(wt))
+
+	after, err := os.ReadFile(index)
+	require.NoError(t, err)
+	assert.True(t, bytes.Equal(before, after), "the probe wrote the index")
 }
 
 // gitStatus is `git status --porcelain` as the user's settings have it.

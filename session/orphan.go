@@ -133,6 +133,9 @@ var probeWorktreeDirty = func(worktreePath string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), orphanProbeTimeout)
 	defer cancel()
 	cmd := internalexec.GitCommand(ctx, worktreePath, git.DirtyStatusArgs()...)
+	// Only a look: a status otherwise takes index.lock and writes the index
+	// back, here without the untracked cache its arguments turn off.
+	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
