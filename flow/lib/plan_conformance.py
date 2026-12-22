@@ -69,7 +69,7 @@ def added_lines(root: Path, base: str, head: str) -> dict[str, list[int]]:
     """The non-blank lines the diff adds, per file, numbered in the file at HEAD."""
     out = subprocess.run(
         ["git", "-C", str(root), "diff", "--unified=0", "--no-color", "--no-ext-diff", base, head],
-        capture_output=True, text=True, check=True,
+        capture_output=True, text=True, errors="replace", check=True,
     ).stdout
     added: dict[str, list[int]] = {}
     path: str | None = None

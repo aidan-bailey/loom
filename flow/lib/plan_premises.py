@@ -26,7 +26,12 @@ Flags, per story:
            text in a file) whose name a generated file already declares: a
            generator that gathers every module's types into one file (the
            profile's `generated` globs) writes both names there, and they
-           clash. premise-check decides whether the new type reaches it.
+           clash. premise-check decides whether the new type reaches it. A
+           TypeScript or JavaScript block (its fence's first word, else its
+           file's extension) is compared only with generated TypeScript and
+           JavaScript; any other block with every generated file. Third-party
+           code (a top-level `vendor/` or `third_party/`, any `node_modules/`)
+           is not compared.
 
 Not flagged, only counted: "current" blocks found away from the lines the plan
 names (developers find a block by its text), and prose paths outside the
@@ -54,7 +59,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_plan import CODE_RE, FENCE_RE, H2_RE, STORY_RE, TASK_RE, repo_root  # noqa: E402
 from flowconf import COMMON_LOCKFILES, FlowError, glob_match, optional_profile  # noqa: E402
-from langs import COMMON_NAMES, DEF_RES, EXTENSIONS  # noqa: E402
+from langs import COMMON_NAMES, DEF_RES, EXTENSIONS, is_script  # noqa: E402
 
 FILES_ITEM_RE = re.compile(r"^\s*[-*]\s+(Create|Modify|Test|Delete)\b[^:`]*:\s*(.*)$")
 STORY_FILES_RE = re.compile(r"^\s*[-*]\s+\*\*Files:\*\*\s*(.*)$")
@@ -72,6 +77,8 @@ TYPE_RES = (
     re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|union|trait|type)\s+(\w+)"),
     re.compile(r"^(?:export\s+)?(?:declare\s+)?(?:const\s+)?(?:abstract\s+)?(?:type|interface|enum|class)\s+([\w$]+)"),
 )
+# Top-level directories of other projects' code, which no generator of this repo writes into.
+THIRD_PARTY_DIRS = frozenset({"vendor", "third_party"})
 # A rewrapped block must squeeze to at least this many characters to match: `}` is everywhere.
 MIN_SQUEEZED = 40
 
@@ -218,6 +225,15 @@ def type_names(lines: list[str], top_only: bool) -> dict[str, int]:
                 names.setdefault(match.group(1), n)
                 break
     return names
+
+
+def third_party(path: str) -> bool:
+    parts = path.split("/")
+    return parts[0] in THIRD_PARTY_DIRS or "node_modules" in parts
+
+
+def extension(path: str) -> str:
+    return posixpath.splitext(path)[1][1:]
 
 
 def definition_line(lines: list[str], name: str) -> int | None:
@@ -452,7 +468,7 @@ class Checker(Walker):
         super().__init__(plan, tree, wanted)
         self.verbose = verbose
         self.generated = generated
-        self._generated_types: dict[str, tuple[str, int]] | None = None
+        self._generated_types: dict[str, list[tuple[str, int]]] | None = None
         self.planned_top = {p.split("/", 1)[0] for p in self.planned}
         self.reports = {sid: StoryReport(sid, line) for sid, line in plan.stories}
         self.preamble = StoryReport("preamble", 1)
@@ -501,24 +517,25 @@ class Checker(Walker):
         if kind == "current":
             return self.check_current(report, start, intro, block)
         if kind in ("replace", "add", "new"):
-            self.check_generated(report, start, intro, block, kind)
+            self.check_generated(report, start, intro, block, kind, lang)
         if kind in ("replace", "add"):
             self.check_addition(report, start, intro, block, kind)
         return None
 
-    def generated_types(self) -> dict[str, tuple[str, int]]:
-        """Each type the tree's generated files declare (the profile's `generated` globs, lockfiles aside), with its file and line."""
+    def generated_types(self) -> dict[str, list[tuple[str, int]]]:
+        """Each type the tree's generated files declare (the profile's `generated` globs, lockfiles and
+        third-party code aside), with every file and line declaring it, in path order."""
         if self._generated_types is None:
-            found: dict[str, tuple[str, int]] = {}
+            found: dict[str, list[tuple[str, int]]] = {}
             for path in sorted(self.tree.paths):
-                if posixpath.basename(path) in COMMON_LOCKFILES or not glob_match(path, self.generated):
+                if posixpath.basename(path) in COMMON_LOCKFILES or third_party(path) or not glob_match(path, self.generated):
                     continue
                 for name, at in type_names(self.tree.lines(path) or [], top_only=False).items():
-                    found.setdefault(name, (path, at))
+                    found.setdefault(name, []).append((path, at))
             self._generated_types = found
         return self._generated_types
 
-    def check_generated(self, report: StoryReport, start: int, intro: str, block: list[str], kind: str) -> None:
+    def check_generated(self, report: StoryReport, start: int, intro: str, block: list[str], kind: str, lang: str) -> None:
         """A block a step adds: does it declare a type whose name a generated file already declares?"""
         if not self.generated:
             return
@@ -527,11 +544,16 @@ class Checker(Walker):
             return
         replaced = self.pending[0] if kind == "replace" and self.pending else set()
         known = self.generated_types()
-        clashes = [
-            f"`{name}` ({known[name][0]}:{known[name][1]})"
-            for name in type_names(block, top_only=True)
-            if name not in replaced and name in known
-        ]
+        words = lang.split()
+        script = is_script(words[0] if words else extension(target or ""))
+        clashes = []
+        for name in type_names(block, top_only=True):
+            if name in replaced:
+                continue
+            # A TypeScript or JavaScript name reaches only a generator's TypeScript and JavaScript.
+            found = [(path, at) for path, at in known.get(name, []) if not script or is_script(extension(path))]
+            if found:
+                clashes.append(f"`{name}` ({found[0][0]}:{found[0][1]})")
         if clashes:
             report.flags.append(Flag(start, "generated", f"adds {', '.join(clashes)}, already declared in a generated file"))
 

@@ -213,6 +213,15 @@ class PlanConformanceTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 2)
 
+    def test_a_diff_that_is_not_utf8_is_read(self):
+        # A Latin-1 byte: git shows the file as text, and a strict decode of the diff would end the run.
+        sys.path.insert(0, str(SCRIPT.parent))
+        from plan_conformance import added_lines
+
+        (self.root / "docs/latin1.txt").write_bytes(b"caf\xe9\n")
+        self.commit("story 1")
+        self.assertEqual(added_lines(self.root, self.base, self.rev()), {"docs/latin1.txt": [1]})
+
     def test_go_sum_and_flake_lock_are_common_lockfiles(self):
         sys.path.insert(0, str(SCRIPT.parent))
         from plan_conformance import is_generated

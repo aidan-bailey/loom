@@ -299,6 +299,9 @@ GENERATED_PLAN = textwrap.dedent(
 )
 
 
+GO_FRAME = "type ChartFrame struct {\n"
+
+
 class GeneratedClashTest(PlanPremisesTest):
     """A type a step adds whose name a generated file (the profile's `generated` globs) already declares."""
 
@@ -347,6 +350,93 @@ class GeneratedClashTest(PlanPremisesTest):
             code, out = self.run_script(*args)
             self.assertEqual(code, 1, (args, out))
             self.assertIn("generated adds `ChartFrame` (app/bindings.ts:2)", out, args)
+
+    def generate(self, files, globs=("gen/**",)):
+        """Write generated files and point the profile's `generated` globs at them."""
+        self.profile(f"schema = 1\ngenerated = {list(globs)!r}\n")
+        for path, text in files.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text(text)
+
+    def plan_creating(self, path, fence, code):
+        """A plan of one step that creates `path` from a block fenced with `fence`."""
+        self.plan.write_text(textwrap.dedent(
+            f"""\
+            # Plan
+
+            ## Story 1: Charts
+
+            - **Developer:** intermediate-dev
+            - **Files:** `{path}`
+            - **Interfaces:** none
+            - **Verify:** `true`
+
+            ### Task 1.1: The chart
+
+            **Files:**
+            - Create: `{path}`
+
+            Create `{path}`:
+
+            {FENCE}{fence}
+            {code}
+            {FENCE}
+            """
+        ))
+
+    def assert_no_clash(self):
+        code, out = self.run_script()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("generated", out)
+
+    def assert_clash(self, path):
+        code, out = self.run_script()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"generated adds `ChartFrame` ({path}:1), already declared in a generated file", out)
+        return out
+
+    def test_a_typescript_block_is_not_compared_with_generated_go(self):
+        self.generate({"gen/types.go": GO_FRAME})
+        # Only the fence's first word names the language.
+        for fence in ("ts", 'ts title="chart"'):
+            self.plan_creating("web/chart.ts", fence, "export interface ChartFrame {}")
+            self.assert_no_clash()
+
+    def test_a_rust_block_is_compared_with_every_generated_language(self):
+        declarations = {
+            "gen/a.ts": "export type ChartFrame = { bars: number };\n",
+            "gen/a.py": "class ChartFrame:\n",
+            "gen/a.go": GO_FRAME,
+        }
+        for path, text in declarations.items():
+            self.generate({path: text})
+            self.assert_clash(path)
+            (self.root / path).unlink()
+
+    def test_a_go_file_does_not_hide_the_typescript_one(self):
+        self.generate({"gen/a.go": GO_FRAME, "gen/b.ts": "export type ChartFrame = { bars: number };\n"})
+        self.plan_creating("web/chart.tsx", "tsx", "export interface ChartFrame {}")
+        self.assertNotIn("gen/a.go", self.assert_clash("gen/b.ts"))
+
+    def test_a_block_with_no_fence_word_takes_its_files_language(self):
+        self.generate({"gen/types.go": GO_FRAME})
+        self.plan_creating("web/chart.ts", "", "export interface ChartFrame {}")
+        self.assert_no_clash()
+
+    def test_a_block_of_unknown_language_is_compared_with_everything(self):
+        self.generate({"gen/types.go": GO_FRAME})
+        self.plan_creating("notes/chart.txt", "", "export interface ChartFrame {}")
+        self.assert_clash("gen/types.go")
+
+    def test_third_party_code_is_not_compared(self):
+        for path in ("vendor/x/a.go", "third_party/x/a.go", "web/node_modules/x/a.ts"):
+            self.generate({path: GO_FRAME}, globs=("vendor/**", "third_party/**", "web/node_modules/**"))
+            self.assert_no_clash()
+            (self.root / path).unlink()
+
+    def test_a_vendor_dir_below_the_top_level_is_compared(self):
+        self.generate({"src/vendor/a.go": GO_FRAME}, globs=("src/**",))
+        self.assert_clash("src/vendor/a.go")
 
     # The inherited fixtures' tests don't apply to this plan.
     test_flags_each_kind_of_broken_premise = None
