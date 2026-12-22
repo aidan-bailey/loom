@@ -277,7 +277,7 @@ A session an older loom paused (it removed the worktree on pause) is resumed by 
 5. Instance removed from storage
 6. Claude's temp dir is archived (a paused session's archive simply stays)
 
-A worktree whose work can't be kept stays, with its branch, and comes back as a recoverable entry the next time the loom daemon starts. If the tmux session can't be ended, the kill fails and nothing is deleted. A directory git no longer tracks as a worktree, or one whose repository is gone, is left on disk and named in a notice, since it may hold the only copy of the work.
+A worktree whose work can't be kept stays, with its branch, and comes back as a recoverable entry the next time the loom daemon starts. If the tmux session can't be ended, the kill fails and nothing is deleted. A directory git no longer tracks as a worktree, or one whose repository is gone, is left on disk and named in a notice, since it may hold the only copy of the work. If its repository is gone or has moved, it comes back as a recoverable entry too.
 
 There is one more state that appears only after a crash or lost state
 file: **Recoverable** (`⟲`) — a worktree found on disk that Loom isn't

@@ -652,12 +652,13 @@ func (g *GitWorktree) cleanup(deleteBranch, toTrash, keepEntry bool) (err error)
 
 	// The repository is gone: there is no registration to prune and no
 	// branch to delete, and the tree, if still on disk, may hold the only
-	// copy of the work. Leave it and say so, so the kill can finish.
+	// copy of the work. Leave it and say so, so the kill can finish; its
+	// title stays beside it for the row it comes back as.
 	if g.RepoGone() {
-		removeTitleSidecar(g.worktreePath)
 		if _, err := os.Lstat(g.worktreePath); err == nil {
 			return &LeftoverDirError{Path: g.worktreePath, Err: fmt.Errorf("its repository %s is gone", g.repoPath)}
 		}
+		removeTitleSidecar(g.worktreePath)
 		return nil
 	}
 

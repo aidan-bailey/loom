@@ -486,6 +486,7 @@ func TestCleanup_ARepositoryThatIsGoneLeavesTheTreeAndSaysSo(t *testing.T) {
 	t.Run("the tree is still there", func(t *testing.T) {
 		configDir, repoDir, worktreePath, branchName := setupTestRepoWithWorktree(t)
 		require.NoError(t, os.WriteFile(filepath.Join(worktreePath, "work.txt"), []byte("wip"), 0o644))
+		require.NoError(t, os.WriteFile(worktreePath+worktreeTitleSidecarSuffix, []byte("Gone!"), 0o644))
 		require.NoError(t, os.RemoveAll(repoDir))
 		gw := NewGitWorktreeFromStorage(repoDir, worktreePath, "gone", branchName, "", false, configDir)
 
@@ -496,14 +497,17 @@ func TestCleanup_ARepositoryThatIsGoneLeavesTheTreeAndSaysSo(t *testing.T) {
 		assert.Equal(t, worktreePath, left.Path)
 		assert.Contains(t, err.Error(), repoDir)
 		assert.FileExists(t, filepath.Join(worktreePath, "work.txt"))
+		assert.FileExists(t, worktreePath+worktreeTitleSidecarSuffix, "the row it comes back as needs its title")
 	})
 	t.Run("no tree either", func(t *testing.T) {
 		configDir, repoDir, worktreePath, branchName := setupTestRepoWithWorktree(t)
+		require.NoError(t, os.WriteFile(worktreePath+worktreeTitleSidecarSuffix, []byte("Gone!"), 0o644))
 		require.NoError(t, os.RemoveAll(repoDir))
 		require.NoError(t, os.RemoveAll(worktreePath))
 		gw := NewGitWorktreeFromStorage(repoDir, worktreePath, "gone", branchName, "", false, configDir)
 
 		assert.NoError(t, gw.Cleanup())
+		assert.NoFileExists(t, worktreePath+worktreeTitleSidecarSuffix)
 	})
 }
 
