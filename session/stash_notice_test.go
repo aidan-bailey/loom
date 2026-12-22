@@ -77,7 +77,8 @@ func stashEdit(t *testing.T, gw *git.GitWorktree, body string) string {
 
 // TestKill_UndroppableStashIsANotice: a paused session's stash that Kill
 // cannot drop used to reach only loom.log. The kill itself succeeded, so it
-// is a notice, and it names the stash.
+// is a notice, and it names the stash, beside the refs the kill keeps the
+// stash and the worktree's own edit under.
 func TestKill_UndroppableStashIsANotice(t *testing.T) {
 	inst := newTestPausableInstance(t)
 	sha := stashEdit(t, inst.getGitWorktree(), "paused edit\n")
@@ -87,9 +88,11 @@ func TestKill_UndroppableStashIsANotice(t *testing.T) {
 
 	err := inst.Kill()
 
-	n, ok := OnlyNotice(err)
-	require.True(t, ok, "an undroppable stash must be reported as a notice: %v", err)
-	assert.Contains(t, n.Error(), sha)
+	lines := noticeLines(t, err)
+	require.Len(t, lines, 3)
+	assert.Contains(t, lines[0], "kept pause-test's paused stash as refs/loom/killed/")
+	assert.Contains(t, lines[1], "killed pause-test, but could not drop its paused stash "+sha+" from `git stash list`: ")
+	assert.Contains(t, lines[2], "kept pause-test's uncommitted work as refs/loom/killed/")
 	assert.False(t, inst.Started(), "the kill itself went through")
 	assert.NoDirExists(t, dir)
 }

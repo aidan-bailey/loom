@@ -121,9 +121,9 @@ func (m *Model) killInst(ws *Workspace, selected *session.Instance) (pre func(),
 			}
 		}
 
-		// A notice is what the kill could not finish but the user must see
-		// (a stash entry it could not drop); it reaches them whatever else
-		// happened. A notice alone means the kill itself succeeded.
+		// A notice is what the user must see of the kill: where it kept their
+		// work, or what it left (a worktree, a stash entry). It reaches them
+		// whatever else happened, and alone it means the kill succeeded.
 		var notice error
 		if err := selected.Kill(); err != nil {
 			if n, ok := session.NoticeIn(err); ok {
@@ -162,7 +162,8 @@ func (m *Model) killInst(ws *Workspace, selected *session.Instance) (pre func(),
 			}
 		}
 
-		// Past this point tmux + worktree + branch are gone. Reverting
+		// Past this point tmux + worktree + branch are gone, or left as the
+		// notice says, for the next load to offer again. Reverting
 		// status on a storage error would leave a zombie in the list
 		// (Ready/Running with no backing resources); return KillResult
 		// regardless so the TUI matches reality.

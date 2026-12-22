@@ -692,6 +692,18 @@ func (g *GitWorktree) IsDirty() (bool, error) {
 	return len(output) > 0, nil
 }
 
+// MergeAutostash is the commit that holds the edits a stopped merge set aside
+// in this worktree (merge.autoStash), "" when there is none or git can't say.
+// Only an intact worktree answers for itself: in a directory without a .git,
+// git answers for the repository around it.
+func (g *GitWorktree) MergeAutostash() string {
+	out, err := g.runGitStdout(g.worktreePath, "rev-parse", "--verify", "--quiet", "MERGE_AUTOSTASH")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
 // IsBranchCheckedOut checks if the instance branch is currently checked out
 func (g *GitWorktree) IsBranchCheckedOut() (bool, error) {
 	output, err := g.runGitCommand(g.repoPath, "branch", "--show-current")

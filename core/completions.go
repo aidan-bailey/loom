@@ -62,10 +62,11 @@ type RecoverResult struct {
 	Err         error
 }
 
-// KillResult is a finished kill (Kill): tmux, worktree and branch are
-// gone, or best-effort gone with the failure logged. Notice is what the
-// kill could not finish but the user must see (a stash entry it could
-// not drop).
+// KillResult is a finished kill (Kill): the tmux session is gone, and so
+// are the worktree and the branch unless Notice says they were left. Notice
+// is what the user must see of it: the refs their work was kept under, a
+// worktree or a branch whose work could not be, a stash entry that could not
+// be dropped.
 type KillResult struct {
 	Instance *session.Instance
 	Title    string

@@ -270,16 +270,23 @@ func TestInstance_StashRefSurvivesSnapshotRoundTrip(t *testing.T) {
 
 // TestInstance_KillDropsLeftoverStash guards against a pending stash (an
 // older build's pause left one) leaking on the shared refs/stash stack
-// forever when the user kills it (D) instead of resuming.
+// forever when the user kills it (D) instead of resuming. Its commit, often
+// the only copy of the work, moves to a killed ref first, which the kill's
+// notice names.
 func TestInstance_KillDropsLeftoverStash(t *testing.T) {
 	inst := newTestPausableInstance(t)
 	gw := pauseLikeAnOlderBuild(t, inst, map[string]string{"dirty.txt": "uncommitted\n"})
-	repoPath := gw.GetRepoPath()
-	require.NotEmpty(t, gw.GetStashRef())
+	repoPath, stash := gw.GetRepoPath(), gw.GetStashRef()
+	require.NotEmpty(t, stash)
 
 	// Kill needs isStarted()==true, which Pause leaves it as (the
 	// instance is Paused, not un-started).
-	require.NoError(t, inst.Kill())
+	lines := noticeLines(t, inst.Kill())
+
+	ref, sha := onlyRef(t, repoPath)
+	assert.Equal(t, stash, sha)
+	require.Len(t, lines, 1)
+	assert.Contains(t, lines[0], "kept pause-test's paused stash as "+ref)
 
 	out, err := exec.Command("git", "-C", repoPath, "stash", "list").CombinedOutput()
 	require.NoError(t, err)

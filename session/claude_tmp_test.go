@@ -896,7 +896,7 @@ func TestPause_LeavesALockedTreeAsItIs(t *testing.T) {
 
 // TestKill_RefusesALockedTreeBeforeItClosesAnything: Cleanup refuses a tree
 // the user locked, but by then Kill has closed the agent's tmux session and
-// dropped the pending stash. Checked first, a refused kill leaves the agent
+// taken the pending stash off the list. Checked first, a refused kill leaves the agent
 // running, the stash listed, and the instance as it was, ready for a retry
 // once the lock is gone.
 func TestKill_RefusesALockedTreeBeforeItClosesAnything(t *testing.T) {
@@ -907,7 +907,7 @@ func TestKill_RefusesALockedTreeBeforeItClosesAnything(t *testing.T) {
 	gw, ts := inst.getGitWorktree(), inst.getTmuxSession()
 	wt, repo := gw.GetWorktreePath(), gw.GetRepoPath()
 	dir := claudeTempDir(t, root, wt)
-	// A paused instance's pending stash, which a kill drops.
+	// A paused instance's pending stash, which a kill moves to a killed ref.
 	require.NoError(t, os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("uncommitted"), 0o644))
 	sha, err := gw.StashChanges("[loom] test stash")
 	require.NoError(t, err)
@@ -930,7 +930,10 @@ func TestKill_RefusesALockedTreeBeforeItClosesAnything(t *testing.T) {
 	assert.Empty(t, archivedZips(t, inst))
 
 	gitIn(t, repo, "worktree", "unlock", wt)
-	require.NoError(t, inst.Kill(), "once the lock is gone, the kill goes through")
+	lines := noticeLines(t, inst.Kill()) // once the lock is gone, the kill goes through
+	require.Len(t, lines, 2)
+	assert.Contains(t, lines[0], "'s paused stash as refs/loom/killed/")
+	assert.Contains(t, lines[1], "'s uncommitted work as refs/loom/killed/")
 	assert.NoDirExists(t, wt)
 	assert.NoDirExists(t, dir)
 	assert.Len(t, archivedZips(t, inst), 1)

@@ -117,7 +117,8 @@ func TestKill_LockedWorktreeKeepsTheRowAndShowsTheRemedy(t *testing.T) {
 // session". Kill used to report the failure, which a discard turns into
 // OpFailed (the row kept, "discard failed"); an answered "no such session"
 // is the state a kill is after, so the discard now completes: the worktree
-// is removed and the branch kept.
+// is removed, its uncommitted work kept under a killed ref the notice names,
+// and the branch kept.
 func TestKill_DiscardsARecoverableOrphanWhoseTmuxSessionIsGone(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -169,6 +170,7 @@ func TestKill_DiscardsARecoverableOrphanWhoseTmuxSessionIsGone(t *testing.T) {
 				t.Fatalf("the discard failed (%s): %v", failed.Op, failed.Err)
 			}
 			require.IsType(t, KillResult{}, res)
+			assert.ErrorContains(t, res.(KillResult).Notice, "kept x's uncommitted work as refs/loom/killed/u-x-")
 			assert.NoDirExists(t, wt, "the worktree is removed")
 			out, err := exec.Command("git", "-C", repo, "branch", "--list", "u/x").Output()
 			require.NoError(t, err)
@@ -177,6 +179,105 @@ func TestKill_DiscardsARecoverableOrphanWhoseTmuxSessionIsGone(t *testing.T) {
 				assert.NoError(t, tmux.Command(context.Background(), "has-session",
 					"-t", tmux.SessionTarget("bystander")).Run(), "an unrelated session is left running")
 			}
+		})
+	}
+}
+
+// TestKill_ALeftTreeComesBack: a kill that can't keep a worktree's work
+// leaves the tree, and the next load must offer it, though it reads clean or
+// git can't read it at all. A load deletes a leftover tree that reads clean
+// and drops one git rejects, so the kill marks the ones it leaves. Killing
+// the recoverable row leaves the tree again.
+func TestKill_ALeftTreeComesBack(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// spoil makes the tree one the kill must leave.
+		spoil func(t *testing.T, repo, wt string)
+		// unmarked checks what a load does with the same tree, no row
+		// claiming it, once its marker is gone.
+		unmarked func(t *testing.T, wt string, got RecoverySummary)
+	}{
+		{
+			name: "a tree that reads clean",
+			spoil: func(t *testing.T, _, wt string) {
+				lib := filepath.Join(wt, "lib")
+				require.NoError(t, os.Mkdir(lib, 0o755))
+				runGit(t, lib, "init", "-q")
+				require.NoError(t, os.WriteFile(filepath.Join(lib, "own.txt"), []byte("own"), 0o644))
+				runGit(t, lib, "add", ".")
+				runGit(t, lib, "commit", "-qm", "on no remote")
+				runGit(t, wt, "add", "lib")
+				runGit(t, wt, "commit", "-qm", "a gitlink")
+				out, err := exec.Command("git", "-C", wt, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none").Output()
+				require.NoError(t, err)
+				require.Empty(t, string(out), "fixture: the tree reads clean")
+			},
+			unmarked: func(t *testing.T, wt string, got RecoverySummary) {
+				assert.Equal(t, 1, got.Cleaned, "without its marker it is a stale leftover")
+				assert.NoDirExists(t, wt)
+			},
+		},
+		{
+			name: "a tree git rejects",
+			spoil: func(t *testing.T, repo, wt string) {
+				require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "worktrees", filepath.Base(wt), "HEAD"), nil, 0o644))
+				require.Error(t, exec.Command("git", "-C", wt, "rev-parse", "HEAD").Run(), "fixture: git can't read it")
+			},
+			unmarked: func(t *testing.T, wt string, got RecoverySummary) {
+				assert.Zero(t, got.Cleaned+got.Review, "without its marker no row shows it")
+				assert.DirExists(t, wt)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateTmux(t)
+			repo := gitRepo(t)
+			cfgDir := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(cfgDir, "worktrees", "u"), 0o755))
+			wt := filepath.Join(cfgDir, "worktrees", "u", "x_18be000000000001")
+			runGit(t, repo, "worktree", "add", "-b", "u/x", wt)
+			tc.spoil(t, repo, wt)
+			inst, err := session.FromInstanceData(session.InstanceData{
+				SchemaVersion: session.CurrentSchemaVersion,
+				Title:         "x", Status: session.Paused, Program: "claude",
+				Worktree: session.GitWorktreeData{RepoPath: repo, WorktreePath: wt, BranchName: "u/x", SessionName: "x"},
+			}, cfgDir)
+			require.NoError(t, err)
+			ws := storedWorkspace(t, "a")
+			ws.add(inst)
+			m := NewForTest(Options{})
+			m.SetWorkspacesForTest(ws)
+
+			killLeaves := func(inst *session.Instance) {
+				t.Helper()
+				pre, job := m.killInst(ws, inst)
+				pre()
+				res, ok := job().(KillResult)
+				require.True(t, ok, "the kill finishes")
+				assert.ErrorContains(t, res.Notice, "killed x, but left its worktree "+wt+" and branch u/x, because ")
+				assert.Empty(t, res.Trash)
+				m.Deliver(res)
+				assert.Empty(t, ws.instances(), "the row is gone until the next load")
+				assert.DirExists(t, wt)
+			}
+			load := func() RecoverySummary {
+				return m.reconcileOrphans(ws, cfgDir, "true", cmd2.MakeExecutor())
+			}
+
+			killLeaves(inst)
+			for range 2 {
+				got := load()
+				assert.Equal(t, 1, got.Review)
+				assert.Zero(t, got.Cleaned)
+				row := ws.byTitle("x")
+				require.NotNil(t, row, "the tree comes back")
+				assert.Equal(t, session.Recoverable, row.GetStatus())
+				assert.Equal(t, "u/x", row.ToInstanceData().Worktree.BranchName)
+				killLeaves(row)
+			}
+
+			require.NoError(t, os.Remove(wt+".loom-left"))
+			tc.unmarked(t, wt, load())
 		})
 	}
 }
