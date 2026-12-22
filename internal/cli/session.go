@@ -37,13 +37,15 @@ func newSessionCmd() *cobra.Command {
 	}
 	cmd.PersistentFlags().StringVarP(&workspace, "workspace", "w", "",
 		"Registered workspace (default: the one whose repository holds the current directory)")
+	kill := newSessionOpCmd(&workspace, "kill", "Kill a session: its agent, tmux session and worktree", "Killed", true,
+		func(d *client, id core.InstanceID, req core.ReqID) { d.Kill(id, req) })
+	kill.Long = killHelp
 	cmd.AddCommand(
 		newSessionListCmd(&workspace),
 		newSessionNewCmd(&workspace),
 		newSessionSendCmd(&workspace),
 		newSessionInterruptCmd(&workspace),
-		newSessionOpCmd(&workspace, "kill", "Kill a session: its agent, tmux session and worktree", "Killed", true,
-			func(d *client, id core.InstanceID, req core.ReqID) { d.Kill(id, req) }),
+		kill,
 		newSessionOpCmd(&workspace, "pause", "Pause a session: its agent stops; its worktree and branch are kept", "Paused", false,
 			func(d *client, id core.InstanceID, req core.ReqID) { d.Pause(id, req) }),
 		newSessionOpCmd(&workspace, "resume", "Resume a paused session", "Resumed", false,
@@ -51,6 +53,11 @@ func newSessionCmd() *cobra.Command {
 	)
 	return cmd
 }
+
+// killHelp is what `loom session kill --help` says a kill removes and keeps.
+const killHelp = `Kill a session: its agent, its tmux session, its worktree and the branch loom made for it.
+
+Uncommitted work, and commits that nothing else holds, are kept under refs/loom/killed/ for 30 days: the command prints each ref and the git command that brings its work back. Ignored files are not kept. A worktree whose work can't be kept is left in place, and the command says why.`
 
 // loomErrors marks c's errors from here on as loom's, not usage mistakes:
 // main prints them once, with no usage text after them, as it does the

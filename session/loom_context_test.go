@@ -188,3 +188,17 @@ func TestLoomContext_TheFlowFragmentKeepsOnlyWhatIsGeneralToFlow(t *testing.T) {
 		assert.NotContains(t, flow, gone)
 	}
 }
+
+// An agent told that a kill deletes everything, or nothing, acts on it: both
+// texts that name a kill say what it keeps and what it doesn't.
+func TestLoomContext_SaysWhatAKillKeeps(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, WriteLoomContextFiles(dir, false))
+	b, err := os.ReadFile(filepath.Join(dir, "claude-loom-context.md"))
+	require.NoError(t, err)
+	text := string(b)
+
+	assert.Contains(t, text, "ignored files are lost, and work never committed or merged stays for 30 days under a git ref.")
+	assert.Contains(t, text, "removes that session's worktree, ignored files included, and the branch loom made for it, and keeps uncommitted and unmerged work under a git ref for 30 days;")
+	assert.NotContains(t, text, "whatever was never merged or pushed")
+}

@@ -226,3 +226,45 @@ func TestSendHold_ThePromptOverlayKeepsItsText(t *testing.T) {
 	assert.Empty(t, m.pending, "and nothing was sent")
 	assert.Contains(t, m.errBox.String(), "still sending the last prompt to a")
 }
+
+// TestKillPrompt_SaysWhatADiscardKeeps: discarding a recoverable session
+// loses no uncommitted work, so its question must not say it does. A plain
+// kill's question is unchanged.
+func TestKillPrompt_SaysWhatADiscardKeeps(t *testing.T) {
+	ask := func(t *testing.T, m *home) string {
+		t.Helper()
+		_, _ = runKillSelected(m)
+		co := m.confirmation()
+		require.NotNil(t, co, "fixture: the kill asks first")
+		co.SetWidth(200)
+		return co.Render()
+	}
+
+	t.Run("a recoverable session", func(t *testing.T) {
+		m := homeWithAppState(t)
+		orphan, err := session.FromInstanceData(session.InstanceData{
+			Title: "orphan", Status: session.Recoverable, Program: "claude",
+		}, t.TempDir())
+		require.NoError(t, err)
+		m.ws().AddForTest(orphan)
+		m.syncViews()
+		selectIn(m, m.list, orphan)
+
+		asked := ask(t, m)
+
+		assert.Contains(t, asked, "Discard recoverable session 'orphan'? Uncommitted changes are kept under a git ref; the branch stays.")
+		assert.NotContains(t, asked, "lost")
+	})
+
+	t.Run("an ordinary session", func(t *testing.T) {
+		m := homeWithAppState(t)
+		inst := addReadyInstance(t, m)
+		m.syncViews()
+		selectIn(m, m.list, inst)
+
+		asked := ask(t, m)
+
+		assert.Contains(t, asked, "Kill session 'a'?")
+		assert.NotContains(t, asked, "Discard")
+	})
+}

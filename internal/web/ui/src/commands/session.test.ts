@@ -256,7 +256,7 @@ describe("session.kill", () => {
       title: "Kill this session?",
       body: [
         "It ends tmux session loom_login.",
-        "It force-removes worktree /work/login, discarding its uncommitted changes. Commit first to keep them.",
+        "It force-removes worktree /work/login. Uncommitted changes, and commits on no other branch, are kept under a git ref for 30 days; ignored files are not.",
         "It deletes branch feat/login unless the session checked out an existing branch.",
       ].join("\n\n"),
       action: "Kill",
@@ -274,7 +274,7 @@ describe("session.kill", () => {
     expect(askedSheet().body).toBe(
       [
         "It ends the session's tmux session.",
-        "It force-removes the session's worktree, discarding its uncommitted changes. Commit first to keep them.",
+        "It force-removes the session's worktree. Uncommitted changes, and commits on no other branch, are kept under a git ref for 30 days; ignored files are not.",
         "It deletes branch feat/login unless the session checked out an existing branch.",
       ].join("\n\n"),
     );
@@ -286,7 +286,7 @@ describe("session.kill", () => {
     vi.mocked(askConfirm).mockResolvedValue(null);
     await runCommand(command("session.kill"), context(paused), undefined);
     const stash =
-      "If an older loom paused it, its worktree is gone and its changes may be in a stash, which Kill drops.";
+      "If an older loom paused it, its worktree is gone and its changes may be in a stash, which is kept the same way.";
     expect(askedSheet().body).toContain(stash);
 
     vi.mocked(askConfirm).mockClear();

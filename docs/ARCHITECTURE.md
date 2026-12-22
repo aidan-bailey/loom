@@ -99,7 +99,7 @@ Statuses: `Ready` (initial), `Loading` (setup in progress), `Running` (agent act
 3. **Running**: the agent works in its worktree; the TUI shows its live output and diff stats.
 4. **Pause**: saves a checkpoint, kills the tmux session (and the terminal pane's), archives Claude's temp dir and copies its chats; the worktree and branch stay as they are. Paused.
 5. **Resume**: rebuilds the worktree from the branch only when it is absent or gutted (no `.git`; leftovers moved aside), restores the stash, and starts a new tmux session. An intact worktree is never rebuilt: the agent is relaunched in place with its recovery flag, and a live session is reattached (`session/resume_decision.go:decideResume`). Running.
-6. **Kill**: cleans up the worktree, the tmux session and the branch, and removes the instance from storage.
+6. **Kill**: ends the tmux session, puts work nothing else holds under `refs/loom/killed/`, cleans up the worktree and the branch, and removes the instance from storage. A worktree whose work can't be kept stays, marked, and the next load offers it as Recoverable.
 
 The TUI starts each of these by a request naming the instance's `InstanceID` (`core/requests.go`: `Create` with `Start` for steps 1 and 2, `Pause`, `Resume` or `ResumeWith`, `Kill`, `Recover`); the model starts the job doing the blocking work (`core/ops.go`) and applies its result (`core/completions.go`).
 
@@ -153,7 +153,7 @@ All under `~/.loom/` (the global dir) or a workspace's `<repo>/.loom/`.
 | `land-queue.json` | The land queue: its entries (commit, branch, state, merge, checks and their runs, notes) and the next ID; written only by the model, atomically; one that fails to load or is a newer version is left alone and stops the queue for that workspace | [`docs/specs/land-queue.md`](specs/land-queue.md) |
 | `land-checkout/` | The merge's detached worktree, where the land queue merges a commit onto origin's base; outside `worktrees/`, so orphan discovery never walks it | [`docs/specs/land-queue.md`](specs/land-queue.md) |
 | `land-checks/<name>/` | One detached worktree per check, at the merge commit, kept between lands so untracked files such as `node_modules` stay; synced only while no job runs in it | [`docs/specs/land-queue.md`](specs/land-queue.md) |
-| `worktrees/` | Session worktrees, each with a `.loom-title` sidecar beside it | [`session/README.md`](../session/README.md) |
+| `worktrees/` | Session worktrees, each with a `.loom-title` sidecar beside it, and a `.loom-left` marker when a kill left it | [`session/README.md`](../session/README.md) |
 | `worktree-trash/` | Killed sessions' worktrees, moved aside and deleted in the background; leftovers are purged at the next load | [`session/README.md`](../session/README.md) |
 | `hooks/` | Per-instance Claude hook folders, each holding its launch's copy of the loom mod (`mod/`) | [`session/README.md`](../session/README.md) |
 | `archive/claude-tmp/` | Archived Claude temp dirs (or under `claude_tmp_archive_dir`) | [`session/README.md`](../session/README.md) |

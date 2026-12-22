@@ -151,7 +151,7 @@ func runKillSelected(m *home) (tea.Model, tea.Cmd) {
 	id, title := selected.ID, selected.Title
 	message := fmt.Sprintf("[!] Kill session '%s'?", selected.Title)
 	if selected.Status == session.Recoverable {
-		message = fmt.Sprintf("[!] Discard recoverable session '%s'? Uncommitted changes are lost; the branch is kept.", selected.Title)
+		message = fmt.Sprintf("[!] Discard recoverable session '%s'? Uncommitted changes are kept under a git ref; the branch stays.", selected.Title)
 	}
 	// The kill is a request (core.Model.Kill): its pre-step (Deleting) and
 	// its job both start when the user confirms, and the job reaches the

@@ -7,16 +7,34 @@ Read this before changing `session.Instance.Kill`, `Instance.Pause`, core's `kil
 core's `killInst` reads `Instance.Kill`'s error three ways:
 
 - **nil**: the kill is done. The record is deleted (`Storage.DeleteInstance`), the row leaves every workspace (`deliverKill`), and `KillResult.Trash`, when set, is deleted by a background job.
-- **only a `session.Notice`** (`OnlyNotice`): the kill is done, and the user must act on what the notice names: a stash entry it could not drop, or a directory left on disk because it may hold the only copy of work (`git.LeftoverDirError`): one git refused to remove as no valid worktree, or one whose repository is gone (`RepoGone`, which also spares `killInst` the checked-out-branch question git could never answer).
+- **only a `session.Notice`** (`OnlyNotice`): the kill is done, and the user must hear what the notice names: the refs their work was kept under, a worktree or a branch left because its work could not be kept ("What a kill keeps", below), a stash entry it could not drop, or a directory git disowns, left on disk because it may hold the only copy of work (`git.LeftoverDirError`): one git refused to remove as no valid worktree, or one whose repository is gone (`RepoGone`, which also spares `killInst` the checked-out-branch question git could never answer).
 - **anything else**: the kill was refused or did not finish. `killInst` returns `OpFailed`, the row reverts to its previous status, and `deliverOpFailed` saves the workspace, because every save made while the kill ran left the Deleting record out of `state.json` (`core.Persistable`).
 
 A session that never started (a script's `ctx:new_instance`) owns nothing, so `killInst` removes it without calling `Kill`; a `Recoverable` placeholder is started and takes the full cleanup.
 
 So return a plain error only when a retry can finish the job, and restore the instance for it (`Kill`'s `restore`). A kill once reported done whatever failed: the CLI printed "Killed", the record went, and the next load auto-cleaned a clean leftover tree, offered a dirty one for recovery without its launch options, or swept a still-running agent. A failure that a retry can never get past (a directory git will not remove, whatever the user does) must be a Notice, or `D` refuses forever.
 
+When the agent's session can't be closed and tmux doesn't say it is gone, Kill returns the error at once, before the hooks folder, the stash or git are touched: it used to delete the tree under an agent that might still be writing (`TestKill_AFailedCloseDeletesNothing`).
+
 Pause saves a checkpoint, the Loading status its caller set, before it closes the agent's session: reconcile crash-restarts a record saved Running over a dead session and an intact tree, which would undo a pause that crashed after the kill, but marks a Loading record Paused (`TestPause_SavesLoadingBeforeItStopsTheAgent`).
 
 Pause follows the same shape: once the agent is stopped and its files archived, the pause has happened, so a failed final save is a Notice on a `PauseResult`, not an `OpFailed` that would show a dead agent as Running.
+
+## What a kill keeps
+
+`Instance.Kill` runs its git half, `removeWorktree` (`session/instance_kill_keep.go`), after the agent's session and the terminal pane's shell are closed, so that nothing of the session's own writes into the tree meanwhile. The order is the point:
+
+1. `KeepStash`, then `DropStash`: the stash an older build's pause left goes under a killed ref before its entry goes. An entry the user dropped makes no ref; a ref that can't be made leaves the entry listed.
+2. `KeepWork` puts uncommitted changes, and commits nothing else holds, under `refs/loom/killed/`, or answers that something must stay.
+3. `Left`: the tree and the branch stay. Kill marks the tree (`MarkLeftTree`) and returns before `Cleanup`, the archives of Claude's files, and the removal of the MCP config and instructions, since the recovered session reads them. Without the marker the next load deletes a tree that reads clean, so a marker that can't be written is in the notice.
+4. `BranchStays`: `CleanupKeepingBranch`. There is no tree to leave, but the branch may be the only name its commits have.
+5. Otherwise `Cleanup`.
+
+`Refs` can come beside `Left` or `BranchStays`: report them all. A left tree has no row until its workspace loads again, and killing that row leaves it again while the reason holds (`TestKill_ALeftTreeComesBack`).
+
+Each notice is one line that puts what was kept and its ref first, because the TUI cuts it to the terminal's width. The ref and the path are quoted for a shell inside the commands only (`TestKill_CommandsSurviveASpaceInThePath`).
+
+A fixture with an uncommitted file, or a commit on no other branch, now gets a Notice from its kill: `require.NoError(t, inst.Kill())` fails on it.
 
 ## Saving from a job
 

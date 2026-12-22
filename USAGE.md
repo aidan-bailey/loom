@@ -271,12 +271,13 @@ A session an older loom paused (it removed the worktree on pause) is resumed by 
 
 **Running/Paused → Killed** (on kill, `D`):
 1. Tmux session destroyed
-2. Worktree removed (moved into `worktree-trash/` beside `worktrees/` and deleted in the background, so the kill does not wait on a large tree)
-3. Branch deleted (unless it existed before the session: one you selected at creation, or one an earlier session of the same title left behind)
-4. Instance removed from storage
-5. Claude's temp dir is archived (a paused session's archive simply stays)
+2. Uncommitted work, and commits nothing else holds, put under a git ref for 30 days ([Get back what a kill kept](#get-back-what-a-kill-kept))
+3. Worktree removed (moved into `worktree-trash/` beside `worktrees/` and deleted in the background, so the kill does not wait on a large tree)
+4. Branch deleted (unless it existed before the session: one you selected at creation, or one an earlier session of the same title left behind)
+5. Instance removed from storage
+6. Claude's temp dir is archived (a paused session's archive simply stays)
 
-A directory git no longer tracks as a worktree, or one whose repository is gone, is left on disk and named in a notice, since it may hold the only copy of the work.
+A worktree whose work can't be kept stays, with its branch, and comes back as a recoverable entry at the next load. If the tmux session can't be ended, the kill fails and nothing is deleted. A directory git no longer tracks as a worktree, or one whose repository is gone, is left on disk and named in a notice, since it may hold the only copy of the work.
 
 There is one more state that appears only after a crash or lost state
 file: **Recoverable** (`⟲`) — a worktree found on disk that Loom isn't
@@ -323,7 +324,7 @@ Use the workspace terminal for work that needs unrestricted access to the root c
 | `r` | Resume a paused session / recover an orphaned (`⟲`) session |
 | `R` | Resume a paused session with different launch options |
 | `p` | Push the branch's commits to origin (with confirmation) |
-| `D` | Kill selected session (with confirmation); on an orphaned (`⟲`) session: discard its worktree, keeping the branch |
+| `D` | Kill selected session (with confirmation); on an orphaned (`⟲`) session: discard its worktree, keeping the branch. Work nothing else holds is [kept](#get-back-what-a-kill-kept) |
 | `d` | Toggle diff overlay |
 | `f` | File explorer: fuzzy-find a file in the selected session's worktree and open it in `$VISUAL`/`$EDITOR` (else `vi`) |
 | `PgUp` / `PgDn` (or `Ctrl+U` / `Ctrl+D`), `Home` / `End` | Scroll the active pane (the diff when shown, else the agent pane or the inline-attached terminal) by a page / to the top or bottom |
@@ -562,7 +563,30 @@ Turning it off stops new automatic pushes; a push already running finishes, and 
 Select session → D → y (confirm)
 ```
 
-Destroys the tmux session, removes the worktree, and deletes the branch (unless it was pre-existing). This is irreversible.
+Destroys the tmux session, removes the worktree, and deletes the branch (unless it was pre-existing). Uncommitted work and commits that nothing else holds are kept for 30 days, as the next section says; ignored files (`.env`, build output) are gone for good.
+
+### Get Back What a Kill Kept
+
+A kill puts the work that only the session held under a private git ref in the repository, `refs/loom/killed/<branch>-<UTC time>`, and says so in a notice. That is its uncommitted changes (staged, unstaged and untracked files), its commits when no other branch, remote branch or tag holds them, the edits a stopped rebase or merge had set aside, and the stash an older loom's pause left. The TUI cuts the notice to one line; `loom session kill` and the web app show all of it, and the daemon's log (`~/.loom/logs/serve.log`) records each ref as `kill.kept`. Run these in the repository:
+
+```bash
+# List what kills kept
+git for-each-ref refs/loom/killed/
+
+# Uncommitted work, and stashes: into a new worktree, on the commit it was made on
+git worktree add --detach <path> <ref>^1 && git -C <path> stash apply --index <ref>
+
+# Commits: as a new branch
+git branch <new name> <ref>
+
+# Delete one you don't need
+git update-ref -d <ref>
+```
+
+- **For 30 days.** A kill that keeps something deletes the refs of kills over 30 days old.
+- **Not kept:** ignored files, and edits git was told to hide (`git update-index --assume-unchanged` or `--skip-worktree`).
+- **A worktree can be left instead.** When the work can't be kept whole, the worktree and its branch stay, and the notice says why: more than 1 GiB of changed files, a nested repository, submodule or worktree with work of its own, or a git that doesn't answer. It comes back as a `⟲` entry the next time the workspace loads, and discarding that entry leaves it again for as long as the reason holds. To delete it for good, with what is in it: `git worktree remove --force <path>`. If git refuses because it can't read the worktree, delete the directory yourself and run `git worktree prune`.
+- **`git push --mirror` sends these refs** to the remote. An ordinary push, `--all` included, doesn't.
 
 ### The Loom Daemon
 
@@ -852,14 +876,15 @@ and answers only phones you have paired.
   otherwise the card says Remote Control is off for it.
 - **Actions.** Kill, push and merge ask first, and the sheet names what
   happens (kill ends the tmux session, force-removes the worktree and
-  discards its uncommitted changes, so commit first to keep them, and deletes
-  the branch unless the session checked out an existing one; for a session
-  an older loom paused, which has no worktree, the stash it holds is dropped
-  too; push pushes the branch's commits and commits nothing; merge asks which
+  deletes the branch unless the session checked out an existing one;
+  uncommitted changes, commits on no other branch, and the stash of a session
+  an older loom paused are
+  [kept under a git ref](#get-back-what-a-kill-kept) for 30 days, ignored
+  files are not; push pushes the branch's commits and commits nothing; merge asks which
   session's branch to merge in).
   Push and merge work on a paused session as well.
   Pause and resume do not ask. An action the daemon refuses shows the
-  daemon's reason. A stash that kill or resume reports is always shown: it
+  daemon's reason. Work that kill or resume reports is always shown: it
   can be the only record of your work.
 - **Notifications.** Turn them on from the app's settings with a tap (iOS
   requires the tap, iOS 16.4 or later, and only for an app installed to the
@@ -1327,9 +1352,11 @@ tracking:
 
 - **Stale leftovers** (no live agent, no uncommitted changes) are removed
   automatically. A summary line reports the count — the branch itself is
-  never deleted by this cleanup.
+  never deleted by this cleanup. A worktree a kill left because it couldn't
+  keep its work is never removed this way, however clean it looks.
 - **Locked worktrees** are left alone: a worktree you locked with `git worktree lock` is never auto-cleaned (or removed by kill, which tells you to run `git worktree unlock`; pause leaves the tree and its lock alone). A worktree left locked "initializing" by an interrupted `git worktree add` is unlocked and cleaned once the lock is older than six minutes.
-- **Worktrees with a live agent or uncommitted work** appear in the
+- **Worktrees with a live agent or uncommitted work**, and those a kill
+  [left in place](#get-back-what-a-kill-kept), appear in the
   session list as recoverable entries, marked with an orange `⟲` icon.
 
 For a `⟲` entry you have two choices:
@@ -1338,8 +1365,9 @@ For a `⟲` entry you have two choices:
   the live agent if one is still running. If the session and worktree
   turn out to be gone, it is recovered as *paused* (branch preserved);
   press `r` again to resume it.
-- `D` — **discard**: remove the worktree. Uncommitted changes are lost,
-  but the branch is kept, so committed work survives.
+- `D` — **discard**: remove the worktree. The branch is kept, so committed
+  work survives, and uncommitted changes are
+  [kept under a git ref](#get-back-what-a-kill-kept). Ignored files are lost.
 
 Unactioned `⟲` entries are re-derived from disk and will reappear the
 next time the daemon starts until you recover or discard them.
@@ -1356,6 +1384,7 @@ stashed uncommitted work on pause (`[loom] stash from '<title>' …` in
 `git stash list`); resuming such a session re-applies it. If re-apply
 conflicts, the session returns to paused, the stash is preserved, and the
 error names the stash SHA so you can resolve it manually in the worktree.
+Killing one moves its stash [under a git ref](#get-back-what-a-kill-kept).
 
 ### Run Sessions on Several Claude Accounts
 
@@ -1511,7 +1540,7 @@ Each acts on a registered workspace: `-w <name>`, else the one whose repository 
 | `session send <title> [--text <t> \| --file <f>] [--from <name>] [--mode <m>] [--wait] [--id <n>]` | Hand a message to the session's Claude through the loom mod, never typed into the pane: it waits in Claude's prompt queue behind any running turn or open dialog, and messages that wait through the same turn are answered together, as one turn. The text comes from `--text`, `--file` or stdin, after a line naming the sender: sent from a session loom launched, the daemon signs it with that session's title and workspace (`From <title> (workspace <name>):`, `main` for a workspace's main session) and ignores `--from`; elsewhere `--from` names the sender. `--mode` says when Claude reads it while its turn runs (the modes are listed under the table). Returns once Claude has queued it; with `--wait`, once the turn that carries it ends, printing Claude's reply (for merged messages, the one answer they share) alone on stdout, and failing when the turn ended without an answer. A message whose first word is `/name` runs that slash command instead of being sent as text: `/compact [instructions]`, `/clear`, `/model <name>` (a bare `/model` opens a menu), `/reload-skills` (which takes no arguments), or any skill, plugin or user command the session's Claude lists (the loom mod reports the list when it starts and again when it changes); with `--wait` it returns once the command ran, printing its output or `Ran /name.` (a skill's run ends as its turn begins). Every other built-in (it may open a menu or end the session), an alias, a name the session doesn't list, `--from`, and a session whose mod predates commands (pause and resume it) are refused; a first word holding a second `/` (a path) is plain text. Refuses an empty message, a session that is busy (starting, resuming or pausing), another agent than Claude, and a session with no live mod, saying why: the daemon serves none (on Windows), the session was launched before this daemon started and its mod has not said hello (common right after an upgrade: `session pause` then `session resume` relaunches it with the mod), its launch has no hooks, or its Claude never loaded the mod. Ctrl-C stops waiting; a queued message stays queued |
 | `session interrupt <title> [--id <n>]` | End the session's running turn through the loom mod, as Esc would: its work stays, the session stays up, and messages already waiting run next. Prints whether a turn was cut; with none running nothing changes. Only the main turn stops: shell commands it was running finish in the background and subagents carry on, each reporting in a later turn (a notice says so when only subagents are working). Refused while the session asks something (answer it instead), for another agent than Claude, and for a session without a live loom mod or with one too old to interrupt (pause and resume it). Ctrl-C stops waiting; the interrupt may still land |
 | `session list [--json]` | The workspace's sessions: title, status, branch, account and time in that status. `--json` prints `id`, `title`, `status`, `wait_reason`, `status_since`, `branch`, `worktree`, `repo`, `program`, `account`, `issue` and `pr` |
-| `session kill <title> [-y] [--id <n>]` | Kill a session (its agent, tmux session and worktree) after asking; `-y` skips the question |
+| `session kill <title> [-y] [--id <n>]` | Kill a session (its agent, tmux session and worktree) after asking; `-y` skips the question. Uncommitted work, and commits nothing else holds, are kept under `refs/loom/killed/` for 30 days, and the command prints how to [get them back](#get-back-what-a-kill-kept) |
 | `session pause <title> [--id <n>]` | Pause a running session: its agent stops; its worktree and branch stay as they are |
 | `session resume <title> [--id <n>]` | Resume a paused session |
 

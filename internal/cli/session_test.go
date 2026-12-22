@@ -880,3 +880,16 @@ func TestSessionNew_SaysWhenTheFirstPromptWasNotSent(t *testing.T) {
 	w.see([]core.Event{core.Started{Req: 8, Title: "beta", PromptNotSent: "other"}})
 	assert.Empty(t, errOut.String(), "another request's start is not this command's")
 }
+
+// The help says what a kill keeps, and for how long; pause, which deletes
+// nothing, has no such text.
+func TestSessionKill_HelpSaysWhatItKeeps(t *testing.T) {
+	out, _, err := runSession(t, "", "kill", "--help")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Uncommitted work, and commits that nothing else holds, are kept under refs/loom/killed/ for 30 days")
+	assert.Contains(t, out, "Ignored files are not kept.")
+
+	out, _, err = runSession(t, "", "pause", "--help")
+	require.NoError(t, err)
+	assert.NotContains(t, out, "refs/loom/killed/")
+}
