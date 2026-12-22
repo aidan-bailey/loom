@@ -54,6 +54,10 @@ var killedNameRe = regexp.MustCompile(`^(.*)-(\d{8}T\d{6}Z)(-\d+)?$`)
 // A var, not a const, so tests can shorten it.
 var keepWorkTimeout = 5 * time.Minute
 
+// keepWaitDelay is how much longer KeepWork waits for a filter that outlives
+// the git that ran it: the deadline ends git, not the filter.
+const keepWaitDelay = 5 * time.Second
+
 // noHooks keeps the user's hooks out of what loom writes for itself: a
 // reference-transaction hook that fails would refuse the ref.
 var noHooks = []string{"-c", "core.hooksPath=/dev/null"}
@@ -218,6 +222,7 @@ func (k *keeper) run(stderr *bytes.Buffer, env []string, dir string, args ...str
 		timeout:    time.Until(k.deadline),
 		stdoutOnly: true,
 		stderr:     stderr,
+		waitDelay:  keepWaitDelay,
 	}, dir, args...)
 }
 

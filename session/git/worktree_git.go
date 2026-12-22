@@ -194,6 +194,10 @@ type gitCall struct {
 	// stderr, with stdoutOnly, takes what git prints there, which is
 	// otherwise seen only when git fails.
 	stderr *bytes.Buffer
+	// waitDelay is how long to wait for the output once git has ended: a
+	// child of git's, such as a filter, can hold the pipe open past the
+	// deadline. 0 waits for as long as the child runs.
+	waitDelay time.Duration
 }
 
 // runGitCall is the single implementation behind every git runner here.
@@ -203,6 +207,7 @@ func (g *GitWorktree) runGitCall(call gitCall, path string, args ...string) (str
 	defer cancel()
 	c := internalexec.GitCommand(ctx, path, args...)
 	c.Env = append(c.Env, call.env...)
+	c.WaitDelay = call.waitDelay
 	if call.stderr != nil {
 		c.Stderr = call.stderr
 	}

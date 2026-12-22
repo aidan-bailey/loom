@@ -499,6 +499,32 @@ func TestKeepWork_ATimedOutGit(t *testing.T) {
 	})
 }
 
+// TestKeepWork_AHungFilter: the deadline ends git, but a clean filter git ran
+// lives on and holds git's stderr open.
+func TestKeepWork_AHungFilter(t *testing.T) {
+	f := newKeepFixture(t)
+	writeFile(t, f.wt, ".gitattributes", "*.big filter=hung\n")
+	f.commit("one")
+	dir := t.TempDir()
+	started, hold := filepath.Join(dir, "started"), filepath.Join(dir, "hold")
+	writeFile(t, dir, "hold", "")
+	// It ends by itself once the test's directory is gone.
+	runGit(t, f.repo, "config", "filter.hung.clean", fmt.Sprintf(
+		"echo > '%s'; n=0; while [ -e '%s' ] && [ $n -lt 60 ]; do sleep 1; n=$((n+1)); done", started, hold))
+	writeFile(t, f.wt, "data.big", "big\n")
+	prev := keepWorkTimeout
+	keepWorkTimeout = 5 * time.Second
+	t.Cleanup(func() { keepWorkTimeout = prev })
+
+	t0 := time.Now()
+	got := f.g.KeepWork(keepNow)
+
+	require.FileExists(t, started, "the filter ran")
+	assert.Less(t, time.Since(t0), 40*time.Second, "the filter runs for 60")
+	f.requireLeft(got)
+	assert.True(t, IsTimeout(got.Left), "%v", got.Left)
+}
+
 func TestKeepWork_AnUnreadablePath(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads any path")
