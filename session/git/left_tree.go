@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 
+	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/log"
 )
 
@@ -14,7 +15,9 @@ import (
 // marker beside it (MarkLeftTree). Orphan discovery auto-deletes a leftover
 // tree that reads clean, and several left trees do (a submodule with
 // unpushed commits, a tree git was too slow to answer for), so a marked one
-// is always offered for review instead.
+// is always offered for review instead. The marker is written before the kill
+// looks at the tree, so that a kill the daemon's end cuts short leaves one
+// too.
 
 // leftMarkSuffix is appended to a worktree's path to form its marker's.
 const leftMarkSuffix = ".loom-left"
@@ -29,15 +32,25 @@ type LeftMark struct {
 }
 
 // MarkLeftTree writes the marker of the left tree at worktreePath, a sibling
-// of the tree as the title sidecar is. An error means the tree has no
-// marker, and the next load may delete it when it reads clean.
+// of the tree as the title sidecar is. An error leaves the marker there was;
+// a tree without one may be deleted by the next load when it reads clean.
 func MarkLeftTree(worktreePath string, m LeftMark) error {
 	data, err := json.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("encode the marker of %s: %w", worktreePath, err)
 	}
-	if err := os.WriteFile(worktreePath+leftMarkSuffix, append(data, '\n'), 0o644); err != nil {
+	if err := config.AtomicWriteFile(worktreePath+leftMarkSuffix, append(data, '\n'), 0o644); err != nil {
 		return fmt.Errorf("mark %s as left: %w", worktreePath, err)
+	}
+	return nil
+}
+
+// UnmarkLeftTree deletes the marker beside worktreePath, for a directory that
+// is left but that git disowns: no load deletes that one, and a row for it
+// would name a branch that is gone.
+func UnmarkLeftTree(worktreePath string) error {
+	if err := os.Remove(worktreePath + leftMarkSuffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("unmark %s: %w", worktreePath, err)
 	}
 	return nil
 }

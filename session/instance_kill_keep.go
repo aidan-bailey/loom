@@ -3,6 +3,8 @@ package session
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -35,9 +37,18 @@ func (e *LeftTreeError) Error() string { return e.text }
 // start. err is a cleanup a retry can finish. The refs made before it stand,
 // and the retry names them too (Instance.killKept).
 //
+// It marks the tree first (markLeft): the wait and the snapshot can outlast
+// the daemon, whose next start then finds no record of the session, and would
+// delete a tree that reads clean, whatever is nested in it.
+//
 // It holds the repository's kill lock throughout (git.LockForKill): what
 // another kill's branch holds is safe only while that branch stays.
 func (i *Instance) removeWorktree(gw *git.GitWorktree) (left bool, notices []error, err error) {
+	if _, statErr := os.Lstat(gw.GetWorktreePath()); !errors.Is(statErr, fs.ErrNotExist) {
+		if markErr := markLeft(gw, unfinishedKill); markErr != nil {
+			log.For("session").Warn("kill.mark_failed", "title", i.Title, "worktree", gw.GetWorktreePath(), "err", markErr.Error())
+		}
+	}
 	defer gw.LockForKill()()
 	now := time.Now()
 	notices = i.moveStash(gw, now)
@@ -75,6 +86,7 @@ func (i *Instance) removeWorktree(gw *git.GitWorktree) (left bool, notices []err
 		if !errors.As(err, &leftover) {
 			return false, slices.Concat(i.keptNotices(), notices), fmt.Errorf("failed to cleanup git worktree: %w", err)
 		}
+		i.settleLeftoverMark(gw, leftover)
 		notices = append(notices, fmt.Errorf("killed %s, but %s: check what is in it, then delete it", i.Title, oneLine(leftover)))
 	}
 	return false, slices.Concat(i.takeKept(), notices), nil
@@ -179,22 +191,51 @@ func stoppedOperation(gw *git.GitWorktree, sha string) string {
 	return "rebase"
 }
 
+// unfinishedKill is the reason in the marker of a tree whose kill hasn't
+// ended: it is read only when the kill never does.
+const unfinishedKill = "a kill of it did not finish"
+
+// markLeft marks gw's worktree as one a kill left, because of why
+// (git.MarkLeftTree). HEAD is "" when unknown, as in a tree git can't read;
+// without a .git, git would answer for the repository around the directory.
+func markLeft(gw *git.GitWorktree, why string) error {
+	path, head := gw.GetWorktreePath(), ""
+	if isGitWorktreeRoot(path) {
+		head, _ = readWorktreeHEAD(path)
+	}
+	return git.MarkLeftTree(path, git.LeftMark{Why: why, Repo: gw.GetRepoPath(), Branch: gw.GetBranchName(), Head: head})
+}
+
+// settleLeftoverMark sets the marker of a directory the cleanup left on disk.
+// One whose repository is gone keeps it, with the reason: the repository may
+// come back, and the tree may then read clean. One that git disowns loses it.
+func (i *Instance) settleLeftoverMark(gw *git.GitWorktree, why error) {
+	var err error
+	if gw.RepoGone() {
+		err = markLeft(gw, oneLine(why))
+	} else {
+		err = git.UnmarkLeftTree(gw.GetWorktreePath())
+	}
+	if err != nil {
+		log.For("session").Warn("kill.leftover_mark_failed", "title", i.Title, "worktree", gw.GetWorktreePath(), "err", err.Error())
+	}
+}
+
 // leaveTree marks a worktree the kill leaves, so that the next load offers it
-// for recovery however clean it reads (git.MarkLeftTree), and returns the
-// notice that says why it is there and how to delete it. A tree that could
-// not be marked may be deleted by that load, and the notice says so.
+// for recovery however clean it reads (markLeft), and returns the notice that
+// says why it is there and how to delete it. A tree without a marker may be
+// deleted by that load, and the notice says so.
 func (i *Instance) leaveTree(gw *git.GitWorktree, why error) *LeftTreeError {
 	path, branch, reason := gw.GetWorktreePath(), gw.GetBranchName(), oneLine(why)
 	log.For("session").Warn("kill.tree_left", "title", i.Title, "worktree", path, "branch", branch, "err", why.Error())
-	head, err := readWorktreeHEAD(path)
-	if err != nil {
-		head = "" // unknown, as a tree git can't read often is
-	}
 	remove := "git worktree remove --force " + shellWord(path)
-	if err := git.MarkLeftTree(path, git.LeftMark{Why: reason, Repo: gw.GetRepoPath(), Branch: branch, Head: head}); err != nil {
+	if err := markLeft(gw, reason); err != nil {
 		log.For("session").Error("kill.left_mark_failed", "title", i.Title, "worktree", path, "err", err.Error())
-		return &LeftTreeError{fmt.Sprintf("killed %s, but left its worktree %s and branch %s, because %s: loom could not mark it (%s), so the next time the workspace loads it may be deleted: move what you need out of it first; to delete it for good: %s",
-			i.Title, path, branch, reason, oneLine(err), remove)}
+		// The marker from the start of the kill protects it as well.
+		if mark, _ := git.ReadLeftMark(path); mark.Repo == "" {
+			return &LeftTreeError{fmt.Sprintf("killed %s, but left its worktree %s and branch %s, because %s: loom could not mark it (%s), so the next time the workspace loads it may be deleted: move what you need out of it first; to delete it for good: %s",
+				i.Title, path, branch, reason, oneLine(err), remove)}
+		}
 	}
 	return &LeftTreeError{fmt.Sprintf("killed %s, but left its worktree %s and branch %s, because %s: it comes back as recoverable the next time the workspace loads; to delete it for good: %s",
 		i.Title, path, branch, reason, remove)}
