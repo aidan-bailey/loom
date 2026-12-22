@@ -27,8 +27,9 @@ type PriorAnswer struct {
 
 // ParsePrior decodes a prior and checks it (spec §5.6): cores of 1 or more,
 // memory 1–maxMemoryGB (the cap), a duration of 1–86,400 s, and a like that
-// is empty or a belief known says it was given. Quotes and spaces around the
-// like are dropped first: models write "no like" as the literal string "".
+// is empty or a belief known says it was given. Whatever is not a letter or
+// a digit around the like is dropped first: an ID is only those, and models
+// write "no like" as the literal string "", or what is left of one (`",`).
 // Any other answer is an error, and the call counts as failed. Cores above
 // maxCPUs (the default claim's) are held to it: they are the width the job
 // could use, and an unseen job starts no wider, while memory above the cap
@@ -39,7 +40,7 @@ func ParsePrior(raw []byte, maxCPUs, maxMemoryGB int, known func(sched.Signature
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return PriorAnswer{}, fmt.Errorf("the agent's estimate is not the expected JSON: %w", err)
 	}
-	a.Like = sched.SignatureID(strings.TrimFunc(string(a.Like), func(r rune) bool { return r == '"' || unicode.IsSpace(r) }))
+	a.Like = sched.SignatureID(strings.TrimFunc(string(a.Like), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }))
 	switch {
 	case a.CPUs < 1:
 		return PriorAnswer{}, fmt.Errorf("the agent's estimate claims %d cores: it must be at least 1", a.CPUs)
