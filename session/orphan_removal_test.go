@@ -113,3 +113,17 @@ func TestRemoveOrphanWorktree_KeepsAUserLockedTree(t *testing.T) {
 	assert.Contains(t, err.Error(), "keep me")
 	assert.DirExists(t, wt)
 }
+
+// TestRemoveOrphanWorktree_RemovesTheLeftMarker: the marker of a tree a kill
+// left goes with the tree, as the title sidecar does.
+func TestRemoveOrphanWorktree_RemovesTheLeftMarker(t *testing.T) {
+	repo, wt := orphanWorktree(t)
+	require.NoError(t, git.MarkLeftTree(wt, git.LeftMark{Why: "w", Repo: repo}))
+	_, left := git.ReadLeftMark(wt)
+	require.True(t, left)
+
+	require.NoError(t, RemoveOrphanWorktree(repo, wt))
+
+	assert.NoDirExists(t, wt)
+	assert.NoFileExists(t, wt+".loom-left")
+}

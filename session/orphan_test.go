@@ -3,14 +3,19 @@ package session
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
+	"github.com/aidan-bailey/loom/log"
+	"github.com/aidan-bailey/loom/session/git"
 	"github.com/aidan-bailey/loom/session/tmux"
 
 	"github.com/stretchr/testify/assert"
@@ -317,6 +322,7 @@ func TestOrphanCandidate_Disposition(t *testing.T) {
 	assert.Equal(t, DisposeClean, OrphanCandidate{}.Disposition())
 	assert.Equal(t, DisposeReview, OrphanCandidate{HasUncommittedChanges: true}.Disposition())
 	assert.Equal(t, DisposeReview, OrphanCandidate{HasLiveTmux: true}.Disposition())
+	assert.Equal(t, DisposeReview, OrphanCandidate{Left: true}.Disposition())
 }
 
 func TestInstanceDataFromOrphan_BuildsExistingBranchWorktree(t *testing.T) {
@@ -459,4 +465,162 @@ func TestDiscoverOrphans_PopulatesBaseCommitSHA(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, "/fake/repo", got[0].RepoPath)
 	assert.Equal(t, "abc123def456", got[0].BaseCommitSHA)
+}
+
+// leftTreeFixture is a repository with worktrees under a config dir, for the
+// tests that run orphan discovery with real git.
+type leftTreeFixture struct{ cfg, repo string }
+
+func newLeftTreeFixture(t *testing.T) leftTreeFixture {
+	t.Helper()
+	isolateOrphanTmux(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	f := leftTreeFixture{cfg: filepath.Join(root, "cfg"), repo: filepath.Join(root, "repo")}
+	require.NoError(t, os.MkdirAll(f.repo, 0o755))
+	runGit(t, f.repo, "init", "-q", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(f.repo, "f"), []byte("x"), 0o644))
+	runGit(t, f.repo, "add", ".")
+	runGit(t, f.repo, "commit", "-qm", "init")
+	return f
+}
+
+// add checks a new branch out in a worktree named as Setup names them.
+func (f leftTreeFixture) add(t *testing.T, branch string) string {
+	t.Helper()
+	wt := filepath.Join(f.cfg, "worktrees", branch+"_18acb35cb8ad6e5a")
+	runGit(t, f.repo, "worktree", "add", "-q", "-b", branch, wt)
+	return wt
+}
+
+// discover runs DiscoverOrphans and returns what it finds by path.
+func (f leftTreeFixture) discover(t *testing.T) map[string]OrphanCandidate {
+	t.Helper()
+	got, err := DiscoverOrphans(f.cfg, nil, internalexec.Default{})
+	require.NoError(t, err)
+	byPath := map[string]OrphanCandidate{}
+	for _, c := range got {
+		byPath[c.WorktreePath] = c
+	}
+	return byPath
+}
+
+// TestDiscoverOrphans_ALeftTreeIsForReview: a tree a kill left (its marker
+// beside it) is offered for review, however clean it reads and even when git
+// can't read it at all; without the marker the same tree is auto-cleaned or
+// dropped, as ever.
+func TestDiscoverOrphans_ALeftTreeIsForReview(t *testing.T) {
+	t.Run("clean trees", func(t *testing.T) {
+		f := newLeftTreeFixture(t)
+		marked, plain := f.add(t, "marked"), f.add(t, "plain")
+		require.NoError(t, git.MarkLeftTree(marked, git.LeftMark{Why: "w", Repo: "/elsewhere", Branch: "other", Head: "abc"}))
+
+		got := f.discover(t)
+
+		require.Contains(t, got, marked)
+		require.Contains(t, got, plain)
+		assert.False(t, got[marked].HasUncommittedChanges, "the marked tree reads clean")
+		assert.True(t, got[marked].Left)
+		assert.Equal(t, DisposeReview, got[marked].Disposition())
+		assert.Equal(t, f.repo, got[marked].RepoPath, "git's own answer wins over the marker")
+		assert.Equal(t, "marked", got[marked].BranchName)
+		assert.False(t, got[plain].Left)
+		assert.Equal(t, DisposeClean, got[plain].Disposition())
+	})
+
+	unreadable := map[string]func(t *testing.T, f leftTreeFixture, wt string){
+		"an unborn branch": func(t *testing.T, _ leftTreeFixture, wt string) {
+			runGit(t, wt, "checkout", "-q", "--orphan", "fresh")
+		},
+		"an emptied HEAD": func(t *testing.T, _ leftTreeFixture, wt string) {
+			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(worktreeLockFile(t, wt)), "HEAD"), nil, 0o644))
+		},
+		"a probe that times out": func(t *testing.T, _ leftTreeFixture, _ string) {
+			prev := orphanProbeTimeout
+			orphanProbeTimeout = time.Nanosecond
+			t.Cleanup(func() { orphanProbeTimeout = prev })
+		},
+	}
+	for name, breakTree := range unreadable {
+		t.Run(name, func(t *testing.T) {
+			f := newLeftTreeFixture(t)
+			wt := f.add(t, "x")
+			breakTree(t, f, wt)
+			require.NotContains(t, f.discover(t), wt, "without a marker it is dropped")
+
+			require.NoError(t, git.MarkLeftTree(wt, git.LeftMark{Why: "w", Repo: f.repo, Branch: "dev/x", Head: "abc123"}))
+			got := f.discover(t)
+
+			require.Contains(t, got, wt)
+			assert.Equal(t, DisposeReview, got[wt].Disposition())
+			assert.Equal(t, f.repo, got[wt].RepoPath)
+			assert.Equal(t, "dev/x", got[wt].BranchName, "the marker's branch, not the directory's guess")
+			assert.Equal(t, "abc123", got[wt].BaseCommitSHA)
+		})
+	}
+
+	t.Run("a marker without a repository", func(t *testing.T) {
+		f := newLeftTreeFixture(t)
+		wt := f.add(t, "x")
+		runGit(t, wt, "checkout", "-q", "--orphan", "fresh")
+		require.NoError(t, os.WriteFile(wt+".loom-left", []byte("garbled"), 0o644))
+		logged := logSince(t)
+
+		assert.NotContains(t, f.discover(t), wt, "nothing names the repository to recover it in")
+
+		assert.DirExists(t, wt)
+		assert.Regexp(t, `level=WARN.*orphan_scan\.left_tree_unreadable.*`+regexp.QuoteMeta(wt), logged())
+	})
+}
+
+// logSince returns what this process has logged since it was called.
+func logSince(t *testing.T) func() string {
+	t.Helper()
+	path := log.LogFilePath()
+	require.NotEmpty(t, path)
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return func() string {
+		after, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return strings.TrimPrefix(string(after), string(before))
+	}
+}
+
+// TestProbeWorktreeDirty_SeesWhatASettingHides: the probe decides whether a
+// leftover tree is deleted, so a setting that hides work from `git status`
+// must not make the tree read clean.
+func TestProbeWorktreeDirty_SeesWhatASettingHides(t *testing.T) {
+	f := newLeftTreeFixture(t)
+
+	t.Run("untracked files", func(t *testing.T) {
+		wt := f.add(t, "untracked")
+		runGit(t, f.repo, "config", "status.showUntrackedFiles", "no")
+		t.Cleanup(func() { runGit(t, f.repo, "config", "--unset", "status.showUntrackedFiles") })
+		assert.False(t, probeWorktreeDirty(wt), "a clean tree reads clean")
+
+		require.NoError(t, os.WriteFile(filepath.Join(wt, "new"), []byte("n"), 0o644))
+		require.Empty(t, gitStatus(t, wt), "the setting hides the new file")
+		assert.True(t, probeWorktreeDirty(wt))
+	})
+
+	t.Run("a submodule", func(t *testing.T) {
+		wt := f.add(t, "sub")
+		runGit(t, wt, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", f.repo, "lib")
+		runGit(t, wt, "commit", "-qm", "lib")
+		runGit(t, wt, "config", "submodule.lib.ignore", "all")
+		assert.False(t, probeWorktreeDirty(wt), "a clean tree reads clean")
+
+		require.NoError(t, os.WriteFile(filepath.Join(wt, "lib", "f"), []byte("edited"), 0o644))
+		require.Empty(t, gitStatus(t, wt), "the setting hides the submodule's edit")
+		assert.True(t, probeWorktreeDirty(wt))
+	})
+}
+
+// gitStatus is `git status --porcelain` as the user's settings have it.
+func gitStatus(t *testing.T, dir string) string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", dir, "status", "--porcelain").Output()
+	require.NoError(t, err)
+	return string(out)
 }

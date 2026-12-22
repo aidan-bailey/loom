@@ -88,19 +88,23 @@ func writeTitleSidecar(worktreePath, title string) {
 	}
 }
 
-// removeTitleSidecar deletes the title sidecar if present. Best-effort.
+// removeTitleSidecar deletes the title sidecar if present, and with it the
+// marker of a tree a kill left (MarkLeftTree): both describe a tree that is
+// now gone. Best-effort.
 func removeTitleSidecar(worktreePath string) {
-	path := WorktreeTitleSidecarPath(worktreePath)
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		log.For("git").Debug("worktree.title_sidecar_remove_failed", "path", path, "err", err.Error())
+	for _, path := range []string{WorktreeTitleSidecarPath(worktreePath), worktreePath + leftMarkSuffix} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			log.For("git").Debug("worktree.title_sidecar_remove_failed", "path", path, "err", err.Error())
+		}
 	}
 }
 
-// RemoveTitleSidecar deletes the title sidecar if present. Exported for
-// callers outside this package that remove a worktree without going
-// through GitWorktree.Cleanup — e.g. session.RemoveOrphanWorktree, which
-// force-removes an orphaned worktree directly via `git worktree remove`.
-// Best-effort, mirroring removeTitleSidecar.
+// RemoveTitleSidecar deletes the title sidecar if present, and the marker of
+// a tree a kill left. Exported for callers outside this package that remove
+// a worktree without going through GitWorktree.Cleanup — e.g.
+// session.RemoveOrphanWorktree, which force-removes an orphaned worktree
+// directly via `git worktree remove`. Best-effort, mirroring
+// removeTitleSidecar.
 func RemoveTitleSidecar(worktreePath string) {
 	removeTitleSidecar(worktreePath)
 }
@@ -780,6 +784,7 @@ func CleanupWorktrees(configDir string, runner CommandRunner) error {
 		if err != nil {
 			// Can't determine repo (e.g. .git file missing) — just remove the directory
 			_ = os.RemoveAll(worktreePath)
+			removeTitleSidecar(worktreePath)
 			continue
 		}
 		repoWorktrees[repoRoot] = append(repoWorktrees[repoRoot], worktreePath)
@@ -826,7 +831,7 @@ func CleanupWorktrees(configDir string, runner CommandRunner) error {
 			if err := os.RemoveAll(wtPath); err != nil {
 				errs = append(errs, fmt.Errorf("failed to remove worktree %s: %w", wtPath, err))
 			}
-			_ = os.Remove(WorktreeTitleSidecarPath(wtPath))
+			removeTitleSidecar(wtPath)
 		}
 
 		pruneCtx, pruneCancel := context.WithTimeout(context.Background(), gitTimeout)
