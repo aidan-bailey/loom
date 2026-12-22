@@ -611,6 +611,12 @@ func (g *GitWorktree) Cleanup() error {
 	return g.cleanup(!g.IsExistingBranch(), true)
 }
 
+// CleanupKeepingBranch is Cleanup without the branch delete, for a kill that
+// could not put the branch's commits under a ref (Kept.BranchStays).
+func (g *GitWorktree) CleanupKeepingBranch() error {
+	return g.cleanup(false, true)
+}
+
 // CleanupFailedStart undoes a Setup whose session then failed to start: it
 // removes the worktree Setup just created, but deletes the branch only if
 // Setup created it too. Setup also checks out a branch that already
