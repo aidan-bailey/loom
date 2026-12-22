@@ -110,6 +110,11 @@ A record has four parts.
    (the session that started the draft stays in the state's managers for the
    cards and is never priced), and gives the same object plus `skeleton_review`,
    `risk_review`, `manager`, `recon`, `premise`, `usd_est` and `forms`.
+   A model with no price in `prices.toml` costs nothing in these figures. The
+   `run`, `draft` and `design` objects name each in `unpriced_models` (`[]` for
+   none; `design`'s `builder_check` has its own), a `session` report that lacks
+   one marks its total **Total (partial)** and names it below the tables, and
+   `design`'s text says `(partial: no price for …)` after the logged figure.
    `loom flow estimate` adds a draft run's risk review once and its manager,
    recon and premise figures as one overhead term a story.
 3. **Stories**: one row per story, from the run's state:
