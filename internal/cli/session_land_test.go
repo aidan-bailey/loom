@@ -404,6 +404,26 @@ func TestSessionLand_AnInterruptEndsTheWaitNotTheLanding(t *testing.T) {
 	assert.Equal(t, session.Running, v.Status)
 }
 
+// An interrupt from before the request, while the daemon starts, sends none.
+func TestSessionLand_AnInterruptBeforeTheRequestSendsNothing(t *testing.T) {
+	l := startLanding(t, nil, nil)
+	before := l.base(t, "main")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	cmd := newSessionCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"land", "alpha", "-w", "ws-a", "--head", l.tip})
+	err := cmd.ExecuteContext(ctx)
+
+	require.EqualError(t, err, "interrupted: nothing was sent, so nothing landed")
+	assert.Empty(t, out.String())
+	// A landing that was sent would still be under way.
+	assert.Never(t, func() bool { return l.base(t, "main") != before }, time.Second, 50*time.Millisecond)
+}
+
 // With the land queue on, local commits origin lacks hold the owner's
 // checkout back, so a landing that made some says so.
 func TestSessionLand_ALandQueueIsMentionedWhenTheBaseMoved(t *testing.T) {

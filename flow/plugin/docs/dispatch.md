@@ -788,16 +788,15 @@ The `flow:habits` skill's git rules are backed by a hook. Claude ignores
 launches with flow runs `loom flow guard` before each Bash, Write and Edit
 call, and for the agents `lib/guarded-agents.txt` lists it runs
 `lib/git_guard.py` on the call (`--drafter` for the drafter, `--manager` for the
-manager). It exits 2, which
-blocks the call and hands the agent the reason,
+manager). It exits 2, which blocks the call and hands the agent the reason,
 when a command is `git reset`, `rebase`, `stash`, `clean`, `checkout`,
 `switch`, `restore` or `push`; a commit with `--amend`, `-a` or no
-`-- <paths>`; an add of `-A`, `-u`, `.` or a directory; or
-`loom session land`, which moves the owner's local base branch and is refused
-to the drafter and the manager too. Heredoc commit
-messages are skipped. A guard that can't run (no flow root, no `python3`, a
-crash) blocks a guarded agent's call too, and `loom flow conf doctor` checks
-the guard before a run. Its tests run in `flow/lib/test.sh`.
+`-- <paths>`; an add of `-A`, `-u`, `.` or a directory; or `loom session land`,
+which moves the owner's local base branch and is refused to the drafter and the
+manager too. Heredoc commit messages are skipped. A guard that can't run (no
+flow root, no `python3`, a crash) blocks a guarded agent's call too, and
+`loom flow conf doctor` checks the guard before a run. Its tests run in
+`flow/lib/test.sh`.
 
 The `flow:drafter`'s frontmatter runs the same guard with `--drafter`, on Bash,
 Write and Edit: only read-only git gets through, and Write and Edit only under

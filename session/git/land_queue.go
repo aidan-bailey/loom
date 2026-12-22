@@ -398,11 +398,12 @@ type FastForward struct {
 // runs `git merge --ff-only` there, after a status read of tracked files
 // (GIT_OPTIONAL_LOCKS=0) and a check that the checkout still holds the
 // branch, and git refuses, naming it, when target tracks a file the checkout
-// ignores (merge overwrites those by default, unseen by the status); where it is checked out nowhere it moves the ref with a
-// compare-and-swap `update-ref` on the tip it read. It writes no commit,
-// stash, merge commit or reset, and moves exactly to target, never to a
-// later read of any branch. from is the local tip the caller compared, ""
-// to read it. Every outcome but FFForwarded and FFRefMoved changed nothing.
+// ignores (merge overwrites those by default, unseen by the status); where
+// it is checked out nowhere it moves the ref with a compare-and-swap
+// `update-ref` on the tip it read. It writes no commit, stash, merge commit
+// or reset, and moves exactly to target, never to a later read of any
+// branch. from is the local tip the caller compared, "" to read it. Every
+// outcome but FFForwarded and FFRefMoved changed nothing.
 func FastForwardBase(repoPath, name, from, target string, runner CommandRunner) (FastForward, error) {
 	if repoPath == "" || name == "" {
 		return FastForward{}, errors.New("fast-forward: no repository or branch")

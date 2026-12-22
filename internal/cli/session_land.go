@@ -63,6 +63,11 @@ func newSessionLandCmd(workspace *string) *cobra.Command {
 				if err := d.checkHeadIsRead(s, head); err != nil {
 					return err
 				}
+				// A landing can't be called back, so an interrupt from before
+				// it was asked for (while the daemon starts) asks for none.
+				if d.ctx.Err() != nil {
+					return errors.New("interrupted: nothing was sent, so nothing landed")
+				}
 				reply, err := d.requestReply(func(req core.ReqID) { d.Land(s.ID, head, req) })
 				switch {
 				case errors.Is(err, context.Canceled):

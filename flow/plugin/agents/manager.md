@@ -48,7 +48,8 @@ Decide whether the spec, with its answers, settles the question.
 
 You may read the repository to check a claim the question makes (`Read`, and
 read-only git: `git log`, `git show`, `git diff`, `git status`). You never
-stage, commit or change the tree with git: the guard refuses it.
+stage, commit or change the tree with git, and never land a
+session (`loom session land`): the guard refuses both.
 
 You may edit one file, the plan or skeleton your brief names (the file the guard
 names by `LOOM_FLOW_PLAN`), and it refuses every other write. Do it only when the answer

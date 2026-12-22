@@ -129,8 +129,8 @@ which decisions are yours to make.
 - Never `git push` or `loom session land`: what leaves this branch is the
   owner's call.
 - A PreToolUse hook blocks the git commands above that sweep, rewrite or
-  discard shared state, and both of those. When it blocks one, follow its message; don't look
-  for another way to run the command.
+  discard shared state, and both of those. When it blocks one, follow its
+  message; don't look for another way to run the command.
 - Test the packages you touched, not the whole repo, unless your brief says
   otherwise: workspace-wide test builds can run out of memory.
 - Search the repo and its dependency sources, never `/` or `~`. A Cargo
