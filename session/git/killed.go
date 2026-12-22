@@ -454,7 +454,7 @@ func (k *keeper) setAside(gitDir string) ([]string, error) {
 			return nil, fmt.Errorf("read the edits a rebase set aside: %w", err)
 		}
 		sha := strings.TrimSpace(string(data))
-		if !isFullSHA(sha) {
+		if !IsFullSHA(sha) {
 			return nil, fmt.Errorf("read the edits a rebase set aside: %s holds no commit", path)
 		}
 		found = append(found, sha)
@@ -598,7 +598,7 @@ func (k *keeper) recordedAside() (aside, strays []string, found bool, err error)
 		}
 		if err != nil {
 			head, _ := os.ReadFile(filepath.Join(admin, "HEAD"))
-			if sha := strings.TrimSpace(string(head)); isFullSHA(sha) && strings.Trim(sha, "0") != "" {
+			if sha := strings.TrimSpace(string(head)); IsFullSHA(sha) && strings.Trim(sha, "0") != "" {
 				strays = append(strays, sha)
 			}
 			log.For("git").Warn("kill.admin_dir_unread", "dir", admin, "head", strings.TrimSpace(string(head)), "err", err.Error())

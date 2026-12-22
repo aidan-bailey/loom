@@ -148,7 +148,7 @@ func ShowFile(repoPath string, rev string, path string, runner CommandRunner) ([
 // git run in a gutted one would walk up to the user's own checkout. Any
 // other directory there is left as it is, with an error. Nothing is deleted.
 func SyncDetachedWorktree(repoPath string, path string, sha string, runner CommandRunner) error {
-	if !isFullSHA(sha) {
+	if !IsFullSHA(sha) {
 		return fmt.Errorf("watcher checkout: %q is not a full commit SHA", sha)
 	}
 	r := defaultRunner(runner)

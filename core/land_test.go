@@ -116,6 +116,69 @@ func TestLand_AHeadThatIsNotTheTipIsRefused(t *testing.T) {
 	assert.Equal(t, git.Landing{Base: "main", Head: tip}, rs[0].Landing)
 }
 
+// loggedSince returns the test log's lines with event in them written after
+// its first from bytes.
+func loggedSince(t *testing.T, from int64, event string) []string {
+	t.Helper()
+	b, err := os.ReadFile(log.LogFilePath())
+	require.NoError(t, err)
+	var out []string
+	for _, line := range strings.Split(string(b[from:]), "\n") {
+		if strings.Contains(line, event) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// logSize is the test log's size now, 0 when it holds nothing yet.
+func logSize(t *testing.T) int64 {
+	t.Helper()
+	require.NotEmpty(t, log.LogFilePath(), "the test log")
+	fi, err := os.Stat(log.LogFilePath())
+	if err != nil {
+		return 0
+	}
+	return fi.Size()
+}
+
+// TestLand_LogsALandingThatMovedTheBase: the log is the one record that the
+// base moved, so it names the session, the base and the commit; a repeat, or
+// a refusal, moved nothing and logs none.
+func TestLand_LogsALandingThatMovedTheBase(t *testing.T) {
+	repo := gitRepo(t)
+	inst, tip := landInst(t, repo, "log-lander")
+	m, id := landModel(t, inst)
+
+	stray := filepath.Join(inst.GetWorktreePath(), "stray.txt")
+	require.NoError(t, os.WriteFile(stray, []byte("x"), 0o644))
+	from := logSize(t)
+	m.Land(id, "", 1)
+	rs := replies(run(m, m.Drain()))
+	require.Len(t, rs, 1)
+	require.Error(t, rs[0].Err)
+	assert.Empty(t, loggedSince(t, from, "session.landed"), "a refusal")
+	require.NoError(t, os.Remove(stray))
+
+	m.Land(id, "", 2)
+	rs = replies(run(m, m.Drain()))
+	require.Len(t, rs, 1)
+	require.NoError(t, rs[0].Err)
+	lines := loggedSince(t, from, "session.landed")
+	require.Len(t, lines, 1)
+	assert.Contains(t, lines[0], "INFO")
+	assert.Contains(t, lines[0], "log-lander")
+	assert.Contains(t, lines[0], "base=main")
+	assert.Contains(t, lines[0], tip)
+
+	from = logSize(t)
+	m.Land(id, "", 3)
+	rs = replies(run(m, m.Drain()))
+	require.Len(t, rs, 1)
+	require.True(t, rs[0].Landing.Already)
+	assert.Empty(t, loggedSince(t, from, "session.landed"), "it was already there")
+}
+
 // TestDeliverLand_ASuccessIsNoNotice: Deliver knows a landing (it logs no
 // unknown result for one), a success raises no notice, and a failure raises
 // its error.

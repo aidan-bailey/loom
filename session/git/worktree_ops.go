@@ -564,7 +564,7 @@ func (g *GitWorktree) resolveNewBase() (sha, name string, err error) {
 		}
 		return b.SHA, b.Name, nil
 	}
-	if !isFullSHA(g.baseRef) {
+	if !IsFullSHA(g.baseRef) {
 		return "", "", fmt.Errorf("base ref %q is not a full commit SHA", g.baseRef)
 	}
 	sha, ok := resolveRef(g.repoPath, g.baseRef, g.runner)
@@ -594,10 +594,10 @@ func commitCount(n int) string {
 	return fmt.Sprintf("%d commits", n)
 }
 
-// isFullSHA reports whether s is a full object name in lower-case hex: 40
+// IsFullSHA reports whether s is a full object name in lower-case hex: 40
 // digits (SHA-1) or 64 (SHA-256). A branch name, an abbreviation and
 // anything starting with "-" are not.
-func isFullSHA(s string) bool {
+func IsFullSHA(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false
 	}

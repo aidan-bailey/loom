@@ -191,20 +191,6 @@ type landBody struct {
 	Head string `json:"head"`
 }
 
-// isFullSHA reports whether s is a full commit SHA as git prints it: 40
-// (SHA-1) or 64 (SHA-256) lowercase hex characters.
-func isFullSHA(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	for _, r := range s {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 // landSession lands the session's branch on its local base branch; with a
 // head, only while the branch's tip is still that commit (core.Land).
 func (l *Layer) landSession(c *call, body landBody) (landedJSON, error) {
@@ -212,7 +198,7 @@ func (l *Layer) landSession(c *call, body landBody) (landedJSON, error) {
 	if err != nil {
 		return landedJSON{}, err
 	}
-	if body.Head != "" && !isFullSHA(body.Head) {
+	if body.Head != "" && !git.IsFullSHA(body.Head) {
 		return landedJSON{}, &statusError{http.StatusBadRequest, "head: want the full SHA the diff answered, 40 or 64 lowercase hex characters"}
 	}
 	notes, reply, err := c.request(func(req core.ReqID) { l.client.Land(id, body.Head, req) })

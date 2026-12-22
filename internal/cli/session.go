@@ -46,6 +46,7 @@ func newSessionCmd() *cobra.Command {
 		newSessionSendCmd(&workspace),
 		newSessionInterruptCmd(&workspace),
 		kill,
+		newSessionLandCmd(&workspace),
 		newSessionOpCmd(&workspace, "pause", "Pause a session: its agent stops; its worktree and branch are kept", "Paused", false,
 			func(d *client, id core.InstanceID, req core.ReqID) { d.Pause(id, req) }),
 		newSessionOpCmd(&workspace, "resume", "Resume a paused session", "Resumed", false,
@@ -140,6 +141,7 @@ type sessionJSON struct {
 	WaitReason  string          `json:"wait_reason"`
 	StatusSince time.Time       `json:"status_since"`
 	Branch      string          `json:"branch"`
+	Head        string          `json:"head"`
 	Worktree    string          `json:"worktree"`
 	Repo        string          `json:"repo"`
 	Program     string          `json:"program"`
@@ -157,7 +159,7 @@ func writeSessionsJSON(w io.Writer, rows []core.InstanceView) error {
 		}
 		out = append(out, sessionJSON{
 			ID: v.ID, Title: v.Title, Status: v.Status.String(), WaitReason: v.WaitReason,
-			StatusSince: v.StatusSince, Branch: v.Branch, Worktree: v.WorktreePath, Repo: v.RepoPath,
+			StatusSince: v.StatusSince, Branch: v.Branch, Head: v.Head, Worktree: v.WorktreePath, Repo: v.RepoPath,
 			Program: v.Program, Account: v.Account, Issue: v.Issue, PR: pr,
 		})
 	}

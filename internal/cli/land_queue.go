@@ -17,10 +17,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// landQueueReq is the ID of the one request each land-queue command makes,
-// which its Reply names.
-const landQueueReq core.ReqID = 1
-
 // LandQueueCmd is `loom land-queue`: the land queue's switch, its entries and
 // the checks file's validator (the land queue spec, "Requests and CLI"). Each
 // command but `check` is a request to the daemon for one workspace. main
@@ -56,16 +52,9 @@ func landQueueDo(c *cobra.Command, workspace string, send func(d *client, id cor
 			return err
 		}
 		ws = v
-		send(d, v.ID, landQueueReq)
-		r, err := d.awaitReply(landQueueReq)
-		switch {
-		case err != nil:
+		r, err := d.requestReply(func(req core.ReqID) { send(d, v.ID, req) })
+		if err != nil {
 			return err
-		case r.Err != nil:
-			return r.Err
-		}
-		if r.Notice != nil {
-			fmt.Fprintf(c.ErrOrStderr(), "loom: %v\n", r.Notice)
 		}
 		view = r.LandQueue
 		return nil

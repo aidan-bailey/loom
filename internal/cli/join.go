@@ -346,21 +346,28 @@ func (c *client) awaitInterrupt(req core.ReqID) (core.Reply, error) {
 	return reply, nil
 }
 
-// request makes a command's one request (send, given sessionReq) and
-// waits for its Reply: its Err fails the command, and a notice riding a
+// request makes a command's one request and waits for its Reply, for a
+// command that prints nothing of it (requestReply).
+func (c *client) request(send func(core.ReqID)) error {
+	_, err := c.requestReply(send)
+	return err
+}
+
+// requestReply makes a command's one request (send, given sessionReq) and
+// returns its Reply: its Err fails the command, and a notice riding a
 // success (a kill's undroppable stash, a resume's recovery commands) goes
 // to errOut.
-func (c *client) request(send func(core.ReqID)) error {
+func (c *client) requestReply(send func(core.ReqID)) (core.Reply, error) {
 	send(sessionReq)
 	reply, err := c.awaitReply(sessionReq)
 	switch {
 	case err != nil:
-		return err
+		return core.Reply{}, err
 	case reply.Err != nil:
-		return reply.Err
+		return core.Reply{}, reply.Err
 	}
 	if reply.Notice != nil {
 		fmt.Fprintf(c.errOut, "loom: %v\n", reply.Notice)
 	}
-	return nil
+	return reply, nil
 }

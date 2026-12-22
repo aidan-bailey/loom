@@ -98,7 +98,7 @@ func MergeNoFF(repoPath, checkout, base, commit string, messages []string, runne
 	if repoPath == "" || checkout == "" {
 		return Merged{}, errors.New("merge: no repository or checkout to merge in")
 	}
-	if !isFullSHA(base) || !isFullSHA(commit) {
+	if !IsFullSHA(base) || !IsFullSHA(commit) {
 		return Merged{}, fmt.Errorf("merge: %q and %q are not both full commit SHAs", base, commit)
 	}
 	if len(messages) == 0 {
@@ -186,7 +186,7 @@ func splitNUL(s string) []string {
 // CommitExists reports whether sha, a full SHA, names a commit in the
 // repository. A repository git cannot read is an error, never a "no".
 func CommitExists(repoPath, sha string, runner CommandRunner) (bool, error) {
-	if repoPath == "" || !isFullSHA(sha) {
+	if repoPath == "" || !IsFullSHA(sha) {
 		return false, fmt.Errorf("commit check: %q is not a full commit SHA in a repository", sha)
 	}
 	_, found, err := refTip(repoPath, sha, defaultRunner(runner))
@@ -211,7 +211,7 @@ func refTip(repoPath, ref string, r CommandRunner) (sha string, found bool, err 
 // IsAncestor reports whether ancestor is reachable from descendant, both
 // full SHAs. A comparison git cannot make is an error, never a "no".
 func IsAncestor(repoPath, ancestor, descendant string, runner CommandRunner) (bool, error) {
-	if repoPath == "" || !isFullSHA(ancestor) || !isFullSHA(descendant) {
+	if repoPath == "" || !IsFullSHA(ancestor) || !IsFullSHA(descendant) {
 		return false, fmt.Errorf("compare %q with %q: not full commit SHAs in a repository", ancestor, descendant)
 	}
 	return isAncestorIn(repoPath, ancestor, descendant, defaultRunner(runner))
@@ -222,7 +222,7 @@ func IsAncestor(repoPath, ancestor, descendant string, runner CommandRunner) (bo
 // path of a moved file still matches. A failure is an error, never an empty
 // list.
 func ChangedPaths(repoPath, from, to string, runner CommandRunner) ([]string, error) {
-	if repoPath == "" || !isFullSHA(from) || !isFullSHA(to) {
+	if repoPath == "" || !IsFullSHA(from) || !IsFullSHA(to) {
 		return nil, fmt.Errorf("changed paths %q..%q: not full commit SHAs in a repository", from, to)
 	}
 	out, err := runGitOutput(repoPath, defaultRunner(runner), "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", from, to, "--")
@@ -284,7 +284,7 @@ func PushBase(repoPath, base, configured, sha string, runner CommandRunner) erro
 	if repoPath == "" {
 		return errors.New("push: no repository to push from")
 	}
-	if !isFullSHA(sha) {
+	if !IsFullSHA(sha) {
 		return fmt.Errorf("push %s: %q is not a full commit SHA", base, sha)
 	}
 	r := defaultRunner(runner)
@@ -329,7 +329,7 @@ func DeleteRemoteBranch(repoPath, branch, sha, base string, runner CommandRunner
 	if repoPath == "" {
 		return false, "", errors.New("delete: no repository to push from")
 	}
-	if !isFullSHA(sha) {
+	if !IsFullSHA(sha) {
 		return false, "", fmt.Errorf("delete %s: %q is not a full commit SHA", branch, sha)
 	}
 	if branch == "" || branch == base {
@@ -407,7 +407,7 @@ func FastForwardBase(repoPath, name, from, target string, runner CommandRunner) 
 	if repoPath == "" || name == "" {
 		return FastForward{}, errors.New("fast-forward: no repository or branch")
 	}
-	if !isFullSHA(target) || (from != "" && !isFullSHA(from)) {
+	if !IsFullSHA(target) || (from != "" && !IsFullSHA(from)) {
 		return FastForward{}, fmt.Errorf("fast-forward %s: %q and %q must be full commit SHAs", name, from, target)
 	}
 	r := defaultRunner(runner)

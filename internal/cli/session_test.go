@@ -140,7 +140,7 @@ func TestSessionList_JSONFieldNames(t *testing.T) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	assert.Equal(t, []string{"account", "branch", "id", "issue", "pr", "program", "repo", "status", "status_since",
+	assert.Equal(t, []string{"account", "branch", "head", "id", "issue", "pr", "program", "repo", "status", "status_since",
 		"title", "wait_reason", "worktree"}, keys)
 	assert.Equal(t, "alpha", rows[0]["title"])
 	assert.Equal(t, "Paused", rows[0]["status"])
