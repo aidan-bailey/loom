@@ -16,8 +16,8 @@ import (
 // told of it. The notice is made at once, while the worktree can still say
 // what the work was.
 type killKept struct {
-	ref, sha string
-	notice   error
+	ref    git.KeptRef
+	notice error
 }
 
 // LeftTreeError is the notice of a kill that left the worktree in place, for
@@ -42,6 +42,9 @@ func (i *Instance) removeWorktree(gw *git.GitWorktree) (left bool, notices []err
 	now := time.Now()
 	notices = i.moveStash(gw, now)
 	kept := gw.KeepWork(now)
+	// Between a failed kill and this one the user may have deleted a ref, or
+	// KeepWork expired it.
+	i.killKept = slices.DeleteFunc(i.killKept, func(k killKept) bool { return !gw.KeptRefStands(k.ref) })
 	for _, ref := range kept.Refs {
 		i.addKept(gw, ref)
 	}
@@ -51,10 +54,18 @@ func (i *Instance) removeWorktree(gw *git.GitWorktree) (left bool, notices []err
 	}
 	cleanup := gw.Cleanup
 	if kept.BranchStays != nil {
-		log.For("session").Warn("kill.branch_kept", "title", i.Title, "branch", gw.GetBranchName(), "unkept", kept.Unkept, "err", kept.BranchStays.Error())
+		// A failed kill before this one may have kept what this one couldn't.
+		unkept := slices.DeleteFunc(kept.Unkept, func(sha string) bool {
+			return slices.ContainsFunc(i.killKept, func(k killKept) bool { return k.ref.SHA == sha })
+		})
+		log.For("session").Warn("kill.branch_kept", "title", i.Title, "branch", gw.GetBranchName(), "unkept", unkept, "err", kept.BranchStays.Error())
 		notices = append(notices, fmt.Errorf("kept %s's branch %s, because its commits could not be put under a ref: %s",
 			i.Title, gw.GetBranchName(), oneLine(kept.BranchStays)))
-		cleanup = gw.CleanupKeepingBranch
+		needsEntry := kept.EntryUnread || len(unkept) > 0
+		if needsEntry {
+			notices = slices.Insert(notices, 0, i.entryNotice(gw, unkept))
+		}
+		cleanup = func() error { return gw.CleanupKeepingBranch(needsEntry) }
 	}
 	if err := cleanup(); err != nil {
 		// A directory git no longer tracks as a worktree is left on disk,
@@ -66,21 +77,13 @@ func (i *Instance) removeWorktree(gw *git.GitWorktree) (left bool, notices []err
 		}
 		notices = append(notices, fmt.Errorf("killed %s, but %s: check what is in it, then delete it", i.Title, oneLine(leftover)))
 	}
-	// A failed kill before this one may have kept what this one couldn't.
-	unkept := slices.DeleteFunc(kept.Unkept, func(sha string) bool {
-		return slices.ContainsFunc(i.killKept, func(k killKept) bool { return k.sha == sha })
-	})
-	if kept.EntryUnread || len(unkept) > 0 {
-		// Last: the lock would refuse a retry.
-		notices = slices.Insert(notices, 0, i.keepEntry(gw, unkept))
-	}
 	return false, slices.Concat(i.takeKept(), notices), nil
 }
 
 // addKept records a ref this kill made or found, once.
 func (i *Instance) addKept(gw *git.GitWorktree, ref git.KeptRef) {
-	if !slices.ContainsFunc(i.killKept, func(k killKept) bool { return k.ref == ref.Name }) {
-		i.killKept = append(i.killKept, killKept{ref: ref.Name, sha: ref.SHA, notice: i.keptNotice(gw, ref)})
+	if !slices.ContainsFunc(i.killKept, func(k killKept) bool { return k.ref.Name == ref.Name }) {
+		i.killKept = append(i.killKept, killKept{ref: ref, notice: i.keptNotice(gw, ref)})
 	}
 }
 
@@ -130,25 +133,15 @@ func (i *Instance) moveStash(gw *git.GitWorktree, now time.Time) (notices []erro
 	return nil
 }
 
-// keepEntry keeps git's entry for a worktree that is gone, which may be all
-// that names a commit no ref could be made for, and returns the notice that
-// says which commits those are and how to drop the entry. It doesn't call
-// them the session's: one can be a stray (git.KeptStray). An entry git can't
-// place can't be locked, and the next prune takes it; the notice says so.
-func (i *Instance) keepEntry(gw *git.GitWorktree, unkept []string) error {
-	path := gw.GetWorktreePath()
-	stays := "stays, locked"
-	drop := fmt.Sprintf("git worktree unlock %s && git worktree prune", shellWord(path))
-	if err := gw.LockEntry(); err != nil {
-		log.For("session").Warn("kill.entry_not_locked", "title", i.Title, "worktree", path, "err", err.Error())
-		stays = "stays only until the next `git worktree prune`"
-		drop = "git worktree prune"
-	}
+// entryNotice says which commits got no ref, or that git's entry for the gone
+// worktree may name some loom couldn't read. The entry stays, but the next
+// prune drops it, and a git gc can then delete the commits. It doesn't call
+// them the session's: one can be a stray (git.KeptStray).
+func (i *Instance) entryNotice(gw *git.GitWorktree, unkept []string) error {
 	if len(unkept) == 0 {
-		return fmt.Errorf("could not read all that git's entry for %s's worktree %s names, so the entry %s; to drop it: %s", i.Title, path, stays, drop)
+		return fmt.Errorf("could not read all that git's entry for %s's worktree %s names; the entry stays only until the next `git worktree prune`", i.Title, gw.GetWorktreePath())
 	}
-	return fmt.Errorf("could not put commits %s under a ref; get each back with: git branch <new name> <commit>; git's entry for %s's worktree %s %s; to drop it after that: %s",
-		strings.Join(unkept, ", "), i.Title, path, stays, drop)
+	return fmt.Errorf("could not put commits %s under a ref, so git may soon delete them; save each one now with: git branch <new name> <commit>", strings.Join(unkept, ", "))
 }
 
 // keptNotice says where a kill put a piece of work and how to get it back.

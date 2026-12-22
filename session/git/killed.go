@@ -176,6 +176,14 @@ func (g *GitWorktree) KeepStash(sha string, now time.Time) (ref KeptRef, listed 
 	return k.kept.Refs[0], true, nil
 }
 
+// KeptRefStands reports whether ref still holds what a kill put there: it can
+// be deleted by hand or have expired since. When git doesn't answer it reads
+// true, since a ref wrongly named costs less than one left unsaid.
+func (g *GitWorktree) KeptRefStands(ref KeptRef) bool {
+	sha, found, err := refTip(g.repoPath, ref.Name, g.runner)
+	return err != nil || (found && sha == ref.SHA)
+}
+
 // keeper is one call of KeepWork or KeepStash.
 type keeper struct {
 	g        *GitWorktree

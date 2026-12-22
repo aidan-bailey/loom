@@ -379,8 +379,8 @@ func TestKill_CommitsThatCannotBeKeptKeepTheBranch(t *testing.T) {
 		assert.True(t, ok, lines[0])
 		assert.NotEmpty(t, why)
 		assert.Equal(t, tip, branchTip(t, f.repo, f.branch))
-		gitIn(t, f.repo, "worktree", "prune")
-		assert.NotContains(t, gitIn(t, f.repo, "worktree", "list"), f.wt, "git's entry isn't locked: the branch holds all it names")
+		assert.NotContains(t, gitIn(t, f.repo, "worktree", "list"), f.wt, "the branch holds all that git's entry names, so it is pruned")
+		gitIn(t, f.repo, "branch", "-D", f.branch) // which the entry would refuse
 	})
 
 	t.Run("a ref that can", func(t *testing.T) {
@@ -611,6 +611,17 @@ func TestKill_ARetryNamesWhatTheFailedKillKept(t *testing.T) {
 		assert.Equal(t, "untracked\n", readFile(t, filepath.Join(restorePrinted(t, f.repo, lines[0]), "untracked.txt")))
 	})
 
+	t.Run("work whose ref was deleted since", func(t *testing.T) {
+		f := newKillFixture(t)
+		f.write("untracked.txt", "untracked\n")
+		f.recordOn(f.branch, gitFailsOnce(nil, "branch", "-D"))
+		f.failedKill()
+		ref, _ := onlyRef(t, f.repo)
+		gitIn(t, f.repo, "update-ref", "-d", ref)
+
+		require.NoError(t, f.inst.Kill(), "there is nothing left to name")
+	})
+
 	t.Run("a moved stash, when the branch delete failed", func(t *testing.T) {
 		f := newKillFixture(t)
 		f.write("README.md", "stashed\n")
@@ -719,23 +730,46 @@ func TestKill_CommitsOnlyTheEntryNamesStay(t *testing.T) {
 			aside := strings.TrimSpace(readFile(t, asideFile))
 			require.NoError(t, letGo(f.wt))
 			blockKilledRefs(t, f.repo)
+			logged := logSince(t)
 
 			lines := f.killNotice()
 
 			require.GreaterOrEqual(t, len(lines), 2)
-			assert.True(t, strings.HasPrefix(lines[0], "could not put commits "+head+", "+aside+" under a ref; get each back with: git branch <new name> <commit>; "), lines[0])
+			assert.True(t, strings.HasPrefix(lines[0], "could not put commits "+head+", "+aside+" under a ref, "), lines[0])
 			assert.Contains(t, lines[1], "kept x's branch "+f.branch+", because ")
 			assert.Equal(t, tip, branchTip(t, f.repo, f.branch))
+			assert.Regexp(t, "kill.branch_kept.*"+head+".*"+aside, logged(), "the TUI cuts the notice")
 
+			assert.Contains(t, gitIn(t, f.repo, "worktree", "list", "--porcelain"), "HEAD "+head, "git's entry still names the HEAD")
+			assert.Equal(t, aside, strings.TrimSpace(readFile(t, asideFile)), "and the set-aside edits")
+
+			runPrinted(t, f.repo, lines[0], "; save each one now with: ", "<new name>", "work", "<commit>", head)
+			runPrinted(t, f.repo, lines[0], "; save each one now with: ", "<new name>", "edits", "<commit>", aside)
 			gitIn(t, f.repo, "worktree", "prune") // as the next kill does
-			assert.NotContains(t, gitIn(t, f.repo, "fsck", "--unreachable", "--no-reflogs"), head, "the HEAD is still reachable")
-			assert.Equal(t, aside, strings.TrimSpace(readFile(t, asideFile)), "and the set-aside edits still named")
-
-			gitIn(t, f.repo, "branch", "edits", aside)
-			runPrinted(t, f.repo, lines[0], "; to drop it after that: ")
-			assert.NotContains(t, gitIn(t, f.repo, "worktree", "list"), f.wt)
+			assert.Equal(t, head, branchTip(t, f.repo, "work"))
+			assert.Equal(t, aside, branchTip(t, f.repo, "edits"))
 		})
 	}
+}
+
+// TestKill_TheEntryItLeavesStopsNoLanding: git's entry for a gone tree stays
+// when a commit got no ref. Locked, it read as a live worktree, and no session
+// of the repository could land.
+func TestKill_TheEntryItLeavesStopsNoLanding(t *testing.T) {
+	f := newKillFixture(t)
+	gitIn(t, f.wt, "checkout", "-q", "--detach")
+	head := f.commit(f.wt, "one.txt", "one\n")
+	require.NoError(t, os.RemoveAll(f.wt))
+	blockKilledRefs(t, f.repo)
+	f.killNotice()
+	require.Contains(t, gitIn(t, f.repo, "worktree", "list", "--porcelain"), "HEAD "+head, "fixture: the entry stays")
+	target := gitIn(t, f.repo, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit-tree", "-p", "main", "-m", "next", "main^{tree}")
+
+	got, err := git.FastForwardBase(f.repo, "main", "", target, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, git.FFForwarded, got.Outcome)
+	assert.Equal(t, target, branchTip(t, f.repo, "main"))
 }
 
 // TestKill_ACommitGitCannotPlaceIsNotCalledTheSessions: a kill also keeps the
@@ -767,12 +801,11 @@ func TestKill_ACommitGitCannotPlaceIsNotCalledTheSessions(t *testing.T) {
 		assert.Equal(t, head, branchTip(t, f.repo, "back"))
 	})
 
-	// The session's own entry can't be locked either, so the notice must not
-	// say that it is, nor print an unlock that fails.
 	t.Run("maybe its own", func(t *testing.T) {
 		f := newKillFixture(t)
 		gitIn(t, f.wt, "checkout", "-q", "--detach")
 		head := f.commit(f.wt, "one.txt", "one\n")
+		admin := gitIn(t, f.wt, "rev-parse", "--absolute-git-dir")
 		unplace(t, f.wt)
 		require.NoError(t, os.RemoveAll(f.wt))
 
@@ -782,8 +815,8 @@ func TestKill_ACommitGitCannotPlaceIsNotCalledTheSessions(t *testing.T) {
 		assert.Equal(t, head, sha)
 		require.Len(t, lines, 3)
 		assert.Contains(t, lines[0], "kept a commit that may be another worktree's, not x's, as "+ref+", ")
-		assert.True(t, strings.HasPrefix(lines[1], "could not read all that git's entry for x's worktree "+f.wt+" names, so the entry stays only until the next `git worktree prune`; "), lines[1])
+		assert.Equal(t, "could not read all that git's entry for x's worktree "+f.wt+" names; the entry stays only until the next `git worktree prune`", lines[1])
 		assert.Contains(t, lines[2], "kept x's branch "+f.branch+", because ")
-		runPrinted(t, f.repo, lines[1], "; to drop it: ")
+		assert.DirExists(t, admin, "it may name more than loom could read")
 	})
 }

@@ -951,6 +951,22 @@ func TestKeepStash(t *testing.T) {
 	})
 }
 
+// TestKeptRefStands: a ref is taken for gone only when git says so.
+func TestKeptRefStands(t *testing.T) {
+	f := newKeepFixture(t)
+	tip := f.commit("one")
+	kept := KeptRef{killedDevX, tip, KeptCommits}
+	noAnswer := f.tree(hookRunner{before: func(*exec.Cmd) error { return errors.New("the test fails git") }})
+	assert.False(t, f.g.KeptRefStands(kept), "no such ref")
+	assert.True(t, noAnswer.KeptRefStands(kept), "git doesn't answer")
+
+	runGit(t, f.repo, "update-ref", kept.Name, tip)
+	assert.True(t, f.g.KeptRefStands(kept))
+
+	runGit(t, f.repo, "update-ref", kept.Name, "main")
+	assert.False(t, f.g.KeptRefStands(kept), "at another commit")
+}
+
 // TestCleanupKeepingBranch: it cleans up as Cleanup does, for a session that
 // owns its branch, but leaves the branch.
 func TestCleanupKeepingBranch(t *testing.T) {
@@ -958,11 +974,11 @@ func TestCleanupKeepingBranch(t *testing.T) {
 	gw := NewGitWorktreeFromStorage(repoDir, wt, "s", branch, "", false, configDir)
 	require.NoError(t, MarkLeftTree(wt, LeftMark{}))
 
-	require.NoError(t, gw.CleanupKeepingBranch())
+	require.NoError(t, gw.CleanupKeepingBranch(true))
 
 	assert.NoDirExists(t, wt)
 	assert.NotEmpty(t, gw.Trashed(), "the tree goes to the trash, as in Cleanup")
 	assert.NoFileExists(t, wt+".loom-left")
-	assert.NotContains(t, gitOut(t, repoDir, "worktree", "list", "--porcelain"), wt, "and its registration is pruned")
+	assert.NotContains(t, gitOut(t, repoDir, "worktree", "list", "--porcelain"), wt, "and its registration goes with it: only a tree that was gone before leaves one")
 	assert.True(t, branchExists(t, repoDir, branch), "the branch stays")
 }

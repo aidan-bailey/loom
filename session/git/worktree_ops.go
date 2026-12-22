@@ -617,19 +617,13 @@ func (g *GitWorktree) Cleanup() error {
 }
 
 // CleanupKeepingBranch is Cleanup without the branch delete, for a kill that
-// could not put the branch's commits under a ref (Kept.BranchStays). It also
-// leaves git's entry for a tree that was already gone: that entry can be all
-// that names a detached HEAD, or the edits a stopped rebase had set aside.
-func (g *GitWorktree) CleanupKeepingBranch() error {
-	return g.cleanup(false, true, true)
-}
-
-// LockEntry locks git's entry for a worktree that is gone, or every later
-// `git worktree prune`, loom's own included, would drop it
-// (Kept.Unkept, Kept.EntryUnread).
-func (g *GitWorktree) LockEntry() error {
-	_, err := g.runGitCommand(g.repoPath, "worktree", "lock", "--reason", "loom: it names commits a kill could not keep", g.worktreePath)
-	return err
+// could not put the branch's commits under a ref (Kept.BranchStays). keepEntry
+// also leaves git's entry for a tree that was already gone, when that may be
+// all that names a commit (Kept.Unkept, Kept.EntryUnread). The entry isn't
+// locked: git would list it as a live worktree, and checkoutWith would fail
+// on it for every landing in the repository. So a later prune drops it.
+func (g *GitWorktree) CleanupKeepingBranch(keepEntry bool) error {
+	return g.cleanup(false, true, keepEntry)
 }
 
 // CleanupFailedStart undoes a Setup whose session then failed to start: it

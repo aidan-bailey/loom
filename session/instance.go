@@ -209,7 +209,8 @@ type Instance struct {
 	gitWorktree *git.GitWorktree
 	// killKept is the work that kills of this session which then failed put
 	// under refs, for the kill that succeeds to name as well: a retry can no
-	// longer find all of it (the tree is gone, the stash is off the list).
+	// longer find all of it (the tree is gone, the stash is off the list). A
+	// ref that is gone by then is dropped from it (git.KeptRefStands).
 	// Only the running Kill uses it, and there is one at a time (started).
 	// It is not saved: after a daemon restart the retry names what it finds,
 	// and the log has the rest (kill.kept).
