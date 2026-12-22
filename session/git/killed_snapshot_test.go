@@ -284,6 +284,30 @@ func TestKeepWork_TheSizeLimit(t *testing.T) {
 	})
 }
 
+// TestKeepWork_TheSizeLimitCountsNoTouchedFile: a file whose times moved but
+// whose content didn't is no change, and a large repository holds many after a
+// chmod or a restore from a backup.
+func TestKeepWork_TheSizeLimitCountsNoTouchedFile(t *testing.T) {
+	prev := maxKeptBytes
+	maxKeptBytes = 1000
+	t.Cleanup(func() { maxKeptBytes = prev })
+	f := newKeepFixture(t)
+	writeFile(t, f.wt, "big.bin", strings.Repeat("b", 5000))
+	f.commit("one")
+	old := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(filepath.Join(f.wt, "big.bin"), old, old))
+	writeFile(t, f.wt, "README.md", "edited\n")
+	require.Contains(t, gitOut(t, f.wt, "diff-index", "--name-only", "HEAD"), "big.bin", "git's plumbing calls it changed")
+
+	f.requireSnapshot(f.g.KeepWork(keepNow))
+	require.NoError(t, os.RemoveAll(filepath.Join(f.repo, ".git", "refs", "loom")))
+
+	writeFile(t, f.wt, "big.bin", strings.Repeat("c", 5000))
+	got := f.g.KeepWork(keepNow)
+	f.requireLeft(got)
+	assert.ErrorContains(t, got.Left, "5007 bytes")
+}
+
 func TestKeepWork_ARetryOfASnapshot(t *testing.T) {
 	f := newKeepFixture(t)
 	f.commit("one")

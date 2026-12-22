@@ -51,23 +51,21 @@ func (k *keeper) treeWork(tip string) (head, snapshot string, err error) {
 }
 
 // checkSize refuses changes over maxKeptBytes, before git hashes any of them
-// into the repository.
+// into the repository. It asks git status, which compares the content of a
+// file whose times moved: diff-index and ls-files would count one that was
+// only touched.
 func (k *keeper) checkSize() error {
 	wt := k.g.worktreePath
-	untracked, err := k.look(nil, wt, "ls-files", "--others", "--exclude-standard", "-z")
-	if err != nil {
-		return fmt.Errorf("list its new files: %w", err)
-	}
-	// Plumbing: git diff would refresh the worktree's index.
-	changed, err := k.look(nil, wt, "diff-index", "--name-only", "-z", "--no-renames", "HEAD", "--")
+	changed, err := k.look(nil, wt, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none")
 	if err != nil {
 		return fmt.Errorf("list its changed files: %w", err)
 	}
-	names := append(splitNUL(untracked), splitNUL(changed)...)
-	slices.Sort(names)
 	var total int64
-	for _, name := range slices.Compact(names) { // an unmerged file is listed twice
-		fi, err := os.Lstat(filepath.Join(wt, filepath.FromSlash(name)))
+	for _, entry := range splitNUL(changed) {
+		if len(entry) <= len("XY ") {
+			continue
+		}
+		fi, err := os.Lstat(filepath.Join(wt, filepath.FromSlash(entry[len("XY "):])))
 		if isAbsent(err) {
 			continue
 		}
