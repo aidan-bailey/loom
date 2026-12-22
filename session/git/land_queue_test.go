@@ -617,6 +617,33 @@ func TestFastForwardBase_AnUntrackedFileAloneDoesNotMakeACheckoutDirty(t *testin
 	assert.FileExists(t, filepath.Join(repo, "scratch.txt"))
 }
 
+// The land queue calls it with no from, on the owner's checkout.
+func TestFastForwardBase_RefusesToOverwriteAnIgnoredFileOfTheOwners(t *testing.T) {
+	repo, tree, _ := ffFixture(t)
+	mine := ownersSecret(t, repo, tree, true)
+	before := revParse(t, repo, "refs/heads/main")
+
+	_, err := FastForwardBase(repo, "main", "", revParse(t, tree, "HEAD"), nil)
+
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "secret.env")
+	unchanged(t, repo, before)
+	assert.Equal(t, "the owner's", readFile(t, mine))
+	assert.NoFileExists(t, filepath.Join(repo, "a.txt"))
+}
+
+func TestFastForwardBase_AnIgnoredFileTheTargetDoesNotTrackIsKept(t *testing.T) {
+	repo, tree, target := ffFixture(t)
+	mine := ownersSecret(t, repo, tree, false)
+
+	got, err := FastForwardBase(repo, "main", "", target, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, FFForwarded, got.Outcome)
+	assert.Equal(t, target, revParse(t, repo, "refs/heads/main"))
+	assert.Equal(t, "the owner's", readFile(t, mine))
+}
+
 func TestFastForwardBase_ACheckoutWithItsOwnCommitsIsDivergedAndCounted(t *testing.T) {
 	repo, _, target := ffFixture(t)
 	commitFile(t, repo, "own.txt", "own")

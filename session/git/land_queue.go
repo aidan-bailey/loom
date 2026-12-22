@@ -397,7 +397,8 @@ type FastForward struct {
 // fast-forward only, with Land's rules: where the branch is checked out it
 // runs `git merge --ff-only` there, after a status read of tracked files
 // (GIT_OPTIONAL_LOCKS=0) and a check that the checkout still holds the
-// branch; where it is checked out nowhere it moves the ref with a
+// branch, and git refuses, naming it, when target tracks a file the checkout
+// ignores (merge overwrites those by default, unseen by the status); where it is checked out nowhere it moves the ref with a
 // compare-and-swap `update-ref` on the tip it read. It writes no commit,
 // stash, merge commit or reset, and moves exactly to target, never to a
 // later read of any branch. from is the local tip the caller compared, ""
@@ -475,7 +476,7 @@ func FastForwardBase(repoPath, name, from, target string, runner CommandRunner) 
 		res.Outcome, res.Detail = FFBusy, fmt.Sprintf("%s is no longer checked out at %s", name, path)
 		return res, nil
 	}
-	if _, err := (gitRun{dir: path, timeout: gitLandTimeout, combined: true}).run(r, "merge", "--ff-only", "--no-autostash", target); err != nil {
+	if _, err := (gitRun{dir: path, timeout: gitLandTimeout, combined: true}).run(r, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", target); err != nil {
 		return FastForward{}, fmt.Errorf("fast-forward %s at %s: %w", name, path, err)
 	}
 	return afterFastForward(repoPath, name, FFForwarded, path, r)

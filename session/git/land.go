@@ -67,7 +67,7 @@ func (g *GitWorktree) Land(reviewed string) (Landing, error) {
 		if n == 1 {
 			noun = "file"
 		}
-		return Landing{}, fmt.Errorf("the worktree has %d uncommitted %s: commit or push them first", n, noun)
+		return Landing{}, fmt.Errorf("the worktree has %d uncommitted %s: commit them first", n, noun)
 	}
 
 	tip, err := g.BranchTip()

@@ -109,7 +109,7 @@ A stop's reasons: "the merge conflicted" (conflict); "the merge was refused" wit
 
 ## The owner's checkout
 
-The queue pushes a merge your checkout does not have, so afterwards it brings your local base branch up, as `Land` does for a session, and says what it did. When it can not fast-forward, nothing is lost and nothing is pushed from your side: a dirty checkout is "N lands behind" (`rev-list --count --first-parent local..merge`), a checkout holding commits origin lacks is "diverged by N commits", and a branch checked out where a rebase or bisect is running, or switched away since the listing, is left with that reason. The land's notice says which.
+The queue pushes a merge your checkout does not have, so afterwards it brings your local base branch up, as `Land` does for a session, and says what it did. When it can not fast-forward, nothing is lost and nothing is pushed from your side: a dirty checkout is "N lands behind" (`rev-list --count --first-parent local..merge`), a checkout holding commits origin lacks is "diverged by N commits", and a branch checked out where a rebase or bisect is running, or switched away since the listing, is left with that reason. A file of yours, untracked or ignored, at a path the merge tracks is never overwritten: git refuses and names it, and the entry's `owner_checkout` carries that error once the tries are used up. The land's notice says which.
 
 ## What is under `.loom/`
 
@@ -142,7 +142,7 @@ Every call runs off the daemon's main loop. Git calls have timeouts (8 seconds f
 | `git diff --name-only <base> <merge>` | selecting checks |
 | the work queue's submit, for each check | one job per selected check and attempt |
 | `git push origin <merge>:refs/heads/<base>` | the push (`session/git.PushBase`, the only push of a base branch) |
-| `git merge --ff-only`, or `git update-ref` | your checkout |
+| `git merge --ff-only --no-overwrite-ignore`, or `git update-ref` | your checkout |
 | `git push --force-with-lease=… origin :refs/heads/<branch>` | the branch's deletion |
 
 The poll runs every 15 seconds for each workspace that is switched on, and an action's delivery asks for another at once.

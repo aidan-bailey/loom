@@ -74,7 +74,7 @@ func TestLand_ARefusalRepliesAndIsANotice(t *testing.T) {
 
 	m.Land(id, "", 8)
 	out := run(m, m.Drain())
-	const text = "land lander: the worktree has 1 uncommitted file: commit or push them first"
+	const text = "land lander: the worktree has 1 uncommitted file: commit them first"
 	rs := replies(out)
 	require.Len(t, rs, 1)
 	require.EqualError(t, rs[0].Err, text)
