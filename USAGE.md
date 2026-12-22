@@ -1212,11 +1212,12 @@ loom watch status -w myrepo     # what it sees and why it waits
 ```
 
 - **What counts as its own.** A session whose title fits the template, and a PR whose branch fits the template's branch name, whose body closes the issue (`Closes #N`), that comes from the same repository and that the `gh` login you are signed in as opened. A PR you opened by hand is never adopted, and a session you started yourself for the same issue makes the watcher wait rather than start a second one.
+- **Which repository.** Origin's, or none. In a fork `gh` prefers a remote named `upstream`, for the watcher and for its sessions, so when `gh`'s default isn't origin the watcher does nothing and `status` says so: run `gh repo set-default origin` in the repository (which also moves the PR badges, the issue picker and your own `gh pr create` to it). After a move to another repository the watcher waits for its open sessions to end, sets its old memory aside as a file of its own and starts afresh. When it can't tell whether what it remembers is origin's, it asks, and `loom watch on` confirms origin.
 - **Where the config is read.** Always from `origin/<base>` (after a `git fetch`), never from a working tree, so a branch or a PR cannot change what the watcher does before it merges. A missing or invalid file stops the watcher for that workspace, and `status` says why.
 - **New sessions** are cut from `origin/<base>`, so commits you have not pushed never reach a watcher PR. At most `cap` sessions (default 2) run at once.
 - **Escalation.** When a session is stuck for `stuck` (default 2 hours), every resume of an open PR has failed for that long, or one kind of nudge on a PR has reached `nudge_limit` (default 3), the watcher escalates instead of sending the `nudge_limit`-th nudge (so `nudge_limit` - 1 are sent): it comments on the issue, adds the escalation label, raises a loom alert (and a push on a paired phone), and leaves the issue alone until you remove the label. It never kills a session for escalating.
 - **A hook** (`hook.command` in the config) lets the repository decide whether and how to start a session (the title's variables, a refusal) and add nudges of its own. A failing hook changes nothing.
-- **Files.** The watcher's memory is `<repo>/.loom/watch.json` (nudge counts and escalations); its checkout, where the hook runs, is `<repo>/.loom/watch-checkout`.
+- **Files.** The watcher's memory is `<repo>/.loom/watch.json` (its repository, nudge counts and escalations), with a `watch-<owner>-<name>-<time>.json` beside it for each repository it moved away from; its checkout, where the hook runs, is `<repo>/.loom/watch-checkout`.
 
 Every key, the rules each tick applies, the nudges and the hook's JSON are in [`docs/specs/watch.md`](docs/specs/watch.md).
 
@@ -1551,10 +1552,10 @@ A job's command follows `--`. The claim flags are `--cpus <n>`, `--mem <gb>`, `-
 
 | Command | Description |
 |---------|-------------|
-| `watch on [-w <workspace>]` | Switch the issue watcher on for the workspace (default: the current repository's); prints `watch on: <workspace>`. The next tick, within a minute, is its first |
+| `watch on [-w <workspace>]` | Switch the issue watcher on for the workspace (default: the current repository's); prints `watch on: <workspace>`. It polls at once. It also confirms origin when the watcher asks whether its memory is origin's ([Watch Labelled Issues](#watch-labelled-issues-the-issue-watcher)) |
 | `watch off [-w <workspace>]` | Switch it off; prints `watch off: <workspace>`. The sessions it started keep running |
-| `watch status [-w <workspace>] [--json]` | Each issue the watcher knows: its state, session, open PR, the nudges sent, whether it is escalated, why it waits, what the last tick decided for it, an action that failed or was refused, and any config, memory or hook error. `--json` prints the same view as JSON |
-| `watch dry-run [-w <workspace>] [--json]` | The actions the next tick would take, then the issues that wait and why and the actions that failed or were refused; none taken. Works with the watcher off, to check a workspace before `watch on` |
+| `watch status [-w <workspace>] [--json]` | The repository the watcher works on and each issue the watcher knows: its state, session, open PR, the nudges sent, whether it is escalated, why it waits, what the last tick decided for it, an action that failed or was refused, and any config, repository, memory or hook error. `--json` prints the same view as JSON |
+| `watch dry-run [-w <workspace>] [--json]` | The repository and the actions the next tick would take, then the issues that wait and why and the actions that failed or were refused; none taken. Works with the watcher off, to check a workspace before `watch on` |
 
 ### Land-queue Subcommands
 

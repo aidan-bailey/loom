@@ -239,6 +239,7 @@ func TestNudgeFor_CIListsTheFailingChecks(t *testing.T) {
 
 func TestNudgeFor_IssueChanged(t *testing.T) {
 	is := nfIssue()
+	is.URL = "https://github.com/o/r/issues/96"
 	seen := func(s string) Memory { return Memory{Issues: map[int]IssueMemory{96: {Seen: s}}} }
 	off := nfCfg()
 	off.IssueChanged = false
@@ -260,8 +261,13 @@ func TestNudgeFor_IssueChanged(t *testing.T) {
 	assert.Equal(t, "issue-changed", act.Nudge.Kind)
 	assert.Equal(t, IssueSeen(is), act.Nudge.Key)
 	assert.Equal(t,
-		"Issue #96 changed since you last read it (its body, or a new comment from a maintainer). Re-read it with `gh issue view 96 --comments` and adjust the work on PR #123 if it matters.",
-		act.Nudge.Text)
+		"Issue #96 changed since you last read it (its body, or a new comment from a maintainer). Re-read it with `gh issue view https://github.com/o/r/issues/96 --comments` and adjust the work on PR #123 if it matters.",
+		act.Nudge.Text, "the URL names the repository, whatever the session's gh defaults to")
+
+	is.URL = ""
+	act, ok = NudgeFor(is, nfPR(), nfSess(), nil, seen("old"), nfCfg(), nfNow)
+	require.True(t, ok)
+	assert.Contains(t, act.Nudge.Text, "Re-read it with `gh issue view 96 --comments` and", "its number when gh gave no URL")
 }
 
 func TestNudgeFor_RepeatGuard(t *testing.T) {

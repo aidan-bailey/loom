@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -114,10 +115,16 @@ func nudgeCandidates(is github.WatchIssue, pr github.WatchPR, hook []Nudge, mem 
 	if cfg.IssueChanged {
 		seen := mem.Issues[is.Number].Seen
 		if cur := IssueSeen(is); seen != "" && cur != seen {
+			// The URL says which repository: the session runs plain gh, whose
+			// default may have moved since the watcher checked it.
+			ref := is.URL
+			if ref == "" {
+				ref = strconv.Itoa(is.Number)
+			}
 			out = append(out, Nudge{
 				Kind: kindIssueChanged,
 				Key:  cur,
-				Text: fmt.Sprintf("Issue #%d changed since you last read it (its body, or a new comment from a maintainer). Re-read it with `gh issue view %d --comments` and adjust the work on PR #%d if it matters.", is.Number, is.Number, pr.Number),
+				Text: fmt.Sprintf("Issue #%d changed since you last read it (its body, or a new comment from a maintainer). Re-read it with `gh issue view %s --comments` and adjust the work on PR #%d if it matters.", is.Number, ref, pr.Number),
 			})
 		}
 	}

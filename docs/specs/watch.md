@@ -13,7 +13,29 @@ loom watch status [-w <workspace>] [--json]
 loom watch dry-run [-w <workspace>] [--json]
 ```
 
-The switch is stored in the workspace's own config (`<repo>/.loom/config.json`, the `watch` field). The watcher runs for every served workspace that is switched on, whether or not a client has the workspace open. `loom watch off`, or unregistering the workspace, stops it; the sessions it started keep running untouched. `status` lists each issue the watcher knows, its state, its session, its open PR, the nudges sent, whether it is escalated, why it waits and what the last tick decided for it, an action that failed or was refused (`failed` in the JSON), and any config, memory or hook error. `dry-run` polls and prints the actions the next tick would take, then the issues that wait and why, then the actions that failed or were refused, and takes none. It polls whether or not the switch is on: with the switch off it says so first and shows what the first tick would do, so a workspace can be checked before `loom watch on`. `--json` prints the same view as JSON.
+The switch is stored in the workspace's own config (`<repo>/.loom/config.json`, the `watch` field). The watcher runs for every served workspace that is switched on, whether or not a client has the workspace open. `loom watch off`, or unregistering the workspace, stops it; the sessions it started keep running untouched. `status` lists each issue the watcher knows, its state, its session, its open PR, the nudges sent, whether it is escalated, why it waits and what the last tick decided for it, an action that failed or was refused (`failed` in the JSON), and any config, memory or hook error. `dry-run` polls and prints the actions the next tick would take, then the issues that wait and why, then the actions that failed or were refused, and takes none. It polls whether or not the switch is on: with the switch off it says so first and shows what the first tick would do, so a workspace can be checked before `loom watch on`. Both print the repository the watcher works on (`repo` in the JSON). `--json` prints the same view as JSON.
+
+## Which repository
+
+The watcher acts on origin's repository or not at all. `gh` picks a default repository of its own for a directory: the one `gh repo set-default` chose, else a remote named `upstream`, then `github`, then `origin`. In a fork that is the upstream project. So every tick asks `gh` which repository it would use (`gh repo view`) and compares it with origin: owner and name, ignoring case, and the host too when origin's URL is http(s) (an ssh host may be an alias). When they differ it also asks `gh` about origin's name, since a renamed repository answers with its new one and is no fault. On a match, every `gh` command about a repository names it with `-R`, and `gh api user` names its host.
+
+Any other answer is a fault: the watcher decides nothing that tick, `status` and `dry-run` show why, and the next tick checks again. The check protects the sessions too, whose own `gh issue view` and `gh pr create` follow the same default.
+
+| `status` says | It means | What to do |
+|---|---|---|
+| `gh's default repository here is <A>, not origin's <B>` | `gh`, and so every session, would work on another repository | `gh repo set-default origin`, in the repository. It moves the PR badges, the issue picker and your own `gh pr create` there too |
+| `gh can't say which repository it works on here` | `gh` failed; its words follow | what they say, or the same command |
+| `origin remote: …` or `origin's URL does not name an owner/name` | there is no origin to compare with | fix the remote; the URL is not printed, since it can hold a token (where `git` or `gh` quotes one, its user part is left out) |
+| `this repository also has the remote …, and nothing records which one the watcher's memory … to` | there is memory, or a watcher session, from before the watcher recorded its repository, and another remote on a network host with another owner or name | `loom watch on`, if they are origin's. If they are the other's, run `gh repo set-default <that repository>`, wait for the next tick, which records it, then `gh repo set-default origin`: the watcher moves as below |
+| `the watcher worked on <A> until now, and its sessions … are still open` (or `an action there is still running`) | the watcher moved to another repository | finish or kill them |
+| `the watcher worked on <A> until now: it sets that memory aside and starts afresh on <B>` | nothing of the old repository is left open | nothing: it is done, and the next tick starts at once |
+| `the watcher worked on <A> until now, and gh can't say whether <B> is the same repository under a new name` | the old name no longer answers | `loom watch on`, to go on with `<B>` as another repository |
+
+**After a move.** The watcher knows issues by number alone, so upstream's issue 12 would count as origin's. `watch.json` therefore records the repository (`repo`). When another one is in its place, the watcher waits until none of its own sessions is open and no action is running, renames the old memory to `watch-<owner>-<name>-<time>.json` beside it, and starts with an empty one. It never deletes that file. A rename on GitHub only updates the name.
+
+**`loom watch on` as an answer.** It confirms only what the last tick's fault asked: switching on a watcher that has not asked yet confirms nothing, and neither does it skip the wait for open sessions.
+
+**Not covered:** a `GH_REPO` in the daemon's environment doesn't move the watcher, whose commands name their repository, but it can move a session's own `gh` if the session inherits it.
 
 ## `loom-watch.json`
 
@@ -123,7 +145,7 @@ An escalation does these in order: it comments on the issue with the reason (and
 
 ## The hook
 
-`hook.command` plus the point's name as its last argument runs in the watcher checkout, with JSON on stdin and JSON on stdout, under `hook.timeout`. Its environment is the daemon's plus `LOOM_WATCH_WORKSPACE` (the workspace's name) and `LOOM_WATCH_REPO` (`owner/name`, read from `git remote get-url origin`, and only when the config names a hook). A timeout, a non-zero exit, or stdout that is not one JSON object of the point's shape is a **failure**; stderr's last 4 KiB is kept for `status`. Without a hook, `start` always starts with no variables and `nudges` returns none.
+`hook.command` plus the point's name as its last argument runs in the watcher checkout, with JSON on stdin and JSON on stdout, under `hook.timeout`. Its environment is the daemon's plus `LOOM_WATCH_WORKSPACE` (the workspace's name) and `LOOM_WATCH_REPO` (`owner/name` of the repository `gh` named, without its host). A timeout, a non-zero exit, or stdout that is not one JSON object of the point's shape is a **failure**; stderr's last 4 KiB is kept for `status`. Without a hook, `start` always starts with no variables and `nudges` returns none.
 
 The watcher checkout is `<repo>/.loom/watch-checkout`, a detached worktree of the repository at `origin/<base>`. A tick refreshes it before the hook runs, so a file the hook reads there is the base's as of that tick, never a working tree's.
 
@@ -177,9 +199,12 @@ A rendered prompt or nudge text is at most 64 KiB, log tails included; tails are
 
 ```json
 {"version": 1,
+ "repo":   "github.com/owner/name",
  "prs":    {"123": {"nudges": {"ci": {"n": 1, "key": "<head sha>", "at": "…"}}, "settled": false, "resume_failed": {"since": "…", "reason": "…"}}},
  "issues": {"96":  {"escalated": {"at": "…", "reason": "…"}, "commented": "<reason>", "seen": "<body hash>:<comment id>"}}}
 ```
+
+`repo` is the repository the rest is of ([Which repository](#which-repository)); a file from before it was recorded has none. While `gh`'s default isn't origin, `gh`'s own answer is recorded there if there is memory or a watcher session is open, since that is where they came from; with neither, nothing is written.
 
 `resume_failed` is set on a PR while every resume of it has failed: when the failures began, and the last one's reason. A resume that creates its session clears it, and so does an escalation of the issue. `commented` is the reason of an escalation whose comment is on the issue. The watcher writes it once the comment is posted, before it tries the label, so an escalation whose label failed is retried next tick without a second comment: a retry whose reason equals `commented` skips the comment. `escalated` is written last, when the escalation is complete.
 
@@ -187,7 +212,8 @@ A missing file is empty memory. A file that cannot be read or decoded, or whose 
 
 ## When something fails
 
-- A failed or stale `gh` read: no decisions for the workspace that tick.
+- A failed or stale `gh` read, or a repository that isn't origin's: no decisions for the workspace that tick.
+- A session start that was already under way when the repository's check failed creates no session, and reports `nothing was started`.
 - A failed `git fetch` of the base, or of the checkout refresh: no start that tick; rules 1 to 8 run with the config at the current `origin/<base>`.
 - A failed or refused action is reported in `status` against its issue (`failed`), and the next tick decides again; nothing is retried inside a tick.
 - A start whose title exists is refused as a new session's is, and reported.
@@ -200,11 +226,13 @@ Each outside call has a timeout and a per-tick budget; the `gh` reads of one tic
 
 | Call | Per tick and workspace |
 |---|---|
-| `gh api user --jq .login` | once, then cached until it fails |
+| `git remote get-url origin` | 1 |
+| `gh repo view` | 1; 2 when origin's URL gives another name than `gh` does; 1 more while `watch.json` holds another name than `gh` does |
+| `git remote -v` | 1, only while `watch.json` records no repository |
+| `gh api user --jq .login --hostname <host>` | once, then cached until it fails or the repository changes |
 | `gh pr list --author @me --state all` | 1, at most 100 PRs |
 | `gh issue list --label <label> --state open` | 1, the 50 lowest-numbered issues; a 51st only tells `status` that more were not considered |
 | `gh issue view` of a closed issue a session, an open PR or an unsettled closed PR names | at most 10, issues with a session first, then lowest number first |
-| `git remote get-url origin` | 1, only when the config names a hook (it gives `LOOM_WATCH_REPO` and the hook's `repo`) |
 | `git fetch origin <base>` | 1, 60 seconds |
 | the refresh of `watch-checkout/` (a detached `git worktree add`, or a checkout of the fetched commit) | 1, 5 minutes |
 | `git show origin/<base>:<path>` for the config and two prompts | 3 |
@@ -215,4 +243,4 @@ Each outside call has a timeout and a per-tick budget; the `gh` reads of one tic
 | `git fetch origin <branch>` for a resume | at most 1 |
 | `git ls-remote --heads origin <branch>` for a fresh start | at most 1, 60 seconds |
 
-That is about 13 `gh` calls a minute per workspace, well inside GitHub's 5,000 an hour.
+Every `gh` command below `gh api user` ends in `-R <host>/<owner>/<name>`. That is about 14 `gh` calls a minute per workspace, well inside GitHub's 5,000 an hour.

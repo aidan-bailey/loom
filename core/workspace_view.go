@@ -74,14 +74,17 @@ type WatchEscalation struct {
 
 // WatchView is the issue watcher's state for one workspace as ReadWatch
 // answers it (the Reply's Watch; `loom watch status --json` prints it).
-// Err is why the last tick decided nothing (config, memory or a read; ""
-// when it decided). Actions are the last tick's, or with a dry run the
+// Err is why the last tick decided nothing (config, memory, the repository or
+// a read; "" when it decided). Repo is the repository it acts on, as gh names
+// it (HOST/OWNER/NAME): the last tick's, else the one its memory is of, ""
+// until either is known. Actions are the last tick's, or with a dry run the
 // next tick's, none taken. Escalations are every escalated issue memory
 // holds, newest first. Everything but On is empty while the watcher is
 // off.
 type WatchView struct {
 	On           bool              `json:"on"`
 	Err          string            `json:"err"`
+	Repo         string            `json:"repo"`
 	Viewer       string            `json:"viewer"`
 	Considered   int               `json:"considered"`
 	Unconsidered int               `json:"unconsidered"`

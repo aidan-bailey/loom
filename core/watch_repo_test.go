@@ -251,7 +251,7 @@ func TestWatchRepo_NoFaultQuotesOriginsURL(t *testing.T) {
 
 			fault := rig.assertFaulted()
 			view := rig.m.watchViewOf(rig.ws, rig.ws.watch.actions)
-			for _, text := range []string{fault, view.Err} {
+			for _, text := range []string{fault, view.Err, view.Repo} {
 				assert.NotContains(t, text, "s3cret")
 				assert.NotContains(t, text, "@")
 			}
@@ -376,10 +376,28 @@ func (r *watchRig) switchOn() {
 // dryRun is `loom watch dry-run`: its error, nil when it answered a plan.
 func (r *watchRig) dryRun() error {
 	r.t.Helper()
+	return r.dryReply().Err
+}
+
+func (r *watchRig) dryReply() Reply {
+	r.t.Helper()
 	r.m.ReadWatch(r.m.wsIDOf(r.ws), true, 9)
 	reply := replyTo(run(r.m, r.m.Drain()).Events, 9)
 	require.NotNil(r.t, reply)
-	return reply.Err
+	return *reply
+}
+
+func TestWatchRepoChange_ADryRunNamesTheRepositoryItReadAndRecordsNothing(t *testing.T) {
+	rig := newLoomRig(t)
+	rig.remember("")
+	before := rig.file()
+
+	r := rig.dryReply()
+
+	require.NoError(t, r.Err)
+	assert.Equal(t, "github.com/me/loom", r.Watch.Repo)
+	assert.Equal(t, before, rig.file())
+	assert.Empty(t, rig.ws.watch.repo)
 }
 
 func TestWatchRepoChange_TheFirstMatchRecordsOrigin(t *testing.T) {
@@ -693,6 +711,7 @@ func TestWatchRepoChange_AChangeStartsAfresh(t *testing.T) {
 	assert.Empty(t, st.viewer, "another host may have another login")
 	assert.Empty(t, st.actErrs)
 	assert.Empty(t, st.repo)
+	assert.Equal(t, "github.com/me/loom", rig.m.watchViewOf(rig.ws, nil).Repo)
 
 	rig.m.Drain()
 	require.True(t, rig.m.maybeWatch(), "the next poll is due at once")

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -142,6 +143,34 @@ func TestWriteWatchStatus_NamesTheFaultAndAnOffWatcher(t *testing.T) {
 	require.NoError(t, writeWatchStatus(&out, "ws-a", core.WatchView{Err: "no loom-watch.json on origin/main"}))
 
 	assert.Equal(t, "Watch off for ws-a\nError: no loom-watch.json on origin/main\nNo issues.\n", out.String())
+}
+
+func TestWriteWatch_NamesTheRepositoryOnceItIsKnown(t *testing.T) {
+	var out bytes.Buffer
+	v := core.WatchView{On: true, Repo: "github.com/me/fork", Viewer: "octocat"}
+
+	require.NoError(t, writeWatchStatus(&out, "ws-a", v))
+	assert.Equal(t, "Watch on for ws-a\nRepository: github.com/me/fork\nViewer: octocat\nNo issues.\n", out.String())
+
+	out.Reset()
+	require.NoError(t, writeWatchDryRun(&out, "ws-a", v))
+	assert.Equal(t, "Dry run for ws-a: nothing was done.\nRepository: github.com/me/fork\nThe next tick would take no action.\n", out.String())
+
+	for _, write := range []func(io.Writer, string, core.WatchView) error{writeWatchStatus, writeWatchDryRun} {
+		out.Reset()
+		require.NoError(t, write(&out, "ws-a", core.WatchView{On: true}))
+		assert.NotContains(t, out.String(), "Repository", "nothing is printed while it is unknown")
+	}
+}
+
+func TestWatchOn_ItsHelpSaysThatItConfirmsOrigin(t *testing.T) {
+	out, _, err := runWatch(t, "on", "--help")
+	require.NoError(t, err)
+	assert.Contains(t, out, "It also confirms origin.")
+
+	out, _, err = runWatch(t, "off", "--help")
+	require.NoError(t, err)
+	assert.NotContains(t, out, "confirms")
 }
 
 func TestWriteWatchStatus_SaysWhenAnOnWatcherHasNoIssues(t *testing.T) {
@@ -342,7 +371,7 @@ func TestWatchDryRun_TakesNoActionAndPrintsThePlan(t *testing.T) {
 		return lastErr == nil || !strings.Contains(lastErr.Error(), "a watcher poll is already running")
 	}, 10*time.Second, 20*time.Millisecond)
 	require.NoError(t, lastErr)
-	assert.True(t, strings.HasPrefix(out, "Dry run for ws-a: nothing was done.\n"), out)
+	assert.True(t, strings.HasPrefix(out, "Dry run for ws-a: nothing was done.\nRepository: github.com/"), out)
 
 	// A dry run polls (it asks gh); status reads the daemon's view and does not.
 	afterDry := ghCalls(t, ghLog)

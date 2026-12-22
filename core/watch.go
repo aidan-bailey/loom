@@ -333,7 +333,7 @@ func (m *Model) watchViewFrom(ws *Workspace, st *watchState, actions []watch.Act
 		return WatchView{On: on}
 	}
 	v := WatchView{
-		On: on, Err: st.err, Viewer: st.viewer,
+		On: on, Err: st.err, Repo: cmp.Or(st.repo, st.mem.Repo), Viewer: st.viewer,
 		Actions:     cloneWatchActions(actions),
 		Escalations: watchEscalations(st.mem),
 		Issues:      watchIssueViews(st, actions),
