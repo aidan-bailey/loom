@@ -284,6 +284,11 @@ func newWatchRig(t *testing.T, files map[string]string) *watchRig {
 	rig := &watchRig{t: t, origin: origin, repo: repo, viewer: "bot", views: map[int]string{}, repos: map[string]string{}, repoErrs: map[string]error{}}
 	rig.gh = &watchGH{answer: rig.answer, git: rig.gitAnswer}
 	rig.ws = watchWorkspace(t, repo, true)
+	dir := rig.ws.ctx.ConfigDir
+	state := config.LoadStateFrom(dir)
+	storage, err := session.NewStorage(state, dir)
+	require.NoError(t, err)
+	rig.ws.state, rig.ws.storage = state, storage // so that a start can create its session
 	rig.m = NewForTest(Options{GHExec: rig.gh})
 	rig.m.SetWorkspacesForTest(rig.ws)
 	return rig

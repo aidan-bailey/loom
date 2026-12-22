@@ -124,11 +124,11 @@ func (m *Model) watchStart(ws *Workspace, st *watchState, a watch.Action) {
 	if a.Resume {
 		p.prompt = st.resumePrompt
 	}
-	seen := watch.IssueSeen(is)
+	seen, repo := watch.IssueSeen(is), st.repo
 	m.spawnBackground(func() any {
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
-		res := watchActionResult{ws: ws, st: st, key: key, act: a}
+		res := watchActionResult{ws: ws, st: st, key: key, act: a, repo: repo}
 		res.start, res.refused = watchPrepareStart(ctx, p)
 		res.start.seen = seen
 		return res

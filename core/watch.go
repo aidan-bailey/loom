@@ -51,10 +51,17 @@ type watchState struct {
 	// origin/<base>, unrendered.
 	prompt       string
 	resumePrompt string
-	// repo is the repository the last tick read, as gh names it
-	// (HOST/OWNER/NAME): every write names it with -R, and the hook gets its
-	// owner/name.
+	// repo is the repository of the last tick whose check passed, as gh names
+	// it (HOST/OWNER/NAME): every write names it with -R, and the hook gets
+	// its owner/name.
 	repo string
+	// repoFault is why the last check of the repository did not pass, "" once
+	// one has. A tick that ended before the check leaves it.
+	repoFault string
+	// asked is the repository the last fault asked the owner to confirm with
+	// `loom watch on`, confirm the one they did confirm (settleWatchRepo).
+	asked   string
+	confirm string
 	// snap is the last decided tick's snapshot, nil before the first and
 	// after a tick that decided nothing.
 	snap *watch.Snapshot
@@ -123,13 +130,11 @@ func (m *Model) decideWatch(res watchResult) (watch.Snapshot, []watch.Action) {
 
 // applyWatchFacts copies a poll's reads into st: the viewer, the paths, the
 // fetch's outcome, and the memory and config when this poll read them. It
-// leaves the tick's err, snapshot and actions to the caller.
+// leaves the repository and the tick's err, snapshot and actions to the
+// caller.
 func applyWatchFacts(st *watchState, res watchResult) {
 	st.viewer, st.memPath, st.checkout = res.viewer, res.memPath, res.checkout
 	st.base, st.baseSHA, st.startOK = res.base, res.baseSHA, res.startOK
-	if res.check.verdict == repoOK {
-		st.repo = res.repo
-	}
 	if res.mem != nil {
 		st.mem, st.memLoaded = *res.mem, true
 	}
@@ -139,11 +144,13 @@ func applyWatchFacts(st *watchState, res watchResult) {
 	}
 }
 
-// storeWatch keeps a live workspace's poll result: the facts it read, and,
-// when no read failed, the tick Decide made. A failed tick clears the last
+// storeWatch keeps a live workspace's poll result: the facts it read, what
+// its check of the repository found (settleWatchRepo), and, when no read
+// failed, the tick Decide made. A failed tick clears the last
 // one's snapshot and actions: stale decisions are worse than none.
 func (m *Model) storeWatch(st *watchState, res watchResult) {
 	applyWatchFacts(st, res)
+	res.err = m.settleWatchRepo(st, res)
 	st.err = res.err
 	if res.err != "" {
 		st.snap, st.actions = nil, nil
@@ -184,7 +191,7 @@ func watchIssueNamed(st *watchState, snap *watch.Snapshot, n int) bool {
 
 // deliverWatch applies a poll result. The in-flight bit clears first,
 // whatever the result is. A round whose repository isn't the one to act on
-// ends in that fault (watchRepoFault), dry or not: its snapshot is empty. A
+// ends in that fault (judgeWatchRepo), dry or not: its snapshot is empty. A
 // dry result is handled before any check of the switch (its requester is
 // waiting, and a dry run of a switched-off watcher is what to expect before
 // switching it on) and stores nothing. A result for a workspace the model no
@@ -194,9 +201,7 @@ func (m *Model) deliverWatch(res watchResult) {
 	if st := res.ws.watch; st != nil {
 		st.polling = false
 	}
-	if res.err == "" {
-		res.err = watchRepoFault(res)
-	}
+	m.judgeWatchRepo(&res)
 	if res.dry {
 		var snap watch.Snapshot
 		var actions []watch.Action
@@ -212,12 +217,11 @@ func (m *Model) deliverWatch(res watchResult) {
 		return
 	}
 	m.storeWatch(st, res)
-	if res.err != "" {
-		log.For("watch").Debug("poll.failed", "workspace", res.ws.Name(), "err", res.err)
+	if st.err != "" {
+		log.For("watch").Debug("poll.failed", "workspace", res.ws.Name(), "err", st.err)
+		return
 	}
-	if st.err == "" {
-		m.dispatchWatchActions(res.ws, st, st.actions)
-	}
+	m.dispatchWatchActions(res.ws, st, st.actions)
 }
 
 // startWatchPoll dispatches one poll job for ws: false when the model does
@@ -459,6 +463,7 @@ func (m *Model) answerWatchDry(res watchResult, snap watch.Snapshot, actions []w
 	// view only reads.
 	dry := *st
 	applyWatchFacts(&dry, res)
+	dry.repo = res.repo
 	dry.err, dry.snap, dry.actions = "", &snap, actions
 	m.reply(res.req, Reply{Watch: m.watchViewFrom(res.ws, &dry, actions)})
 }
@@ -469,8 +474,9 @@ func (m *Model) answerWatchDry(res watchResult, snap watch.Snapshot, actions []w
 // tick. It refuses a workspace the model does not serve, one with no
 // repository (the global workspace has none to watch) and a save that
 // fails, which leaves the in-memory switch as it was. Turning it on
-// expedites the poll gate and polls at once (maybeWatch); turning it off
-// stops the watcher, and its sessions keep running untouched.
+// expedites the poll gate and polls at once (maybeWatch), and confirms the
+// repository the last fault asked about, if it asked (settleWatchRepo);
+// turning it off stops the watcher, and its sessions keep running untouched.
 func (m *Model) SetWatch(id WorkspaceID, on bool, req ReqID) {
 	ws := m.wsLookup(id)
 	if ws == nil || ws.cfg == nil {
@@ -495,6 +501,9 @@ func (m *Model) SetWatch(id WorkspaceID, on bool, req ReqID) {
 	}
 	log.For("core").Info("watch.switch", "workspace", ws.Label(), "on", on)
 	if on {
+		if st := ws.watch; st != nil && st.asked != "" {
+			st.confirm = st.asked
+		}
 		// A switch-on polls at once, not at the next cadence.
 		m.gate(gateWatch).expedite()
 		m.maybeWatch()

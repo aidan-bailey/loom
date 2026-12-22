@@ -398,3 +398,76 @@ func TestMemory_CloneSharesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"future"`, "the clone keeps the unknown top-level keys")
 }
+
+func TestMemory_RepoSurvivesASaveAndALoad(t *testing.T) {
+	path := writeMemoryFile(t, `{"version": 1, "repo": "github.com/me/fork", "prs": {}, "issues": {}, "future": {"x": 1}}`)
+
+	m, err := LoadMemory(path)
+	require.NoError(t, err)
+	assert.Equal(t, "github.com/me/fork", m.Repo)
+	m.Repo = "github.com/me/new"
+	require.NoError(t, SaveMemory(path, m.Clone()))
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(data, &raw))
+	assert.Equal(t, "github.com/me/new", raw["repo"], "the memory's own, not the one kept from the file")
+	assert.EqualValues(t, 1, raw["version"], "an older loom keeps the key as an unknown one, so the version stays")
+	assert.Equal(t, map[string]any{"x": 1.0}, raw["future"], "an unknown key beside it survives")
+	again, err := LoadMemory(path)
+	require.NoError(t, err)
+	assert.Equal(t, "github.com/me/new", again.Repo)
+}
+
+func TestSaveMemory_AnUnknownRepositoryWritesNoKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), MemoryFile)
+	require.NoError(t, SaveMemory(path, newMemory()))
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "repo")
+}
+
+func TestMemory_Empty(t *testing.T) {
+	assert.True(t, Memory{}.Empty())
+	assert.True(t, Memory{Version: 1, Repo: "github.com/me/fork"}.Empty(), "a repository's name is nothing remembered of it")
+	assert.False(t, Memory{PRs: map[int]PRMemory{1: {}}}.Empty())
+	assert.False(t, Memory{Issues: map[int]IssueMemory{1: {}}}.Empty())
+}
+
+func TestSetAsideMemory(t *testing.T) {
+	now := time.Date(2026, 12, 22, 18, 0, 0, 0, time.FixedZone("", 3600))
+	path := writeMemoryFile(t, `{"version": 1, "prs": {"5": {"settled": true}}}`)
+	dir := filepath.Dir(path)
+
+	first, err := SetAsideMemory(path, "github.com/up/loom", now)
+
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "watch-up-loom-20261222T170000Z.json"), first)
+	assert.NoFileExists(t, path)
+	data, err := os.ReadFile(first)
+	require.NoError(t, err)
+	assert.Equal(t, `{"version": 1, "prs": {"5": {"settled": true}}}`, string(data), "the same bytes")
+
+	for n, want := range []string{"watch-up-loom-20261222T170000Z-2.json", "watch-up-loom-20261222T170000Z-3.json"} {
+		body := []byte{'0' + byte(n)}
+		require.NoError(t, os.WriteFile(path, body, 0o600))
+		aside, err := SetAsideMemory(path, "github.com/up/loom", now)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(dir, want), aside)
+		data, err := os.ReadFile(aside)
+		require.NoError(t, err)
+		assert.Equal(t, body, data)
+	}
+	data, err = os.ReadFile(first)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "settled", "nothing was overwritten")
+
+	aside, err := SetAsideMemory(path, "github.com/up/loom", now)
+	require.NoError(t, err, "no memory is no error")
+	assert.Empty(t, aside)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Len(t, entries, 3)
+}

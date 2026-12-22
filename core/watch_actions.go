@@ -173,12 +173,21 @@ func (m *Model) watchKill(ws *Workspace, st *watchState, a watch.Action) {
 
 // deliverWatchAction settles a watcher job's result on the loop: releases its
 // key, and records a failure or a refusal in the issue's status. A result for
-// a state that is no longer the live one records nothing.
+// a state that is no longer the live one records nothing. A start whose
+// repository is no longer the one to act on is refused whatever it returned,
+// and is no resume's failure.
 func (m *Model) deliverWatchAction(r watchActionResult) {
 	delete(r.st.inFlight, r.key)
 	if m.watchOf(r.ws) != r.st {
 		log.For("core").Info("watch.result_dropped", "kind", string(r.act.Kind), "issue", r.act.Issue)
 		return
+	}
+	if r.act.Kind == watch.ActStart {
+		if why := watchStartStale(r.st, r.repo); why != "" {
+			log.For("core").Info("watch.start_stale", "issue", r.act.Issue, "why", why)
+			setWatchActErr(r.st, r.act, "nothing was started: "+why)
+			return
+		}
 	}
 	switch {
 	case r.err != nil:

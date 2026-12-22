@@ -64,6 +64,13 @@ type watchPollRequest struct {
 	prefix     string
 	// viewer is the cached gh login, "" before the first read.
 	viewer string
+	// recorded is the repository memory names, "" for none, and memEmpty
+	// whether memory holds nothing else; both stand in for the file the job
+	// loads itself while loadMem is set.
+	recorded string
+	memEmpty bool
+	// confirm is the repository the owner confirmed (watchState.confirm).
+	confirm string
 	// loadMem asks the job to read the memory file: it is not loaded yet.
 	loadMem bool
 	// sessions are the workspace's sessions as of dispatch.
@@ -159,6 +166,9 @@ func (m *Model) watchRequest(ws *Workspace, dry bool, req ReqID) watchPollReques
 		repo:      ws.ctx.RepoPath,
 		configDir: ws.ctx.ConfigDir,
 		viewer:    st.viewer,
+		recorded:  st.mem.Repo,
+		memEmpty:  st.mem.Empty(),
+		confirm:   st.confirm,
 		loadMem:   !st.memLoaded,
 		sessions:  m.watchSessions(ws),
 	}
@@ -359,7 +369,7 @@ func (p *watchPoll) ownPR(pr github.WatchPR, n int) bool {
 // views of the issues the watcher's sessions and live PRs name (viewNamed).
 // The first failed read ends the poll: ownership or the issue set is unknown,
 // so nothing is decided. A repository that isn't the one to act on ends it
-// before anything of it is read; the loop then says why (watchRepoFault).
+// before anything of it is read; the loop then says why (judgeWatchRepo).
 func (p *watchPoll) readGitHub(ctx context.Context) error {
 	if err := p.checkRepo(ctx); err != nil || p.res.check.verdict != repoOK {
 		return err

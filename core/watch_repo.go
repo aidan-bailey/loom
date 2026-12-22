@@ -5,17 +5,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
+	"github.com/aidan-bailey/loom/log"
 	"github.com/aidan-bailey/loom/session/github"
+	"github.com/aidan-bailey/loom/watch"
 )
 
 // The watcher's repository: gh picks one for a directory by its own rules, in
 // a fork the upstream project, and the watcher's sessions run plain gh. So a
 // poll reads and decides only when that default is origin's repository, and
 // every gh command then names it.
+//
+// The memory and the sessions know issues by number alone, so they belong to
+// one repository, which memory records (watch.Memory.Repo). A poll that finds
+// another one there, or none and more than one it could be, decides nothing
+// either. The job (checkRepo) only reads; the loop judges its answer against
+// the sessions as they are now (judgeWatchRepo) and does every write
+// (settleWatchRepo).
 
 // watchGitTimeout bounds each plain git read of the remotes.
 const watchGitTimeout = 10 * time.Second
@@ -28,20 +38,38 @@ const (
 	// repoUnchecked: the poll ended before the check had an answer
 	// (watchResult.err says why).
 	repoUnchecked repoVerdict = iota
-	// repoOK: gh's default is origin's repository.
+	// repoOK: gh's default is origin's repository, and the memory is its own.
 	repoOK
 	// repoElsewhere: gh's default is another repository than origin's.
 	repoElsewhere
+	// repoUnsure: gh's default is origin's, but nothing shows whether the
+	// memory is: the owner confirms it with `loom watch on`.
+	repoUnsure
+	// repoChanged: gh's default is origin's, and the memory is another
+	// repository's.
+	repoChanged
 )
 
 // repoCheck is the check as the poll job returns it; watchResult.repo holds
 // gh's answer.
 type repoCheck struct {
 	verdict repoVerdict
+	// failed is set when the check itself could not be made (repoUnchecked):
+	// origin, gh or git did not answer.
+	failed bool
 	// origin is how a fault names origin's repository (repoElsewhere).
 	origin string
 	// why is what gh said when it could not answer a second question.
 	why string
+	// recorded is the repository memory names, "" for none.
+	recorded string
+	// others are the repository's other remotes on a network host, worded for
+	// a fault. Read only while memory names no repository.
+	others []string
+	// sessions and waits are set on the loop: whether one of the watcher's own
+	// sessions is open, and whether a changed repository's start afresh waits,
+	// for those or for an action in flight.
+	sessions, waits bool
 }
 
 // parseOrigin reads a remote's URL: the last two parts of its path, without a
@@ -116,43 +144,48 @@ func (p *watchPoll) gitRemote(args ...string) (string, error) {
 	return string(out), nil
 }
 
+// repoFailed marks err as a check that could not be made.
+func (p *watchPoll) repoFailed(err error) error {
+	p.res.check = repoCheck{failed: true}
+	return err
+}
+
 // readOrigin reads what origin's URL names, on every poll: the owner may
 // repoint it. No fault quotes the URL, which can hold a token.
 func (p *watchPoll) readOrigin() error {
 	url, err := p.gitRemote("get-url", "origin")
 	if err != nil {
-		return fmt.Errorf("origin remote: %w", err)
+		return p.repoFailed(fmt.Errorf("origin remote: %w", err))
 	}
 	p.originHost, p.originSlug = parseOrigin(strings.TrimSpace(url))
 	if p.originSlug == "" {
-		return errors.New("origin's URL does not name an owner/name")
+		return p.repoFailed(errors.New("origin's URL does not name an owner/name"))
 	}
 	return nil
 }
 
 // checkRepo asks gh which repository it works on and compares it with
 // origin's, ignoring case. When they differ it asks gh about origin's own
-// name too, since a renamed repository answers with its new one.
+// name too, since a renamed repository answers with its new one. Once they
+// match, checkMemory has the last word.
 func (p *watchPoll) checkRepo(ctx context.Context) error {
 	repo, err := github.DefaultRepo(ctx, p.rq.repo, "", p.r)
 	if err != nil {
-		return fmt.Errorf("gh can't say which repository it works on here: run `gh repo set-default origin` in %s (%w)", p.rq.repo, err)
+		return p.repoFailed(fmt.Errorf("gh can't say which repository it works on here: run `gh repo set-default origin` in %s (%w)", p.rq.repo, err))
 	}
 	p.res.repo = repo
 	c := &p.res.check
 	host, slug, _ := strings.Cut(repo, "/")
 	sameSlug := strings.EqualFold(slug, p.originSlug)
 	if sameSlug && (p.originHost == "" || strings.EqualFold(host, p.originHost)) {
-		c.verdict = repoOK
-		return nil
+		return p.checkMemory(ctx)
 	}
 	named := cmp.Or(p.originHost, host) + "/" + p.originSlug
 	switch now, err := github.DefaultRepo(ctx, p.rq.repo, named, p.r); {
 	case err != nil:
 		c.why = err.Error()
 	case strings.EqualFold(now, repo):
-		c.verdict = repoOK
-		return nil
+		return p.checkMemory(ctx)
 	}
 	c.verdict, c.origin = repoElsewhere, p.originSlug
 	if sameSlug {
@@ -161,18 +194,249 @@ func (p *watchPoll) checkRepo(ctx context.Context) error {
 	return nil
 }
 
+// checkMemory settles whose the memory is, once gh's default is origin's
+// repository. A recorded name gh now gives that same answer for is a rename.
+// With none recorded, memory or an own session beside another remote could
+// belong to either, as everything did before the watcher recorded one. The
+// name the owner confirmed answers both that and an old name gh can't answer
+// for, and nothing else.
+func (p *watchPoll) checkMemory(ctx context.Context) error {
+	c := &p.res.check
+	recorded, empty := p.rq.recorded, p.rq.memEmpty
+	if p.res.mem != nil {
+		recorded, empty = p.res.mem.Repo, p.res.mem.Empty()
+	}
+	confirmed := strings.EqualFold(p.rq.confirm, p.res.repo)
+	c.verdict, c.recorded = repoOK, recorded
+	switch {
+	case strings.EqualFold(recorded, p.res.repo) || (recorded == "" && confirmed):
+		return nil
+	case recorded == "":
+		others, err := p.otherRemotes()
+		if err != nil {
+			return p.repoFailed(fmt.Errorf("the repository's other remotes: %w", err))
+		}
+		c.others = others
+		if len(others) > 0 && (!empty || len(watchOwnTitles(p.rq.sessions, p.res.tmpl)) > 0) {
+			c.verdict = repoUnsure
+		}
+		return nil
+	}
+	switch now, err := github.DefaultRepo(ctx, p.rq.repo, recorded, p.r); {
+	case err != nil && !confirmed:
+		c.verdict, c.why = repoUnsure, err.Error()
+	case err != nil || !strings.EqualFold(now, p.res.repo):
+		c.verdict = repoChanged
+	}
+	return nil
+}
+
+// otherRemotes lists the remotes besides origin that fetch from a network host
+// and name another owner/name than it does, as "remote (owner/name)".
+func (p *watchPoll) otherRemotes() ([]string, error) {
+	out, err := p.gitRemote("-v")
+	if err != nil {
+		return nil, err
+	}
+	var others []string
+	for _, line := range strings.Split(out, "\n") {
+		name, rest, _ := strings.Cut(line, "\t")
+		end := strings.LastIndex(rest, " (fetch)")
+		if name == "origin" || end < 0 {
+			continue
+		}
+		url := rest[:end]
+		_, slug := parseOrigin(url)
+		switch {
+		case !networkRemote(url) || strings.EqualFold(slug, p.originSlug):
+			continue
+		case slug != "":
+			name += " (" + slug + ")"
+		}
+		others = append(others, name)
+	}
+	return others, nil
+}
+
+// watchOwnTitles are the titles of the watcher's own sessions among sessions.
+func watchOwnTitles(sessions []watch.Session, tmpl watch.TitleTemplate) []string {
+	var titles []string
+	for _, s := range sessions {
+		if watch.OwnSession(s, tmpl) {
+			titles = append(titles, s.Title)
+		}
+	}
+	return titles
+}
+
+// judgeWatchRepo ends the round of res in a fault unless its check says it may
+// act on its repository: nothing of one was read, so without the fault the
+// round would decide on an empty snapshot and look healthy. It judges on the
+// loop, from the workspace's sessions as they are now, and writes nothing.
+func (m *Model) judgeWatchRepo(res *watchResult) {
+	c := &res.check
+	if c.verdict == repoUnchecked {
+		if res.err == "" {
+			res.err = "the poll did not check which repository gh works on"
+		}
+		return
+	}
+	own := watchOwnTitles(m.watchSessions(res.ws), res.tmpl)
+	if c.verdict == repoOK && len(c.others) > 0 && len(own) > 0 {
+		c.verdict = repoUnsure // a session that appeared while the poll ran
+	}
+	busy := res.ws.watch != nil && len(res.ws.watch.inFlight) > 0
+	c.sessions = len(own) > 0
+	c.waits = c.sessions || busy
+	if c.verdict != repoOK {
+		res.err = watchRepoFault(*res, own, busy)
+	}
+}
+
 // watchRepoFault is why the round of res decides nothing, by its check's
-// verdict; "" for repoOK.
-func watchRepoFault(res watchResult) string {
-	switch c := res.check; c.verdict {
-	case repoOK:
-		return ""
-	case repoElsewhere:
+// verdict: own are the titles of the watcher's own sessions, busy whether an
+// action is in flight.
+func watchRepoFault(res watchResult, own []string, busy bool) string {
+	c := res.check
+	switch {
+	case c.verdict == repoElsewhere:
 		fault := fmt.Sprintf("gh's default repository here is %s, not origin's %s: run `gh repo set-default origin` in %s", res.repo, c.origin, res.ws.ctx.RepoPath)
 		if c.why != "" {
 			fault += fmt.Sprintf(" (asking gh about %s failed: %s)", c.origin, c.why)
 		}
 		return fault
+	case c.verdict == repoUnsure && c.recorded == "":
+		remotes := "remote"
+		if len(c.others) > 1 {
+			remotes = "remotes"
+		}
+		whose := "the watcher's memory belongs"
+		if len(own) > 0 {
+			whose = "the watcher's memory and its sessions " + strings.Join(own, ", ") + " belong"
+		}
+		return fmt.Sprintf("this repository also has the %s %s, and nothing records which one %s to: run `loom watch on` to say origin (%s)",
+			remotes, strings.Join(c.others, ", "), whose, res.repo)
+	case c.verdict == repoUnsure:
+		return fmt.Sprintf("the watcher worked on %s until now, and gh can't say whether %s is the same repository under a new name: %s; run `loom watch on` to go on with %s",
+			c.recorded, res.repo, c.why, res.repo)
+	case len(own) > 0:
+		return fmt.Sprintf("the watcher worked on %s until now, and its sessions %s are still open: finish or kill them, and it starts afresh on %s",
+			c.recorded, strings.Join(own, ", "), res.repo)
+	case busy:
+		return fmt.Sprintf("the watcher worked on %s until now, and an action there is still running: it starts afresh on %s when that ends", c.recorded, res.repo)
 	}
-	return "the poll did not check which repository gh works on"
+	return fmt.Sprintf("the watcher worked on %s until now: it sets that memory aside and starts afresh on %s", c.recorded, res.repo)
+}
+
+// settleWatchRepo carries out what the check of a kept round found, on the
+// loop, and returns the round's fault: res.err, or the write's that failed,
+// which leaves the old state. A matching repository is recorded, or its new
+// name is; a mismatch with none recorded records gh's answer, which is where
+// the memory and the open sessions came from, unless there are neither; a
+// changed one starts afresh once nothing is left open. st.repo is set by a
+// matching round only. A question put to the owner is remembered until the
+// next round, so that `loom watch on` answers the one on show and no other
+// (SetWatch); the answer holds until memory carries that name or gh gives
+// another.
+func (m *Model) settleWatchRepo(st *watchState, res watchResult) string {
+	c, fault := res.check, res.err
+	st.asked = ""
+	if c.verdict == repoUnchecked {
+		if c.failed {
+			st.repoFault = fault
+		}
+		return fault
+	}
+	var err error
+	switch {
+	case c.verdict == repoOK:
+		if err = recordWatchRepo(st, res.repo); err == nil {
+			st.repo = res.repo
+		}
+	case c.verdict == repoElsewhere && st.mem.Repo == "" && (!st.mem.Empty() || c.sessions):
+		err = recordWatchRepo(st, res.repo)
+	case c.verdict == repoChanged && !c.waits:
+		err = m.restartWatch(st, res.repo)
+	}
+	if err != nil {
+		fault = err.Error()
+	}
+	st.repoFault = ""
+	if c.verdict != repoOK || err != nil {
+		st.repoFault = fault
+	}
+	if c.verdict == repoUnsure {
+		st.asked = res.repo
+	}
+	if strings.EqualFold(st.mem.Repo, st.confirm) || !strings.EqualFold(res.repo, st.confirm) {
+		st.confirm = ""
+	}
+	return fault
+}
+
+// recordWatchRepo writes repo into memory as the repository it is of.
+func recordWatchRepo(st *watchState, repo string) error {
+	if st.mem.Repo == repo {
+		return nil
+	}
+	mem := st.mem
+	mem.Repo = repo
+	if err := watch.SaveMemory(st.memPath, mem); err != nil {
+		return fmt.Errorf("record the watcher's repository: %w", err)
+	}
+	log.For("watch").Info("repo.recorded", "repo", repo, "was", st.mem.Repo)
+	st.mem = mem
+	return nil
+}
+
+// saveWatchMemory is watch.SaveMemory; tests make one of restartWatch's saves
+// fail.
+var saveWatchMemory = watch.SaveMemory
+
+// restartWatch starts the watcher afresh on repo: the memory of the old
+// repository becomes a file of its own (an empty one just changes its name),
+// and what was read there is dropped. The next poll is due at once. The old
+// memory is saved first, since the model can hold more than its file after a
+// save that failed; when the fresh one can't be saved, the old file goes back.
+func (m *Model) restartWatch(st *watchState, repo string) error {
+	fresh, aside := st.mem, ""
+	if !fresh.Empty() {
+		err := saveWatchMemory(st.memPath, st.mem)
+		if err != nil {
+			return fmt.Errorf("save the watcher's memory of %s: %w", st.mem.Repo, err)
+		}
+		if aside, err = watch.SetAsideMemory(st.memPath, st.mem.Repo, time.Now()); err != nil {
+			return err
+		}
+		fresh = watch.Memory{}
+	}
+	fresh.Repo = repo
+	if err := saveWatchMemory(st.memPath, fresh); err != nil {
+		err = fmt.Errorf("start the watcher's memory afresh: %w", err)
+		if aside == "" {
+			return err
+		}
+		if back := os.Rename(aside, st.memPath); back != nil {
+			err = fmt.Errorf("%w; the old memory stays in %s: %w", err, aside, back)
+		}
+		return err
+	}
+	log.For("watch").Info("repo.changed", "repo", repo, "was", st.mem.Repo, "set_aside", aside)
+	st.mem = fresh
+	st.repo, st.viewer, st.snap, st.actions, st.actErrs = "", "", nil, nil, map[int]string{}
+	m.gate(gateWatch).expedite()
+	return nil
+}
+
+// watchStartStale is why a start decided for repo may not create its session
+// any more, "" when it may: the last check of the repository failed, or the
+// watcher reads another one by now.
+func watchStartStale(st *watchState, repo string) string {
+	switch {
+	case st.repoFault != "":
+		return st.repoFault
+	case st.repo != repo:
+		return fmt.Sprintf("it was decided for %s, and the watcher works on %s now", repo, st.repo)
+	}
+	return ""
 }
