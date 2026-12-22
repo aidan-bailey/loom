@@ -56,7 +56,8 @@ type OrphanCandidate struct {
 	// HasUncommittedChanges reports whether the worktree has uncommitted
 	// edits (git status --porcelain). True (conservatively, on probe
 	// error) keeps an orphan in the needs-review bucket so auto-clean
-	// never discards unsaved work.
+	// never discards unsaved work. False for a Left tree, which isn't
+	// asked: the user decides about it whatever the answer.
 	HasUncommittedChanges bool
 	// Left reports that a kill left this tree on disk because it held work
 	// it couldn't keep (git.MarkLeftTree). The tree may read clean, so only
@@ -92,6 +93,11 @@ func (c OrphanCandidate) Disposition() OrphanDisposition {
 // noticeable latency even with many worktrees. A var, not a const, so
 // tests can shorten it.
 var orphanProbeTimeout = 3 * time.Second
+
+// orphanProbeWaitDelay is how much longer a probe that reads a tree's files
+// waits for a filter that outlives the git that ran it: the deadline ends
+// git, not the filter, which can hold git's output open for ever.
+const orphanProbeWaitDelay = time.Second
 
 // probeWorktreeRepo resolves a worktree's main-repo working tree and
 // HEAD commit sha. Defined as a package-level variable so tests can
@@ -136,6 +142,7 @@ var probeWorktreeDirty = func(worktreePath string) bool {
 	// Only a look: a status otherwise takes index.lock and writes the index
 	// back, here without the untracked cache its arguments turn off.
 	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0")
+	cmd.WaitDelay = orphanProbeWaitDelay
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -314,7 +321,7 @@ func buildOrphanCandidate(worktreePath, userPrefix, leafDirName string, cmdExec 
 		Title:                 title,
 		HasLiveTmux:           live,
 		Account:               acct,
-		HasUncommittedChanges: probeWorktreeDirty(worktreePath),
+		HasUncommittedChanges: !left && probeWorktreeDirty(worktreePath),
 		Left:                  left,
 	}, true
 }

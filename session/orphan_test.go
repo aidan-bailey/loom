@@ -520,7 +520,7 @@ func TestDiscoverOrphans_ALeftTreeIsForReview(t *testing.T) {
 
 		require.Contains(t, got, marked)
 		require.Contains(t, got, plain)
-		assert.False(t, got[marked].HasUncommittedChanges, "the marked tree reads clean")
+		assert.False(t, probeWorktreeDirty(marked), "the marked tree reads clean")
 		assert.True(t, got[marked].Left)
 		assert.Equal(t, DisposeReview, got[marked].Disposition())
 		assert.Equal(t, f.repo, got[marked].RepoPath, "git's own answer wins over the marker")
@@ -586,6 +586,51 @@ func logSince(t *testing.T) func() string {
 		require.NoError(t, err)
 		return strings.TrimPrefix(string(after), string(before))
 	}
+}
+
+// TestProbeWorktreeDirty_AHungFilter: a kill leaves a tree whose clean filter
+// hangs, and the probe of it runs in the daemon's start. The deadline ends
+// git, but the filter lives on and holds git's output open.
+func TestProbeWorktreeDirty_AHungFilter(t *testing.T) {
+	f := newLeftTreeFixture(t)
+	wt := f.add(t, "hung")
+	dir := t.TempDir()
+	started, hold := filepath.Join(dir, "started"), filepath.Join(dir, "hold")
+	require.NoError(t, os.WriteFile(hold, nil, 0o644))
+	// It ends by itself once the test's directory is gone.
+	runGit(t, f.repo, "config", "filter.hung.clean", fmt.Sprintf(
+		"echo > '%s'; n=0; while [ -e '%s' ] && [ $n -lt 60 ]; do sleep 1; n=$((n+1)); done", started, hold))
+	require.NoError(t, os.WriteFile(filepath.Join(f.repo, ".git", "info", "attributes"), []byte("f filter=hung\n"), 0o644))
+	// Of the same size, so that status has to compare the content.
+	require.NoError(t, os.WriteFile(filepath.Join(wt, "f"), []byte("y"), 0o644))
+	prev := orphanProbeTimeout
+	orphanProbeTimeout = 5 * time.Second
+	t.Cleanup(func() { orphanProbeTimeout = prev })
+
+	t0 := time.Now()
+	dirty := probeWorktreeDirty(wt)
+
+	require.FileExists(t, started, "the filter ran")
+	assert.Less(t, time.Since(t0), 40*time.Second, "the filter runs for 60")
+	assert.True(t, dirty, "no answer is no clean tree")
+}
+
+// TestDiscoverOrphans_ALeftTreeIsNotProbed: whether it is dirty can't change
+// what happens to a marked tree, and asking can take as long as its filters.
+func TestDiscoverOrphans_ALeftTreeIsNotProbed(t *testing.T) {
+	f := newLeftTreeFixture(t)
+	marked, plain := f.add(t, "marked"), f.add(t, "plain")
+	require.NoError(t, git.MarkLeftTree(marked, git.LeftMark{Why: "w", Repo: f.repo, Branch: "marked"}))
+	var asked []string
+	prev := probeWorktreeDirty
+	probeWorktreeDirty = func(wt string) bool { asked = append(asked, wt); return true }
+	t.Cleanup(func() { probeWorktreeDirty = prev })
+
+	got := f.discover(t)
+
+	assert.Equal(t, []string{plain}, asked)
+	assert.Equal(t, DisposeReview, got[marked].Disposition())
+	assert.Equal(t, DisposeReview, got[plain].Disposition(), "the answer still decides about the other")
 }
 
 // TestProbeWorktreeDirty_SeesWhatASettingHides: the probe decides whether a
