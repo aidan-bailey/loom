@@ -1,6 +1,6 @@
 # Feedback batch 2: commands that touch your repositories
 
-Epic ADEVT-1894, batch 2: ADEVT-1900, 1901, 1902 and 1903. Status: waiting for approval.
+Epic ADEVT-1894, batch 2: ADEVT-1900, 1901, 1902 and 1903. Status: approved 2026-12-22, with the three choices as written.
 
 ## Why
 
@@ -81,7 +81,7 @@ Repositories inside other ignored directories (`node_modules`, `target`) aren't 
 
 **Other ways.** *The stash list:* found by habit, but any `git stash pop` in another worktree takes the entry into the wrong tree, and entries can only be removed by position. *Leaving every dirty tree on disk:* no copy is made, but trees pile up and keep their branch busy. *Refusing to kill a dirty session:* safest, but the watcher and the phone kill sessions with nobody there to clean up. The private ref's costs: `git push --mirror` sends it, `git log --all` shows it, and it needs the notice or USAGE.md to be found.
 
-> **Your call 1:** keep commits that nothing else holds, or only uncommitted files? This design keeps both. The cost is a notice after, for example, a squash merge.
+> **Decided by the owner (1):** a kill keeps commits that nothing else holds, as well as uncommitted files. The cost is a notice after, for example, a squash merge.
 
 ## ADEVT-1901: `loom session land <title>`
 
@@ -107,7 +107,7 @@ Repositories inside other ignored directories (`node_modules`, `target`) aren't 
 
 **Other ways.** *Refusing inside loom, as `loom flow approve` does:* agents would fall back to raw git in the main checkout, which skips every check. *Documentation only:* no screen can land a session, so there is nothing to point at.
 
-> **Your call 2:** may an agent land a session when you ask it to? This design says yes, with the exact commit named.
+> **Decided by the owner (2):** an agent may land a session when the user asks, with the exact commit named.
 
 ## ADEVT-1902: the watcher acts on origin
 
@@ -136,7 +136,7 @@ Not covered: a `GH_REPO` variable in the daemon's environment doesn't move the w
 
 **Other ways.** *Parse origin and pass `-R`, no check:* the watcher would be right and its sessions still wrong, and loom would need its own rules for ssh aliases and Enterprise hosts, which gh has. *The check alone:* it trusts the default not to change before a write. *A warning:* see below.
 
-> **Your call 3:** stop when gh's default isn't origin, or only warn? This design stops. In a fork you keep on upstream on purpose, `set-default` also moves the PR badges, the issue picker and your own `gh pr create` to origin.
+> **Decided by the owner (3):** the watcher stops when gh's default isn't origin. In a fork kept on upstream on purpose, `set-default` also moves the PR badges, the issue picker and the owner's own `gh pr create` to origin.
 
 ## ADEVT-1903: the triage skill checks loom first
 
