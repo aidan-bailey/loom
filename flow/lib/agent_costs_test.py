@@ -1162,6 +1162,7 @@ class EpicTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         part1 = next(l for l in result.stdout.splitlines() if l.startswith("| 1 |"))
         self.assertIn("| $10.00 | $20.00 | 5,000 |", part1)
+        self.assertIn("| $10.00 | $20.00 | 5,000 |", self.costs("epic", "docs/x-design.md", stage=DRAFT_RUN_STAGE.replace(" logged,", " logged (partial: no price for claude-x-9),")).stdout)
 
     def test_the_first_part_keeps_todays_rule(self):
         out = json.loads(self.costs("design", "docs/x-design.md", "--plan", "docs/plan1.md", "--json").stdout)

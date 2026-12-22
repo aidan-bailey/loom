@@ -99,6 +99,7 @@ func SummaryText(st *State) string {
 		b.WriteString(l + "\n")
 	}
 	fmt.Fprintf(&b, "Cost: $%.2f", sm.USD)
+	b.WriteString(flowcore.PartialNote(sm.UnpricedModels))
 	if st.Budget > 0 {
 		fmt.Fprintf(&b, " against a budget of $%s", strconv.FormatFloat(st.Budget, 'f', -1, 64))
 	}

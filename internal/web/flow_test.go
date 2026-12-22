@@ -114,6 +114,12 @@ func TestFlowOf_TheBoardAsJSON(t *testing.T) {
 	costs := got["costs"].(map[string]any)
 	assert.InDelta(t, 9.80, costs["projection"], 1e-9)
 	assert.Equal(t, []any{}, costs["unpriced"])
+	assert.Contains(t, string(raw), `"unpriced_models":[]`)
+	named := view
+	named.Costs.UnpricedModels = []string{"claude-x-9"}
+	withModels, err := json.Marshal(flowOf(named, false, card))
+	require.NoError(t, err)
+	assert.Contains(t, string(withModels), `"unpriced_models":["claude-x-9"]`)
 
 	lost, err := json.Marshal(flowOf(view, true, card))
 	require.NoError(t, err)

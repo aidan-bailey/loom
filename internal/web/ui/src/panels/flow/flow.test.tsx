@@ -1147,6 +1147,28 @@ describe("FlowBody cost box and other runs", () => {
     expect(screen.getByText("not priced yet: 3 running")).toBeInTheDocument();
   });
 
+  it("the cost box: names the models with no price", () => {
+    const one = withCosts((c) => (c.unpriced_models = ["claude-x-9"]));
+    expect(screen.getByText("no price for claude-x-9: its cost is missing")).toBeInTheDocument();
+    expect(screen.getByText("not priced yet: 1 running")).toBeInTheDocument();
+    one.unmount();
+
+    const two = withCosts((c) => (c.unpriced_models = ["claude-x-9", "claude-y-9"]));
+    expect(
+      screen.getByText("no price for claude-x-9, claude-y-9: their cost is missing"),
+    ).toBeInTheDocument();
+    two.unmount();
+
+    for (const models of [[], null]) {
+      const none = withCosts((c) => (c.unpriced_models = models));
+      expect(screen.queryByText(/no price/)).toBeNull();
+      none.unmount();
+    }
+    // A daemon from before the key sends none.
+    withCosts((c) => delete (c as Partial<typeof c>).unpriced_models);
+    expect(screen.queryByText(/no price/)).toBeNull();
+  });
+
   it("the cost box: the per-story comparison draws its bars and its caption", () => {
     const view = show({ flow: board() });
     expect(bars()).toHaveLength(6);

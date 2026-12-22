@@ -107,6 +107,8 @@ type Summary struct {
 	Open     []string      `json:"open,omitempty"`
 	Minors   []string      `json:"minors,omitempty"`
 	USD      float64       `json:"usd,omitempty"`
+	// UnpricedModels is the models with no price, whose cost USD leaves out.
+	UnpricedModels []string `json:"unpriced_models,omitempty"`
 }
 
 // SourceCount is how many findings a source gave and what became of them.

@@ -554,6 +554,11 @@ func TestDraftFX_Price(t *testing.T) {
 		Forms: []flowdraft.FormCost{{Form: "full", Stories: 2, USD: 8}, {Form: "mechanical", Stories: 1, USD: 1.5}}}, p)
 	assert.Equal(t, []string{"costs p-draft"}, tools.calls, "the draft's own id")
 
+	tools.costs = `{"total": {"usd": 12.5}, "unpriced_models": ["claude-x-9"]}`
+	p, err = fx.Price()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"claude-x-9"}, p.UnpricedModels)
+
 	tools.costs = "not json"
 	_, err = fx.Price()
 	assert.ErrorContains(t, err, "agent_costs.py draft --json")

@@ -694,7 +694,7 @@ func (fs *flowState) endedText(s flowview.Summary) string {
 		case !ok || s.Run == "" || pr.p == nil || pr.err != "":
 			lines = append(lines, "Cost: not priced yet")
 		default:
-			cost := fmt.Sprintf("Cost: $%.2f", pr.p.Total.USD)
+			cost := fmt.Sprintf("Cost: $%.2f", pr.p.Total.USD) + flowcore.PartialNote(pr.p.UnpricedModels)
 			if m := runBudgetRe.FindStringSubmatch(rec.Budget); m != nil {
 				cost += " against a budget of " + m[1]
 			}

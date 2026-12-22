@@ -117,6 +117,22 @@ func TestCommit_ARestartAfterTheStampStampsAndCommitsNothingTwice(t *testing.T) 
 	assert.Len(t, h.f.tools.commits, 1, "the commit is made once")
 }
 
+func TestDesignStage_NamesTheModelsItHasNoPriceFor(t *testing.T) {
+	p := stagePrice()
+	p.USD, p.UnpricedModels = 12.4, []string{"claude-x-9"}
+	line := DesignStage(stageState(), p, 480, "r", "e")
+	assert.Contains(t, line, " UTC: $12.40 logged (partial: no price for claude-x-9), $15.00 with estimated thinking; ")
+}
+
+func TestCommit_PutsTheModelsWithNoPriceInTheSummary(t *testing.T) {
+	h := commitHarness(t)
+	h.f.tools.priced.UnpricedModels = []string{"claude-x-9"}
+	_, err := h.on(t, commitStep)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"claude-x-9"}, h.st.Summary.UnpricedModels)
+	assert.Contains(t, h.st.DesignStage, "logged (partial: no price for claude-x-9), ")
+}
+
 // The end time is read from the clock once and memoized (`end`): a restart
 // after the stamp, with no memo preset and the clock a second on, keeps the
 // first run's end and so its Design stage line.
