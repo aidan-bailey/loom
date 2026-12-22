@@ -22,7 +22,7 @@ Run it in a session of the loom workspace, from that session's worktree. Shell v
 
 ## 0. Preflight
 
-Run these and report each result. Step 1 comes before anything else is run or drafted, and the triage stops at once when it fails. Stop after the report when issues are disabled or the label is missing; carry on when only the watcher is off.
+Run these and report each result. Step 1 comes before anything else is run or drafted, and the triage stops at once when it fails. Stop after the report when issues are disabled or the label is missing; carry on when only the watcher is off or stopped by an error.
 
 1. This loom is new enough. Stop when any check fails:
    - `loom feedback scan --help | grep -q -- '--thread.*repeatable'` and `loom feedback publish --help | grep -q -- '--through'`. The text is matched because an unknown subcommand prints help and exits 0. If one fails, tell the owner that this loom is too old and which flag is missing.
@@ -31,7 +31,7 @@ Run these and report each result. Step 1 comes before anything else is run or dr
 3. The label the watcher uses, from `origin/main` so the skill and the watcher never disagree: `git fetch --quiet origin main`, then `git show origin/main:loom-watch.json | jq -r .label` (call it `LABEL`; it is `loom-feedback`). The escalation label is `escalate_label` in the same file (`jq -r .escalate_label`; call it `ESCALATE`; it is `needs-human`). When `git show` fails, `loom-watch.json` is not on `origin/main` yet: say so and stop.
 4. Issues are enabled: `gh repo view REPO --json hasIssuesEnabled --jq .hasIssuesEnabled` must print `true`. Otherwise report `gh repo edit REPO --enable-issues` as the owner's command.
 5. The labels exist: `gh label list -R REPO --limit 200 --json name --jq '.[].name'` must list `LABEL` and `ESCALATE`. For each missing one, report `gh label create <name> -R REPO`.
-6. The watcher is on: `loom watch status -w loom` says whether it is. When it is off, say that published issues will wait for `loom watch on -w loom`.
+6. The watcher is on: `loom watch status -w loom` says whether it is. When it is off, say that published issues will wait for `loom watch on -w loom`. When it is on but prints an `Error:` line, it decides nothing: show the owner that line and the command it names, and say that published issues will wait until it is fixed. Carry on either way.
 7. The scratch directory: `mktemp -d`.
 
 ## 1. Escalations
