@@ -34,6 +34,32 @@ def guard(command: str, cwd: str = "/", drafter: bool = False) -> tuple[int, str
                      "tool_input": {"command": command}}, drafter)
 
 
+# `loom session land` as an agent may type it, and the loom commands beside it that every agent keeps.
+LANDS = [
+    "loom session land x",
+    "loom session land x --head 0123456789abcdef0123456789abcdef01234567",
+    "/home/u/bin/loom session land x",
+    "cd x && loom session land x",
+    "loom session -w ws land x",
+    "loom session land x -w ws",
+    "loom -w ws session land x",
+    "loom session --workspace=ws land x",
+    "loom --no-scripts session land x",
+    "bash -c 'loom session land x'",
+    "rtk proxy loom session land x",
+    "env LOOM_LAUNCH= loom session land x",
+]
+NOT_LANDS = [
+    "loom session list",
+    "loom session list --json -w land",
+    'loom session send x --text "loom session land x"',
+    "loom session send land --text hi",
+    "loom land-queue status",
+    "loom job list",
+    'echo "loom session land x"',
+]
+
+
 def write(tool: str, path: str, root: str, drafter: bool = True) -> tuple[int, str]:
     return run_hook({"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": "/",
                      "tool_input": {"file_path": path}}, drafter, project_dir=root)
@@ -140,6 +166,17 @@ class DeveloperGitGuardTest(unittest.TestCase):
         self.assertBlocked("git reset 'unbalanced", says="git reset")
         self.assertAllowed("echo 'unbalanced")
 
+    def test_landing_is_blocked_and_loom_otherwise_passes(self):
+        for command in LANDS:
+            self.assertBlocked(command, says="`loom session land` is blocked for developers")
+        for command in NOT_LANDS:
+            self.assertAllowed(command)
+
+    def test_an_unparseable_landing_falls_back_to_a_search(self):
+        self.assertBlocked("loom session -w ws land 'unbalanced", says="loom session land")
+        self.assertAllowed("loom session send land 'unbalanced")
+        self.assertAllowed("loom session list 'unbalanced")
+
     def test_non_bash_and_garbage_input_pass(self):
         result = subprocess.run([sys.executable, str(SCRIPT)], input="not json",
                                 capture_output=True, text=True)
@@ -198,6 +235,12 @@ class DrafterGuardTest(unittest.TestCase):
     def test_unparseable_command_falls_back_to_a_search(self):
         self.assertBlocked("git commit 'unbalanced", says="git commit")
         self.assertAllowed("git log 'unbalanced")
+
+    def test_landing_is_blocked_and_loom_otherwise_passes(self):
+        for command in LANDS + ["loom session land 'unbalanced"]:
+            self.assertBlocked(command, says="`loom session land` is blocked for drafters")
+        for command in NOT_LANDS + ["loom session list 'unbalanced"]:
+            self.assertAllowed(command)
 
     def test_writes_land_only_under_the_drafts_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -306,6 +349,15 @@ class ManagerGuardTest(unittest.TestCase):
             self.assertIn("manager-guard", err)
             self.assertIn("blocked for managers: a manager only reads git", err)
             self.assertIn("The manager definition forbids it", err)
+
+    def test_landing_is_blocked_and_loom_otherwise_passes(self):
+        for command in LANDS + ["loom session land 'unbalanced"]:
+            code, err = self.bash(command)
+            self.assertEqual(code, 2, f"allowed {command!r}")
+            self.assertIn("`loom session land` is blocked for managers", err)
+        for command in NOT_LANDS + ["loom session list 'unbalanced"]:
+            code, err = self.bash(command)
+            self.assertEqual(code, 0, f"blocked {command!r}: {err}")
 
     def test_an_unparseable_command_falls_back_to_a_search(self):
         code, err = self.bash("git commit 'unbalanced")

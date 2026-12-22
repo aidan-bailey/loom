@@ -126,8 +126,10 @@ which decisions are yours to make.
   uncommitted work along with yours. If your edits are already in HEAD with a
   clean tree, the controller committed them; report that sha as done. To fix a
   commit of yours, make a new one.
+- Never `git push` or `loom session land`: what leaves this branch is the
+  owner's call.
 - A PreToolUse hook blocks the git commands above that sweep, rewrite or
-  discard shared state. When it blocks one, follow its message; don't look
+  discard shared state, and both of those. When it blocks one, follow its message; don't look
   for another way to run the command.
 - Test the packages you touched, not the whole repo, unless your brief says
   otherwise: workspace-wide test builds can run out of memory.

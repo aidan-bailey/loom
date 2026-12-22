@@ -792,7 +792,9 @@ manager). It exits 2, which
 blocks the call and hands the agent the reason,
 when a command is `git reset`, `rebase`, `stash`, `clean`, `checkout`,
 `switch`, `restore` or `push`; a commit with `--amend`, `-a` or no
-`-- <paths>`; or an add of `-A`, `-u`, `.` or a directory. Heredoc commit
+`-- <paths>`; an add of `-A`, `-u`, `.` or a directory; or
+`loom session land`, which moves the owner's local base branch and is refused
+to the drafter and the manager too. Heredoc commit
 messages are skipped. A guard that can't run (no flow root, no `python3`, a
 crash) blocks a guarded agent's call too, and `loom flow conf doctor` checks
 the guard before a run. Its tests run in `flow/lib/test.sh`.

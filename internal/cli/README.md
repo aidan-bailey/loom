@@ -6,9 +6,10 @@ The `loom workspace`, `loom account`, `loom session`, `loom web`, `loom sweep`, 
 
 | File | Holds |
 |---|---|
-| `join.go` | `Join` (the join seam `main.go` sets to `joinCLI`), `withDaemon`, `client` (`events`, `await`, `awaitReply`, `awaitStart`, `awaitSend`, `awaitInterrupt`, `request`; `ctx`, which ends a wait), `accountWait` |
+| `join.go` | `Join` (the join seam `main.go` sets to `joinCLI`), `withDaemon`, `client` (`events`, `await`, `awaitReply`, `awaitStart`, `awaitSend`, `awaitInterrupt`, `requestReply` (send, wait, the `Reply`), `request` (the same, for a command that prints nothing of it); `ctx`, which ends a wait), `accountWait` |
 | `workspace.go` | `WorkspaceCmd` and `add`, `list`, `remove`, `use`, `rename`, `status`, `remote`; `client.resolveWorkspace`, `client.served` |
 | `session.go` | `SessionCmd` (built by `newSessionCmd`) and `list`, `new`, `send`, `interrupt`, `kill`, `pause`, `resume`; `findSession`, `client.launchOptions`, `sessionJSON` (the `--json` row) |
+| `session_land.go` | `session land` (built by `newSessionLandCmd`); `checkLanding` (what it refuses before the join, exit 2), `insideLoom` (`launchedByLoom`, or a `loom_*` or `claudesquad_*` tmux session: the seam `enclosingSession`), `client.checkHeadIsRead` (an older daemon that may ignore `--head`) |
 | `account.go` | `AccountCmd` and `add`, `login`, `list`, `use`, `sync`, `remove`; the environment guards and credential warnings |
 | `web.go` | `WebCmd` (built by `newWebCmd`) and `enable`, `disable`, `pair`, `open`, `devices`, `revoke`, `status`; `client.awaitServing`, `servesAlready`, `webSettled`, `sameAddr`, `webDeviceJSON` (the `devices --json` row), `webWait` |
 | `web_open.go`, `open_unix.go`, `open_windows.go` | `open` (built by `newWebOpenCmd`), `webLocalOrigin`, `defaultDesktopName`; the opener: `openBrowser` (the seam tests replace), `startBrowser`, `openerCommand` (the platform's command, in the `_unix.go` and `_windows.go` files), `waitOpener`, `openerWait` |
@@ -60,6 +61,7 @@ The run engine's judge effects on `runFX` live in `flow_run_judge.go`. `Manager`
 | `session new` | `ReloadRegistry`, `ReloadAccounts`, then `Create` and a wait for its `Started` or its notices (`awaitStart`) |
 | `session send` | `ReloadRegistry`, then `Send` and a wait for its `Reply` (queued) and, with `--wait`, its `Answered` or a notice (`awaitSend`) |
 | `session interrupt` | `ReloadRegistry`, then `Interrupt` and a wait for its `Reply` (`awaitInterrupt`), printing whether a turn was cut |
+| `session land` | `ReloadRegistry`, then `Land` and a wait for its `Reply` (`requestReply`), printing its `Landing`; nothing is sent when `checkLanding` or `checkHeadIsRead` refuses |
 | `session kill`, `pause`, `resume` | `ReloadRegistry`, then `Kill`, `Pause` or `Resume` and a wait for its `Reply` (`request`) |
 | `web enable` | `ConfigureWeb` once (a repeat of the stored settings retries a failed bind, since every call bumps `Web().Rev`; nothing is sent when they are already served: `servesAlready`), then a wait up to `webWait` for a `Web()` past the `Rev` read before the call to report the address served, or an error (`awaitServing`) |
 | `web disable` | `ConfigureWeb` with an empty `listen` and the stored origin |
