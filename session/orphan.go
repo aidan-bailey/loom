@@ -264,9 +264,10 @@ const maxOrphanScanDepth = 4
 // worktree. Returns ok=false when the worktree is unrecoverable — its
 // repo can't be located or its HEAD can't be read — so the caller
 // drops it instead of surfacing a candidate the user can't actually
-// recover. A tree a kill left (git.ReadLeftMark) is not dropped for a git
-// that can't answer: its marker names the repository, branch and HEAD, and
-// only a marker without a repository drops it, with a warning.
+// recover. For a tree a kill left (git.ReadLeftMark) the marker names the
+// repository and the branch, whatever git and the directory's name say, and
+// the HEAD when git can't answer. Only a marker without a repository then
+// drops it, with a warning.
 func buildOrphanCandidate(worktreePath, userPrefix, leafDirName string, cmdExec internalexec.Executor) (OrphanCandidate, bool) {
 	branchLeaf, suffixOK := stripTimestampSuffix(leafDirName)
 	if !suffixOK {
@@ -287,16 +288,21 @@ func buildOrphanCandidate(worktreePath, userPrefix, leafDirName string, cmdExec 
 	case err == nil:
 	case left && mark.Repo != "":
 		log.For("session").Debug("orphan_scan.probe_failed_left", "worktree", worktreePath, "err", err)
-		repoPath, headSHA = mark.Repo, mark.Head
-		if mark.Branch != "" {
-			branchName = mark.Branch
-		}
+		headSHA = mark.Head
 	case left:
 		log.For("session").Warn("orphan_scan.left_tree_unreadable", "worktree", worktreePath, "why", mark.Why, "err", err)
 		return OrphanCandidate{}, false
 	default:
 		log.For("session").Debug("orphan_scan.probe_failed", "worktree", worktreePath, "err", err)
 		return OrphanCandidate{}, false
+	}
+	// The kill knew both. The directory's name has the branch in lower case,
+	// and a bare repository's worktree resolves to the directory around it.
+	if mark.Repo != "" {
+		repoPath = mark.Repo
+	}
+	if mark.Branch != "" {
+		branchName = mark.Branch
 	}
 
 	// Prefer the exact title recorded at creation (sidecar) over the

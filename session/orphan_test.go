@@ -523,10 +523,26 @@ func TestDiscoverOrphans_ALeftTreeIsForReview(t *testing.T) {
 		assert.False(t, probeWorktreeDirty(marked), "the marked tree reads clean")
 		assert.True(t, got[marked].Left)
 		assert.Equal(t, DisposeReview, got[marked].Disposition())
-		assert.Equal(t, f.repo, got[marked].RepoPath, "git's own answer wins over the marker")
-		assert.Equal(t, "marked", got[marked].BranchName)
+		assert.Equal(t, "/elsewhere", got[marked].RepoPath, "the kill knew the repository")
+		assert.Equal(t, "other", got[marked].BranchName, "and the branch")
+		assert.Equal(t, gitHead(t, marked), got[marked].BaseCommitSHA, "HEAD is git's to say")
+		assert.Equal(t, f.repo, got[plain].RepoPath)
+		assert.Equal(t, "plain", got[plain].BranchName)
 		assert.False(t, got[plain].Left)
 		assert.Equal(t, DisposeClean, got[plain].Disposition())
+	})
+
+	t.Run("a marker with nothing in it", func(t *testing.T) {
+		f := newLeftTreeFixture(t)
+		wt := f.add(t, "x")
+		require.NoError(t, os.WriteFile(wt+".loom-left", []byte("garbled"), 0o644))
+
+		got := f.discover(t)
+
+		require.Contains(t, got, wt)
+		assert.Equal(t, DisposeReview, got[wt].Disposition())
+		assert.Equal(t, f.repo, got[wt].RepoPath, "git's answer is all there is")
+		assert.Equal(t, "x", got[wt].BranchName)
 	})
 
 	unreadable := map[string]func(t *testing.T, f leftTreeFixture, wt string){
@@ -572,6 +588,43 @@ func TestDiscoverOrphans_ALeftTreeIsForReview(t *testing.T) {
 		assert.DirExists(t, wt)
 		assert.Regexp(t, `level=WARN.*orphan_scan\.left_tree_unreadable.*`+regexp.QuoteMeta(wt), logged())
 	})
+}
+
+// TestDiscoverOrphans_ALeftTreeOfABranchTheDirectoryMisnames: Setup names the
+// directory in lower case, and no push or landing finds a branch by that name.
+func TestDiscoverOrphans_ALeftTreeOfABranchTheDirectoryMisnames(t *testing.T) {
+	f := newLeftTreeFixture(t)
+	runGit(t, f.repo, "branch", "PROJ-123-Fix")
+	gw, err := git.NewGitWorktreeFromBranch(f.repo, "PROJ-123-Fix", "x", f.cfg)
+	require.NoError(t, err)
+	require.NoError(t, gw.Setup())
+	wt := gw.GetWorktreePath()
+	require.Contains(t, filepath.Base(wt), "proj-123-fix_")
+	require.NoError(t, git.MarkLeftTree(wt, git.LeftMark{Why: "w", Repo: gw.GetRepoPath(), Branch: gw.GetBranchName()}))
+
+	got := f.discover(t)
+
+	require.Contains(t, got, wt)
+	assert.Equal(t, "PROJ-123-Fix", got[wt].BranchName)
+}
+
+// TestDiscoverOrphans_ALeftTreeOfABareRepository: the workspace is a worktree
+// of a bare repository, and what git answers leads to the directory that holds
+// that one, where a row can be neither recovered nor discarded.
+func TestDiscoverOrphans_ALeftTreeOfABareRepository(t *testing.T) {
+	f := newLeftTreeFixture(t)
+	bare := filepath.Join(filepath.Dir(f.repo), "bare", "repo.git")
+	runGit(t, f.repo, "clone", "-q", "--bare", f.repo, bare)
+	workspace := filepath.Join(filepath.Dir(bare), "main")
+	runGit(t, bare, "worktree", "add", "-q", workspace, "main")
+	wt := filepath.Join(f.cfg, "worktrees", "x_18acb35cb8ad6e5a")
+	runGit(t, workspace, "worktree", "add", "-q", "-b", "x", wt)
+	require.NoError(t, git.MarkLeftTree(wt, git.LeftMark{Why: "w", Repo: workspace, Branch: "x"}))
+
+	got := f.discover(t)
+
+	require.Contains(t, got, wt)
+	assert.Equal(t, workspace, got[wt].RepoPath)
 }
 
 // logSince returns what this process has logged since it was called.
