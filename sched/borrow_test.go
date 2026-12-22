@@ -83,10 +83,47 @@ func TestBorrow_WhoMayBorrow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := queued(2, Claim{CPUs: 4, MemoryGB: 6})
 			tc.edit(&r)
-			assert.Equal(t, tc.may, MayBorrow(r))
+			assert.Equal(t, tc.may, MayBorrow(r, borrowPolicy(), t0))
 			jobs := []Record{running(1, Claim{CPUs: 4, MemoryGB: 10}), r}
 			g := borrowGreedy(jobs, map[JobID]int64{1: gb(4)})
 			assert.Equal(t, tc.may, len(Borrow(jobs, Decision{OnMemory: []JobID{2}}, borrowPolicy(), t0, g).Start) == 1)
+		})
+	}
+}
+
+// gaveBack is queued job id with claim c, submitted an hour ago and requeued
+// by a give-back, its times-th, waited ago: the attempt runs firm only.
+func gaveBack(id JobID, c Claim, times int, waited time.Duration) Record {
+	r := queued(id, c)
+	r.Submitted, r.Ready = t0.Add(-time.Hour), t0.Add(-time.Hour)
+	r.Requeued, r.NoBorrow, r.GaveBack = t0.Add(-waited), true, times
+	return r
+}
+
+func TestBorrow_AJobThatGaveBackBorrowsAgainOnceItHasWaitedTheStarvationWait(t *testing.T) {
+	p := borrowPolicy()
+	claim := Claim{CPUs: 4, MemoryGB: 6}
+	for _, tc := range []struct {
+		name   string
+		job    Record
+		starts []JobID // AdmitGreedy's
+		borrow []JobID
+	}{
+		// 2026-12-22: jobs 35847, 35881, 35942 and 35943 each came back from
+		// a give-back as the head, waited past the guard and held the whole
+		// queue until the firm fit passed, 40 minutes between them.
+		{"requeued the starvation wait ago", gaveBack(2, claim, 1, p.StarveAfter), nil, []JobID{2}},
+		{"a second short of it", gaveBack(2, claim, 1, p.StarveAfter-time.Second), []JobID{3}, nil},
+		{"given back MaxRequeues times", gaveBack(2, claim, MaxRequeues, 50*time.Minute), nil, nil},
+		{"one give-back below that", gaveBack(2, claim, MaxRequeues-1, 50*time.Minute), nil, []JobID{2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jobs := []Record{running(1, Claim{CPUs: 4, MemoryGB: 10}), tc.job, queued(3, Claim{CPUs: 1, MemoryGB: 1})}
+			g := borrowGreedy(jobs, map[JobID]int64{1: gb(4)})
+			dec := AdmitGreedy(jobs, p, t0, g)
+			require.Equal(t, tc.starts, dec.Start, "10 + 6 GB of forecasts pass the 14 GB budget, and a starved head holds job 3 back")
+			require.Equal(t, []JobID{2}, dec.OnMemory)
+			assert.Equal(t, tc.borrow, Borrow(jobs, dec, p, t0, g).Start, "4 GB used × 1.15 + 6 GB fits the borrow fit")
 		})
 	}
 }

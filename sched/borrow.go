@@ -11,12 +11,20 @@ type Borrowing struct {
 	Firm  []JobID // running borrowers that become firm
 }
 
-// MayBorrow reports whether queued job r may start as a borrower (memory
-// borrowing spec §5.1): it is not --no-requeue, exclusive, an agent job or a run job,
-// it has been requeued fewer than MaxRequeues times, and it is not the
-// attempt after a give-back requeue.
-func MayBorrow(r Record) bool {
-	return !r.NoRequeue && !r.Claim.Exclusive && !Unclaimed(r.Kind) && r.Requeues < MaxRequeues && !r.NoBorrow
+// MayBorrow reports whether queued job r may start as a borrower at now
+// (memory borrowing spec §5.1): it is not --no-requeue, exclusive, an agent
+// job or a run job, and it has been requeued fewer than MaxRequeues times.
+// The attempt after a give-back requeue (NoBorrow) runs firm only, so it
+// can't bounce on the same collision, until it has waited p.StarveAfter since
+// that requeue (QueuedSince): past it the guard holds every other job back
+// for a head, and one held to the firm fit waits on a fit the running
+// borrowers seldom leave room for. A job that has given back MaxRequeues
+// times stays firm only, so its next start is one that finishes.
+func MayBorrow(r Record, p Policy, now time.Time) bool {
+	if r.NoRequeue || r.Claim.Exclusive || Unclaimed(r.Kind) || r.Requeues >= MaxRequeues {
+		return false
+	}
+	return !r.NoBorrow || (r.GaveBack < MaxRequeues && now.Sub(r.QueuedSince()) >= p.StarveAfter)
 }
 
 // Borrow is the borrowing pass (memory borrowing spec §5.2–§5.3), a pure
@@ -71,7 +79,7 @@ func Borrow(jobs []Record, dec Decision, p Policy, now time.Time, g Greedy) Borr
 		// A job waiting on memory took no lock in AdmitGreedy's walk, so a
 		// later start may hold one it names.
 		r, ok := byID[id]
-		if !ok || !MayBorrow(r) || held.blocks(r) != "" || f.gate(r) != "" {
+		if !ok || !MayBorrow(r, p, now) || held.blocks(r) != "" || f.gate(r) != "" {
 			continue
 		}
 		cand := g.Predict(r, now)
