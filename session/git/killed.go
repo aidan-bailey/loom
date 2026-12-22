@@ -294,23 +294,6 @@ func firstError(errs ...error) error {
 	return nil
 }
 
-// treeWork reads the HEAD of an intact worktree, "" on a branch with no
-// commit yet, and refuses a tree with uncommitted changes.
-func (k *keeper) treeWork(string) (head, snapshot string, err error) {
-	head, err = k.readRef(k.g.worktreePath, "HEAD")
-	if err != nil {
-		return "", "", err
-	}
-	dirty, err := k.isDirty(k.g.worktreePath)
-	if err != nil {
-		return "", "", err
-	}
-	if dirty {
-		return "", "", errors.New("it has uncommitted changes")
-	}
-	return head, "", nil
-}
-
 // isDirty reports whether the checkout at dir holds uncommitted work. The
 // flags are pinned since a user's own settings can hide both untracked files
 // and a submodule's edits.
