@@ -500,7 +500,20 @@ func TestKeepWork_ACommittedGitlink(t *testing.T) {
 		elsewhere := newRepo(t, "main")
 		require.NoError(t, os.RemoveAll(lib))
 		require.NoError(t, os.Symlink(elsewhere, lib))
-		f.requireSnapshot(f.g.KeepWork(keepNow))
+		status := exec.Command("git", append([]string{"-C", f.wt}, dirtyStatus...)...)
+		status.Env = append(os.Environ(), "LC_ALL=C")
+		out, err := status.CombinedOutput()
+
+		got := f.g.KeepWork(keepNow)
+
+		if err != nil { // git refuses to look at a submodule through a link
+			require.Contains(t, string(out), "vendor/lib")
+			f.requireLeft(got)
+			assert.ErrorContains(t, got.Left, "vendor/lib")
+			return
+		}
+		ref := f.requireSnapshot(got)
+		assert.Contains(t, gitOut(t, f.repo, "ls-tree", ref, "vendor/lib"), "120000 blob", "the link itself")
 	})
 
 	t.Run("a repository git can't read", func(t *testing.T) {
@@ -628,11 +641,16 @@ func TestKeepWork_ANestedWorktree(t *testing.T) {
 		change func(f *keepFixture, nested string)
 		left   bool
 		says   string // what Left names, the worktree's own path when ""
+		held   bool   // the nested worktree's branch holds the session's commit
 	}{
 		"dirty": {add: []string{"-b", "n"}, left: true, change: func(f *keepFixture, nested string) {
 			writeFile(f.t, nested, "new.txt", "new\n")
 		}},
-		"clean on an unpushed branch": {add: []string{"-b", "n"}, change: func(f *keepFixture, nested string) {
+		"clean on an unpushed branch": {add: []string{"-b", "n"}, held: true, change: func(f *keepFixture, nested string) {
+			commitFile(f.t, nested, "n.txt", "n\n")
+		}},
+		"clean on an unpushed branch without the session's commit": {add: []string{"-b", "n"}, change: func(f *keepFixture, nested string) {
+			runGit(f.t, nested, "reset", "-q", "--hard", "main")
 			commitFile(f.t, nested, "n.txt", "n\n")
 		}},
 		"clean and detached at a unique commit": {add: []string{"--detach"}, left: true, change: func(f *keepFixture, nested string) {
@@ -676,6 +694,16 @@ func TestKeepWork_ANestedWorktree(t *testing.T) {
 					return
 				}
 				require.NoError(t, got.Left)
+				holders := gitOut(t, f.repo, "for-each-ref", "--contains", head, "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags")
+				if c.held {
+					require.Contains(t, strings.Fields(holders), "refs/heads/n")
+				} else {
+					require.Equal(t, "refs/heads/dev/x", holders, "only the branch the kill deletes")
+				}
+				if c.held && f.status() == "" {
+					assert.Equal(t, Kept{}, got)
+					return
+				}
 				require.Len(t, got.Refs, 1)
 				if where == "trees/n" && f.status() != "" {
 					assert.Equal(t, KeptChanges, got.Refs[0].Kind, "git shows it as a new gitlink")
