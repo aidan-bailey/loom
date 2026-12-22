@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -526,7 +525,7 @@ func (c *nestedCheck) clean(p, what string) error {
 func (c *nestedCheck) pushed(gitDir, what string, o *outerRepo) (settled []string, err error) {
 	unpushed, err := c.unpushed(gitDir)
 	if err == nil && unpushed {
-		if settled, err = c.fetched(gitDir, o); err == nil && len(settled) > 0 {
+		if settled = c.fetched(gitDir, o); len(settled) > 0 {
 			unpushed, err = c.unpushed(gitDir, settled...)
 		}
 	}
@@ -570,80 +569,85 @@ type outerRepo struct {
 }
 
 // fetched are the submodule commits that o records in a commit of its own
-// that isn't the session's work, and that were checked out in the repository
-// of gitDir, never made there. That a pushed commit records one is not enough:
-// an agent can commit in a submodule, and push only the repository around it.
-func (c *nestedCheck) fetched(gitDir string, o *outerRepo) ([]string, error) {
-	links, err := c.recordedLinks(o)
-	if err != nil || len(links) == 0 {
-		return nil, err
-	}
-	out, err := c.gitAt(gitDir, "log", "-g", "--no-show-signature", "--format=%H%x09%gs", "HEAD")
-	if err != nil {
-		return nil, fmt.Errorf("read the log of its HEAD: %w", err)
-	}
-	moved, made := map[string]bool{}, map[string]bool{}
-	for _, line := range strings.Split(out, "\n") {
-		sha, how, _ := strings.Cut(line, "\t")
-		if movedHead.MatchString(how) {
-			moved[sha] = true
-		} else {
-			made[sha] = true
-		}
+// that isn't the session's work, and that the repository of gitDir has had
+// checked out. There are none unless nobody worked there (checkedOut): an
+// agent can commit in a submodule, and push only the repository around it.
+func (c *nestedCheck) fetched(gitDir string, o *outerRepo) []string {
+	there := c.checkedOut(gitDir)
+	if len(there) == 0 {
+		return nil
 	}
 	var found []string
-	for _, sha := range links {
-		if moved[sha] && !made[sha] {
+	for _, sha := range c.recordedLinks(o) {
+		if slices.Contains(there, sha) {
 			found = append(found, sha)
 		}
 	}
-	return found, nil
+	return found
 }
 
-// movedHead matches what git logs when HEAD moves to a commit that was there
-// already. Whatever else is logged may have made the commit.
-var movedHead = regexp.MustCompile(`^(checkout|clone|reset): |^(merge|pull)( [^:]*)?: Fast-forward$`)
+// untouchedLog matches what git logs of a clone nobody worked in. The reset
+// is a git stash's; one to another commit, or a fast-forward, can bring in a
+// commit made here.
+var untouchedLog = regexp.MustCompile(`^(clone: |checkout: |branch: Created from |reset: moving to HEAD$)`)
+
+// checkedOut are the commits the HEAD of a submodule has been at, when it is
+// a shallow clone with no worktree of its own and no log of its HEAD or a
+// branch shows work. It is nil for any other, and when git can't tell.
+func (c *nestedCheck) checkedOut(gitDir string) []string {
+	if shallow, err := c.gitAt(gitDir, "rev-parse", "--is-shallow-repository"); err != nil || strings.TrimSpace(shallow) != "true" {
+		return nil
+	}
+	if linked, err := os.ReadDir(filepath.Join(gitDir, "worktrees")); len(linked) > 0 || err != nil && !isAbsent(err) {
+		return nil
+	}
+	branches, err := c.gitAt(gitDir, "for-each-ref", "--format=%(refname)", "refs/heads")
+	if err != nil {
+		return nil
+	}
+	var commits []string
+	for _, ref := range append(strings.Fields(branches), "HEAD") {
+		out, err := c.gitAt(gitDir, "log", "-g", "--no-show-signature", "--format=%H %gs", ref, "--")
+		if err != nil {
+			return nil
+		}
+		commits = nil // HEAD's, in the end
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			sha, how, _ := strings.Cut(line, " ")
+			if !untouchedLog.MatchString(how) { // a missing log's as well
+				return nil
+			}
+			commits = append(commits, sha)
+		}
+	}
+	return commits
+}
 
 // recordedLinks are the submodule commits recorded in o's settled commits,
 // and in the newest commit of its HEAD's history that a remote branch holds.
-func (c *nestedCheck) recordedLinks(o *outerRepo) ([]string, error) {
+// A commit git can't read adds none, and the tree is left.
+func (c *nestedCheck) recordedLinks(o *outerRepo) []string {
 	if o.asked {
-		return o.links, nil
+		return o.links
 	}
-	var commits []string
-	for _, sha := range o.settled {
-		_, err := c.gitAt(o.gitDir, "cat-file", "-e", sha+"^{commit}")
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			continue // not there any more
-		}
-		if err != nil {
-			return nil, err
-		}
-		commits = append(commits, sha)
-	}
-	newest, err := c.newestPushed(o.gitDir)
-	if err != nil {
-		return nil, fmt.Errorf("look for a pushed commit of the repository around it: %w", err)
-	}
-	if newest != "" {
+	o.asked = true
+	commits := slices.Clone(o.settled)
+	if newest, err := c.newestPushed(o.gitDir); err == nil && newest != "" {
 		commits = append(commits, newest)
 	}
-	var links []string
 	for _, commit := range commits {
 		out, err := c.gitAt(o.gitDir, "ls-tree", "-r", "-z", "--full-tree", commit)
 		if err != nil {
-			return nil, fmt.Errorf("list the submodules of the repository around it: %w", err)
+			continue
 		}
 		for _, entry := range splitNUL(out) {
 			if sha, ok := strings.CutPrefix(entry, "160000 commit "); ok {
 				sha, _, _ = strings.Cut(sha, "\t")
-				links = append(links, sha)
+				o.links = append(o.links, sha)
 			}
 		}
 	}
-	o.links, o.asked = links, true
-	return links, nil
+	return o.links
 }
 
 // newestPushed is the newest commit in the history of the HEAD of gitDir that
