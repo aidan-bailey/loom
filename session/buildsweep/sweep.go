@@ -271,7 +271,8 @@ func unlockAll(locks []*os.File) {
 // (layout v2), last used before cutoff, each with its other names in
 // profile and examples/ (cargo's uplifted hard links). A file linked from
 // anywhere else is kept: deleting it would free nothing. A profile cargo
-// upgraded in place holds both layouts, and both are swept.
+// upgraded in place holds both layouts, and both are swept. A dir that is
+// a symlink is passed over, as a missing one is: it may lead anywhere.
 func sweepProfile(r *Result, wt, profile string, cutoff time.Time, dryRun bool) {
 	examples := filepath.Join(profile, "examples")
 	names, err := namesByInode(profile, examples)
@@ -295,6 +296,9 @@ func sweepProfile(r *Result, wt, profile string, cutoff time.Time, dryRun bool) 
 	}
 	for _, src := range sources {
 		dir := src.dir
+		if !isDir(dir) {
+			continue
+		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
@@ -336,10 +340,14 @@ func sweepProfile(r *Result, wt, profile string, cutoff time.Time, dryRun bool) 
 	}
 }
 
-// namesByInode maps each regular file directly in dirs to its inode.
+// namesByInode maps each regular file directly in dirs to its inode,
+// passing over a dir that is a symlink.
 func namesByInode(dirs ...string) (map[uint64][]string, error) {
 	out := map[uint64][]string{}
 	for _, dir := range dirs {
+		if !isDir(dir) {
+			continue
+		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {

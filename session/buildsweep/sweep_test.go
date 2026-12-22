@@ -281,6 +281,82 @@ func TestSweep_FindsEveryProfileDirAndFollowsNoSymlink(t *testing.T) {
 	assert.FileExists(t, outside, "reached only through a symlink")
 }
 
+// TestSweep_PassesOverALinkedDir: a dir of executables that is a symlink
+// may lead anywhere, so nothing behind it is deleted or counted as a
+// binary's other name, and the dirs beside it are swept as ever.
+func TestSweep_PassesOverALinkedDir(t *testing.T) {
+	old := now.Add(-3 * day)
+	// linkAway replaces dir with a symlink to a new dir outside the worktree.
+	linkAway := func(t *testing.T, dir string) string {
+		t.Helper()
+		outside := t.TempDir()
+		require.NoError(t, os.RemoveAll(dir))
+		require.NoError(t, os.Symlink(outside, dir))
+		return outside
+	}
+	// sweepBeside sweeps wt, whose only executable to delete is ordinary.
+	sweepBeside := func(t *testing.T, s Sweeper, wt, ordinary string) {
+		t.Helper()
+		put(t, ordinary, 0o755, old)
+
+		r := sweepOne(s, wt, 2*day, false)
+
+		require.Empty(t, r.Skip, r.Detail)
+		assert.Empty(t, r.Errors)
+		assert.Equal(t, []string{relTo(wt, ordinary)}, paths(r))
+		assert.NoFileExists(t, ordinary)
+	}
+
+	t.Run("out", func(t *testing.T) {
+		s := fakeSystem(t, "rw")
+		wt, debug := v2Tree(t)
+		out := unit(t, debug, "app", "0000000000000001", "bin-app")
+		file := filepath.Join(linkAway(t, out), "mytool")
+		put(t, file, 0o755, old)
+
+		sweepBeside(t, s, wt, filepath.Join(unit(t, debug, "app", "0000000000000002", "bin-app"), "app"))
+
+		assert.FileExists(t, file)
+	})
+	// Only a profile of layout v2 is one without a real deps/.
+	t.Run("deps", func(t *testing.T) {
+		s := fakeSystem(t, "rw")
+		wt, debug := v2Tree(t)
+		file := filepath.Join(linkAway(t, filepath.Join(debug, "deps")), "mytool-0123456789abcdef")
+		put(t, file, 0o755, old)
+
+		sweepBeside(t, s, wt, filepath.Join(unit(t, debug, "app", "0000000000000001", "bin-app"), "app"))
+
+		assert.FileExists(t, file)
+	})
+	t.Run("examples", func(t *testing.T) {
+		s := fakeSystem(t, "rw")
+		wt, debug := cargoTree(t)
+		file := filepath.Join(linkAway(t, filepath.Join(debug, "examples")), "mytool-0123456789abcdef")
+		put(t, file, 0o755, old)
+
+		sweepBeside(t, s, wt, filepath.Join(debug, "deps", "app-0123456789abcdef"))
+
+		assert.FileExists(t, file)
+	})
+	// A binary with a name behind the link is linked from outside the
+	// profile dir, so it is kept, under both names.
+	t.Run("a hard link in examples", func(t *testing.T) {
+		s := fakeSystem(t, "rw")
+		wt, debug := cargoTree(t)
+		outside := linkAway(t, filepath.Join(debug, "examples"))
+		bin := filepath.Join(debug, "deps", "demo-0123456789abcdef")
+		put(t, bin, 0o755, old)
+		other := filepath.Join(outside, "demo")
+		require.NoError(t, os.Link(bin, other))
+
+		sweepBeside(t, s, wt, filepath.Join(debug, "deps", "app-0123456789abcdef"))
+
+		assert.FileExists(t, bin)
+		assert.FileExists(t, other)
+	})
+}
+
 // TestSweep_NeedsCargosMarkOnTheTargetDir: cargo tags a target dir it
 // creates with CACHEDIR.TAG, and one that already existed (an agent's
 // notes written there first) only gets its .rustc_info.json.
