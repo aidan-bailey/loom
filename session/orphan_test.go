@@ -514,7 +514,8 @@ func TestDiscoverOrphans_ALeftTreeIsForReview(t *testing.T) {
 	t.Run("clean trees", func(t *testing.T) {
 		f := newLeftTreeFixture(t)
 		marked, plain := f.add(t, "marked"), f.add(t, "plain")
-		require.NoError(t, git.MarkLeftTree(marked, git.LeftMark{Why: "w", Repo: "/elsewhere", Branch: "other", Head: "abc"}))
+		elsewhere := t.TempDir()
+		require.NoError(t, git.MarkLeftTree(marked, git.LeftMark{Why: "w", Repo: elsewhere, Branch: "other", Head: "abc"}))
 
 		got := f.discover(t)
 
@@ -523,13 +524,26 @@ func TestDiscoverOrphans_ALeftTreeIsForReview(t *testing.T) {
 		assert.False(t, probeWorktreeDirty(marked), "the marked tree reads clean")
 		assert.True(t, got[marked].Left)
 		assert.Equal(t, DisposeReview, got[marked].Disposition())
-		assert.Equal(t, "/elsewhere", got[marked].RepoPath, "the kill knew the repository")
+		assert.Equal(t, elsewhere, got[marked].RepoPath, "the kill knew the repository")
 		assert.Equal(t, "other", got[marked].BranchName, "and the branch")
 		assert.Equal(t, gitHead(t, marked), got[marked].BaseCommitSHA, "HEAD is git's to say")
 		assert.Equal(t, f.repo, got[plain].RepoPath)
 		assert.Equal(t, "plain", got[plain].BranchName)
 		assert.False(t, got[plain].Left)
 		assert.Equal(t, DisposeClean, got[plain].Disposition())
+	})
+
+	t.Run("a repository that has moved since", func(t *testing.T) {
+		f := newLeftTreeFixture(t)
+		wt := f.add(t, "x")
+		gone := filepath.Join(t.TempDir(), "gone")
+		require.NoError(t, git.MarkLeftTree(wt, git.LeftMark{Why: "w", Repo: gone, Branch: "x"}))
+
+		got := f.discover(t)
+
+		require.Contains(t, got, wt)
+		assert.Equal(t, f.repo, got[wt].RepoPath, "a row on the old path could be neither recovered nor discarded")
+		assert.Equal(t, DisposeReview, got[wt].Disposition())
 	})
 
 	t.Run("a marker with nothing in it", func(t *testing.T) {

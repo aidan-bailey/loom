@@ -265,8 +265,8 @@ const maxOrphanScanDepth = 4
 // repo can't be located or its HEAD can't be read — so the caller
 // drops it instead of surfacing a candidate the user can't actually
 // recover. For a tree a kill left (git.ReadLeftMark) the marker names the
-// repository and the branch, whatever git and the directory's name say, and
-// the HEAD when git can't answer. Only a marker without a repository then
+// repository, unless that one is gone and git names another, and the branch,
+// whatever the directory's name says, and the HEAD when git can't answer. Only a marker without a repository then
 // drops it, with a warning.
 func buildOrphanCandidate(worktreePath, userPrefix, leafDirName string, cmdExec internalexec.Executor) (OrphanCandidate, bool) {
 	branchLeaf, suffixOK := stripTimestampSuffix(leafDirName)
@@ -298,7 +298,8 @@ func buildOrphanCandidate(worktreePath, userPrefix, leafDirName string, cmdExec 
 	}
 	// The kill knew both. The directory's name has the branch in lower case,
 	// and a bare repository's worktree resolves to the directory around it.
-	if mark.Repo != "" {
+	// But a repository moved since then is where git says.
+	if _, statErr := os.Stat(mark.Repo); mark.Repo != "" && (err != nil || !os.IsNotExist(statErr)) {
 		repoPath = mark.Repo
 	}
 	if mark.Branch != "" {
