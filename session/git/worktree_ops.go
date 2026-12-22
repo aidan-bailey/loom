@@ -626,7 +626,7 @@ func (g *GitWorktree) CleanupKeepingBranch() error {
 
 // LockEntry locks git's entry for a worktree that is gone, or every later
 // `git worktree prune`, loom's own included, would drop it
-// (Kept.EntryNeeded).
+// (Kept.Unkept, Kept.EntryUnread).
 func (g *GitWorktree) LockEntry() error {
 	_, err := g.runGitCommand(g.repoPath, "worktree", "lock", "--reason", "loom: it names commits a kill could not keep", g.worktreePath)
 	return err

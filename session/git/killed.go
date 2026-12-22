@@ -114,14 +114,14 @@ type KeptRef struct {
 // failure are named beside it.
 //
 // Beside BranchStays, Unkept is the commits that were neither kept nor are on
-// that branch, and EntryNeeded says that git's entry for the worktree may be
-// all that names a commit: Unkept isn't empty, or the entry could not be read.
+// that branch, and EntryUnread says that git's entry for the worktree could
+// not all be read, so that it may name others.
 type Kept struct {
 	Refs        []KeptRef
 	Left        error
 	BranchStays error
 	Unkept      []string
-	EntryNeeded bool
+	EntryUnread bool
 }
 
 // KeepWork puts the work that deleting this worktree and its branch would
@@ -314,15 +314,37 @@ func (k *keeper) keepTree() error {
 func (k *keeper) keepWithoutTree() error {
 	head, headErr := k.recordedHead()
 	tip, tipErr := k.tip()
-	aside, strays, asideErr := k.recordedAside()
-	errs := []error{headErr, tipErr, asideErr, k.keepCommit(head), k.keepCommit(tip)}
-	for _, sha := range strays {
-		errs = append(errs, k.keepCommit(sha))
+	aside, strays, found, asideErr := k.recordedAside()
+	errs := []error{headErr, tipErr, asideErr}
+	var failed []string
+	try := func(sha string, err error) {
+		if err != nil {
+			errs = append(errs, err)
+			failed = append(failed, sha)
+		}
 	}
-	err := firstError(append(errs, k.putAutostashes(aside))...)
-	k.kept.Unkept = slices.DeleteFunc(k.kept.Unkept, func(sha string) bool { return k.isHeld(sha, tip) })
-	k.kept.EntryNeeded = headErr != nil || asideErr != nil || len(k.kept.Unkept) > 0
-	return err
+	try(head, k.keepCommit(head))
+	try(tip, k.keepCommit(tip))
+	for _, sha := range aside {
+		try(sha, k.put(KeptAutostash, sha))
+	}
+	for _, sha := range strays {
+		err := k.keepCommit(sha)
+		if err != nil && found {
+			// Another worktree's, so no reason for this branch to stay.
+			log.For("git").Warn("kill.stray_not_kept", "sha", sha, "repo", k.g.repoPath, "err", err.Error())
+			continue
+		}
+		try(sha, err)
+	}
+	for _, sha := range failed {
+		// A later part may have kept it, or hold it.
+		if !slices.Contains(k.kept.Unkept, sha) && !k.isKept(sha) && !k.isHeld(sha, tip) {
+			k.kept.Unkept = append(k.kept.Unkept, sha)
+		}
+	}
+	k.kept.EntryUnread = headErr != nil || asideErr != nil
+	return firstError(errs...)
 }
 
 // firstError is the first of errs that isn't nil.
@@ -533,19 +555,20 @@ func (k *keeper) recordedHead() (string, error) {
 //
 // Git leaves such an unread admin dir out of its list, and the prune after
 // the kill deletes it whichever worktree it is of. strays are the commits
-// that the HEADs of these are detached at.
-func (k *keeper) recordedAside() (aside, strays []string, err error) {
+// that the HEADs of these are detached at. They are other worktrees' when
+// found is set: the worktree's own admin dir was there to read.
+func (k *keeper) recordedAside() (aside, strays []string, found bool, err error) {
 	out, err := k.git(nil, k.g.repoPath, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	admins := filepath.Join(strings.TrimSpace(out), "worktrees")
 	entries, err := os.ReadDir(admins)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, nil
+		return nil, nil, false, nil
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("look for the worktree's admin dir: %w", err)
+		return nil, nil, false, fmt.Errorf("look for the worktree's admin dir: %w", err)
 	}
 	want := resolvedAbsent(k.g.worktreePath)
 	own := ""
@@ -562,7 +585,7 @@ func (k *keeper) recordedAside() (aside, strays []string, err error) {
 		}
 		if err != nil {
 			head, _ := os.ReadFile(filepath.Join(admin, "HEAD"))
-			if sha := strings.TrimSpace(string(head)); isFullSHA(sha) {
+			if sha := strings.TrimSpace(string(head)); isFullSHA(sha) && strings.Trim(sha, "0") != "" {
 				strays = append(strays, sha)
 			}
 			log.For("git").Warn("kill.admin_dir_unread", "dir", admin, "head", strings.TrimSpace(string(head)), "err", err.Error())
@@ -577,10 +600,10 @@ func (k *keeper) recordedAside() (aside, strays []string, err error) {
 		}
 	}
 	if own == "" {
-		return nil, strays, unread
+		return nil, strays, false, unread
 	}
 	aside, err = k.setAside(own)
-	return aside, strays, err
+	return aside, strays, true, err
 }
 
 // killedRefs lists the refs under killedPrefix.
@@ -626,20 +649,24 @@ func (k *keeper) ownRef(sha string) string {
 // put keeps sha under a killed ref, the one an earlier try made or a new one.
 // A commit this call already kept needs no second.
 func (k *keeper) put(kind KeptKind, sha string) error {
-	if slices.ContainsFunc(k.kept.Refs, func(ref KeptRef) bool { return ref.SHA == sha }) {
+	if k.isKept(sha) {
 		return nil
 	}
 	name := k.ownRef(sha)
 	if name == "" {
 		var err error
 		if name, err = k.createRef(sha); err != nil {
-			k.kept.Unkept = append(k.kept.Unkept, sha)
 			return err
 		}
 	}
 	k.kept.Refs = append(k.kept.Refs, KeptRef{Name: name, SHA: sha, Kind: kind})
 	log.For("git").Info("kill.kept", "ref", name, "sha", sha, "kind", kind.String(), "branch", k.g.branchName, "repo", k.g.repoPath)
 	return nil
+}
+
+// isKept reports whether this call has put sha under a ref.
+func (k *keeper) isKept(sha string) bool {
+	return slices.ContainsFunc(k.kept.Refs, func(ref KeptRef) bool { return ref.SHA == sha })
 }
 
 // createRef makes a killed ref at sha, under the first name that is free. It

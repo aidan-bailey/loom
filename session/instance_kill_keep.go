@@ -66,7 +66,7 @@ func (i *Instance) removeWorktree(gw *git.GitWorktree) (left bool, notices []err
 		}
 		notices = append(notices, fmt.Errorf("killed %s, but %s: check what is in it, then delete it", i.Title, oneLine(leftover)))
 	}
-	if kept.EntryNeeded {
+	if kept.EntryUnread || len(kept.Unkept) > 0 {
 		// Last: the lock would refuse a retry.
 		notices = slices.Insert(notices, 0, i.keepEntry(gw, kept.Unkept))
 	}

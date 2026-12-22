@@ -414,6 +414,95 @@ func TestKeepWork_AnAdminDirItCannotRead(t *testing.T) {
 	}
 }
 
+// strayWorktree adds a worktree to f's repository, detached at a commit of its
+// own, whose gitdir file is empty and whose HEAD file then says head ("" for
+// that commit). It returns the commit.
+func strayWorktree(t *testing.T, f *keepFixture, head string) string {
+	t.Helper()
+	other := filepath.Join(filepath.Dir(f.wt), "z_other")
+	runGit(t, f.repo, "worktree", "add", "-q", "--detach", other)
+	commitFile(t, other, "two", "two\n")
+	sha := revParse(t, other, "HEAD")
+	admin := adminDir(t, other)
+	if head != "" {
+		require.NoError(t, os.WriteFile(filepath.Join(admin, "HEAD"), []byte(head+"\n"), 0o644))
+	}
+	require.NoError(t, os.Truncate(filepath.Join(admin, "gitdir"), 0))
+	return sha
+}
+
+// TestKeepWork_ABrokenStrayHead: the HEAD of an admin dir git can't place can
+// name a commit that is no longer there, or none. With the worktree's own
+// admin dir found it is another worktree's, and this one's branch goes.
+func TestKeepWork_ABrokenStrayHead(t *testing.T) {
+	missing, zeros := strings.Repeat("1", 40), strings.Repeat("0", 40)
+
+	t.Run("another worktree's", func(t *testing.T) {
+		f := newKeepFixture(t)
+		tip := f.commit("one")
+		strayWorktree(t, f, missing)
+		require.NoError(t, os.RemoveAll(f.wt))
+		logged := loggedSince(t)
+
+		got := f.g.KeepWork(keepNow)
+
+		f.requireKept(got, KeptRef{killedDevX, tip, KeptCommits})
+		assert.Empty(t, got.Unkept)
+		assert.Contains(t, logged(), "kill.stray_not_kept")
+		assert.Contains(t, logged(), missing)
+	})
+
+	t.Run("maybe its own", func(t *testing.T) {
+		f := newKeepFixture(t)
+		admin := adminDir(t, f.wt)
+		require.NoError(t, os.WriteFile(filepath.Join(admin, "HEAD"), []byte(missing+"\n"), 0o644))
+		require.NoError(t, os.Truncate(filepath.Join(admin, "gitdir"), 0))
+		require.NoError(t, os.RemoveAll(f.wt))
+
+		got := f.g.KeepWork(keepNow)
+
+		assert.Error(t, got.BranchStays)
+		assert.Equal(t, []string{missing}, got.Unkept)
+		assert.True(t, got.EntryUnread)
+	})
+
+	t.Run("no commit at all", func(t *testing.T) {
+		f := newKeepFixture(t)
+		tip := f.commit("one")
+		strayWorktree(t, f, zeros)
+		require.NoError(t, os.RemoveAll(f.wt))
+
+		f.requireKept(f.g.KeepWork(keepNow), KeptRef{killedDevX, tip, KeptCommits})
+	})
+}
+
+// TestKeepWork_ACommitIsKeptOrUnkeptNotBoth: the worktree's HEAD and a stray
+// one can be the same commit, and a ref that fails for the first can be made
+// for the second.
+func TestKeepWork_ACommitIsKeptOrUnkeptNotBoth(t *testing.T) {
+	f := newKeepFixture(t)
+	head := strayWorktree(t, f, "")
+	runGit(t, f.wt, "checkout", "-q", "--detach", head)
+	require.NoError(t, os.RemoveAll(f.wt))
+	failed := false
+	runner := hookRunner{before: func(c *exec.Cmd) error {
+		if slices.Contains(c.Args, "rev-list") { // so nothing counts as held
+			return errors.New("the test fails this command")
+		}
+		if slices.Contains(c.Args, "update-ref") && !failed {
+			failed = true
+			return errors.New("the test fails the first ref")
+		}
+		return nil
+	}}
+
+	got := f.tree(runner).KeepWork(keepNow)
+
+	require.Error(t, got.BranchStays, "fixture: a ref failed")
+	require.True(t, slices.ContainsFunc(got.Refs, func(ref KeptRef) bool { return ref.SHA == head }), "fixture: the stray kept it: %v", got.Refs)
+	assert.Empty(t, got.Unkept)
+}
+
 // testTreeGitLetGo is what KeepWork keeps once letGo has taken the tree, or
 // its .git, away.
 func testTreeGitLetGo(t *testing.T, letGo func(f *keepFixture)) {
