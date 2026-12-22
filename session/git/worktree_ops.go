@@ -88,11 +88,16 @@ func writeTitleSidecar(worktreePath, title string) {
 	}
 }
 
-// removeTitleSidecar deletes the title sidecar if present, and with it the
-// marker of a tree a kill left (MarkLeftTree): both describe a tree that is
-// now gone. Best-effort.
+// removeTitleSidecar deletes the title sidecar if present, and the marker of
+// a tree a kill left (MarkLeftTree) once that tree is gone from disk: while
+// it is there, only the marker keeps the startup sweep from deleting it when
+// it reads clean. Best-effort.
 func removeTitleSidecar(worktreePath string) {
-	for _, path := range []string{WorktreeTitleSidecarPath(worktreePath), worktreePath + leftMarkSuffix} {
+	paths := []string{WorktreeTitleSidecarPath(worktreePath)}
+	if _, err := os.Lstat(worktreePath); os.IsNotExist(err) {
+		paths = append(paths, worktreePath+leftMarkSuffix)
+	}
+	for _, path := range paths {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			log.For("git").Debug("worktree.title_sidecar_remove_failed", "path", path, "err", err.Error())
 		}
@@ -100,7 +105,7 @@ func removeTitleSidecar(worktreePath string) {
 }
 
 // RemoveTitleSidecar deletes the title sidecar if present, and the marker of
-// a tree a kill left. Exported for callers outside this package that remove
+// a tree a kill left once that tree is gone. Exported for callers outside this package that remove
 // a worktree without going through GitWorktree.Cleanup — e.g.
 // session.RemoveOrphanWorktree, which force-removes an orphaned worktree
 // directly via `git worktree remove`. Best-effort, mirroring

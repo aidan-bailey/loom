@@ -11,7 +11,8 @@ import (
 
 // TestLeftMark: the marker beside a tree a kill left gives back what was
 // recorded, a marker that can't be parsed still says the tree was left, and
-// whatever deletes the tree deletes its marker.
+// whatever deletes the tree deletes its marker, but nothing deletes the
+// marker of a tree that is still there.
 func TestLeftMark(t *testing.T) {
 	mark := LeftMark{Why: "vendor/lib holds \"commits\"\nof its own", Repo: "/r e/po", Branch: "dev/x", Head: "abc123"}
 
@@ -53,6 +54,24 @@ func TestLeftMark(t *testing.T) {
 		require.NoError(t, NewGitWorktreeFromStorage(repoDir, wt, "s", branch, "", false, configDir).Cleanup())
 		assert.NoDirExists(t, wt)
 		assert.NoFileExists(t, wt+".loom-left")
+	})
+
+	t.Run("Cleanup keeps it while the tree stays", func(t *testing.T) {
+		configDir, repoDir, wt, branch := setupTestRepoWithWorktree(t)
+		require.NoError(t, MarkLeftTree(wt, mark))
+		g := NewGitWorktreeFromStorage(repoDir, wt, "s", branch, "", false, configDir)
+		require.NoError(t, os.Rename(repoDir, repoDir+".unmounted"))
+
+		var left *LeftoverDirError
+		require.ErrorAs(t, g.Cleanup(), &left)
+		require.DirExists(t, wt)
+		got, marked := ReadLeftMark(wt)
+		assert.True(t, marked, "the repository may come back, and the tree may read clean then")
+		assert.Equal(t, mark, got)
+
+		require.NoError(t, os.RemoveAll(wt))
+		require.NoError(t, g.Cleanup())
+		assert.NoFileExists(t, wt+".loom-left", "with the tree gone it marks nothing")
 	})
 
 	t.Run("CleanupWorktrees removes it", func(t *testing.T) {
