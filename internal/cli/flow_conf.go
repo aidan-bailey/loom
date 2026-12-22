@@ -55,7 +55,7 @@ func (s scriptConf) State() (string, error) {
 	case err != nil:
 		return "", fmt.Errorf("loom flow conf state: %w", err)
 	case code != 0:
-		return "", scriptFailure(s.root, fmt.Sprintf("loom flow conf state exited %d", code), stderrEnd(errOut))
+		return "", scriptFailure(s.root, fmt.Sprintf("loom flow conf state exited %d", code), errOut)
 	}
 	return strings.TrimSpace(out), nil
 }
@@ -76,7 +76,7 @@ func (s scriptConf) Gates(args ...string) ([]string, error) {
 	}
 	failLine := slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "FAIL ") })
 	if code > 1 || (code == 1 && !failLine) {
-		return nil, scriptFailure(s.root, fmt.Sprintf("loom flow conf gates exited %d", code), stderrEnd(errOut))
+		return nil, scriptFailure(s.root, fmt.Sprintf("loom flow conf gates exited %d", code), errOut)
 	}
 	return lines, nil
 }
@@ -94,25 +94,22 @@ func (s scriptConf) Vacuous(file string) (string, bool, error) {
 		first, _, _ := strings.Cut(out, "\n")
 		return first, true, nil
 	}
-	why, crashed := crashLine(errOut)
-	own := ""
-	for _, l := range strings.Split(errOut, "\n") {
-		if strings.HasPrefix(l, "flowconf:") {
-			own = l
-			break
+	if _, crashed := crashLine(errOut); !crashed {
+		own := ""
+		for _, l := range strings.Split(errOut, "\n") {
+			if strings.HasPrefix(l, "flowconf:") {
+				own = l
+				break
+			}
+		}
+		switch {
+		case own != "":
+			errOut = own
+		case code == 1:
+			return "", false, nil
 		}
 	}
-	if code == 1 && !crashed && own == "" {
-		return "", false, nil
-	}
-	if !crashed {
-		why = own
-	}
-	if why == "" {
-		lines := strings.Split(strings.TrimSpace(errOut), "\n")
-		why = lines[len(lines)-1]
-	}
-	return "", false, scriptFailure(s.root, fmt.Sprintf("loom flow conf vacuous exited %d", code), oneLine(stderrEnd(why)))
+	return "", false, errors.New(failureLine(fmt.Sprintf("loom flow conf vacuous exited %d", code), errOut, copyAdvice(s.root, errOut)))
 }
 
 // crashLine is the line of a Python script's stderr that names what stopped
@@ -147,21 +144,65 @@ func crashLine(stderr string) (line string, crashed bool) {
 // exception, at most maxRefusal bytes.
 func stderrEnd(stderr string) string { return tailOf(strings.TrimSpace(stderr), maxRefusal) }
 
-// scriptFailure is the error of a flow script run from root: what happened,
-// why when there is one, and, when root's tools aren't this build's, how to
-// replace them: a running session keeps the copy it launched with, and a
-// pipeline the one it was approved with.
-func scriptFailure(root, what, why string) error {
-	msg := what
-	if why != "" {
-		msg += ": " + why
+// whyLimit is the most characters of a script's stderr failureWhy gives.
+const whyLimit = 300
+
+// failureWhy is the line of a failed script's stderr that says why it failed,
+// cut to whyLimit: crashLine's for a crash, else the last non-blank one, ""
+// when there is none.
+func failureWhy(stderr string) string {
+	why, crashed := crashLine(stderr)
+	if !crashed {
+		said := strings.TrimSpace(stderr)
+		why = said[strings.LastIndexByte(said, '\n')+1:]
+	}
+	r := []rune(strings.TrimSpace(oneLine(why)))
+	if len(r) > whyLimit {
+		return string(r[:whyLimit]) + "…"
+	}
+	return string(r)
+}
+
+// copyAdvice says how to replace root's tools when they aren't this build's
+// and may be why the script failed: it crashed, it said nothing, it doesn't
+// know its arguments (argparse's usage), or the copy doesn't hold it (python3
+// can't open it). It is "" for a refusal in the script's own words, which
+// another copy would repeat. A running session keeps the copy it launched
+// with, and a pipeline the one it was approved with.
+func copyAdvice(root, stderr string) string {
+	said := strings.TrimSpace(stderr)
+	if _, crashed := crashLine(stderr); !crashed && said != "" &&
+		!strings.HasPrefix(said, "usage:") && !strings.Contains(said, "python3: can't open file ") {
+		return ""
 	}
 	switch {
 	case flow.SameTools(root):
+		return ""
 	case flowpipe.IsCopyDir(root):
-		msg += "; this pipeline's flow tools are another build's: cancel it and submit the plan again"
-	default:
-		msg += "; this session's flow tools are another build's: relaunch it (pause, then resume)"
+		return "; this pipeline's flow tools are another build's: cancel it and submit the plan again"
+	}
+	return "; this session's flow tools are another build's: relaunch it (pause, then resume)"
+}
+
+// failureLine is what happened, why, and the advice (copyAdvice's), on one
+// line.
+func failureLine(what, stderr, advice string) string {
+	if why := failureWhy(stderr); why != "" {
+		what += ": " + why
+	}
+	return what + advice
+}
+
+// scriptFailure is the error of a flow script run from root: what happened,
+// and its stderr. The first line is failureLine, since the daemon keeps only
+// a failed command's first line for a card. The end of stderr follows when it
+// holds more than that line gives, with the advice again, since the card of
+// an engine that stopped quotes its log's last line.
+func scriptFailure(root, what, stderr string) error {
+	advice := copyAdvice(root, stderr)
+	msg := failureLine(what, stderr, advice)
+	if end := stderrEnd(stderr); end != failureWhy(stderr) {
+		msg += "\n" + end + advice
 	}
 	return errors.New(msg)
 }
@@ -335,7 +376,7 @@ func (s scriptTools) call(script string, args ...string) (stdout, stderr string,
 
 // exited is the error of script ending with code.
 func (s scriptTools) exited(script string, code int, stderr string) error {
-	return scriptFailure(s.root, fmt.Sprintf("%s exited %d", script, code), stderrEnd(stderr))
+	return scriptFailure(s.root, fmt.Sprintf("%s exited %d", script, code), stderr)
 }
 
 // check is call for a script whose codes in ok are answers. A non-zero one
@@ -353,7 +394,7 @@ func (s scriptTools) check(script string, ok []int, args ...string) (stdout, std
 	case code == 0:
 		return stdout, stderr, code, nil
 	case strings.TrimSpace(stdout) == "":
-		return "", "", code, scriptFailure(s.root, fmt.Sprintf("%s exited %d and printed nothing", script, code), stderrEnd(stderr))
+		return "", "", code, scriptFailure(s.root, fmt.Sprintf("%s exited %d and printed nothing", script, code), stderr)
 	}
 	if _, crashed := crashLine(stderr); crashed {
 		return "", "", code, s.exited(script, code, stderr)
@@ -378,7 +419,7 @@ func (s scriptTools) Doctor() (string, bool, error) {
 		}
 	}
 	if code != 0 {
-		return "", false, scriptFailure(s.root, fmt.Sprintf("flowconf.py doctor exited %d and listed no FAIL", code), stderrEnd(stderr))
+		return "", false, scriptFailure(s.root, fmt.Sprintf("flowconf.py doctor exited %d and listed no FAIL", code), stderr)
 	}
 	return out, true, nil
 }
@@ -449,7 +490,7 @@ func (s scriptTools) DocsCheck(base, head string) ([]string, error) {
 	case code == 0 && len(strays) == 0, code == 1 && len(strays) > 0:
 		return strays, nil
 	case code == 1:
-		return nil, scriptFailure(s.root, "flowconf.py docs-check exited 1 and listed no paths", stderrEnd(stderr))
+		return nil, scriptFailure(s.root, "flowconf.py docs-check exited 1 and listed no paths", stderr)
 	}
 	return nil, s.exited("flowconf.py docs-check", code, stderr)
 }

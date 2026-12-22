@@ -24,8 +24,7 @@ const submitReq core.ReqID = 1
 const ownRosterFile = ".claude/agents/plan-execution-supervisor.md"
 
 // submitEstimate is `plan_estimate.py PLAN`'s stdout, run from the flow root;
-// a non-zero exit is an error holding the end of the script's stderr. Tests
-// replace it.
+// a non-zero exit is scriptFailure's error. Tests replace it.
 var submitEstimate = func(root, plan string) (string, error) {
 	var out, errOut bytes.Buffer
 	code, err := flowScript(root, "plan_estimate.py", []string{plan}, strings.NewReader(""), &out, &errOut)
@@ -33,7 +32,7 @@ var submitEstimate = func(root, plan string) (string, error) {
 	case err != nil:
 		return "", err
 	case code != 0:
-		return "", scriptFailure(root, fmt.Sprintf("plan_estimate.py exited %d", code), stderrEnd(errOut.String()))
+		return "", scriptFailure(root, fmt.Sprintf("plan_estimate.py exited %d", code), errOut.String())
 	}
 	return out.String(), nil
 }

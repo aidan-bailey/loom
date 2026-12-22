@@ -453,32 +453,119 @@ func TestScriptConf_AVacuousCheckThatCrashesIsAnError(t *testing.T) {
 	assert.ErrorContains(t, err, "loom flow conf vacuous exited 2: usage")
 }
 
-func TestScriptFailure_SaysWhenTheToolsAreAnotherBuilds(t *testing.T) {
-	needPython(t)
-	const (
-		session  = "; this session's flow tools are another build's: relaunch it (pause, then resume)"
-		pipeline = "; this pipeline's flow tools are another build's: cancel it and submit the plan again"
-	)
-	tmp := t.TempDir()
-	root := filepath.Join(tmp, "flow")
-	require.NoError(t, flow.WriteTools(root))
+// The sentences for flow tools that aren't this build's.
+const (
+	sessionAdvice  = "; this session's flow tools are another build's: relaunch it (pause, then resume)"
+	pipelineAdvice = "; this pipeline's flow tools are another build's: cancel it and submit the plan again"
+)
 
-	// The tools are this build's: a script that refuses its arguments gets no
-	// sentence.
-	_, _, err := scriptTools{root: root}.run("plan_join.py", []int{0, 1}, "--no-such-flag")
+// olderRoots is a session's flow root and a pipeline's copy, each with the
+// advice its failures get. Both hold real tools with one script changed, so
+// neither is this build's.
+func olderRoots(t *testing.T) map[string]string {
+	t.Helper()
+	needPython(t)
+	tmp := t.TempDir()
+	roots := map[string]string{
+		filepath.Join(tmp, "flow"):            sessionAdvice,
+		filepath.Join(tmp, "loom-flow", "p1"): pipelineAdvice,
+	}
+	for root := range roots {
+		require.NoError(t, flow.WriteTools(root))
+		stderrScript(t, root, "langs.py", "")
+	}
+	return roots
+}
+
+// stderrScript makes root's lib/<script> one that writes stderr and exits 1.
+func stderrScript(t *testing.T, root, script, stderr string) {
+	t.Helper()
+	body := "import sys\nsys.stderr.write(" + strconv.Quote(stderr) + ")\nsys.exit(1)\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "lib", script), []byte(body), 0o600))
+}
+
+// A daemon's card shows the first line of a failed command's stderr, and a
+// lost engine's card the last line of its log: both say why and what to do.
+func TestScriptFailure_ItsFirstLineSaysWhyAndWhatToDo(t *testing.T) {
+	long := "Traceback (most recent call last):\n" + strings.Repeat("  File \"x.py\", line 1\n    f()\n", 100) + "ValueError: bad byte\n"
+	require.Greater(t, len(long), maxRefusal)
+	for root, advice := range olderRoots(t) {
+		for name, stderr := range map[string]string{"short": trace, "over the cap": long} {
+			stderrScript(t, root, "plan_premises.py", stderr)
+			_, err := scriptTools{root: root}.Premises("p.md", "HEAD")
+			require.Error(t, err, name)
+			lines := strings.Split(err.Error(), "\n")
+			assert.Equal(t, "plan_premises.py exited 1 and printed nothing: ValueError: bad byte"+advice, lines[0], name)
+			assert.Contains(t, lines, "    f()", "%s: the traceback follows", name)
+			assert.Equal(t, "ValueError: bad byte"+advice, lines[len(lines)-1], name)
+			assert.Less(t, len(err.Error()), maxRefusal+600, "%s: the end is capped", name)
+		}
+	}
+}
+
+// Without more on stderr than the reason, the error is one line; a reason too
+// long for it is cut there and whole below.
+func TestScriptFailure_OnlyMoreStderrMakesMoreLines(t *testing.T) {
+	root, _ := stubFlowRoot(t, map[string]stubScript{"flowconf.py": {errOut: "\nflowconf: no profile\n\n", code: 1}})
+	_, err := scriptTools{root: root}.Show()
+	assert.EqualError(t, err, "flowconf.py exited 1: flowconf: no profile")
+
+	root, _ = stubFlowRoot(t, map[string]stubScript{"flowconf.py": {errOut: "a note\nflowconf: no profile\n", code: 1}})
+	_, err = scriptTools{root: root}.Show()
+	assert.EqualError(t, err, "flowconf.py exited 1: flowconf: no profile\na note\nflowconf: no profile")
+
+	long := "flowconf: " + strings.Repeat("é", 400)
+	root, _ = stubFlowRoot(t, map[string]stubScript{"flowconf.py": {errOut: long, code: 1}})
+	_, err = scriptTools{root: root}.Show()
+	require.Error(t, err)
+	first, rest, _ := strings.Cut(err.Error(), "\n")
+	assert.Equal(t, "flowconf.py exited 1: "+string([]rune(long)[:300])+"…", first)
+	assert.Equal(t, long, rest)
+
+	// A gate table's row takes the vacuous check's error, so it stays one line.
+	_, _, err = scriptConf{root: root}.Vacuous("log")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "\n")
+}
+
+// An older copy is to blame for a crash, for silence and for arguments or a
+// script it doesn't know, not for what a script refuses in its own words.
+func TestScriptFailure_AdvisesOnlyWhenTheCopyCanBeAtFault(t *testing.T) {
+	const badTOML = "flowconf: /r/.claude/flow.toml: not valid TOML: Expected '=' after a key (at line 1, column 5)"
+	for root, advice := range olderRoots(t) {
+		_, _, err := scriptTools{root: root}.run("plan_join.py", []int{0, 1}, "--no-such-flag", "p.md")
+		require.Error(t, err)
+		first, _, _ := strings.Cut(err.Error(), "\n")
+		assert.Equal(t, "plan_join.py exited 2: plan_join.py: error: unrecognized arguments: --no-such-flag"+advice, first)
+
+		require.NoError(t, os.Remove(filepath.Join(root, "lib", "plan_review.py")))
+		_, _, err = scriptTools{root: root}.Select("p.md")
+		require.ErrorContains(t, err, "can't open file")
+		assert.True(t, strings.HasSuffix(err.Error(), advice), err.Error())
+
+		// The other scripts import flowconf.py, so it is the last to be replaced.
+		stderrScript(t, root, "flowconf.py", badTOML+"\n")
+		_, err = scriptConf{root: root}.Gates("--final")
+		assert.EqualError(t, err, "loom flow conf gates exited 1: "+badTOML)
+		_, _, err = scriptConf{root: root}.Vacuous("log")
+		assert.EqualError(t, err, "loom flow conf vacuous exited 1: "+badTOML)
+
+		stderrScript(t, root, "flowconf.py", "")
+		_, err = scriptTools{root: root}.Show()
+		assert.EqualError(t, err, "flowconf.py exited 1"+advice, "silence")
+
+		stderrScript(t, root, "flowconf.py", trace)
+		_, _, err = scriptConf{root: root}.Vacuous("log")
+		assert.EqualError(t, err, "loom flow conf vacuous exited 1: ValueError: bad byte"+advice)
+	}
+}
+
+// This build's own tools get no advice, whatever went wrong.
+func TestScriptFailure_AdvisesNothingForThisBuildsTools(t *testing.T) {
+	needPython(t)
+	root := filepath.Join(t.TempDir(), "flow")
+	require.NoError(t, flow.WriteTools(root))
+	_, _, err := scriptTools{root: root}.run("plan_join.py", []int{0, 1}, "--no-such-flag", "p.md")
 	require.ErrorContains(t, err, "plan_join.py exited 2")
 	assert.NotContains(t, err.Error(), "another build's")
-
-	crash := "import sys\nsys.stderr.write(" + strconv.Quote(trace) + ")\nsys.exit(1)\n"
-	require.NoError(t, os.WriteFile(filepath.Join(root, "lib", "plan_premises.py"), []byte(crash), 0o600))
-	_, err = scriptTools{root: root}.Premises("p.md", "HEAD")
-	require.ErrorContains(t, err, "ValueError: bad byte")
-	assert.True(t, strings.HasSuffix(err.Error(), session), err.Error())
-
-	copied := filepath.Join(tmp, "loom-flow", "p1")
-	require.NoError(t, os.MkdirAll(filepath.Dir(copied), 0o700))
-	require.NoError(t, os.Rename(root, copied))
-	_, err = scriptTools{root: copied}.Premises("p.md", "HEAD")
-	require.ErrorContains(t, err, "ValueError: bad byte")
-	assert.True(t, strings.HasSuffix(err.Error(), pipeline), err.Error())
 }
