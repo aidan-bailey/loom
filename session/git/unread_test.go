@@ -245,3 +245,20 @@ func TestKeepWork_ALineEndingNotice(t *testing.T) {
 
 	f.requireSnapshot(f.g.KeepWork(keepNow))
 }
+
+// TestKeepWork_ALineEndingGitRefuses: core.safecrlf=true makes an add of a
+// file whose line endings git converts fail, and the kill's add with it.
+func TestKeepWork_ALineEndingGitRefuses(t *testing.T) {
+	f := newKeepFixture(t)
+	runGit(t, f.repo, "config", "core.autocrlf", "input")
+	runGit(t, f.repo, "config", "core.safecrlf", "true")
+	writeFile(t, f.wt, "new.txt", "a\r\n")
+	add := exec.Command("git", "-C", f.wt, "add", "new.txt")
+	add.Env = append(os.Environ(), "LC_ALL=C", "GIT_INDEX_FILE="+filepath.Join(t.TempDir(), "index"))
+	out, err := add.CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(out), "CRLF would be replaced by LF")
+
+	ref := f.requireSnapshot(f.g.KeepWork(keepNow))
+	assert.Equal(t, "a", gitOut(t, f.repo, "show", ref+":new.txt"))
+}

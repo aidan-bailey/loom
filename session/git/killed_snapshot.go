@@ -200,8 +200,10 @@ func takeSkippedSubmodules(git func(args ...string) (string, error)) error {
 }
 
 // scratchConfig goes before every command on the scratch index: a split
-// index would leave a sharedindex file in the worktree's git dir.
-var scratchConfig = append([]string{"-c", "core.splitIndex=false"}, noHooks...)
+// index would leave a sharedindex file in the worktree's git dir, and
+// core.safecrlf=true, a guard for the user's own commits, refuses a file
+// whose line endings git would convert.
+var scratchConfig = append([]string{"-c", "core.splitIndex=false", "-c", "core.safecrlf=false"}, noHooks...)
 
 // seedIndex copies the worktree's index to index, or writes nothing when it
 // has none. Starting from it, git add hashes only what changed. Git trusts
