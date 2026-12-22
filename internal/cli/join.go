@@ -64,6 +64,22 @@ type client struct {
 	ctx context.Context
 }
 
+// losesWork names a daemon whose hello doesn't say that its kill keeps work
+// and its landing overwrites no ignored file (rpc.Hello.KeepsWork), one from
+// before both did; it is "" for any other. Inside loom such a daemon is used as
+// it is.
+func (d *client) losesWork() string {
+	if d.Peer().KeepsWork {
+		return ""
+	}
+	if OlderDaemon != nil {
+		if older := OlderDaemon(d.Client); older != "" {
+			return older
+		}
+	}
+	return "the loom daemon is older than this loom"
+}
+
 // joinError is withDaemon's error when it could not join the daemon, so
 // nothing was sent; it reads as its cause.
 type joinError struct{ err error }

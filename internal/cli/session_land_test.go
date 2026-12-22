@@ -77,6 +77,15 @@ func (l landing) base(t *testing.T, name string) string {
 	return landGit(t, l.repo, "rev-parse", "refs/heads/"+name)
 }
 
+// awaitHead waits until the daemon has read alpha's tip into its view.
+func (l landing) awaitHead(t *testing.T) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		v, _ := l.d.view(t, "ws-a", "alpha")
+		return v.Head == l.tip
+	}, 10*time.Second, 20*time.Millisecond)
+}
+
 // noJoin fails the test when a command joins the daemon, with every sign of
 // loom around the process cleared.
 func noJoin(t *testing.T) {
@@ -324,49 +333,56 @@ func TestSessionLand_IsRefusedWhereNobodyAsked(t *testing.T) {
 
 const olderText = "the loom daemon is 0.13.0, older than this loom (0.14.0)"
 
-// A daemon from before Land compared heads would land whatever the tip is:
-// the paused record's view has no head, as every view of such a daemon.
-func TestSessionLand_AnOlderDaemonThatMayIgnoreTheHeadIsSentNothing(t *testing.T) {
-	clearLaunchVars(t)
-	isolateWorkspaces(t)
-	registered(t, "ws-a", pausedRecords)
-	serveDaemon(t, "true")
-	const refusal = "land alpha: the session is not running (Paused)"
-
-	daemonIsOlder(t, olderText)
-	_, _, err := runSession(t, "", "land", "alpha", "-w", "ws-a", "--head", someSHA)
-	require.EqualError(t, err, "the daemon is older than this loom and may ignore --head, so nothing was sent: "+olderText)
-
-	_, _, err = runSession(t, "", "land", "alpha", "-w", "ws-a")
-	require.EqualError(t, err, refusal, "no --head to ignore")
-
-	daemonIsOlder(t, "")
-	_, _, err = runSession(t, "", "land", "alpha", "-w", "ws-a", "--head", someSHA)
-	require.EqualError(t, err, refusal, "a daemon that is not older")
-
-	OlderDaemon = nil
-	_, _, err = runSession(t, "", "land", "alpha", "-w", "ws-a", "--head", someSHA)
-	require.EqualError(t, err, refusal, "no describer set")
-}
-
-func TestSessionLand_AnOlderDaemonWhoseViewsHaveAHeadChecksIt(t *testing.T) {
+// What a daemon from before this hello field overwrites is the owner's: here
+// it is asked for nothing, with a head to compare or without, whatever its
+// views carry.
+func TestSessionLand_ADaemonThatOverwritesIgnoredFilesIsSentNothing(t *testing.T) {
 	l := startLanding(t, nil, nil)
-	require.Eventually(t, func() bool {
-		v, _ := l.d.view(t, "ws-a", "alpha")
-		return v.Head == l.tip
-	}, 10*time.Second, 20*time.Millisecond)
+	l.awaitHead(t)
+	before := l.base(t, "main")
+	keeps := Join
+	l.d.saysNothingOfWork(t)
+	const does = ": its landing overwrites ignored files of yours at paths the branch tracks, and it may ignore --head. " +
+		"Nothing was sent: restart the daemon from outside loom, then land"
 
-	out, _, err := runSession(t, "", "list", "-w", "ws-a", "--json")
-	require.NoError(t, err)
-	var rows []sessionJSON
-	require.NoError(t, json.Unmarshal([]byte(out), &rows))
-	require.Len(t, rows, 1)
-	assert.Equal(t, l.tip, rows[0].Head, "list --json names the commit another session can land")
+	for _, older := range []struct{ describes, want string }{
+		{olderText, olderText + does},
+		{"", "the loom daemon is older than this loom" + does},
+	} {
+		daemonIsOlder(t, older.describes)
+		for _, args := range [][]string{nil, {"--head", l.tip}} {
+			out, _, err := runSession(t, "", append([]string{"land", "alpha", "-w", "ws-a"}, args...)...)
+			require.EqualError(t, err, older.want)
+			var exit *ExitError
+			assert.False(t, errors.As(err, &exit), "exit 1")
+			assert.Empty(t, out)
+		}
+	}
+	OlderDaemon = nil
+	_, _, err := runSession(t, "", "land", "alpha", "-w", "ws-a")
+	require.EqualError(t, err, "the loom daemon is older than this loom"+does, "no describer set")
+	// A landing that was sent would still be under way.
+	assert.Never(t, func() bool { return l.base(t, "main") != before }, time.Second, 50*time.Millisecond)
 
+	// The other side: an older build whose hello says so lands.
+	Join = keeps
 	daemonIsOlder(t, olderText)
 	_, _, err = runSession(t, "", "land", "alpha", "-w", "ws-a", "--head", l.tip)
 	require.NoError(t, err)
 	assert.Equal(t, l.tip, l.base(t, "main"))
+}
+
+func TestSessionList_JSONNamesTheCommitToLand(t *testing.T) {
+	l := startLanding(t, nil, nil)
+	l.awaitHead(t)
+
+	out, _, err := runSession(t, "", "list", "-w", "ws-a", "--json")
+
+	require.NoError(t, err)
+	var rows []sessionJSON
+	require.NoError(t, json.Unmarshal([]byte(out), &rows))
+	require.Len(t, rows, 1)
+	assert.Equal(t, l.tip, rows[0].Head)
 }
 
 func TestSessionLand_AnInterruptEndsTheWaitNotTheLanding(t *testing.T) {

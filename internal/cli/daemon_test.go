@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -127,6 +130,40 @@ func serveDaemonOn(t *testing.T, program string, ex cmd.Executor) *testDaemon {
 		awaitJobShims(jobsDir)
 	})
 	return &testDaemon{loop: loop, client: c, srv: srv}
+}
+
+// saysNothingOfWork has the commands join d as a daemon from before the hello
+// said what a kill and a landing keep (rpc.Hello.KeepsWork), until the test
+// ends: the field is taken out of the server's hello on its way.
+func (d *testDaemon) saysNothingOfWork(t *testing.T) {
+	t.Helper()
+	orig := Join
+	t.Cleanup(func() { Join = orig })
+	Join = func() (*rpc.Client, error) {
+		served, up := net.Pipe()
+		down, joined := net.Pipe()
+		d.srv.Serve(served)
+		go func() {
+			defer up.Close()
+			_, _ = io.Copy(up, down)
+		}()
+		go func() {
+			defer down.Close()
+			frames := bufio.NewReader(up)
+			hello, err := frames.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			before := bytes.Replace(hello, []byte(`,"keeps_work":true`), nil, 1)
+			if bytes.Equal(before, hello) {
+				t.Errorf("the hello doesn't say what is kept: %s", hello)
+			}
+			if _, err := down.Write(before); err == nil {
+				_, _ = io.Copy(down, frames)
+			}
+		}()
+		return rpc.Dial(joined)
+	}
 }
 
 // awaitJobShims waits, up to 3 s, until every job under jobsDir has ended:

@@ -34,7 +34,7 @@ func newSessionLandCmd(workspace *string) *cobra.Command {
 		Long: "Fast-forward this machine's copy of the workspace's base branch to the session's branch. Nothing is pushed.\n\n" +
 			"The session must be running, its worktree clean and its branch ahead of the base: merge the base into it first when it is behind. " +
 			"Where the base is checked out, that checkout must have no uncommitted changes, and an untracked or ignored file of yours " +
-			"that the branch tracks is never overwritten. A refusal changes nothing.\n\n" +
+			"that the branch tracks is never overwritten. A refusal changes nothing, and a daemon too old to keep to this is sent nothing.\n\n" +
 			"--head names the commit you mean, by its full SHA: a branch whose tip is another commit is refused. " +
 			"Inside loom it is required. Note the SHA when you test and pass it as it is: a \"$(git rev-parse HEAD)\" here names whatever is newest.\n\n" +
 			"Where the base is checked out its post-merge hook runs, so an error from the fast-forward itself " +
@@ -60,8 +60,9 @@ func newSessionLandCmd(workspace *string) *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("%s: %w", v.Label, err)
 				}
-				if err := d.checkHeadIsRead(s, head); err != nil {
-					return err
+				if older := d.losesWork(); older != "" {
+					return fmt.Errorf("%s: its landing overwrites ignored files of yours at paths the branch tracks, and it may ignore --head. "+
+						"Nothing was sent: restart the daemon from outside loom, then land", older)
 				}
 				// A landing can't be called back, so an interrupt from before
 				// it was asked for (while the daemon starts) asks for none.
@@ -124,18 +125,4 @@ func insideLoom() bool {
 	}
 	name, err := enclosingSession()
 	return err != nil || name == "" || strings.HasPrefix(name, tmux.TmuxPrefix) || strings.HasPrefix(name, tmux.LegacyTmuxPrefix)
-}
-
-// checkHeadIsRead refuses to send head to a daemon that may ignore it and
-// land unchecked: an older one whose view of the session has no head. Views
-// gained theirs after Land learned to compare it, so one with a head comes
-// from a daemon that checks.
-func (d *client) checkHeadIsRead(s core.InstanceView, head string) error {
-	if head == "" || s.Head != "" || OlderDaemon == nil {
-		return nil
-	}
-	if older := OlderDaemon(d.Client); older != "" {
-		return fmt.Errorf("the daemon is older than this loom and may ignore --head, so nothing was sent: %s", older)
-	}
-	return nil
 }
