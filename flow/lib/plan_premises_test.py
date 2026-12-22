@@ -245,6 +245,42 @@ class PlanPremisesTest(unittest.TestCase):
         _, out = self.run_script("--stories", "2")
         self.assertIn("missing  `docs/plans/gone.md` does not exist", out)
 
+    def test_an_underscore_item_is_no_name(self):
+        (self.root / "crate/src/lib.rs").write_text("const _: () = assert!(true);\nconst LIMIT: u32 = 1;\n")
+        (self.root / "app").mkdir()
+        (self.root / "app/io.go").write_text("package app\n\nvar _ io.Writer = (*T)(nil)\n")
+        self.plan.write_text(textwrap.dedent(
+            f"""\
+            # Plan
+
+            ## Story 1: Asserts
+
+            - **Developer:** junior-dev
+            - **Files:** `crate/src/lib.rs`, `app/io.go`
+            - **Interfaces:** none
+            - **Verify:** `cargo test`
+
+            ### Task 1.1: The assertions
+
+            In `crate/src/lib.rs`, append:
+
+            {FENCE}rust
+            const _: () = assert!(LIMIT > 0);
+            pub const LIMIT: u32 = 5;
+            {FENCE}
+
+            In `app/io.go`, append:
+
+            {FENCE}go
+            var _ io.Reader = (*T)(nil)
+            {FENCE}
+            """
+        ))
+        code, out = self.run_script()
+        self.assertEqual(code, 1, out)
+        self.assertIn("defined  adds `LIMIT` (:2), already defined in crate/src/lib.rs", out)
+        self.assertNotIn("`_`", out)
+
     def test_a_missing_plan_is_a_usage_error(self):
         self.plan.unlink()
         code, _ = self.run_script()
@@ -446,6 +482,7 @@ class GeneratedClashTest(PlanPremisesTest):
     test_a_file_under_a_directory_git_ignores_is_never_flagged = None
     test_a_current_block_whose_intro_names_an_ignored_root_falls_back_to_the_task_file = None
     test_a_directory_with_tracked_files_is_not_ignored_whatever_its_rules_say_of_the_rest = None
+    test_an_underscore_item_is_no_name = None
     test_a_missing_plan_is_a_usage_error = None
 
 

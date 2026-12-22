@@ -26,8 +26,9 @@ DEF_RES = (
     re.compile(r"^var\s+(\w+)"),
 )
 # Names too common to mean a collision: every impl has a `new`, every file a `mod tests`, and a Go
-# file may hold several `func init`.
-COMMON_NAMES = frozenset({"new", "default", "fmt", "from", "drop", "clone", "eq", "hash", "init", "main", "tests", "test"})
+# file may hold several `func init`. `_` is no name: Rust's `const _` and Go's `var _` define nothing. The cost: in
+# TypeScript and Python `_` can be a real name, and such a clash is no longer flagged.
+COMMON_NAMES = frozenset({"new", "default", "fmt", "from", "drop", "clone", "eq", "hash", "init", "main", "tests", "test", "_"})
 
 
 def is_script(tag: str) -> bool:
