@@ -34,6 +34,7 @@ const DEFAULTS: Record<number, LaunchDefaults> = {
     efforts: ["low", "high"],
     usage: [],
     usage_stale_after_s: 900,
+    instructions: true,
   },
   2: {
     account: "",
@@ -46,6 +47,7 @@ const DEFAULTS: Record<number, LaunchDefaults> = {
     efforts: ["low"],
     usage: [],
     usage_stale_after_s: 900,
+    instructions: true,
   },
 };
 
