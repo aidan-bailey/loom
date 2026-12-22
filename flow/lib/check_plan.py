@@ -551,8 +551,10 @@ def tree_public(root: Path, names: set[str]) -> set[str]:
         r"pub[[:space:]]+((async|const|unsafe)[[:space:]]+)*(fn|struct|enum|union|trait|type|const|static|mod)"
         r"[[:space:]]+(" + alternatives + r")([^[:alnum:]_]|$)"
     )
+    command = ["git", "-C", str(root), "grep", "-h", "-o", "-E", "-I", pattern, "--", "*.rs"]
     try:
-        done = subprocess.run(["git", "-C", str(root), "grep", "-h", "-o", "-E", "-I", pattern, "--", "*.rs"], capture_output=True, text=True)
+        # The pattern takes the character after the name, which in a file that isn't UTF-8 may be a lone byte.
+        done = subprocess.run(command, capture_output=True, text=True, errors="replace")
     except OSError:
         return set(names)
     if done.returncode not in (0, 1):
@@ -957,8 +959,8 @@ def main(argv: list[str]) -> int:
     for arg in argv:
         try:
             text = Path(arg).read_text()
-        except OSError as err:
-            print(f"FAIL [plan] {arg}: {err.strerror}")
+        except (OSError, UnicodeDecodeError) as err:
+            print(f"FAIL [plan] {arg}: {getattr(err, 'strerror', None) or err}")
             failed = True
             continue
         problem = repo_problem(Path(arg))

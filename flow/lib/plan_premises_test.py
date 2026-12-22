@@ -166,6 +166,22 @@ class PlanPremisesTest(unittest.TestCase):
         self.assertIn("Story 1 (plan:5): ", out)
         self.assertIn("6 flagged", out)
 
+    def test_a_tracked_name_that_isnt_utf8_is_read(self):
+        # With core.quotePath off git prints the name's own bytes: a strict decode of them would end the run.
+        (self.root / os.fsdecode(b"docs/caf\xe9.txt")).write_text("x\n")
+        self.git("add", "-A")
+        self.git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "a Latin-1 name")
+        self.git("config", "core.quotePath", "false")
+        self.plan.write_text("# Plan\n\nIt reads `docs/README.md`.\n")
+        for args in ((), ("--rev", "HEAD")):
+            code, out = self.run_script(*args)
+            self.assertEqual(code, 0, (args, out))
+            self.assertIn("0 of 1 premises flagged", out, args)
+
+    def test_a_plan_that_isnt_utf8_is_a_usage_error(self):
+        self.plan.write_bytes(b"# Plan caf\xe9\n")
+        self.assertEqual(self.run_script(), (2, ""))
+
     def test_premises_that_hold_are_not_flagged(self):
         _, out = self.run_script()
         flags = "\n".join(line for line in out.splitlines() if line.startswith("  plan:"))

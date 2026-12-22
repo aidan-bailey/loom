@@ -8,6 +8,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -78,7 +79,7 @@ def run(text: str, spec: bool = True, profile: str | None = PROFILE, as_json: bo
             Path(tmp, "docs", "spec.md").write_text("# Spec\n")
         plan = Path(tmp, "plans", "plan.md")
         plan.parent.mkdir()
-        plan.write_text(text)
+        plan.write_text(text, encoding="utf-8", errors="surrogateescape")
         # No test reads the real home store: FLOW_HOME points at a directory with no profiles.
         env = {**CLEAN_ENV, "FLOW_HOME": str(Path(tmp, "flow-home"))}
         result = subprocess.run(
@@ -101,6 +102,12 @@ class CheckPlanTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("Story 3", out)
         self.assertIn("missing **Interfaces:**", out)
+
+    def test_a_plan_that_isnt_utf8_fails(self):
+        for as_json in (False, True):
+            code, out = run(GOOD.replace("# Example plan", "# Caf\udce9 plan"), as_json=as_json)
+            self.assertEqual(code, 1, out)
+            self.assertRegex(out, r"^FAIL \[plan\] .*can't decode byte 0xe9")
 
     def test_unknown_developer_fails(self):
         code, out = run(GOOD.replace("**Developer:** junior-dev", "**Developer:** staff-dev"))
@@ -781,7 +788,7 @@ def lint_plan(story_body: str, tracked: dict[str, str] | None = None, form: str 
         Path(tmp, "docs", "spec.md").write_text("# Spec\n")
         for name, body in (tracked or {}).items():
             Path(tmp, name).parent.mkdir(parents=True, exist_ok=True)
-            Path(tmp, name).write_text(body)
+            Path(tmp, name).write_text(body, encoding="utf-8", errors="surrogateescape")
         subprocess.run(["git", "-C", tmp, "add", "-A"], check=True, capture_output=True, env=CLEAN_ENV)
         text = textwrap.dedent(
             """\
@@ -984,6 +991,20 @@ class PrivateLinkLintTest(unittest.TestCase):
             """
         self.assertEqual(lint_plan(body, tracked), [])
         self.assertEqual(len(lint_plan(body)), 1)
+
+    def test_a_tree_that_isnt_utf8_is_read(self):
+        # Under LC_ALL=C git matches bytes, so the one after the name is printed with it.
+        tracked = {"b/src/lib.rs": "pub fn helper\udce9() {}\n"}
+        body = """\
+            ```rust
+            fn helper() {}
+
+            /// Calls [`helper`].
+            pub fn caller() { helper() }
+            ```
+            """
+        with mock.patch.dict(os.environ, {"LC_ALL": "C"}):
+            self.assertEqual(lint_plan(body, tracked), [])
 
     def test_a_blank_line_ends_the_docs(self):
         body = """\

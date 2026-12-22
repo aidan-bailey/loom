@@ -249,7 +249,7 @@ def registry_paths_missing(top: Path, profile: Profile) -> list[str]:
 
 def doc_paths_problem(top: Path, profile: Profile) -> str | None:
     """Why no tracked file is a doc path, or None when one is: a doc pass would then have no doc to change."""
-    tracked = git(top, "ls-files", "-z").split("\0")
+    tracked = git(top, "ls-files", "-z", errors="replace").split("\0")
     if any(p and glob_match(p, profile.doc_paths) and not is_generated(p, profile.generated) for p in tracked):
         return None
     globs = ", ".join(f"`{glob}`" for glob in profile.doc_paths) or "no globs"

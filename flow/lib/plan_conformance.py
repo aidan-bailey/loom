@@ -140,8 +140,8 @@ def main(argv: list[str]) -> int:
         return 2 if err.code else 0
     try:
         text = args.plan.read_text()
-    except OSError as err:
-        print(f"plan_conformance: {args.plan}: {err.strerror}", file=sys.stderr)
+    except (OSError, UnicodeDecodeError) as err:
+        print(f"plan_conformance: {args.plan}: {getattr(err, 'strerror', None) or err}", file=sys.stderr)
         return 2
     try:
         root = repo_root(args.plan)

@@ -139,7 +139,8 @@ class Tree:
 
     def _git(self, *args: str) -> str:
         return subprocess.run(
-            ["git", "-C", str(self.root), *args], capture_output=True, text=True, check=True
+            # Under core.quotePath=false a name that isn't UTF-8 comes as its own bytes.
+            ["git", "-C", str(self.root), *args], capture_output=True, text=True, errors="replace", check=True
         ).stdout
 
     def resolve(self, path: str) -> list[str]:
@@ -630,8 +631,8 @@ def main(argv: list[str]) -> int:
         return 2 if err.code else 0
     try:
         text = args.plan.read_text()
-    except OSError as err:
-        print(f"plan_premises: {args.plan}: {err.strerror}", file=sys.stderr)
+    except (OSError, UnicodeDecodeError) as err:
+        print(f"plan_premises: {args.plan}: {getattr(err, 'strerror', None) or err}", file=sys.stderr)
         return 2
     try:
         root = repo_root(args.plan)
