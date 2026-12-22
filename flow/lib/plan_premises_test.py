@@ -183,6 +183,20 @@ class PlanPremisesTest(unittest.TestCase):
         self.assertNotIn("Story 1", out)
         self.assertIn("1 quoting text an earlier step adds", out)
 
+    def test_a_current_block_that_holds_a_fence_is_matched_whole(self):
+        inner = f"# Guide\n\n{FENCE}sh\nmake\n{FENCE}\n\n## Story 9: quoted\nThe end.\n"
+        (self.root / "docs" / "guide.md").write_text(inner)
+        plan = PLAN + f"\nIn `docs/guide.md`, current:\n\n````markdown\n{inner}````\n"
+        self.plan.write_text(plan)
+        code, out = self.run_script("--stories", "2")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("Story 9", out)
+        # The whole block is compared, not the part above its first inner fence.
+        self.plan.write_text(plan.replace("The end.", "Another end."))
+        code, out = self.run_script("--stories", "2")
+        self.assertEqual(code, 1, out)
+        self.assertIn("current  block starting `# Guide` is not in docs/guide.md", out)
+
     def test_rev_reads_the_tree_at_a_commit(self):
         # Lengthen the file in the working tree only: line 40 exists there, not at HEAD.
         (self.root / "crate/src/lib.rs").write_text(LIB_RS + "\n" * 40)

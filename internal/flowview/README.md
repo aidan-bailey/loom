@@ -20,7 +20,7 @@ Each stage (design, spec, draft, run, record) is read from what it leaves behind
 | `history.go` | `PastRun`, `History`: the records' headers, their `agent-costs` totals and their final rows' USD |
 | `docs.go` | `Doc`, `DocLimit`, `ReadDoc` and `docPath`: the documents a flow opens (`drafts-state` is `flowdraft.StateDoc` of the newest draft state, else the drafts dir's STATE.md) |
 | `costs.go` | `Priced` (`loom flow costs <kind> --json`, run or draft), `Costs`, `Comparison`, `CostsOf`: sums by story, agent and role, the whole flow, the projection (none for a draft) and the comparison |
-| `plan.go` | `planHeader`, `parsePlan`, `skeletonOf`, `phaseOf`, `readCapped`; the patterns copied from `check_plan.py` and `plan_join.py` |
+| `plan.go` | `planHeader`, `parsePlan`, `skeletonOf`, `phaseOf`, `readCapped`; the patterns copied from `check_plan.py` and `plan_join.py`; code fences are read by `flowcore.OutsideFences`, `check_plan.py`'s rule |
 | `paths.go` | `profilePaths` (a reader of `paths.state` and `paths.drafts` only), `stateDir`, `draftsDir`, `gitOut`, `gitRaw` |
 | `branch.go` | `branchFiles`, `headTree` |
 | `key.go` | `RepoKey` |

@@ -544,6 +544,86 @@ def paired(line: str) -> str:
     return GOOD.replace("**Spec:** `docs/spec.md`, approved.\n", f"**Spec:** `docs/spec.md`, approved.\n\n{line}\n")
 
 
+TESTDATA = Path(__file__).resolve().parent.parent / "testdata"
+F3, F4 = "`" * 3, "`" * 4
+
+
+class FenceTest(unittest.TestCase):
+    """One rule for a code fence, which internal/flowcore/fences.go follows too."""
+
+    def test_the_shared_fixture_gives_its_stories(self):
+        text = (TESTDATA / "fences.md").read_text(encoding="utf-8")
+        want = json.loads((TESTDATA / "fences.json").read_text(encoding="utf-8"))["stories"]
+        for name, plan in (("as written", text), ("with CRLF line endings", text.replace("\n", "\r\n"))):
+            with self.subTest(name):
+                stories, problems, spec = check_plan.parse(plan)
+                self.assertEqual([{"id": s.sid, "line": s.line, "tasks": s.tasks} for s in stories], want)
+                self.assertEqual(problems, [])
+                self.assertEqual(spec, "docs/superpowers/specs/2026-12-22-feedback-batch-1-design.md")
+
+    def test_the_fence_rule(self):
+        for name, opener, line, want in (
+            ("the same fence", F3, F3, "close"),
+            ("a longer one", F3, F4, "close"),
+            ("a shorter one", F4, F3, "code"),
+            ("the other character", F3, "~~~", "code"),
+            ("backticks for tildes", "~~~", F3, "code"),
+            ("an info word", F3, F3 + "rust", "code"),
+            ("trailing white space", F3, F3 + " \t", "close"),
+            ("a carriage return", F3 + "\r", F3 + "\r", "close"),
+            ("three columns more", F3, "   " + F3, "close"),
+            ("four columns more", F3, "    " + F3, "code"),
+            ("a tab more", F3, "\t" + F3, "code"),
+            ("three more than an indented opener", "    " + F3, "       " + F3, "close"),
+            ("four more than an indented opener", "\t" + F3, "        " + F3, "code"),
+            ("less than an indented opener", "\t" + F3, F3, "close"),
+        ):
+            with self.subTest(name):
+                fences = check_plan.Fences()
+                self.assertEqual(fences.read(7, opener), "open")
+                self.assertEqual(fences.line, 7)
+                self.assertEqual(fences.read(8, line), want)
+                self.assertEqual(fences.line, None if want == "close" else 7)
+        for name, line, want in (
+            ("a backtick in the info string", F3 + "a`b", "text"),
+            ("a code span", F3 + "x" + F3, "text"),
+            ("two backticks", "``", "text"),
+            ("a backtick after tildes", "~~~a`b", "open"),
+            ("any indent", " \t      " + F3, "open"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(check_plan.Fences().read(1, line), want)
+
+    def test_the_info_word_is_the_openers_first_in_lower_case(self):
+        for opener, want in ((F3 + "Rust,ignore title", "rust,ignore"), (F4 + " markdown", "markdown"), ("~~~", "")):
+            with self.subTest(opener):
+                fences = check_plan.Fences()
+                fences.read(1, opener)
+                fences.read(2, F3 + "python" if opener != "~~~" else "~~~python")
+                self.assertEqual(fences.word, want)
+
+    def test_a_fence_that_never_closes_fails_first(self):
+        # A task above every story is a problem parse finds before it reaches the fence.
+        text = GOOD.replace("## Story 1", "### Task 0.1: Stray\n\n## Story 1", 1)
+        text = text.replace("### Task 2.1: Panel\n", f"### Task 2.1: Panel\n\n{F4}markdown\n{F3}\n")
+        at = text.split("\n").index(F4 + "markdown") + 1
+        code, out = run(text)
+        self.assertEqual(code, 1, out)
+        fails = [line for line in out.splitlines() if line.startswith("FAIL [plan] ")]
+        self.assertTrue(fails[0].endswith(f"plan.md: line {at}: the code fence opened here never closes"), out)
+        self.assertIn("task heading outside any story: ### Task 0.1: Stray", fails[1])
+
+    def test_every_reader_of_the_head_follows_the_rule(self):
+        quoted = f"{F4}markdown\n{F3}\n**Budget:** draft $9; run $9 (estimate 2026-01-01)\n**Part:** 9 of 9\n**Parallel:** 8+9\n**Plan review:** 9\n{F3}\n## Story 9: quoted\n{F4}\n"
+        real = "**Budget:** draft $1; run $2 (estimate 2026-12-22)\n**Part:** 1 of 2\n**Parallel:** 1+2\n**Plan review:** x\n"
+        text = f"{quoted}{F4}markdown\n{F3}\n{F4}\n{real}"
+        self.assertEqual(check_plan.budget_line(text), (1.0, 2.0, "2026-12-22"))
+        self.assertEqual(check_plan.plan_part(text), (1, 2))
+        self.assertEqual(check_plan.declared_pairs(text), ([("1", "2")], []))
+        self.assertEqual(check_plan.plan_review_line(text), 16)
+        self.assertEqual([line for _, line in check_plan.head_lines(text)], [*real.splitlines(), ""])
+
+
 class ParallelLineTest(unittest.TestCase):
     """The `**Parallel:**` line (parallel pairs spec §5.1)."""
 

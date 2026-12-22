@@ -51,6 +51,8 @@ Claude namespaces a plugin's names: the skills are `/flow:init`, `/flow:retro` a
 
 The engines read a script's answer from its exit code and output. Where 1 is an answer (`check-plan`, `premises`, `conformance`, `join`, `doctor`), the script prints what it found to stdout first: Python exits 1 for an uncaught exception too, so an exit 1 with nothing on stdout, or with a traceback on stderr, stops the engine with the reason. A script that adds such an exit must keep to this. `SameTools` compares a root's `lib/` with the build's, and the error of a root that differs says to replace the copy.
 
+The tools that read a plan's text (`check-plan`, `join`, `premises`, `conformance`) take a code block's ends from one rule, `Fences` in `lib/check_plan.py`: a fence opens at any indent, and closes only on the same character, at least as long, indented at most three columns more (a tab counts four), with nothing but white space after it. So a longer fence holds a shorter one. The Go side reads plans by the same rule (`internal/flowcore/fences.go`), and the tests of both read `testdata/fences.md`, a plan of quoted headings, with the stories it holds in `testdata/fences.json` (neither is embedded). A fence that never closes hides everything below it, so it is named by its line: by `check-plan` before the problems it causes, by `check-plan --skeleton` for the head and the spec, and by `join` for the head and for each draft that has one.
+
 ## Data
 
 - A repo's profile is its own `<repo>/.claude/flow.toml`, committed there.

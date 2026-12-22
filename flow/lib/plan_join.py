@@ -9,8 +9,9 @@ directory is `<drafts>/<plan stem>` under the worktree's top level, `<drafts>`
 being the profile's `paths.drafts` (`.flow/drafts` by default), and
 `flowconf.py drafts <plan stem>` makes it. The drafts stay the source; edit them
 and join again. Marker and list lookups skip fenced code, so a plan can quote
-the marker in an example. The story list is read from above the marker only: a
-`## Stories` section below it is generated text.
+the marker in an example; a fence that never closes, in the plan's head or in a
+draft, fails the join, which names its line. The story list is read from above
+the marker only: a `## Stories` section below it is generated text.
 
 Each entry gives its story's opening lines as bullets nested under it (Developer, Files, Interfaces,
 Verify and, when the story has them, Review and Form), and a draft holds none of them: the join writes each
@@ -39,7 +40,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import flowconf  # noqa: E402
-from check_plan import FENCE_RE, FIELD_RE, FIELDS, H2_RE, STORY_RE, repo_root  # noqa: E402
+from check_plan import FIELD_RE, FIELDS, H2_RE, NEVER_CLOSES, STORY_RE, Fences, repo_root, unclosed  # noqa: E402
 from flowconf import FlowError  # noqa: E402
 
 MARKER = "<!-- plan_join: the stories below are generated from the drafts; edit the drafts, then re-join -->"
@@ -56,7 +57,10 @@ COPIED_NOTE = "dropped its copied opening lines; joined the entry's"
 
 
 class JoinError(Exception):
-    """The skeleton or a draft is wrong; the message is a sentence naming what."""
+    """The skeleton or a draft is wrong; each argument is a sentence naming one thing that is."""
+
+    def __str__(self) -> str:
+        return "; ".join(self.args)
 
 
 @dataclass
@@ -100,14 +104,29 @@ def drafts_dir(plan: Path) -> Path:
 
 def unfenced(text: str) -> list[tuple[int, str]]:
     """Each line outside a fenced code block as (0-based index, line); the fence lines are dropped."""
-    kept: list[tuple[int, str]] = []
-    fenced = False
-    for i, line in enumerate(text.split("\n")):
-        if FENCE_RE.match(line):
-            fenced = not fenced
-        elif not fenced:
-            kept.append((i, line))
-    return kept
+    fences = Fences()
+    return [(i, line) for i, line in enumerate(text.split("\n")) if fences.read(i + 1, line) == "text"]
+
+
+def marker_hidden(text: str) -> str | None:
+    """The code fence that keeps a plan's marker line from being read, as a problem; None when no fence does.
+
+    For a plan with no marker line outside a fence. A marker inside a closed fence is an example, which hides
+    nothing, unless a `## Story` line follows it: the join wrote that line, so the marker above it was the plan's.
+    """
+    fences = Fences()
+    example: tuple[int | None, int] | None = None
+    joined: tuple[int | None, int] | None = None
+    for n, line in enumerate(text.split("\n"), 1):
+        if fences.read(n, line) == "code" and line.rstrip() == MARKER:
+            example = (fences.line, n)
+        elif example and STORY_RE.match(line):
+            joined = example
+    if fences.line is not None:
+        return f"line {fences.line}: {NEVER_CLOSES}"
+    if joined:
+        return f"line {joined[0]}: the code fence opened here runs past the marker line (line {joined[1]})"
+    return None
 
 
 def entries(text: str) -> list[Entry]:
@@ -177,7 +196,9 @@ def join(text: str, drafts: Path) -> tuple[str, dict[str, Span], list[str]]:
     lines = text.split("\n")
     marks = [i for i, line in unfenced(text) if line.rstrip() == MARKER]
     if not marks:
-        raise JoinError(f"the plan has no marker line; add this line where the generated stories begin: {MARKER}")
+        raise JoinError(
+            marker_hidden(text) or f"the plan has no marker line; add this line where the generated stories begin: {MARKER}"
+        )
     if len(marks) > 1:
         raise JoinError(f"the plan has {len(marks)} marker lines, expected one")
     # Only the head is the skeleton: a `## Stories` section after the marker is generated text.
@@ -229,6 +250,10 @@ def join(text: str, drafts: Path) -> tuple[str, dict[str, Span], list[str]]:
         if heading is None or heading.group(1) != sid:
             raise JoinError(f"S{sid}.md must start with '## Story {sid}' on its first non-blank line")
         bodies.append(body)
+    # Every draft at once: the draft engine gives up after three failed joins.
+    left_open = [(sid, at) for sid, body in zip(order, bodies) if (at := unclosed(body)) is not None]
+    if left_open:
+        raise JoinError(*(f"S{sid}.md line {at}: {NEVER_CLOSES}" for sid, at in left_open))
     head = lines[: marks[0] + 1]
     cursor = len(head)
     stories: list[str] = []
@@ -305,7 +330,8 @@ def main(argv: list[str]) -> int:
     try:
         joined, story_map, notes = join(text, drafts)
     except JoinError as err:
-        print(f"FAIL [join] {plan}: {err}")
+        for problem in err.args:
+            print(f"FAIL [join] {plan}: {problem}")
         return 1
     stories = [
         {"id": sid, "start": span.start, "lines": span.lines, "entry": list(span.entry)} for sid, span in story_map.items()

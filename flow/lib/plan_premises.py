@@ -57,7 +57,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_plan import CODE_RE, FENCE_RE, H2_RE, STORY_RE, TASK_RE, repo_root  # noqa: E402
+from check_plan import CODE_RE, H2_RE, STORY_RE, TASK_RE, Fences, repo_root  # noqa: E402
 from flowconf import COMMON_LOCKFILES, FlowError, glob_match, optional_profile  # noqa: E402
 from langs import COMMON_NAMES, DEF_RES, EXTENSIONS, is_script  # noqa: E402
 
@@ -322,11 +322,9 @@ class Plan:
 def gather(text: str, ignored: Callable[[str], bool]) -> Plan:
     plan = Plan(text.splitlines())
     sid: str | None = None
-    fenced = False
+    fences = Fences()
     for n, line in enumerate(plan.lines, 1):
-        if FENCE_RE.match(line):
-            fenced = not fenced
-        elif not fenced:
+        if fences.read(n, line) == "text":
             story = STORY_RE.match(line)
             if story:
                 sid = story.group(1)
@@ -401,24 +399,25 @@ class Walker:
         return self.task_paths[0] if len(self.task_paths) == 1 else None
 
     def walk(self) -> None:
-        fenced, block, start, intro, lang = False, [], 0, "", ""
+        fences = Fences()
+        block, start, intro, lang = [], 0, "", ""
         for n, line in enumerate(self.plan.lines, 1):
             scoped = self.in_scope(n)
-            if FENCE_RE.match(line):
-                if not fenced:
-                    fenced, block, start, lang = True, [], n, line.strip()[3:].strip()
-                    back = n - 2
-                    while back >= 0 and not self.plan.lines[back].strip():
-                        back -= 1
-                    intro = self.plan.lines[back].strip() if back >= 0 else ""
-                    continue
-                fenced = False
+            state = fences.read(n, line)
+            if state == "open":
+                block, start, lang = [], n, fences.word
+                back = n - 2
+                while back >= 0 and not self.plan.lines[back].strip():
+                    back -= 1
+                intro = self.plan.lines[back].strip() if back >= 0 else ""
+                continue
+            if state == "close":
                 kind = self.kind_of(intro)
                 self.pending = self.on_block(start, intro, block, kind, lang) if scoped else None
                 if kind != "current":
                     self.added.append(block)
                 continue
-            if fenced:
+            if state == "code":
                 block.append(line)
                 continue
             if TASK_RE.match(line) or H2_RE.match(line):
@@ -544,8 +543,7 @@ class Checker(Walker):
             return
         replaced = self.pending[0] if kind == "replace" and self.pending else set()
         known = self.generated_types()
-        words = lang.split()
-        script = is_script(words[0] if words else extension(target or ""))
+        script = is_script(lang or extension(target or ""))
         clashes = []
         for name in type_names(block, top_only=True):
             if name in replaced:
