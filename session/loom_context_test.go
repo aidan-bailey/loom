@@ -54,6 +54,14 @@ func TestWriteLoomContextFiles(t *testing.T) {
 	assert.NoError(t, WriteLoomContextFiles("", false))
 }
 
+// The main session works in the checkout a raw merge would change, so its own
+// head sends it to the command, which checks before it moves the base.
+func TestLoomContext_TheMainSessionLandsRatherThanMerges(t *testing.T) {
+	assert.Contains(t, string(loomContextMainHead),
+		"When the user asks to merge a session's branch into the base, use `loom session land` (below) rather than merging in this checkout.")
+	assert.NotContains(t, string(loomContextMainHead), "Merge a session's branch into this checkout")
+}
+
 func TestLoomContextProgram(t *testing.T) {
 	dir := t.TempDir()
 	assert.NoError(t, WriteLoomContextFiles(dir, false))
