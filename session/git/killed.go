@@ -231,7 +231,7 @@ func (k *keeper) look(env []string, dir string, args ...string) (string, error) 
 		return "", err
 	}
 	if line := UnreadWarning(stderr.String()); line != "" {
-		return "", fmt.Errorf("git may not have read all of it: %s", boundOutput(line))
+		return "", fmt.Errorf("git may not have read all of it: %s", boundOutput(redactURLs(line)))
 	}
 	return out, nil
 }

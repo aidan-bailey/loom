@@ -236,7 +236,7 @@ func (g *GitWorktree) runGitCall(call gitCall, path string, args ...string) (str
 		// Debug because many callers intentionally ignore "branch not found" /
 		// "worktree doesn't exist" errors. Elevating to Warn would spam. Callers
 		// that want Warn/Error semantics do so at their layer.
-		out := boundOutput(strings.TrimSpace(string(output)))
+		out := boundOutput(redactURLs(strings.TrimSpace(string(output))))
 		log.For("git").Debug("git.cmd.failed", "cmd", strings.Join(args, " "), "path", path, "duration_ms", time.Since(t0).Milliseconds(), "err", err.Error(), "output", out)
 		return "", fmt.Errorf("git command failed: %s (%w)", out, err)
 	}
@@ -312,7 +312,7 @@ func (g *GitWorktree) PushChanges(commitMessage string, open bool) error {
 		defer fallbackCancel()
 		gitPushCmd := internalexec.GitCommand(fallbackCtx, g.worktreePath, "push", "-u", "origin", g.branchName)
 		if pushOutput, pushErr := g.runner.CombinedOutput(gitPushCmd); pushErr != nil {
-			return fmt.Errorf("failed to push branch: %s (%w)", pushOutput, pushErr)
+			return fmt.Errorf("failed to push branch: %s (%w)", redactURLs(string(pushOutput)), pushErr)
 		}
 	}
 
@@ -322,7 +322,7 @@ func (g *GitWorktree) PushChanges(commitMessage string, open bool) error {
 	syncCmd := internalexec.GhCommand(syncCtx, "repo", "sync", "-b", g.branchName)
 	syncCmd.Dir = g.worktreePath
 	if output, err := g.runner.CombinedOutput(syncCmd); err != nil {
-		return fmt.Errorf("failed to sync changes: %s (%w)", output, err)
+		return fmt.Errorf("failed to sync changes: %s (%w)", redactURLs(string(output)), err)
 	}
 
 	// Open the branch in the browser

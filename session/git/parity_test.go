@@ -52,6 +52,14 @@ func TestFetchRef_UpdatesRemoteTracking(t *testing.T) {
 	assert.Equal(t, "1\n", string(out))
 }
 
+func TestFetchRef_AFailureQuotesNoURLsUser(t *testing.T) {
+	clone := newClone(t, "main")
+
+	err := FetchRef(clone, "origin/main", deniedFetch{defaultRunner(nil)})
+
+	assert.EqualError(t, err, "fetch origin main: fatal: could not read Password for 'https://github.com': terminal prompts disabled (exit status 128)")
+}
+
 func TestFetchRef_LocalRefIsNoop(t *testing.T) {
 	repo := newRepo(t, "main")
 	assert.NoError(t, FetchRef(repo, "main", nil), "no remote prefix: nothing to fetch, no error")

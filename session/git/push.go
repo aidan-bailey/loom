@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -33,12 +32,9 @@ var gitPushWaitDelay = 5 * time.Second
 // shown on the session object every client reads.
 const maxPushError = 1024
 
-// urlUserinfo matches the userinfo of a URL (user, user:password or a
-// token, up to the @), which a remote URL can carry as a credential.
-var urlUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@`)
-
-// redactURLs strips the userinfo from every URL in s.
-func redactURLs(s string) string { return urlUserinfo.ReplaceAllString(s, "${1}") }
+// redactURLs strips the userinfo from every URL in s: a remote's can carry a
+// credential there.
+func redactURLs(s string) string { return internalexec.WithoutURLUsers(s) }
 
 // isBaseBranch reports whether branch is the workspace's base branch: the
 // one ResolveBaseCommit resolves for the configured base ("" auto-detects),

@@ -125,6 +125,7 @@ func TestRedactURLs_StripsEveryURLsUserinfo(t *testing.T) {
 		"fatal: unable to access 'https://user:s3cret@h/x.git/'":       "fatal: unable to access 'https://h/x.git/'",
 		"to https://x-access-token:ghp_abc@github.com/o/r.git refused": "to https://github.com/o/r.git refused",
 		"ssh://git@github.com/o/r and http://tok@h:8080/p":             "ssh://github.com/o/r and http://h:8080/p",
+		"a password with an @: https://user:p@w@h/x.git":               "a password with an @: https://h/x.git",
 		"git@github.com:o/r.git has no scheme and no secret":           "git@github.com:o/r.git has no scheme and no secret",
 	} {
 		assert.Equal(t, want, redactURLs(in), in)

@@ -106,6 +106,39 @@ func TestPushChanges_FallbackUsesFreshContext(t *testing.T) {
 		time.Until(gitPushDeadlineAtRun))
 }
 
+// TestPushChanges_AFailureQuotesNoURLsUser: the error reaches a Lua script.
+func TestPushChanges_AFailureQuotesNoURLsUser(t *testing.T) {
+	if _, err := exec.LookPath("gh"); err != nil {
+		t.Skip("gh CLI not on PATH; skipping")
+	}
+	const denied = "fatal: could not read Password for 'https://s3cret@github.com': terminal prompts disabled"
+	for failing, want := range map[string]string{
+		"git-push": "failed to push branch: fatal: could not read Password for 'https://github.com': terminal prompts disabled (exit status 128)",
+		"gh-sync":  "failed to sync changes: fatal: could not read Password for 'https://github.com': terminal prompts disabled (exit status 128)",
+	} {
+		t.Run(failing, func(t *testing.T) {
+			mock := cmd_test.MockCmdExec{
+				RunFunc: func(c *exec.Cmd) error {
+					if classifyCmd(c) == "gh-sync-source" {
+						return errors.New("exit status 1")
+					}
+					return nil
+				},
+				OutputFunc: func(*exec.Cmd) ([]byte, error) { return nil, nil },
+				CombinedOutputFunc: func(c *exec.Cmd) ([]byte, error) {
+					if classifyCmd(c) == failing {
+						return []byte(denied), errors.New("exit status 128")
+					}
+					return nil, nil
+				},
+			}
+			g := NewGitWorktreeFromStorageWithRunner("/fake/repo", "/fake/worktree", "session", "user/branch", "deadbeef", false, "", mock)
+
+			assert.EqualError(t, g.PushChanges("msg", false), want)
+		})
+	}
+}
+
 // classifyCmd categorises a *exec.Cmd so test dispatch logic stays readable.
 // Matches on the command name (last path segment) and a key argument.
 func classifyCmd(c *exec.Cmd) string {

@@ -2,6 +2,7 @@ package git
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aidan-bailey/loom/cmd/cmd_test"
+	"github.com/aidan-bailey/loom/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -462,6 +464,36 @@ func TestRunGit_ShortFailureOutputIsUnchanged(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Equal(t, "git command failed: error: branch 'foo' not found. (exit status 1)", err.Error())
+}
+
+// TestRunGit_AFailureQuotesNoURLsUser: a merge or a status can fetch, in a
+// partial clone or through a filter, and then prints the remote's URL. Neither
+// the error nor the log may carry a token from it, and it goes before the
+// output is cut, which could leave the first half of one.
+func TestRunGit_AFailureQuotesNoURLsUser(t *testing.T) {
+	prev := slog.LevelInfo
+	log.SetLevel(slog.LevelDebug)
+	t.Cleanup(func() { log.SetLevel(prev) })
+	half := strings.Repeat("x", maxFailureOutput/2-len("https://s3cr"))
+	for name, printed := range map[string]string{
+		"short":            "fatal: could not read Password for 'https://s3cret@h': terminal prompts disabled",
+		"cut in the token": half + "https://s3cret@h/x" + strings.Repeat("y", maxFailureOutput),
+	} {
+		t.Run(name, func(t *testing.T) {
+			fail := func(*exec.Cmd) ([]byte, error) { return []byte(printed), errors.New("exit status 128") }
+			gw := NewGitWorktreeFromStorageWithRunner("/repo", "/repo/.loom/wt", "s", "b", "", false, t.TempDir(),
+				cmd_test.MockCmdExec{CombinedOutputFunc: fail, OutputFunc: fail})
+			logged := loggedSince(t)
+
+			_, err := gw.runGitCommand("/repo", "merge", "x")
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "https://h")
+			assert.NotContains(t, err.Error(), "s3cr")
+			assert.Contains(t, logged(), "git.cmd.failed")
+			assert.NotContains(t, logged(), "s3cr")
+		})
+	}
 }
 
 // TestBoundOutput_NeverCutsACharacterInTwo: both cut points land inside a
