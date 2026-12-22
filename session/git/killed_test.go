@@ -345,7 +345,8 @@ func TestKeepWork_AGuttedTree(t *testing.T) {
 }
 
 // TestKeepWork_AnAdminDirItCannotRead: git leaves a worktree whose gitdir file
-// it can't read out of its list, and prunes it, saying nothing.
+// it can't read out of its list, and prunes it, saying nothing. A commit only
+// its HEAD names is kept first.
 func TestKeepWork_AnAdminDirItCannotRead(t *testing.T) {
 	spoil := map[string]func(t *testing.T, gitdir string){
 		"unreadable": func(t *testing.T, gitdir string) {
@@ -366,6 +367,34 @@ func TestKeepWork_AnAdminDirItCannotRead(t *testing.T) {
 			assert.NoError(t, got.Left)
 			assert.ErrorContains(t, got.BranchStays, "admin dir")
 			assert.Equal(t, []KeptRef{{killedDevX, tip, KeptCommits}}, got.Refs, "what it can keep, it keeps")
+		})
+
+		t.Run(name+", with a detached HEAD", func(t *testing.T) {
+			f := newKeepFixture(t)
+			runGit(t, f.wt, "checkout", "-q", "--detach")
+			head := f.commit("one")
+			spoil(t, filepath.Join(adminDir(t, f.wt), "gitdir"))
+			require.NoError(t, os.RemoveAll(f.wt))
+			require.NotContains(t, gitOut(t, f.repo, "worktree", "list"), filepath.Base(f.wt))
+
+			got := f.g.KeepWork(keepNow)
+
+			assert.Equal(t, []KeptRef{{killedDevX, head, KeptCommits}}, got.Refs)
+			assert.ErrorContains(t, got.BranchStays, "admin dir", "its set-aside edits are still unknown")
+		})
+
+		t.Run(name+", another's with a detached HEAD", func(t *testing.T) {
+			f := newKeepFixture(t)
+			tip := f.commit("one")
+			other := filepath.Join(filepath.Dir(f.wt), "z_other") // read after the worktree's own
+			runGit(t, f.repo, "worktree", "add", "-q", "--detach", other)
+			commitFile(t, other, "two", "two\n")
+			head := revParse(t, other, "HEAD")
+			spoil(t, filepath.Join(adminDir(t, other), "gitdir"))
+			require.NoError(t, os.RemoveAll(f.wt))
+
+			f.requireKept(f.g.KeepWork(keepNow),
+				KeptRef{killedDevX, tip, KeptCommits}, KeptRef{killedDevX + "-2", head, KeptCommits})
 		})
 
 		t.Run(name+", another's", func(t *testing.T) {

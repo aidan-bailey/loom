@@ -308,9 +308,12 @@ func (k *keeper) keepTree() error {
 func (k *keeper) keepWithoutTree() error {
 	head, headErr := k.recordedHead()
 	tip, tipErr := k.tip()
-	aside, asideErr := k.recordedAside()
-	return firstError(headErr, tipErr, asideErr,
-		k.keepCommit(head), k.keepCommit(tip), k.putAutostashes(aside))
+	aside, strays, asideErr := k.recordedAside()
+	errs := []error{headErr, tipErr, asideErr, k.keepCommit(head), k.keepCommit(tip)}
+	for _, sha := range strays {
+		errs = append(errs, k.keepCommit(sha))
+	}
+	return firstError(append(errs, k.putAutostashes(aside))...)
 }
 
 // firstError is the first of errs that isn't nil.
@@ -517,22 +520,26 @@ func (k *keeper) recordedHead() (string, error) {
 
 // recordedAside is setAside for a worktree that is gone, from the admin dir
 // the repository still has for it. When no admin dir names the worktree but
-// one can't be read, that one may be its own: git lists no such worktree, so
-// its HEAD is unknown too, and the answer is an error.
-func (k *keeper) recordedAside() ([]string, error) {
+// one can't be read, that one may be its own, and the answer is an error.
+//
+// Git leaves such an unread admin dir out of its list, and the prune after
+// the kill deletes it whichever worktree it is of. strays are the commits
+// that the HEADs of these are detached at.
+func (k *keeper) recordedAside() (aside, strays []string, err error) {
 	out, err := k.git(nil, k.g.repoPath, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	admins := filepath.Join(strings.TrimSpace(out), "worktrees")
 	entries, err := os.ReadDir(admins)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("look for the worktree's admin dir: %w", err)
+		return nil, nil, fmt.Errorf("look for the worktree's admin dir: %w", err)
 	}
 	want := resolvedAbsent(k.g.worktreePath)
+	own := ""
 	var unread error
 	for _, entry := range entries {
 		admin := filepath.Join(admins, entry.Name())
@@ -545,7 +552,11 @@ func (k *keeper) recordedAside() ([]string, error) {
 			err = errors.New("its gitdir file is empty")
 		}
 		if err != nil {
-			log.For("git").Warn("kill.admin_dir_unread", "dir", admin, "err", err.Error())
+			head, _ := os.ReadFile(filepath.Join(admin, "HEAD"))
+			if sha := strings.TrimSpace(string(head)); isFullSHA(sha) {
+				strays = append(strays, sha)
+			}
+			log.For("git").Warn("kill.admin_dir_unread", "dir", admin, "head", strings.TrimSpace(string(head)), "err", err.Error())
 			unread = fmt.Errorf("%s may be the worktree's admin dir: %w", admin, err)
 			continue
 		}
@@ -553,10 +564,14 @@ func (k *keeper) recordedAside() ([]string, error) {
 			gitFile = filepath.Join(admin, gitFile)
 		}
 		if resolvedAbsent(filepath.Dir(gitFile)) == want {
-			return k.setAside(admin)
+			own = admin
 		}
 	}
-	return nil, unread
+	if own == "" {
+		return nil, strays, unread
+	}
+	aside, err = k.setAside(own)
+	return aside, strays, err
 }
 
 // killedRefs lists the refs under killedPrefix.
