@@ -10,6 +10,7 @@ landmine markers the entry's text names).
 `check_plan.py --skeleton PLAN` runs `lint`, which reads the plan above its marker line
 (plan_join.MARKER) and returns one problem per failure:
 
+- the fences: one opened above the marker, or in the spec, that never closes, or that runs past the marker line;
 - the head: a `**Spec:**` line naming a file that exists, the exact heading `## Names contract` above
   `## Stories`, one marker line, and no `## Story` or `###` heading;
 - the header blocks (the superpowers v7 design, §4): `## Global Constraints` and `## Review Focus`, each above
@@ -52,11 +53,11 @@ from pathlib import Path
 
 from check_plan import (
     BUDGET_LABEL_RE, BUDGET_VALUE_RE, CODE_RE, CONSTRAINTS_HEADING, DEVELOPERS, FIELDS, FOCUS_HEADING, FOCUS_MAX, FORM_VALUE_RE, H2_RE,
-    OWNED_RE, PART_RE, PART_VALUE_RE, REVIEW_VALUE_RE, SPEC_RE, STORY_RE, TASK_RE,
-    block, budget_line, declared_pairs, is_none, items, plan_part, repo_root,
+    NEVER_CLOSES, OWNED_RE, PART_RE, PART_VALUE_RE, REVIEW_VALUE_RE, SPEC_RE, STORY_RE, TASK_RE,
+    block, budget_line, declared_pairs, is_none, items, plan_part, repo_root, unclosed,
 )
 from flowconf import DEFAULT_PLAN_SIZE, FlowError, optional_profile
-from plan_join import ENTRY_RE, MARKER, STORIES_HEADING, Entry, JoinError, entries, unfenced
+from plan_join import ENTRY_RE, MARKER, STORIES_HEADING, Entry, JoinError, entries, marker_hidden, unfenced
 
 CONTRACT_HEADING = "## Names contract"
 PRIMITIVES = frozenset(
@@ -362,7 +363,7 @@ def lint(text: str, plan: Path) -> tuple[list[str], int, int]:
     problems: list[str] = []
     marks, head, head_text = split_head(text)
     if not marks:
-        problems.append(f"no marker line: the skeleton ends with {MARKER}")
+        problems.append(marker_hidden(text) or f"no marker line: the skeleton ends with {MARKER}")
     elif len(marks) > 1:
         problems.append(f"{len(marks)} marker lines, expected one")
 
@@ -380,6 +381,9 @@ def lint(text: str, plan: Path) -> tuple[list[str], int, int]:
         except (OSError, UnicodeDecodeError) as err:
             problems.append(f"the spec {spec[0]} cannot be read: {getattr(err, 'strerror', None) or err}")
     if spec_text is not None:
+        at = unclosed(spec_text)
+        if at is not None:
+            problems.append(f"the spec {spec[0]} line {at}: {NEVER_CLOSES}")
         problems += part_problems(head, spec_text)
     budgets = [(n, line) for n, line in head if BUDGET_LABEL_RE.match(line)]
     if len(budgets) > 1:

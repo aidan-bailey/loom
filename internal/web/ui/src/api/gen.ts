@@ -276,6 +276,7 @@ export interface FlowCosts {
   by_agent: Record<string, number> | null;
   by_role: Record<string, number> | null;
   unpriced: string[] | null;
+  unpriced_models: string[] | null;
   design: number | null;
   draft: number | null;
   flow: number;

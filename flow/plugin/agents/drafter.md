@@ -212,7 +212,8 @@ its form for such logic: list the tasks, and give each its sketch.
   registry's file, say so in your report.
 - **The join's marker line** (`<!-- plan_join: … -->`) appears in no draft
   outside a fence: the join fails on one, so a draft that quotes it quotes
-  it inside a fenced block.
+  it inside a fenced block. A block whose text holds fences of its own is
+  wrapped in a longer fence: four backticks around three.
 - **Tests can fail, and reach the failure paths** the spec names (errors,
   limits, refusals), not only the happy path. After a step's test code,
   plan text outside the fence says what makes each test red, one line a

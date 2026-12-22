@@ -265,6 +265,39 @@ class JoinTest(TreeCase):
         with self.assertRaisesRegex(JoinError, "no marker line"):
             plan_join.join(text, t.drafts)
 
+    def test_a_fence_that_runs_past_the_marker_is_named(self):
+        t = self.tree()
+        joined, _, _ = plan_join.join(SKELETON, t.drafts)
+        # The closing fence of a later block ends the one left open in the head.
+        closed_below = f"# Plan\n\n{FENCE}text\nan example\n" + joined.removeprefix("# Plan\n") + f"\n{FENCE}\n"
+        marker = closed_below.split("\n").index(MARKER) + 1
+        with self.assertRaises(JoinError) as caught:
+            plan_join.join(closed_below, t.drafts)
+        self.assertEqual(str(caught.exception), f"line 3: the code fence opened here runs past the marker line (line {marker})")
+
+    def test_the_real_marker_is_the_one_a_fence_runs_past(self):
+        t = self.tree()
+        joined, _, _ = plan_join.join(SKELETON, t.drafts)
+        example = f"{FENCE}text\n{MARKER}\n{FENCE}\n"
+        text = example + f"{FENCE}text\n" + joined + f"\n{FENCE}\n"
+        marker = len(text.split(MARKER)[0].split("\n")) + len(text.split(MARKER)[1].split("\n")) - 1
+        with self.assertRaises(JoinError) as caught:
+            plan_join.join(text, t.drafts)
+        self.assertEqual(str(caught.exception), f"line 4: the code fence opened here runs past the marker line (line {marker})")
+
+    def test_a_fence_left_open_to_the_end_is_named(self):
+        t = self.tree()
+        with self.assertRaises(JoinError) as caught:
+            plan_join.join(f"# Plan\n\n{FENCE}text\n" + SKELETON, t.drafts)
+        self.assertEqual(str(caught.exception), "line 3: the code fence opened here never closes")
+
+    def test_a_marker_only_in_a_closed_example_is_no_marker(self):
+        t = self.tree()
+        text = "\n".join(SKELETON_LINES[:-1] + [FENCE + "text", MARKER, FENCE]) + "\n"
+        with self.assertRaises(JoinError) as caught:
+            plan_join.join(text, t.drafts)
+        self.assertTrue(str(caught.exception).startswith("the plan has no marker line; add this line"), caught.exception)
+
     def test_a_fenced_marker_beside_the_real_one_is_not_a_second(self):
         t = self.tree()
         text = "\n".join([FENCE + "text", MARKER, FENCE] + SKELETON_LINES) + "\n"
@@ -481,6 +514,24 @@ class CliTest(TreeCase):
             f"FAIL [join] {t.plan}: Story 2b is listed in the plan but S2b.md does not exist\n",
         )
         self.assertEqual(t.plan.read_text(), SKELETON)
+        self.assertFalse((t.drafts / "join.json").exists())
+
+    def test_each_draft_with_an_unclosed_fence_is_a_line_and_nothing_is_written(self):
+        blocks = [["- **Story %s** — x." % sid, *("  " + line for line in ENTRY_1), "  - **Reading:** none"] for sid in "123"]
+        text = skeleton(*blocks)
+        t = self.tree(text, {
+            "1": f"\n## Story 1: A\n\n{FENCE}python\nx = 1\n",
+            "2": f"## Story 2: B\n\n{FENCE}`markdown\n{FENCE}\n{FENCE}`\n",
+            "3": f"## Story 3: C\n\n### Task 3.1: c\n\n{FENCE}`markdown\n{FENCE}\n",
+        })
+        result = run_cli(t.plan)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(
+            result.stdout,
+            f"FAIL [join] {t.plan}: S1.md line 4: the code fence opened here never closes\n"
+            f"FAIL [join] {t.plan}: S3.md line 5: the code fence opened here never closes\n",
+        )
+        self.assertEqual(t.plan.read_text(), text)
         self.assertFalse((t.drafts / "join.json").exists())
 
     def test_a_profile_flowconf_refuses_fails_the_join_and_touches_nothing(self):

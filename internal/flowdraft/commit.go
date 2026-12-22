@@ -18,21 +18,23 @@ const provisionalStage = "**Design stage:** pending"
 
 // DesignStage is the Design stage line for the draft st, priced as p, of a
 // plan of planLines lines, on the flow copy roster, ended at end: one physical
-// line, `**Design stage:** draft run <id>, <start> to <end> UTC: $<USD>
-// logged, $<WithThinking> with estimated thinking; <n> plan lines, $<per
-// 1,000> per 1,000 lines; skeleton review $<X>; risk review $<X>; manager
-// $<X>; recon $<X>; premise $<X>; budget $<X>; forms: full <n> stories $<X>, ...; loom flow roster
-// <roster>.` Each figure has two decimals but the budget's, which is as the
-// skeleton's Budget line gives it; `budget` is left out when the state has
-// none, a form with no stories is left out, and `forms:` with them all.
+// line, `**Design stage:** draft run <id>, <start> to <end> UTC: $<USD> logged
+// (partial: no price for <models>), $<WithThinking> with estimated thinking;
+// <n> plan lines, $<per 1,000> per 1,000 lines; skeleton review $<X>; risk
+// review $<X>; manager $<X>; recon $<X>; premise $<X>; budget $<X>; forms:
+// full <n> stories $<X>, ...; loom flow roster <roster>.` Each figure has two
+// decimals but the budget's, which is as the skeleton's Budget line gives it;
+// the parenthesis is left out when every model has a price; `budget` is left
+// out when the state has none, a form with no stories is left out, and
+// `forms:` with them all.
 func DesignStage(st *State, p Priced, planLines int, roster string, end string) string {
 	per := 0.0
 	if planLines > 0 {
 		per = p.USD / float64(planLines) * 1000
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "**Design stage:** draft run %s, %s to %s UTC: $%.2f logged, $%.2f with estimated thinking; %d plan lines, $%.2f per 1,000 lines; skeleton review $%.2f; risk review $%.2f; manager $%.2f; recon $%.2f; premise $%.2f",
-		st.ID, st.Start, end, p.USD, p.WithThinking, planLines, per, p.Skeleton, p.Risk, p.Manager, p.Recon, p.Premise)
+	fmt.Fprintf(&b, "**Design stage:** draft run %s, %s to %s UTC: $%.2f logged%s, $%.2f with estimated thinking; %d plan lines, $%.2f per 1,000 lines; skeleton review $%.2f; risk review $%.2f; manager $%.2f; recon $%.2f; premise $%.2f",
+		st.ID, st.Start, end, p.USD, flowcore.PartialNote(p.UnpricedModels), p.WithThinking, planLines, per, p.Skeleton, p.Risk, p.Manager, p.Recon, p.Premise)
 	if st.Budget > 0 {
 		fmt.Fprintf(&b, "; budget $%s", strconv.FormatFloat(st.Budget, 'f', -1, 64))
 	}
@@ -138,6 +140,7 @@ func (e *engine) commit(t *flowcore.Track) error {
 	}
 	st.Summary.Drafted = e.drafted()
 	st.Summary.USD = p.USD
+	st.Summary.UnpricedModels = p.UnpricedModels
 	st.Summary.Sources = sourceCounts(st.Findings)
 	st.Phase = PhaseCommitted
 	e.derive()

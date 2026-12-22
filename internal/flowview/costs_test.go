@@ -59,7 +59,7 @@ func TestCostsOf_SumsByStoryAndRole(t *testing.T) {
 func TestCostsOf_TheWholeFlow(t *testing.T) {
 	d := boardOf(1, 0, false)
 	d.Design = "/flow:draft session s1, 2026-11-06T12:33:06Z to 2026-11-06T13:05:46Z UTC: $12.05 logged, $12.16 with estimated thinking; 5225 plan lines, $2.31 per 1,000 lines."
-	c := CostsOf(d, pricedRun(1.00), "", usd(3.14), nil, "-k")
+	c := CostsOf(d, pricedRun(1.00), "", &DesignCost{USD: 3.14}, nil, "-k")
 	require.NotNil(t, c.Draft)
 	assert.InDelta(t, 12.05, *c.Draft, 1e-9)
 	assert.InDelta(t, 3.14+12.05+1.00, c.Flow, 1e-9)
@@ -70,7 +70,7 @@ func TestCostsOf_TheWholeFlow(t *testing.T) {
 }
 
 func TestCostsOf_APricerFailureShowsNoFigure(t *testing.T) {
-	c := CostsOf(boardOf(2, 1, false), nil, "agent_costs: boom", usd(1), nil, "-k")
+	c := CostsOf(boardOf(2, 1, false), nil, "agent_costs: boom", &DesignCost{USD: 1}, nil, "-k")
 	assert.Equal(t, "cost unavailable: agent_costs: boom", c.Error)
 	assert.Zero(t, c.Spent)
 	assert.Nil(t, c.Projection)
@@ -153,11 +153,34 @@ func TestComparison(t *testing.T) {
 	assert.Nil(t, CostsOf(boardOf(2, 0, false), p, "", nil, nil, "-k").Compare.This, "no story finished")
 }
 
-func TestDesignStageUSD_ReadsADraftRunLine(t *testing.T) {
+// The draft's figure is fixed in the plan, so its line alone still says which
+// models it left out once the run and the design session are fully priced.
+func TestCostsOf_NamesTheModelsTheDraftHadNoPriceFor(t *testing.T) {
+	const partial = "draft run p, a to b UTC: $12.40 logged (partial: no price for claude-y-9, claude-x-9), $15.00 with estimated thinking; budget $44."
+	for _, c := range []struct {
+		name, line string
+		run        []string
+		want       []string
+	}{
+		{"a partial draft", partial, nil, []string{"claude-x-9", "claude-y-9"}},
+		{"the run lacks one of them too", partial, []string{"claude-x-9", "claude-z-9"}, []string{"claude-x-9", "claude-y-9", "claude-z-9"}},
+		{"a priced draft", "draft run p, a to b UTC: $12.40 logged, $15.00 with estimated thinking (partial: no price for claude-x-9);", nil, []string{}},
+		{"no line", "", nil, []string{}},
+	} {
+		d := boardOf(1, 0, false)
+		d.Design = c.line
+		p := pricedRun(1.00)
+		p.UnpricedModels = c.run
+		costs := CostsOf(d, p, "", &DesignCost{USD: 3.14}, nil, "-k")
+		assert.Equal(t, c.want, costs.UnpricedModels, c.name)
+	}
+}
+
+func TestDesignStageCost_ReadsADraftRunLine(t *testing.T) {
 	const line = "draft run plan-draft, 2026-11-26T09:00:00Z to 2026-11-26T10:00:00Z UTC: $12.05 logged, $12.16 with estimated thinking; 5,225 plan lines, $2.31 per 1,000 lines; skeleton review $1.00; risk review $2.00; manager $1.20; budget $44; forms: full 2 stories $9.00; loom flow roster aaaaaaaaaaaa."
-	v, ok := designStageUSD(line)
+	v, ok := designStageCost(line)
 	assert.True(t, ok)
-	assert.InDelta(t, 12.05, v, 1e-9, "the logged figure, not the manager's or the budget")
+	assert.InDelta(t, 12.05, v.USD, 1e-9, "the logged figure, not the manager's or the budget")
 
 	d := boardOf(1, 0, false)
 	d.Design = line
@@ -167,10 +190,25 @@ func TestDesignStageUSD_ReadsADraftRunLine(t *testing.T) {
 	assert.Equal(t, 2, c.FlowParts, "the draft and the run count")
 }
 
-func TestDesignStageUSD(t *testing.T) {
-	v, ok := designStageUSD("/flow:draft session s1: $1,012.05 logged, $1,012.16 with estimated thinking")
+func TestDesignStageCost(t *testing.T) {
+	v, ok := designStageCost("/flow:draft session s1: $1,012.05 logged, $1,012.16 with estimated thinking")
 	assert.True(t, ok)
-	assert.InDelta(t, 1012.05, v, 1e-9)
-	_, ok = designStageUSD("/flow:draft session s1: not priced")
+	assert.InDelta(t, 1012.05, v.USD, 1e-9)
+	v, ok = designStageCost("draft run p, a to b UTC: $12.40 logged (partial: no price for claude-x-9), $15.00 with estimated thinking;")
+	assert.True(t, ok)
+	assert.InDelta(t, 12.40, v.USD, 1e-9)
+	_, ok = designStageCost("/flow:draft session s1: not priced")
 	assert.False(t, ok)
+}
+
+func TestCostsOf_NamesTheUnpricedModelsOfTheDesignAndTheRun(t *testing.T) {
+	design := &DesignCost{USD: 1, UnpricedModels: []string{"claude-y-9", "claude-x-9"}}
+	p := pricedRun(1)
+	p.UnpricedModels = []string{"claude-x-9"}
+	d := boardOf(1, 0, false)
+	assert.Equal(t, []string{"claude-x-9", "claude-y-9"}, CostsOf(d, p, "", design, nil, "-k").UnpricedModels)
+	assert.Equal(t, []string{"claude-x-9"}, CostsOf(d, p, "", nil, nil, "-k").UnpricedModels, "the run's alone")
+	assert.Equal(t, []string{"claude-x-9", "claude-y-9"}, CostsOf(d, nil, "agent_costs: boom", design, nil, "-k").UnpricedModels, "the design's stay when the pricer failed")
+	assert.Equal(t, []string{}, CostsOf(d, pricedRun(1), "", &DesignCost{USD: 1}, nil, "-k").UnpricedModels)
+	assert.Equal(t, []string{"claude-y-9", "claude-x-9"}, design.UnpricedModels, "the cached design's list is left as it was")
 }

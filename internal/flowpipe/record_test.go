@@ -668,3 +668,8 @@ func TestRemoveCopy_FollowsNoLinkOut(t *testing.T) {
 		assert.True(t, exists(filepath.Join(out, "p", "keep")))
 	})
 }
+
+func TestIsCopyDir(t *testing.T) {
+	assert.True(t, IsCopyDir(CopyDir("/r/.git", "p1")))
+	assert.False(t, IsCopyDir("/tmp/loom-flow-123/flow"))
+}

@@ -621,6 +621,7 @@ function CostBox({ costs, hasRun }: { costs: FlowCosts; hasRun: boolean }): Reac
   const kinds = ROLE_ORDER.filter((kind) => sums[kind] !== undefined);
   const past = costs.past ?? [];
   const thisRun = costs.this;
+  const unpricedModels = costs.unpriced_models ?? [];
   const compared = past.length + (typeof thisRun === "number" ? 1 : 0) >= 2;
   return (
     <div className={`${BOX} flex flex-col gap-2`}>
@@ -669,6 +670,11 @@ function CostBox({ costs, hasRun }: { costs: FlowCosts; hasRun: boolean }): Reac
       {(costs.unpriced ?? []).length > 0 && (
         <p className="text-xs text-faint">
           {`not priced yet: ${(costs.unpriced ?? []).length} running`}
+        </p>
+      )}
+      {unpricedModels.length > 0 && (
+        <p className="text-xs text-faint">
+          {`no price for ${unpricedModels.join(", ")}: ${unpricedModels.length === 1 ? "its" : "their"} cost is missing`}
         </p>
       )}
       {compared && (

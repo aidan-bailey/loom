@@ -610,6 +610,7 @@ func TestRunFX_AnswersAreTheTextUnderTheHeading(t *testing.T) {
 		{"a heading that only starts with the name", "## Answers and more\n\n- x\n", ""},
 		{"a heading quoted in a code fence", "# Spec\n\n```\n## Answers\n\n- x\n```\n", ""},
 		{"the real section after a quoted one", "# Spec\n\n```md\n## Answers\n\n- quoted\n```\n\n## Answers\n\n- k1: a\n", "- k1: a"},
+		{"beside an example indented four spaces", "# Spec\n\nAn example:\n\n    ```\n    x\n\n## Answers\n\n- k1: a\n", "- k1: a"},
 		{"a heading inside a fence in the section", "## Answers\n\n- k1: a\n\n~~~\n## Later\n- b\n~~~\n", "- k1: a\n\n~~~\n## Later\n- b\n~~~"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

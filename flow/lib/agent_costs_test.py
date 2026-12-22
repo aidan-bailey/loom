@@ -123,12 +123,12 @@ class AgentCostsTest(unittest.TestCase):
 
     def test_prices_keep_the_documented_ratios(self):
         # Every model writes its cache at 1.25x (5m) and 2x (1h) base input. A cache read is
-        # 0.1x, except Opus 5.5 and Sonnet 5.5 (0.05x) and Fable 5.1 and 5.2 (0.025x). Sonnet 5.5's
+        # 0.1x, except Opus and Sonnet 5.5 and 5.6 (0.05x) and Fable 5.1 and 5.2 (0.025x). Sonnet 5.5's
         # read was entered at 0.1x until the pricing page's 2026-11-30 reading showed 0.05x.
         sys.path.insert(0, str(SCRIPT.parent))
         import agent_costs
 
-        reads = {"claude-opus-5-5": 0.05, "claude-fable-5-2": 0.025, "claude-fable-5-1": 0.025, "claude-sonnet-5-5": 0.05, "claude-haiku-5-5": 0.1}
+        reads = {"claude-opus-5-6": 0.05, "claude-sonnet-5-6": 0.05, "claude-opus-5-5": 0.05, "claude-fable-5-2": 0.025, "claude-fable-5-1": 0.025, "claude-sonnet-5-5": 0.05, "claude-haiku-5-5": 0.1}
         self.assertEqual(set(agent_costs.PRICES), set(reads))
         for model, (p_in, p_5m, p_1h, p_read, _) in agent_costs.PRICES.items():
             self.assertAlmostEqual(p_5m, 1.25 * p_in, msg=model)
@@ -152,7 +152,7 @@ class AgentCostsTest(unittest.TestCase):
         self.assertEqual(junior["unpriced"], 1)
         self.assertAlmostEqual(junior["usd"], 0.0025505 + 0.0062525, places=9)
         self.assertIn("| abc1234 Story 1 | junior-dev |", out)
-        self.assertIn("used a model with no price", out)
+        self.assertIn("1 requests used claude-unknown-9, with no price in prices.toml; their cost is missing.", out)
 
     def test_since_filter_keeps_earlier_requests_out(self):
         _, out, _ = run("session", str(self.main))
@@ -601,7 +601,27 @@ class PricesAndHomeStoreTest(unittest.TestCase):
         transcript.write_text(record("m1", "claude-unknown-9", "2026-10-13T10:00:00Z", input_tokens=10, output_tokens=5) + "\n")
         code, out, err = run("session", str(transcript))
         self.assertEqual(code, 0, err)
-        self.assertIn("1 requests used a model with no price in prices.toml; their cost is missing.", out)
+        self.assertIn("1 requests used claude-unknown-9, with no price in prices.toml; their cost is missing.", out)
+
+    def test_the_report_names_every_unpriced_model_and_marks_the_total(self):
+        transcript = self.root / "mixed.jsonl"
+        transcript.write_text("\n".join(
+            record(f"m{i}", model, "2026-10-13T10:00:00Z", input_tokens=10, output_tokens=5)
+            for i, model in enumerate(("claude-y-9", "claude-x-9", "claude-opus-5-5", "claude-x-9"))))
+        code, out, err = run("session", str(transcript))
+        self.assertEqual(code, 0, err)
+        self.assertIn("3 requests used claude-x-9, claude-y-9, with no price in prices.toml; their cost is missing.", out)
+        self.assertIn("\n| **Total (partial)** |", out)
+        self.assertNotIn("| **Total** |", out)
+
+    def test_a_report_with_every_model_priced_is_not_partial(self):
+        transcript = self.root / "priced.jsonl"
+        transcript.write_text(record("m1", "claude-opus-5-5", "2026-10-13T10:00:00Z", input_tokens=10, output_tokens=5))
+        code, out, err = run("session", str(transcript))
+        self.assertEqual(code, 0, err)
+        self.assertIn("\n| **Total** |", out)
+        self.assertNotIn("partial", out)
+        self.assertNotIn("no price", out)
 
     def test_records_from_two_repos_get_a_table_each_then_the_pooled_one(self):
         first = self.write_record("-repo-a", "2026-10-16-one", 1.0)
@@ -766,9 +786,9 @@ class RunJSONTest(unittest.TestCase):
         "rsess": [record("v1", "claude-opus-5-5", "2026-11-06T10:20:00Z", input_tokens=2000, output_tokens=200)],
     }
 
-    def run_json(self, agents, *extra):
+    def run_json(self, agents, *extra, transcripts=None):
         with tempfile.TemporaryDirectory() as tmp:
-            repo, env = run_fixture(Path(tmp), agents, self.TRANSCRIPTS)
+            repo, env = run_fixture(Path(tmp), agents, transcripts or self.TRANSCRIPTS)
             result = subprocess.run([sys.executable, str(SCRIPT), "run", "r", "--json", *extra], capture_output=True,
                                     text=True, cwd=repo, env=env)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -786,6 +806,17 @@ class RunJSONTest(unittest.TestCase):
         summed = sum(a["usd"] for a in out["agents"]) + out["managers"][0]["usd"]
         self.assertAlmostEqual(out["total"]["usd"], summed)
         self.assertIsNone(out["until"], "a run with no end is priced to now")
+
+    def test_unpriced_models_are_named_from_agent_runs_and_manager_sessions_alike(self):
+        agents = {"r-s1-dev1": {"role": "intermediate-dev", "session": "dsess"},
+                  "r-s1-review1": {"role": "code-quality-reviewer", "session": "rsess"}}
+        when = "2026-11-06T10:10:00Z"
+        transcripts = {"msess": [record("m1", "claude-y-9", when, input_tokens=10)],
+                       "dsess": [record("d1", "claude-x-9", when, input_tokens=10)],
+                       "rsess": [record("v1", "claude-x-9", when, input_tokens=10),
+                                 record("v2", "claude-opus-5-5", when, input_tokens=10)]}
+        self.assertEqual(self.run_json(agents, transcripts=transcripts)["unpriced_models"], ["claude-x-9", "claude-y-9"])
+        self.assertEqual(self.run_json(agents)["unpriced_models"], [])
 
     def test_an_agent_with_no_session_is_listed_unpriced_and_a_hint_prices_it(self):
         agents = {"r-s1-dev1": {"role": "intermediate-dev", "status": "running"}}
@@ -892,6 +923,21 @@ class DraftCostsTest(unittest.TestCase):
         self.assertAlmostEqual(out["forms"][0]["usd"], priced)
         self.assertEqual(out["manager"], 0)
 
+    def test_a_draft_names_the_unpriced_models_of_its_agent_records(self):
+        transcripts = {"sess1": [record("a1", "claude-y-9", "2026-11-26T10:30:00Z", input_tokens=10)],
+                       "sess2": [record("a2", "claude-x-9", "2026-11-26T10:30:00Z", input_tokens=10)],
+                       "msess1": [record("g1", "claude-z-9", "2026-11-26T10:30:00Z", input_tokens=10)]}
+        with tempfile.TemporaryDirectory() as tmp:
+            agents = {"d-s1-draft1": self.rec("drafter", 1), "d-s1-risk1": self.rec("risk-reviewer", 2)}
+            repo, env = draft_fixture(Path(tmp), agents, [], transcripts, ["msess1"])
+            result = subprocess.run([sys.executable, str(SCRIPT), "draft", "d", "--json"], capture_output=True,
+                                    text=True, cwd=repo, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["unpriced_models"], ["claude-x-9", "claude-y-9"],
+                             "the session that started the draft is not priced, so its model is not named")
+        priced = self.draft({"d-s1-draft1": self.rec("drafter", 1)}, [{"id": "1", "form": "full"}])
+        self.assertEqual(priced["unpriced_models"], [])
+
     def test_the_text_report_titles_the_draft(self):
         result = self.draft({"d-s1-draft1": self.rec("drafter", 1)}, [{"id": "1", "form": "full"}], json_out=False)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -994,6 +1040,52 @@ class DesignTest(unittest.TestCase):
             text = subprocess.run([sys.executable, str(SCRIPT), "design", "docs/x-design.md"],
                                   capture_output=True, text=True, cwd=repo, env={**env, "CLAUDE_CONFIG_DIR": str(cfg)}).stdout
             self.assertIn("builder check: $", text)
+            self.assertEqual(out["unpriced_models"], [])
+            self.assertEqual(out["builder_check"]["unpriced_models"], [])
+            self.assertNotIn("partial", text)
+
+    def design_with_models(self, mains: list[str], check: str):
+        """design's JSON and text for a spec written by one session per model in mains, the first with a builder
+        check subagent on model `check`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            (repo / "docs").mkdir(parents=True)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+            write = {"type": "tool_use", "name": "Write",
+                     "input": {"file_path": str(repo / "docs" / "x-design.md"), "content": "# x"}}
+            cfg = root / "cfg"
+            top = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+            project = cfg / "projects" / re.sub(r"[^A-Za-z0-9]", "-", top)
+            subagents = project / "writer0" / "subagents"
+            subagents.mkdir(parents=True)
+            for n, model in enumerate(mains):
+                (project / f"writer{n}.jsonl").write_text(reply(f"w{n}", model, "2026-11-09T11:00:00Z", write, input_tokens=10))
+            (subagents / "agent-1.jsonl").write_text(record("a1", check, "2026-11-09T11:05:00Z", input_tokens=10))
+            (subagents / "agent-1.meta.json").write_text(json.dumps({"agentType": "superpowers:builder-check"}))
+            outputs = []
+            for extra in (["--json"], []):
+                result = subprocess.run([sys.executable, str(SCRIPT), "design", "docs/x-design.md", *extra],
+                                        capture_output=True, text=True, cwd=repo, env={**env, "CLAUDE_CONFIG_DIR": str(cfg)})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                outputs.append(result.stdout)
+            return json.loads(outputs[0]), outputs[1]
+
+    def test_a_design_session_on_an_unpriced_model_is_named_and_marked_partial(self):
+        out, text = self.design_with_models(["claude-y-9", "claude-x-9"], "claude-opus-5-5")
+        self.assertEqual(out["unpriced_models"], ["claude-x-9", "claude-y-9"])
+        self.assertEqual(out["builder_check"]["unpriced_models"], [])
+        self.assertIn("design docs/x-design.md: 2 sessions, $0.00 logged (partial: no price for claude-x-9, claude-y-9), "
+                      "$0.00 with estimated thinking\n", text)
+        self.assertIn("builder check: $0.00 logged\n", text)
+
+    def test_an_unpriced_builder_check_is_named_apart_from_the_total(self):
+        out, text = self.design_with_models(["claude-opus-5-5"], "claude-x-9")
+        self.assertEqual(out["unpriced_models"], [])
+        self.assertEqual(out["builder_check"]["unpriced_models"], ["claude-x-9"])
+        self.assertIn("design docs/x-design.md: 1 sessions, $0.00 logged, $0.00 with estimated thinking\n", text)
+        self.assertIn("builder check: $0.00 logged (partial: no price for claude-x-9)\n", text)
 
 
 import flowconf  # noqa: E402
@@ -1070,6 +1162,7 @@ class EpicTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         part1 = next(l for l in result.stdout.splitlines() if l.startswith("| 1 |"))
         self.assertIn("| $10.00 | $20.00 | 5,000 |", part1)
+        self.assertIn("| $10.00 | $20.00 | 5,000 |", self.costs("epic", "docs/x-design.md", stage=DRAFT_RUN_STAGE.replace(" logged,", " logged (partial: no price for claude-x-9),")).stdout)
 
     def test_the_first_part_keeps_todays_rule(self):
         out = json.loads(self.costs("design", "docs/x-design.md", "--plan", "docs/plan1.md", "--json").stdout)

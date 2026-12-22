@@ -150,9 +150,10 @@ def flow_data() -> Path:
     return Path(os.environ.get("FLOW_DATA") or Path.home() / ".loom" / "flow")
 
 
-def git(cwd: Path, *args: str) -> str:
-    """git's stdout, stripped; FlowError with git's stderr, on one line, when it fails."""
-    result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+def git(cwd: Path, *args: str, errors: str = "strict") -> str:
+    """git's stdout, stripped; FlowError with git's stderr, on one line, when it fails. A file's name need not be
+    UTF-8: a caller that lists files and only matches or counts them passes errors="replace"."""
+    result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, errors=errors)
     if result.returncode != 0:
         # git's stderr can span lines; one line keeps a `FAIL [profile]` message on one line.
         raise FlowError(f"git {' '.join(args)} failed in {cwd}: {' '.join(result.stderr.split())}")
@@ -338,7 +339,7 @@ def exclude_line(top: Path, directory: Path) -> str | None:
     if ignored(top, directory):
         return None
     first = directory.relative_to(top).parts[0]
-    if git(top, "ls-files", "--", first):
+    if git(top, "ls-files", "--", first, errors="replace"):
         raise FlowError(
             f"{directory} is not ignored, and {first}/ holds tracked files, so ignoring {first}/ would hide new "
             "files there: ignore the drafts directory in the repo's .gitignore, or point paths.drafts at a new "

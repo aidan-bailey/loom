@@ -69,7 +69,7 @@ def added_lines(root: Path, base: str, head: str) -> dict[str, list[int]]:
     """The non-blank lines the diff adds, per file, numbered in the file at HEAD."""
     out = subprocess.run(
         ["git", "-C", str(root), "diff", "--unified=0", "--no-color", "--no-ext-diff", base, head],
-        capture_output=True, text=True, check=True,
+        capture_output=True, text=True, errors="replace", check=True,
     ).stdout
     added: dict[str, list[int]] = {}
     path: str | None = None
@@ -140,8 +140,8 @@ def main(argv: list[str]) -> int:
         return 2 if err.code else 0
     try:
         text = args.plan.read_text()
-    except OSError as err:
-        print(f"plan_conformance: {args.plan}: {err.strerror}", file=sys.stderr)
+    except (OSError, UnicodeDecodeError) as err:
+        print(f"plan_conformance: {args.plan}: {getattr(err, 'strerror', None) or err}", file=sys.stderr)
         return 2
     try:
         root = repo_root(args.plan)

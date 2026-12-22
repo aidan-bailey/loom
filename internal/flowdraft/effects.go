@@ -146,6 +146,9 @@ type Priced struct {
 	Recon        float64
 	Premise      float64
 	Forms        []FormCost
+	// UnpricedModels is the models with no price, whose cost the figures
+	// leave out.
+	UnpricedModels []string `json:"unpriced_models,omitempty"`
 }
 
 // FormCost is what the drafters and fixers of one form's stories cost.

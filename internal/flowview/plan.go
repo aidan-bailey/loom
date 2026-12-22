@@ -6,6 +6,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	"github.com/aidan-bailey/loom/internal/flowcore"
 )
 
 // joinMarker is the line that ends a skeleton and starts the joined
@@ -22,7 +24,6 @@ const deliveryHeading = "## Delivery"
 const maxPlanBytes = 8 << 20
 
 var (
-	fenceRE    = regexp.MustCompile("^\\s*(```|~~~)")                                // check_plan.FENCE_RE
 	h1RE       = regexp.MustCompile(`^#\s+(.*\S)\s*$`)                               // a document's title
 	h2RE       = regexp.MustCompile(`^##\s`)                                         // check_plan.H2_RE
 	storyRE    = regexp.MustCompile(`^##\s+Story\s+([^\s:.]+)[:.]?\s*(.*)$`)         // check_plan.STORY_RE
@@ -85,20 +86,15 @@ func readPlan(path string) (planHeader, error) {
 // parsePlan is readPlan's parse, on text.
 func parsePlan(text string) planHeader {
 	h := planHeader{Readings: map[string]string{}}
-	fenced, inStories, inDelivery := false, false, false
+	inStories, inDelivery := false, false
 	entry := ""
-	for i, line := range strings.Split(text, "\n") {
-		if fenceRE.MatchString(line) {
-			fenced = !fenced
-			continue
-		}
-		if fenced {
-			continue
-		}
+	lines := strings.Split(text, "\n")
+	flowcore.OutsideFences(lines, 0, flowcore.AnyIndent, func(i int) bool {
+		line := lines[i]
 		if strings.TrimRight(line, " \t\r") == joinMarker {
 			h.Marker = true
 			inStories = false
-			continue
+			return true
 		}
 		if h.Title == "" {
 			if m := h1RE.FindStringSubmatch(line); m != nil {
@@ -108,11 +104,11 @@ func parsePlan(text string) planHeader {
 		if m := storyRE.FindStringSubmatch(line); m != nil {
 			h.Stories = append(h.Stories, planStory{ID: m[1], Line: i + 1})
 			inStories = false
-			continue
+			return true
 		}
 		if strings.TrimRight(line, " \t\r") == deliveryHeading {
 			inDelivery = true
-			continue
+			return true
 		}
 		if inDelivery && (h2RE.MatchString(line) || strings.HasPrefix(line, "### ")) {
 			inDelivery = false
@@ -122,11 +118,11 @@ func parsePlan(text string) planHeader {
 		}
 		if strings.TrimRight(line, " \t\r") == storiesHeading {
 			inStories = true
-			continue
+			return true
 		}
 		if h2RE.MatchString(line) {
 			inStories = false
-			continue
+			return true
 		}
 		if len(h.Stories) == 0 {
 			if m := specRE.FindStringSubmatch(line); m != nil && !h.HasSpecLine {
@@ -150,25 +146,24 @@ func parsePlan(text string) planHeader {
 				h.Readings[entry] = strings.TrimSpace(m[1])
 			}
 		}
-	}
+		return true
+	})
 	return h
 }
 
 // skeletonOf is text above the marker: the plan as the design session
 // wrote it. A plan with no marker is all skeleton.
 func skeletonOf(text string) string {
-	fenced := false
 	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		if fenceRE.MatchString(line) {
-			fenced = !fenced
-			continue
+	above := text
+	flowcore.OutsideFences(lines, 0, flowcore.AnyIndent, func(i int) bool {
+		if strings.TrimRight(lines[i], " \t\r") == joinMarker {
+			above = strings.Join(lines[:i], "\n")
+			return false
 		}
-		if !fenced && strings.TrimRight(line, " \t\r") == joinMarker {
-			return strings.Join(lines[:i], "\n")
-		}
-	}
-	return text
+		return true
+	})
+	return above
 }
 
 // phaseOf is a state file's **Phase** line (a supervisor's, a draft's

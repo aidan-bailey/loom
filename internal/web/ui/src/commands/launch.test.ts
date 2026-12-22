@@ -33,6 +33,7 @@ const DEFAULTS: LaunchDefaults = {
   efforts: ["high", "low"],
   usage: [],
   usage_stale_after_s: 900,
+  instructions: true,
 };
 
 function form(over: Partial<LaunchForm> = {}): LaunchForm {

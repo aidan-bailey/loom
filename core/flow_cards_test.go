@@ -1179,6 +1179,11 @@ func TestFlowCards_TheEndedCardNamesTheOutcomeTheCostAndTheNextPart(t *testing.T
 	_, c = build(t, func(r *flowpipe.Record) { r.Budget = "draft $15" }, true)
 	require.NotNil(t, c)
 	assert.Contains(t, c.Text, "\nCost: $38.20\n", "no run figure: the spend alone")
+	partial, _ := build(t, func(*flowpipe.Record) {}, true)
+	partial.m.flows[partial.id].priced["r"].p.UnpricedModels = []string{"claude-x-9"}
+	c = partial.m.viewOf(partial.inst).Flows[0].Card
+	require.NotNil(t, c)
+	assert.Contains(t, c.Text, "\nCost: $38.20 (partial: no price for claude-x-9) against a budget of $43\n")
 }
 
 func TestFlowCards_ThePipelineShowsNoCardWhereItsEnginesOrNoneAreTheOwners(t *testing.T) {

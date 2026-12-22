@@ -258,6 +258,15 @@ func TestDraftFX_PlanDiffSkipsAMarkerQuotedInAFence(t *testing.T) {
 	diff, err := fx.PlanDiff("p-draft-mgr-bb-1")
 	require.NoError(t, err)
 	assert.Contains(t, diff, "+changed")
+
+	// A block nested in a list, indented four, is a quote too.
+	text = "# Plan\n\n- quoted:\n\n    " + fence + "\n" + testJoinMarker + "\n    " + fence + "\n\nafter the quote\n\n## Stories\n\n" + testJoinMarker + "\n"
+	require.NoError(t, os.WriteFile(plan, []byte(text), 0o600))
+	require.NoError(t, fx.KeepPlan("p-draft-mgr-bb-2"))
+	require.NoError(t, os.WriteFile(plan, []byte(strings.Replace(text, "after the quote", "changed", 1)), 0o600))
+	diff, err = fx.PlanDiff("p-draft-mgr-bb-2")
+	require.NoError(t, err)
+	assert.Contains(t, diff, "+changed")
 }
 
 // DropPlanEdit saves the whole diff from the copy to now, restores the copy,
@@ -359,6 +368,14 @@ func TestDraftFX_StampRefusals(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(got), "**Design stage:** quoted\n"+fence, "the quoted line is left")
 	assert.Contains(t, string(got), "**Design stage:** real\n\n## Stories\n")
+
+	indented := "# Plan\n\n- quoted:\n\n    " + fence + "\n**Design stage:** quoted\n## Stories\n    " + fence + "\n\n## Stories\n"
+	require.NoError(t, os.WriteFile(plan, []byte(indented), 0o600))
+	_, err = fx.Stamp("**Design stage:** real")
+	require.NoError(t, err)
+	got, err = os.ReadFile(plan)
+	require.NoError(t, err)
+	assert.Equal(t, strings.TrimSuffix(indented, "## Stories\n")+"**Design stage:** real\n\n## Stories\n", string(got), "a block indented in a list is a quote too")
 
 	headless := "# Plan\n\nno stories heading\n"
 	require.NoError(t, os.WriteFile(plan, []byte(headless), 0o600))
@@ -536,6 +553,11 @@ func TestDraftFX_Price(t *testing.T) {
 	assert.Equal(t, flowdraft.Priced{USD: 12.5, WithThinking: 14.25, Skeleton: 1.5, Risk: 2.25, Manager: 0.75, Recon: 0.5, Premise: 0.25,
 		Forms: []flowdraft.FormCost{{Form: "full", Stories: 2, USD: 8}, {Form: "mechanical", Stories: 1, USD: 1.5}}}, p)
 	assert.Equal(t, []string{"costs p-draft"}, tools.calls, "the draft's own id")
+
+	tools.costs = `{"total": {"usd": 12.5}, "unpriced_models": ["claude-x-9"]}`
+	p, err = fx.Price()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"claude-x-9"}, p.UnpricedModels)
 
 	tools.costs = "not json"
 	_, err = fx.Price()

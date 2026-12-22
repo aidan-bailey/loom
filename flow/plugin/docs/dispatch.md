@@ -175,12 +175,13 @@ of opening lines a draft copied is dropped, with a note). It writes
 `D/join.json`: each story's `start`, `lines`, and `entry`, the plan lines of
 its opening lines. Joining twice
 gives the same file. The join reads the story list only from above the marker,
-doesn't take `STATE.md` for a draft, and fails on a missing or unlisted draft
-and on a draft that holds the marker line outside a fence (a draft quotes it
-inside one). Nothing edits a joined story in the plan file. The checks cite
-plan lines and a fixer works in its draft, so the draft engine converts: draft
-line = plan line − the story's `start` in `join.json` + 1. A finding inside a
-story's `entry` lines is the entry's, which the manager amends.
+doesn't take `STATE.md` for a draft, and fails on a missing or unlisted draft,
+on a draft that holds the marker line outside a fence (a draft quotes it
+inside one) and on a draft whose code fence never closes. Nothing edits a
+joined story in the plan file. The checks cite plan lines and a fixer works in
+its draft, so the draft engine converts: draft line = plan line − the story's
+`start` in `join.json` + 1. A finding inside a story's `entry` lines is the
+entry's, which the manager amends.
 
 ### Contracts between stories
 

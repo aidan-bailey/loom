@@ -110,7 +110,8 @@ PART_RE = re.compile(r"^\*\*Part:\*\*\s*(.*)$")
 PART_VALUE_RE = re.compile(r"^(\d+) of (\d+)\.?$")
 PARALLEL_RE = re.compile(r"^\*\*Parallel:\*\*\s*(.*)$")
 PAIR_RE = re.compile(r"^([^\s+,]+)\s*\+\s*([^\s+,]+)$")
-FENCE_RE = re.compile(r"^\s*(```|~~~)")
+# A line that may open or close a code block: its indent, its run of one fence character, and the text after it.
+FENCE_LINE_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)")
 CODE_RE = re.compile(r"`([^`]+)`")
 FAILS_WITHOUT_RE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?Fails without:(?:\*\*)?\s*(.*)$")
 IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
@@ -200,27 +201,70 @@ class Story:
         return (value.group(2) or "").strip() if value else ""
 
 
+NEVER_CLOSES = "the code fence opened here never closes"
+
+
+class Fences:
+    """Which lines of a document are code, by the Markdown rule both the plan tools and the board follow.
+
+    A block opens on three or more backticks or tildes at any indent, with an info string after them that holds no
+    backtick when the fence is of backticks. It closes on the same character, at least as long, indented at most
+    three columns more than the opener (a tab counts four), with only white space after it. The board's half is
+    internal/flowcore/fences.go: change both, and flow/testdata/fences.md, which both read.
+    """
+
+    def __init__(self) -> None:
+        # The line that opened the block being read, None outside one.
+        self.line: int | None = None
+        # That line's first info word, lower case, "" for none.
+        self.word = ""
+        self._mark = ""
+        self._indent = 0
+
+    def read(self, n: int, line: str) -> str:
+        """What line n is, given the lines before it: "open", "code", "close" or "text"."""
+        fence = FENCE_LINE_RE.match(line)
+        mark, rest = (fence.group(2), fence.group(3)) if fence else ("", "")
+        indent = sum(4 if ch == "\t" else 1 for ch in fence.group(1)) if fence else 0
+        if self.line is None:
+            if not mark or (mark[0] == "`" and "`" in rest):
+                return "text"
+            words = rest.split()
+            self.line, self.word = n, words[0].lower() if words else ""
+            self._mark, self._indent = mark, indent
+            return "open"
+        if mark.startswith(self._mark) and indent <= self._indent + 3 and not rest.strip(" \t\r\n\v\f"):
+            self.line, self.word = None, ""
+            return "close"
+        return "code"
+
+
+def unclosed(text: str) -> int | None:
+    """The line of the code fence still open at the end of text, None when every fence closes."""
+    fences = Fences()
+    for n, line in enumerate(text.split("\n"), 1):
+        fences.read(n, line)
+    return fences.line
+
+
 def parse(text: str) -> tuple[list[Story], list[str], str | None]:
-    """Split a plan into stories, reading header fields up to each story's first task."""
+    """Split a plan into stories, reading header fields up to each story's first task; a fence that never closes, which
+    hides every line below it, is the first problem."""
     stories: list[Story] = []
     problems: list[str] = []
     spec: str | None = None
     current: Story | None = None
     in_header = False
-    fenced = False
+    fences = Fences()
     lines = text.splitlines()
     for n, line in enumerate(lines, 1):
-        if FENCE_RE.match(line):
-            fenced = not fenced
-            if fenced and current is not None:
-                info = line.strip().lstrip("`~").split()
-                current.blocks.append((n, info[0].lower() if info else "", []))
-            continue
-        if fenced:
-            if current is not None:
+        state = fences.read(n, line)
+        if state != "text":
+            if current is not None and state == "open":
+                current.blocks.append((n, fences.word, []))
+            elif current is not None and state == "code":
                 current.code.append((n, line))
-                if current.blocks:
-                    current.blocks[-1][2].append((n, line))
+                current.blocks[-1][2].append((n, line))
             continue
         if current is not None and not H2_RE.match(line):
             current.prose.append((n, line))
@@ -250,16 +294,16 @@ def parse(text: str) -> tuple[list[Story], list[str], str | None]:
                 current.fields[header.group(1)] = header.group(2).strip()
     if current is not None:
         current.end = len(lines)
+    if fences.line is not None:
+        problems.insert(0, f"line {fences.line}: {NEVER_CLOSES}")
     return stories, problems, spec
 
 
 def plan_review_line(text: str) -> int | None:
     """The plan line of the first `**Plan review:**` line before the first story, None when the plan has none."""
-    fenced = False
+    fences = Fences()
     for n, line in enumerate(text.splitlines(), 1):
-        if FENCE_RE.match(line):
-            fenced = not fenced
-        elif not fenced:
+        if fences.read(n, line) == "text":
             if STORY_RE.match(line):
                 return None
             if PLAN_REVIEW_RE.match(line):
@@ -282,11 +326,9 @@ def plan_review_warnings(text: str) -> list[str]:
 def budget_line(text: str) -> tuple[float, float, str] | None:
     """The draft and run figures and the date of the plan's `**Budget:**` line before its first story, None
     when it has none or the line is out of shape (the skeleton check fails that)."""
-    fenced = False
-    for line in text.splitlines():
-        if FENCE_RE.match(line):
-            fenced = not fenced
-        elif not fenced:
+    fences = Fences()
+    for n, line in enumerate(text.splitlines(), 1):
+        if fences.read(n, line) == "text":
             if STORY_RE.match(line):
                 return None
             if BUDGET_LABEL_RE.match(line):
@@ -299,11 +341,9 @@ def budget_line(text: str) -> tuple[float, float, str] | None:
 
 def part_line(text: str) -> str | None:
     """The text of the plan's `**Part:**` line before its first story, None when it has none."""
-    fenced = False
-    for line in text.splitlines():
-        if FENCE_RE.match(line):
-            fenced = not fenced
-        elif not fenced:
+    fences = Fences()
+    for n, line in enumerate(text.splitlines(), 1):
+        if fences.read(n, line) == "text":
             if STORY_RE.match(line):
                 return None
             named = PART_RE.match(line)
@@ -324,12 +364,9 @@ def declared_pairs(text: str) -> tuple[list[tuple[str, str]], list[str]]:
     pairs: list[tuple[str, str]] = []
     problems: list[str] = []
     seen = False
-    fenced = False
+    fences = Fences()
     for n, line in enumerate(text.splitlines(), 1):
-        if FENCE_RE.match(line):
-            fenced = not fenced
-            continue
-        if fenced:
+        if fences.read(n, line) != "text":
             continue
         if STORY_RE.match(line):
             break
@@ -514,8 +551,10 @@ def tree_public(root: Path, names: set[str]) -> set[str]:
         r"pub[[:space:]]+((async|const|unsafe)[[:space:]]+)*(fn|struct|enum|union|trait|type|const|static|mod)"
         r"[[:space:]]+(" + alternatives + r")([^[:alnum:]_]|$)"
     )
+    command = ["git", "-C", str(root), "grep", "-h", "-o", "-E", "-I", pattern, "--", "*.rs"]
     try:
-        done = subprocess.run(["git", "-C", str(root), "grep", "-h", "-o", "-E", "-I", pattern, "--", "*.rs"], capture_output=True, text=True)
+        # The pattern takes the character after the name, which in a file that isn't UTF-8 may be a lone byte.
+        done = subprocess.run(command, capture_output=True, text=True, errors="replace")
     except OSError:
         return set(names)
     if done.returncode not in (0, 1):
@@ -789,14 +828,12 @@ def pair_problems(stories: list[Story], pairs: list[tuple[str, str]], exclusive:
 def head_lines(text: str) -> list[tuple[int, str]]:
     """The plan's lines outside fences above its join marker, or above its first `## Story` heading, as (line number, line)."""
     out: list[tuple[int, str]] = []
-    fenced = False
-    for i, line in enumerate(text.split("\n")):
-        if FENCE_RE.match(line):
-            fenced = not fenced
-        elif not fenced:
+    fences = Fences()
+    for n, line in enumerate(text.split("\n"), 1):
+        if fences.read(n, line) == "text":
             if line.startswith(JOIN_MARKER_START) or STORY_RE.match(line):
                 break
-            out.append((i + 1, line))
+            out.append((n, line))
     return out
 
 
@@ -922,8 +959,8 @@ def main(argv: list[str]) -> int:
     for arg in argv:
         try:
             text = Path(arg).read_text()
-        except OSError as err:
-            print(f"FAIL [plan] {arg}: {err.strerror}")
+        except (OSError, UnicodeDecodeError) as err:
+            print(f"FAIL [plan] {arg}: {getattr(err, 'strerror', None) or err}")
             failed = True
             continue
         problem = repo_problem(Path(arg))

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/stretchr/testify/assert"
@@ -533,4 +534,18 @@ func TestFlowGates_RunArgsAndSlug(t *testing.T) {
 // verdicts this package writes.
 func TestGateFailing_IsTheCLIsVerdicts(t *testing.T) {
 	assert.Equal(t, []string{verdictFail, verdictKilled, verdictInfra, verdictVacuous}, flowrun.GateFailing())
+}
+
+func TestJudgeStep_ACrashedVacuousCheckIsInfraOnOneLine(t *testing.T) {
+	root, _ := stubFlowRoot(t, map[string]stubScript{"flowconf.py": {errOut: trace, code: 1}})
+	dir := t.TempDir()
+	output := filepath.Join(dir, "output.log")
+	require.NoError(t, os.WriteFile(output, []byte("ok\n"), 0o600))
+
+	var st gateStep
+	judgeStep(scriptConf{root: root}, filepath.Join(dir, "logs", "1.log"), &st, core.JobView{ID: 1, State: sched.Done, LogPath: output})
+
+	assert.Equal(t, verdictInfra, st.Verdict)
+	assert.Contains(t, st.Why, "ValueError: bad byte")
+	assert.NotContains(t, st.Why, "\n")
 }

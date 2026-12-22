@@ -47,7 +47,9 @@ names the session of an agent run whose record has none yet. `design` prices the
 transcripts in the worktree's project dir that wrote SPEC with a request in the window, up to the commit that
 added PLAN; for a later part of an epic (PLAN's `**Part:** N of M`, N above 1) the window opens at the previous
 part's last commit to its plan, and the sessions earlier parts' Design stage lines and run records name are left
-out; its `builder_check` prices those sessions' builder check subagents apart from the total. `epic` prints a row per part of SPEC's epic (design, draft and run cost, plan lines, $ per 1,000
+out; its `builder_check` prices those sessions' builder check subagents apart from the total.
+A model with no row in prices.toml adds no cost: `run --json`, `draft --json` and `design` name it in
+`unpriced_models`, and the reports and `design`'s text say their figure is partial. `epic` prints a row per part of SPEC's epic (design, draft and run cost, plan lines, $ per 1,000
 lines) and the total, from the plans' Part and Design stage lines and the run records' Part lines.
 
 The daemon ports the `session` counting to Go in session/costs, kept equal by TestFile_MatchesTheScript.
@@ -64,6 +66,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
@@ -158,6 +161,16 @@ def price_of(model: str) -> tuple[str, tuple[float, ...]] | None:
         if model.startswith(name):
             return name, prices
     return None
+
+
+def unpriced_names(models: Iterable[str]) -> list[str]:
+    """The models among these with no row in prices.toml, sorted."""
+    return sorted({model for model in models if price_of(model) is None})
+
+
+def partial_mark(unpriced: list[str]) -> str:
+    """What follows a logged figure that lacks the cost of these models' requests; "" when it lacks none."""
+    return f" (partial: no price for {', '.join(unpriced)})" if unpriced else ""
 
 
 def is_long_prompt(model: str, prompt: int) -> bool:
@@ -513,6 +526,7 @@ def figures_and_state(run: str, hints: dict[str, str], kind: str = "runs") -> tu
     st, managers, agents = run_inputs(run, hints, kind)
     since, until = parse_time(st.get("start")), parse_time(st.get("end"))
     total = Usage()
+    used_models: set[str] = set()
     mans = []
     for label, sid, own in managers:
         summed, models = Usage(), set()
@@ -521,6 +535,7 @@ def figures_and_state(run: str, hints: dict[str, str], kind: str = "runs") -> tu
             summed.add(usage)
             models |= used
         total.add(summed)
+        used_models |= models
         mans.append({"name": label, "role": "manager", "session": sid, "model": ", ".join(sorted(models)), **usd_cells(summed)})
     rows = []
     for name, role, path, status in agents:
@@ -528,10 +543,11 @@ def figures_and_state(run: str, hints: dict[str, str], kind: str = "runs") -> tu
         if path is not None:
             usage, models, _ = transcript_usage(path, since, until)
             total.add(usage)
+            used_models |= models
             row.update(model=", ".join(sorted(models)), **usd_cells(usage))
         rows.append(row)
     return {"run": run, "since": st.get("start"), "until": st.get("end"), "agents": rows,
-            "managers": mans, "total": usd_cells(total)}, st
+            "managers": mans, "total": usd_cells(total), "unpriced_models": unpriced_names(used_models)}, st
 
 
 def run_json(run: str, hints: dict[str, str], kind: str = "runs") -> str:
@@ -675,7 +691,8 @@ def design_json(spec: str, plan: str | None) -> dict:
     wrote the spec, each priced from its first request up to the commit that added the plan (now while it isn't
     committed). For a later part of an epic (the spec-splitting spec, §7) the window opens at the previous part's
     last commit to its plan, and the sessions earlier parts name are left out. `builder_check` prices those sessions'
-    builder check subagents (BUILDER_CHECKS) over the same window, apart: `total` is the main transcripts' alone."""
+    builder check subagents (BUILDER_CHECKS) over the same window, apart: `total` is the main transcripts' alone,
+    and each names in `unpriced_models` the models its own figure lacks."""
     top = toplevel()
     target = (top / spec).resolve()
     until = None
@@ -688,21 +705,27 @@ def design_json(spec: str, plan: str | None) -> dict:
     spellings = {str(top), os.getcwd(), os.path.realpath(top), os.path.realpath(os.getcwd())}
     projects = sorted({projects_root() / re.sub(r"[^A-Za-z0-9]", "-", s) for s in spellings})
     sessions, total, builder = [], Usage(), Usage()
+    used_models: set[str] = set()
+    builder_models: set[str] = set()
     for project in projects:
         for path in sorted(project.glob("*.jsonl")):
             if path.stem in excluded or not wrote(path, target):
                 continue
-            usage, _, _ = transcript_usage(path, since, until)
+            usage, models, _ = transcript_usage(path, since, until)
             if not usage.requests:
                 continue  # it wrote the spec, but outside this design's window
             total.add(usage)
+            used_models |= models
             sessions.append({"session": path.stem, **usd_cells(usage)})
             for kind, _, sub, _ in subagent_entries(path):
                 if kind in BUILDER_CHECKS:
-                    builder.add(transcript_usage(sub, since, until)[0])
+                    usage, models, _ = transcript_usage(sub, since, until)
+                    builder.add(usage)
+                    builder_models |= models
     return {"spec": spec, "since": since.isoformat() if since else None, "until": until.isoformat() if until else None,
             "excluded": sorted(excluded), "note": note, "sessions": sessions, "total": usd_cells(total),
-            "builder_check": usd_cells(builder)}
+            "unpriced_models": unpriced_names(used_models),
+            "builder_check": {**usd_cells(builder), "unpriced_models": unpriced_names(builder_models)}}
 
 
 def epic_report(spec: str) -> tuple[str, int]:
@@ -916,9 +939,12 @@ def agents_report(title: str, entries: list[tuple[str, str, Path, bool]], since:
     lines += ["", "### Cost by type", "", f"| Type | Agents | {USAGE_HEADER} |", "|---|---:|" + "---:|" * USAGE_COLUMNS]
     for kind, (count, usage) in sorted(by_type.items(), key=lambda kv: -kv[1][1].usd):
         lines.append(f"| {kind} | {count} | " + " | ".join(usage_cells(usage)) + " |")
-    lines.append(f"| **Total** | {len(agents)} | " + " | ".join(usage_cells(total)) + " |")
-    if total.unpriced:
-        lines += ["", f"{total.unpriced} requests used a model with no price in prices.toml; their cost is missing."]
+    unpriced = unpriced_names(model for _, _, _, models, _ in agents for model in models)
+    label = "**Total (partial)**" if unpriced else "**Total**"
+    lines.append(f"| {label} | {len(agents)} | " + " | ".join(usage_cells(total)) + " |")
+    if unpriced:
+        lines += ["", f"{total.unpriced} requests used {', '.join(unpriced)}, with no price in prices.toml; "
+                  "their cost is missing."]
     if total.output_estimated:
         lines += ["", f"Output for {total.output_estimated} requests is estimated from their visible text at "
                   f"{CHARS_PER_TOKEN} characters a token: their transcripts log output only as the reply starts. "
@@ -1176,9 +1202,10 @@ def main(argv: list[str]) -> int:
         if args.json:
             print(json.dumps(data, sort_keys=True))
         else:
-            print(f"design {args.spec}: {len(data['sessions'])} sessions, ${data['total']['usd']:.2f} logged, "
-                  f"${data['total']['usd_incl_est']:.2f} with estimated thinking")
-            print(f"builder check: ${data['builder_check']['usd']:.2f} logged")
+            check = data["builder_check"]
+            print(f"design {args.spec}: {len(data['sessions'])} sessions, ${data['total']['usd']:.2f} logged"
+                  f"{partial_mark(data['unpriced_models'])}, ${data['total']['usd_incl_est']:.2f} with estimated thinking")
+            print(f"builder check: ${check['usd']:.2f} logged{partial_mark(check['unpriced_models'])}")
             if data["note"]:
                 print(f"note: {data['note']}")
         return 0

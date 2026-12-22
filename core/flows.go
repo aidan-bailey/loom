@@ -74,7 +74,7 @@ type flowState struct {
 	looked  bool   // a look has been delivered
 	jobsKey string // flowJobKeys' entry at the last look
 	priced  map[string]pricedRun
-	design  map[string]float64 // by spec, once its plan is committed
+	design  map[string]flowview.DesignCost // by spec, once its plan is committed
 	// resumed is the engine jobs the daemon started its automatic resume for
 	// (by id), so it runs once per engine job (core/flow_cards.go).
 	resumed map[int64]bool
@@ -115,7 +115,7 @@ func (m *Model) flowsOf(id InstanceID) *flowState {
 	}
 	fs, ok := m.flows[id]
 	if !ok {
-		fs = &flowState{priced: map[string]pricedRun{}, design: map[string]float64{}}
+		fs = &flowState{priced: map[string]pricedRun{}, design: map[string]flowview.DesignCost{}}
 		m.flows[id] = fs
 	}
 	return fs
@@ -354,7 +354,7 @@ type flowReadResult struct {
 	run    string
 	priced *pricedRun // a new pricing to keep; nil when the cache answered
 	spec   string
-	design *float64 // a design figure to keep, nil for none
+	design *flowview.DesignCost // a design figure to keep, nil for none
 	err    error
 }
 
@@ -388,7 +388,7 @@ type flowReadInput struct {
 	env                           []string
 	envErr                        error
 	priced                        map[string]pricedRun
-	design                        map[string]float64
+	design                        map[string]flowview.DesignCost
 	times                         map[sched.JobID]JobTimes
 	logs                          map[sched.JobID]string
 	now                           time.Time
@@ -402,8 +402,8 @@ func clonePriced(in map[string]pricedRun) map[string]pricedRun {
 	return out
 }
 
-func cloneDesign(in map[string]float64) map[string]float64 {
-	out := make(map[string]float64, len(in))
+func cloneDesign(in map[string]flowview.DesignCost) map[string]flowview.DesignCost {
+	out := make(map[string]flowview.DesignCost, len(in))
 	for k, v := range in {
 		out[k] = v
 	}
@@ -435,7 +435,7 @@ func readFlowJob(id InstanceID, in flowReadInput) any {
 			res.run, res.priced = d.Run, &pricedRun{key: pk, at: in.now, p: p, err: perr}
 		}
 	}
-	var design *float64
+	var design *flowview.DesignCost
 	if d.Spec != "" {
 		if v, ok := in.design[d.Spec]; ok {
 			design = &v
@@ -534,9 +534,9 @@ func priceRun(in flowReadInput, d flowview.FlowDetail) (*flowview.Priced, string
 }
 
 // priceDesign runs `loom flow costs design <spec> --plan <plan> --json`.
-func priceDesign(in flowReadInput, d flowview.FlowDetail) (float64, bool) {
+func priceDesign(in flowReadInput, d flowview.FlowDetail) (flowview.DesignCost, bool) {
 	if in.envErr != nil {
-		return 0, false
+		return flowview.DesignCost{}, false
 	}
 	args := []string{"design", d.Spec, "--json"}
 	if d.Plan != d.Spec {
@@ -545,18 +545,19 @@ func priceDesign(in flowReadInput, d flowview.FlowDetail) (float64, bool) {
 	out, err := runFlowCosts(in.worktree, in.env, args...)
 	if err != nil {
 		log.DebugKV("core.flows.design_price_failed", "spec", d.Spec, "err", err.Error())
-		return 0, false
+		return flowview.DesignCost{}, false
 	}
 	var v struct {
 		Sessions []json.RawMessage `json:"sessions"`
 		Total    struct {
 			USD float64 `json:"usd"`
 		} `json:"total"`
+		UnpricedModels []string `json:"unpriced_models"`
 	}
 	if json.Unmarshal(out, &v) != nil || len(v.Sessions) == 0 {
-		return 0, false
+		return flowview.DesignCost{}, false
 	}
-	return v.Total.USD, true
+	return flowview.DesignCost{USD: v.Total.USD, UnpricedModels: v.UnpricedModels}, true
 }
 
 // designDone reports whether d's design stage is done: its figure can't

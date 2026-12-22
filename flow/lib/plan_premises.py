@@ -26,7 +26,12 @@ Flags, per story:
            text in a file) whose name a generated file already declares: a
            generator that gathers every module's types into one file (the
            profile's `generated` globs) writes both names there, and they
-           clash. premise-check decides whether the new type reaches it.
+           clash. premise-check decides whether the new type reaches it. A
+           TypeScript or JavaScript block (its fence's first word, else its
+           file's extension) is compared only with generated TypeScript and
+           JavaScript; any other block with every generated file. Third-party
+           code (a top-level `vendor/` or `third_party/`, any `node_modules/`)
+           is not compared.
 
 Not flagged, only counted: "current" blocks found away from the lines the plan
 names (developers find a block by its text), and prose paths outside the
@@ -52,9 +57,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_plan import CODE_RE, FENCE_RE, H2_RE, STORY_RE, TASK_RE, repo_root  # noqa: E402
+from check_plan import CODE_RE, H2_RE, STORY_RE, TASK_RE, Fences, repo_root  # noqa: E402
 from flowconf import COMMON_LOCKFILES, FlowError, glob_match, optional_profile  # noqa: E402
-from langs import COMMON_NAMES, DEF_RES, EXTENSIONS  # noqa: E402
+from langs import COMMON_NAMES, DEF_RES, EXTENSIONS, is_script  # noqa: E402
 
 FILES_ITEM_RE = re.compile(r"^\s*[-*]\s+(Create|Modify|Test|Delete)\b[^:`]*:\s*(.*)$")
 STORY_FILES_RE = re.compile(r"^\s*[-*]\s+\*\*Files:\*\*\s*(.*)$")
@@ -72,6 +77,8 @@ TYPE_RES = (
     re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|union|trait|type)\s+(\w+)"),
     re.compile(r"^(?:export\s+)?(?:declare\s+)?(?:const\s+)?(?:abstract\s+)?(?:type|interface|enum|class)\s+([\w$]+)"),
 )
+# Top-level directories of other projects' code, which no generator of this repo writes into.
+THIRD_PARTY_DIRS = frozenset({"vendor", "third_party"})
 # A rewrapped block must squeeze to at least this many characters to match: `}` is everywhere.
 MIN_SQUEEZED = 40
 
@@ -132,7 +139,8 @@ class Tree:
 
     def _git(self, *args: str) -> str:
         return subprocess.run(
-            ["git", "-C", str(self.root), *args], capture_output=True, text=True, check=True
+            # Under core.quotePath=false a name that isn't UTF-8 comes as its own bytes.
+            ["git", "-C", str(self.root), *args], capture_output=True, text=True, errors="replace", check=True
         ).stdout
 
     def resolve(self, path: str) -> list[str]:
@@ -146,7 +154,11 @@ class Tree:
         if path not in self._cache:
             try:
                 if self.rev:
-                    text = self._git("show", f"{self.rev}:{path}")
+                    # Bytes, decoded as the working tree's reader does: a binary file (an image a
+                    # generated glob covers) is not UTF-8, and a strict decode would end the run.
+                    text = subprocess.run(
+                        ["git", "-C", str(self.root), "show", f"{self.rev}:{path}"], capture_output=True, check=True
+                    ).stdout.decode(errors="replace")
                 else:
                     text = (self.root / path).read_text(errors="replace")
                 self._cache[path] = text.splitlines()
@@ -214,6 +226,15 @@ def type_names(lines: list[str], top_only: bool) -> dict[str, int]:
                 names.setdefault(match.group(1), n)
                 break
     return names
+
+
+def third_party(path: str) -> bool:
+    parts = path.split("/")
+    return parts[0] in THIRD_PARTY_DIRS or "node_modules" in parts
+
+
+def extension(path: str) -> str:
+    return posixpath.splitext(path)[1][1:]
 
 
 def definition_line(lines: list[str], name: str) -> int | None:
@@ -302,11 +323,9 @@ class Plan:
 def gather(text: str, ignored: Callable[[str], bool]) -> Plan:
     plan = Plan(text.splitlines())
     sid: str | None = None
-    fenced = False
+    fences = Fences()
     for n, line in enumerate(plan.lines, 1):
-        if FENCE_RE.match(line):
-            fenced = not fenced
-        elif not fenced:
+        if fences.read(n, line) == "text":
             story = STORY_RE.match(line)
             if story:
                 sid = story.group(1)
@@ -381,24 +400,25 @@ class Walker:
         return self.task_paths[0] if len(self.task_paths) == 1 else None
 
     def walk(self) -> None:
-        fenced, block, start, intro, lang = False, [], 0, "", ""
+        fences = Fences()
+        block, start, intro, lang = [], 0, "", ""
         for n, line in enumerate(self.plan.lines, 1):
             scoped = self.in_scope(n)
-            if FENCE_RE.match(line):
-                if not fenced:
-                    fenced, block, start, lang = True, [], n, line.strip()[3:].strip()
-                    back = n - 2
-                    while back >= 0 and not self.plan.lines[back].strip():
-                        back -= 1
-                    intro = self.plan.lines[back].strip() if back >= 0 else ""
-                    continue
-                fenced = False
+            state = fences.read(n, line)
+            if state == "open":
+                block, start, lang = [], n, fences.word
+                back = n - 2
+                while back >= 0 and not self.plan.lines[back].strip():
+                    back -= 1
+                intro = self.plan.lines[back].strip() if back >= 0 else ""
+                continue
+            if state == "close":
                 kind = self.kind_of(intro)
                 self.pending = self.on_block(start, intro, block, kind, lang) if scoped else None
                 if kind != "current":
                     self.added.append(block)
                 continue
-            if fenced:
+            if state == "code":
                 block.append(line)
                 continue
             if TASK_RE.match(line) or H2_RE.match(line):
@@ -448,7 +468,7 @@ class Checker(Walker):
         super().__init__(plan, tree, wanted)
         self.verbose = verbose
         self.generated = generated
-        self._generated_types: dict[str, tuple[str, int]] | None = None
+        self._generated_types: dict[str, list[tuple[str, int]]] | None = None
         self.planned_top = {p.split("/", 1)[0] for p in self.planned}
         self.reports = {sid: StoryReport(sid, line) for sid, line in plan.stories}
         self.preamble = StoryReport("preamble", 1)
@@ -497,24 +517,25 @@ class Checker(Walker):
         if kind == "current":
             return self.check_current(report, start, intro, block)
         if kind in ("replace", "add", "new"):
-            self.check_generated(report, start, intro, block, kind)
+            self.check_generated(report, start, intro, block, kind, lang)
         if kind in ("replace", "add"):
             self.check_addition(report, start, intro, block, kind)
         return None
 
-    def generated_types(self) -> dict[str, tuple[str, int]]:
-        """Each type the tree's generated files declare (the profile's `generated` globs, lockfiles aside), with its file and line."""
+    def generated_types(self) -> dict[str, list[tuple[str, int]]]:
+        """Each type the tree's generated files declare (the profile's `generated` globs, lockfiles and
+        third-party code aside), with every file and line declaring it, in path order."""
         if self._generated_types is None:
-            found: dict[str, tuple[str, int]] = {}
+            found: dict[str, list[tuple[str, int]]] = {}
             for path in sorted(self.tree.paths):
-                if posixpath.basename(path) in COMMON_LOCKFILES or not glob_match(path, self.generated):
+                if posixpath.basename(path) in COMMON_LOCKFILES or third_party(path) or not glob_match(path, self.generated):
                     continue
                 for name, at in type_names(self.tree.lines(path) or [], top_only=False).items():
-                    found.setdefault(name, (path, at))
+                    found.setdefault(name, []).append((path, at))
             self._generated_types = found
         return self._generated_types
 
-    def check_generated(self, report: StoryReport, start: int, intro: str, block: list[str], kind: str) -> None:
+    def check_generated(self, report: StoryReport, start: int, intro: str, block: list[str], kind: str, lang: str) -> None:
         """A block a step adds: does it declare a type whose name a generated file already declares?"""
         if not self.generated:
             return
@@ -523,11 +544,15 @@ class Checker(Walker):
             return
         replaced = self.pending[0] if kind == "replace" and self.pending else set()
         known = self.generated_types()
-        clashes = [
-            f"`{name}` ({known[name][0]}:{known[name][1]})"
-            for name in type_names(block, top_only=True)
-            if name not in replaced and name in known
-        ]
+        script = is_script(lang or extension(target or ""))
+        clashes = []
+        for name in type_names(block, top_only=True):
+            if name in replaced:
+                continue
+            # A TypeScript or JavaScript name reaches only a generator's TypeScript and JavaScript.
+            found = [(path, at) for path, at in known.get(name, []) if not script or is_script(extension(path))]
+            if found:
+                clashes.append(f"`{name}` ({found[0][0]}:{found[0][1]})")
         if clashes:
             report.flags.append(Flag(start, "generated", f"adds {', '.join(clashes)}, already declared in a generated file"))
 
@@ -606,8 +631,8 @@ def main(argv: list[str]) -> int:
         return 2 if err.code else 0
     try:
         text = args.plan.read_text()
-    except OSError as err:
-        print(f"plan_premises: {args.plan}: {err.strerror}", file=sys.stderr)
+    except (OSError, UnicodeDecodeError) as err:
+        print(f"plan_premises: {args.plan}: {getattr(err, 'strerror', None) or err}", file=sys.stderr)
         return 2
     try:
         root = repo_root(args.plan)

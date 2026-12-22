@@ -265,6 +265,48 @@ func TestReadFlow_PricesAgainOnlyWhenTheAgentsMovedOrTimePassed(t *testing.T) {
 	assert.Equal(t, 2, runs(), "an agent runs, and flowPriceEvery has passed")
 }
 
+// The design session's and the run's models with no price reach the board,
+// the design's from the cache too once its plan is committed; a pricer's
+// output without the key names none.
+func TestReadFlow_TheCostsNameTheModelsWithNoPrice(t *testing.T) {
+	read := func(t *testing.T, design, run string) (FlowView, FlowView, int) {
+		f := newFlowFixture(t)
+		boardFixture(t, f)
+		board := flowview.FlowDetail{
+			Summary: flowview.Summary{Plan: "docs/p.md", Spec: "docs/s-design.md", Kind: flowview.KindRun, Run: "r", Status: flowrun.Running},
+			Stages:  []flowview.Stage{{Name: flowview.StageDesign, State: flowview.StateDone}},
+		}
+		swap(t, &detailFlow, func(worktree, base, records, plan string) (flowview.FlowDetail, error) { return board, nil })
+		designs := 0
+		swap(t, &runFlowCosts, func(dir string, env []string, args ...string) ([]byte, error) {
+			if args[0] == "design" {
+				designs++
+				return []byte(design), nil
+			}
+			return []byte(run), nil
+		})
+		f.m.ReadFlow(f.id, "docs/p.md", 1)
+		first := replyFor(t, f.pump(t), 1)
+		require.NoError(t, first.Err)
+		f.m.ReadFlow(f.id, "docs/p.md", 2)
+		second := replyFor(t, f.pump(t), 2)
+		require.NoError(t, second.Err)
+		return first.Flow, second.Flow, designs
+	}
+	first, second, designs := read(t,
+		`{"sessions": [{"session": "x"}], "total": {"usd": 3.14}, "unpriced_models": ["claude-y-9"], "builder_check": {"unpriced_models": ["claude-z-9"]}}`,
+		`{"run": "r", "total": {"usd": 1.75}, "unpriced_models": ["claude-x-9"]}`)
+	require.Equal(t, 1, designs, "the second read takes the design figure from the cache")
+	assert.Equal(t, []string{"claude-x-9", "claude-y-9"}, first.Costs.UnpricedModels)
+	assert.Equal(t, []string{"claude-x-9", "claude-y-9"}, second.Costs.UnpricedModels)
+	require.NotNil(t, second.Costs.Design)
+	assert.InDelta(t, 3.14, *second.Costs.Design, 1e-9)
+
+	first, second, _ = read(t, `{"sessions": [{"session": "x"}], "total": {"usd": 3.14}}`, `{"run": "r", "total": {"usd": 1.75}}`)
+	assert.Empty(t, first.Costs.UnpricedModels)
+	assert.Empty(t, second.Costs.UnpricedModels)
+}
+
 // A draft is priced by `loom flow costs draft <id> --json`, with no --session
 // arguments (the command takes none), and priced again when its phase or its
 // rows moved or, while it runs, flowPriceEvery passed: a draft's detail has no

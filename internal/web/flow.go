@@ -223,21 +223,24 @@ type flowOtherJSON struct {
 
 // flowCostsJSON is the cost box (flowview.Costs), at API list prices.
 type flowCostsJSON struct {
-	Spent      float64            `json:"spent"`
-	ByStory    map[string]float64 `json:"by_story"`
-	ByAgent    map[string]float64 `json:"by_agent"`
-	ByRole     map[string]float64 `json:"by_role"`
-	Unpriced   []string           `json:"unpriced"`
-	Design     *float64           `json:"design"`
-	Draft      *float64           `json:"draft"`
-	Flow       float64            `json:"flow"`
-	FlowParts  int                `json:"flow_parts"`
-	Projection *float64           `json:"projection"`
-	Why        string             `json:"why"`
-	Past       []float64          `json:"past"`
-	Median     *float64           `json:"median"`
-	This       *float64           `json:"this"`
-	Error      string             `json:"error"`
+	Spent    float64            `json:"spent"`
+	ByStory  map[string]float64 `json:"by_story"`
+	ByAgent  map[string]float64 `json:"by_agent"`
+	ByRole   map[string]float64 `json:"by_role"`
+	Unpriced []string           `json:"unpriced"`
+	// UnpricedModels is the models with no price; Unpriced is the agents
+	// with no figure yet.
+	UnpricedModels []string  `json:"unpriced_models"`
+	Design         *float64  `json:"design"`
+	Draft          *float64  `json:"draft"`
+	Flow           float64   `json:"flow"`
+	FlowParts      int       `json:"flow_parts"`
+	Projection     *float64  `json:"projection"`
+	Why            string    `json:"why"`
+	Past           []float64 `json:"past"`
+	Median         *float64  `json:"median"`
+	This           *float64  `json:"this"`
+	Error          string    `json:"error"`
 }
 
 // flowJSON is GET …/flow: the board.
@@ -352,7 +355,7 @@ func storyOf(s flowview.StoryView, times map[sched.JobID]core.JobTimes) flowStor
 func costsOf(c flowview.Costs) flowCostsJSON {
 	out := flowCostsJSON{
 		Spent: c.Spent, ByStory: c.ByStory, ByAgent: c.ByAgent, ByRole: c.ByRole, Unpriced: c.Unpriced,
-		Design: c.Design, Draft: c.Draft, Flow: c.Flow, FlowParts: c.FlowParts, Projection: c.Projection, Why: c.Why,
+		UnpricedModels: listOf(c.UnpricedModels), Design: c.Design, Draft: c.Draft, Flow: c.Flow, FlowParts: c.FlowParts, Projection: c.Projection, Why: c.Why,
 		Past: c.Compare.Past, Median: c.Compare.Median, This: c.Compare.This, Error: c.Error,
 	}
 	if out.Unpriced == nil {

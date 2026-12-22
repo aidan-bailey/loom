@@ -90,6 +90,14 @@ func TestSummaryText_SaysNoneForWhatIsEmpty(t *testing.T) {
 		"Cost: $5.50.\n", text)
 }
 
+func TestSummaryText_NamesTheModelsItHasNoPriceFor(t *testing.T) {
+	st := docState()
+	st.Summary = Summary{USD: 20, UnpricedModels: []string{"claude-x-9"}}
+	assert.Contains(t, SummaryText(st), "Cost: $20.00 (partial: no price for claude-x-9) against a budget of $43.\n")
+	st.Summary.UnpricedModels = []string{}
+	assert.Contains(t, SummaryText(st), "Cost: $20.00 against a budget of $43.\n")
+}
+
 func TestSummaryText_IsNeverEmpty(t *testing.T) {
 	assert.NotEmpty(t, strings.TrimSpace(SummaryText(&State{})), "`loom flow draft show` prints it for every ended draft")
 }

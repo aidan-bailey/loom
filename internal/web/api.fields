@@ -702,3 +702,4 @@ union DiffAgainst "base"
 union DiffAgainst "head"
 CreateBody.instructions?: string
 LaunchDefaults.instructions: boolean
+FlowCosts.unpriced_models: string[] | null

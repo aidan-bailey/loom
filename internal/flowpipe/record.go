@@ -106,6 +106,9 @@ func Path(stateDir string, id string) string { return filepath.Join(Dir(stateDir
 // CopyDir is the pipeline's flow copy inside a worktree's git dir.
 func CopyDir(gitDir string, id string) string { return filepath.Join(gitDir, "loom-flow", id) }
 
+// IsCopyDir reports whether root is shaped as CopyDir makes one.
+func IsCopyDir(root string) bool { return filepath.Base(filepath.Dir(root)) == "loom-flow" }
+
 // PlainID reports whether id is a non-empty run of ASCII letters, digits, '.',
 // '_' and '-' that does not start with a dot: so it holds no path separator or
 // ':' and is never "." or "..".

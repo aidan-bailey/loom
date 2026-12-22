@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 )
 
@@ -20,6 +21,16 @@ type Priced struct {
 		USD        float64 `json:"usd"`
 		USDInclEst float64 `json:"usd_incl_est"`
 	} `json:"total"`
+	// UnpricedModels is the models with usage and no price, whose cost the
+	// total leaves out; a flow copy from before the key gives none.
+	UnpricedModels []string `json:"unpriced_models"`
+}
+
+// DesignCost is a design session's or a draft's figure and the models it has
+// no price for.
+type DesignCost struct {
+	USD            float64
+	UnpricedModels []string
 }
 
 // PricedAgent is one row of Priced. USD is nil for an agent run no
@@ -54,8 +65,12 @@ type Costs struct {
 	ByAgent  map[string]float64 // agent run name
 	ByRole   map[string]float64 // role; the manager sessions as "manager"
 	Unpriced []string           // agent runs with no figure yet
-	Design   *float64           // the design session's, nil when not priced
-	Draft    *float64           // the **Design stage:** line's, nil when the plan has none
+	// UnpricedModels is the models with no price, the design session's, the
+	// run's or draft's and the **Design stage:** line's together, sorted, each
+	// once.
+	UnpricedModels []string
+	Design         *float64 // the design session's, nil when not priced
+	Draft          *float64 // the **Design stage:** line's, nil when the plan has none
 	// Flow is design + draft + run, over the FlowParts of them that have
 	// a figure.
 	Flow       float64
@@ -77,10 +92,18 @@ type Comparison struct {
 // CostsOf builds the cost box from the board, the pricer's output (nil
 // with perr saying why it failed, or for a flow with no run), the design
 // session's figure and the records of the repo key's past runs.
-func CostsOf(d FlowDetail, p *Priced, perr string, design *float64, history []PastRun, key string) Costs {
-	c := Costs{ByStory: map[string]float64{}, ByAgent: map[string]float64{}, ByRole: map[string]float64{}, Design: design}
-	if usd, ok := designStageUSD(d.Design); ok {
-		c.Draft = &usd
+func CostsOf(d FlowDetail, p *Priced, perr string, design *DesignCost, history []PastRun, key string) Costs {
+	c := Costs{ByStory: map[string]float64{}, ByAgent: map[string]float64{}, ByRole: map[string]float64{}}
+	if design != nil {
+		c.Design = &design.USD
+	}
+	unpriced := []string{}
+	if draft, ok := designStageCost(d.Design); ok {
+		c.Draft = &draft.USD
+		unpriced = append(unpriced, draft.UnpricedModels...)
+	}
+	if design != nil {
+		unpriced = append(unpriced, design.UnpricedModels...)
 	}
 	stories := make([]flowrun.Story, len(d.Stories))
 	for i, s := range d.Stories {
@@ -91,6 +114,7 @@ func CostsOf(d FlowDetail, p *Priced, perr string, design *float64, history []Pa
 		c.Error = "cost unavailable: " + perr
 	case p != nil:
 		c.Spent = p.Total.USD
+		unpriced = append(unpriced, p.UnpricedModels...)
 		for _, a := range p.Agents {
 			if a.USD == nil {
 				c.Unpriced = append(c.Unpriced, a.Name)
@@ -115,6 +139,8 @@ func CostsOf(d FlowDetail, p *Priced, perr string, design *float64, history []Pa
 			}
 		}
 	}
+	slices.Sort(unpriced)
+	c.UnpricedModels = slices.Compact(unpriced)
 	for _, part := range []*float64{c.Design, c.Draft} {
 		if part != nil {
 			c.Flow += *part
@@ -224,13 +250,13 @@ func median(xs []float64) float64 {
 
 var loggedUSD = regexp.MustCompile(`\$([0-9][0-9,]*(?:\.[0-9]+)?) logged`)
 
-// designStageUSD reads the first "$N logged" of the **Design stage:** line, in either shape of it
-// (`/flow:draft session <ids>, …` and `draft run <id>, …`).
-func designStageUSD(line string) (float64, bool) {
-	m := loggedUSD.FindStringSubmatch(line)
+// designStageCost reads the first "$N logged" of the **Design stage:** line, in either shape of it
+// (`/flow:draft session <ids>, …` and `draft run <id>, …`), and the models the note right after it names.
+func designStageCost(line string) (DesignCost, bool) {
+	m := loggedUSD.FindStringSubmatchIndex(line)
 	if m == nil {
-		return 0, false
+		return DesignCost{}, false
 	}
-	v, err := strconv.ParseFloat(strings.ReplaceAll(m[1], ",", ""), 64)
-	return v, err == nil
+	usd, err := strconv.ParseFloat(strings.ReplaceAll(line[m[2]:m[3]], ",", ""), 64)
+	return DesignCost{USD: usd, UnpricedModels: flowcore.PartialModels(line[m[1]:])}, err == nil
 }

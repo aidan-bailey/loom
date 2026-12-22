@@ -460,6 +460,33 @@ class PartTest(unittest.TestCase):
         self.assertIsNone(plan_skeleton.delivery_parts("# Spec\n"))
 
 
+class FenceTest(unittest.TestCase):
+    F = "`" * 3
+
+    def test_a_fence_opened_above_the_marker_is_the_first_problem(self):
+        head = ("# Plan", "", "**Spec:** `docs/spec.md`", "", self.F + "text", "an example", "")
+        self.assertEqual(lint(skeleton([], head=head))[0], "line 5: the code fence opened here never closes")
+
+    def test_a_fence_a_joined_story_closes_is_named_with_the_marker(self):
+        head = ("# Plan", "", "**Spec:** `docs/spec.md`", "", self.F + "text", "an example", "")
+        text = skeleton([], head=head)
+        marker = text.split("\n").index(MARKER) + 1
+        problems = lint(text + f"\n## Story 1: A\n\n{self.F}\n")
+        self.assertEqual(problems[0], f"line 5: the code fence opened here runs past the marker line (line {marker})")
+
+    def test_a_skeleton_without_a_marker_still_says_so(self):
+        self.assertEqual(lint(skeleton([]).replace(MARKER, ""))[0], f"no marker line: the skeleton ends with {MARKER}")
+
+    def test_a_fence_opened_in_the_spec_is_the_first_problem(self):
+        spec = DELIVERY.replace("## Delivery", f"{self.F}text\nan example\n\n## Delivery")
+        self.assertEqual(lint(skeleton([], head=PART_HEAD), spec_text=spec)[0],
+                         "the spec docs/spec.md line 3: the code fence opened here never closes")
+
+    def test_a_closed_fence_in_the_spec_hides_nothing(self):
+        spec = DELIVERY.replace("## Delivery", f"{self.F}`text\n{self.F}\n## Delivery\n{self.F}`\n\n## Delivery")
+        self.assertEqual(lint(skeleton([], head=PART_HEAD), spec_text=spec), [])
+
+
 class BudgetTest(unittest.TestCase):
     def test_the_default_budget_is_fifteen_stories(self):
         self.assertEqual(lint(skeleton([], stories=stories(15))), [])

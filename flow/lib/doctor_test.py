@@ -129,6 +129,27 @@ class DoctorTest(unittest.TestCase):
         _, out = self.doctor()
         self.assertIn("PASS doc paths: `*.md`", out)
 
+    def test_a_tracked_name_that_isnt_utf8_changes_nothing(self):
+        self.profile('schema = 1\n[gates]\nstory = ["sh -c true"]\n')
+        self.track("notes.txt")
+        without = self.doctor()
+        self.assertEqual(without[0], 0, without[1])
+        self.track(os.fsdecode(b"caf\xe9.txt"))
+        self.assertEqual(self.doctor(), without, "the doc path check warns as before")
+        self.track("README.md")
+        code, out = self.doctor()
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS doc paths: `*.md`", out, "the other names are still read")
+
+    def test_a_drafts_directory_beside_a_name_that_isnt_utf8_fails_with_its_reason(self):
+        self.profile('schema = 1\n[paths]\ndrafts = "docs/drafts"\n[gates]\nstory = ["sh -c true"]\n')
+        self.track(os.fsdecode(b"docs/caf\xe9.txt"))
+        subprocess.run(["git", "-C", str(self.repo), "config", "core.quotePath", "false"], check=True, env=CLEAN_ENV)
+        code, out = self.doctor()
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL drafts: ", out)
+        self.assertNotIn("Traceback", out)
+
     def test_a_gate_table_is_checked_by_its_command(self):
         self.profile('schema = 1\n[gates]\nstory = ["sh -c true"]\nfinal = [{ run = "no-such-program-xyz", locks = ["port:4300"] }]\n')
         code, out = self.doctor()

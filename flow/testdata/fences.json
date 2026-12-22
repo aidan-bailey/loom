@@ -1,0 +1,10 @@
+{
+  "stories": [
+    {"id": "1", "line": 9, "tasks": 1},
+    {"id": "2", "line": 32, "tasks": 1},
+    {"id": "3", "line": 48, "tasks": 1},
+    {"id": "4", "line": 63, "tasks": 1},
+    {"id": "5", "line": 79, "tasks": 1},
+    {"id": "6", "line": 101, "tasks": 1}
+  ]
+}

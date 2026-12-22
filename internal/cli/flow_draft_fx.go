@@ -15,6 +15,7 @@ import (
 
 	"github.com/aidan-bailey/loom/config"
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowdraft"
 )
 
@@ -193,7 +194,7 @@ const joinMarkerPrefix = "<!-- plan_join:"
 func aboveMarker(text string) string {
 	lines := strings.Split(text, "\n")
 	at := len(lines)
-	outsideFences(lines, 0, func(i int) bool {
+	flowcore.OutsideFences(lines, 0, flowcore.AnyIndent, func(i int) bool {
 		if strings.HasPrefix(lines[i], joinMarkerPrefix) {
 			at = i
 			return false
@@ -310,7 +311,7 @@ func (fx *draftFX) Stamp(line string) (int, error) {
 	}
 	lines := strings.Split(string(data), "\n")
 	heading := -1
-	outsideFences(lines, 0, func(i int) bool {
+	flowcore.OutsideFences(lines, 0, flowcore.AnyIndent, func(i int) bool {
 		if strings.TrimRight(lines[i], " \t\r") == planStoriesHeading {
 			heading = i
 			return false
@@ -321,7 +322,7 @@ func (fx *draftFX) Stamp(line string) (int, error) {
 		return 0, fmt.Errorf("the plan has no %s heading to stamp above", planStoriesHeading)
 	}
 	at := -1
-	outsideFences(lines[:heading], 0, func(i int) bool {
+	flowcore.OutsideFences(lines[:heading], 0, flowcore.AnyIndent, func(i int) bool {
 		if strings.HasPrefix(lines[i], designStageLabel) {
 			at = i
 			return false
@@ -468,11 +469,12 @@ func (fx *draftFX) Price() (flowdraft.Priced, error) {
 		Recon    float64              `json:"recon"`
 		Premise  float64              `json:"premise"`
 		Forms    []flowdraft.FormCost `json:"forms"`
+		Unpriced []string             `json:"unpriced_models"`
 	}
 	if err := json.Unmarshal(raw, &got); err != nil {
 		return flowdraft.Priced{}, fmt.Errorf("agent_costs.py draft --json: %w", err)
 	}
 	return flowdraft.Priced{USD: got.Total.USD, WithThinking: got.Total.InclEst,
 		Skeleton: got.Skeleton, Risk: got.Risk, Manager: got.Manager,
-		Recon: got.Recon, Premise: got.Premise, Forms: got.Forms}, nil
+		Recon: got.Recon, Premise: got.Premise, Forms: got.Forms, UnpricedModels: got.Unpriced}, nil
 }

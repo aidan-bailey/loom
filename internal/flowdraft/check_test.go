@@ -47,6 +47,8 @@ func TestFailItem_ReadsALandmineMarkerAndItsTier(t *testing.T) {
 func TestJoinItem(t *testing.T) {
 	assert.Equal(t, item{Severity: "FAIL", Text: "S3.md holds the marker line outside a fence (plan line 5); quote it inside a fence", Story: "3", Draft: true},
 		joinItem("S3.md holds the marker line outside a fence (plan line 5); quote it inside a fence"), "a draft's own failure")
+	assert.Equal(t, item{Severity: "FAIL", Text: "S3.md line 40: the code fence opened here never closes", Story: "3", Draft: true},
+		joinItem("FAIL [join] docs/plans/p.md: S3.md line 40: the code fence opened here never closes"), "a draft's unclosed fence")
 	assert.Equal(t, item{Severity: "FAIL", Text: "the Story 2 entry lacks **Verify:**: an entry gives every opening line the join writes into its story", Story: "2"},
 		joinItem("FAIL [join] docs/plans/p.md: the Story 2 entry lacks **Verify:**: an entry gives every opening line the join writes into its story"), "an entry's failure")
 	assert.Equal(t, item{Severity: "FAIL", Text: "a draft holds the marker line outside a fence (plan line 5); quote it inside a fence"},

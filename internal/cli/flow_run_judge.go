@@ -16,6 +16,7 @@ import (
 
 	"github.com/aidan-bailey/loom/config"
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
+	"github.com/aidan-bailey/loom/internal/flowcore"
 	"github.com/aidan-bailey/loom/internal/flowrun"
 )
 
@@ -253,52 +254,20 @@ func tailOf(s string, max int) string {
 // records what settles a question (flow pipeline spec §3, §5).
 const answersHeading = "## Answers"
 
-// fenceOf is the fence marker a markdown line opens or closes a fenced code
-// block with (three or more backticks or tildes, after at most three spaces),
-// or "".
-func fenceOf(line string) string {
-	t := strings.TrimLeft(line, " ")
-	if len(line)-len(t) > 3 || len(t) < 3 || (t[0] != '`' && t[0] != '~') {
-		return ""
-	}
-	n := 0
-	for n < len(t) && t[n] == t[0] {
-		n++
-	}
-	if n < 3 {
-		return ""
-	}
-	return t[:n]
-}
-
-// outsideFences calls visit with the index of each line of lines that is not
-// inside a fenced code block, nor a fence line itself, until visit says to
-// stop. A spec about specs quotes `## Answers` lines inside fences.
-func outsideFences(lines []string, from int, visit func(i int) bool) {
-	fence := ""
-	for i := from; i < len(lines); i++ {
-		if m := fenceOf(lines[i]); m != "" {
-			switch {
-			case fence == "":
-				fence = m
-			case strings.HasPrefix(m, fence) && strings.TrimSpace(strings.TrimLeft(lines[i], " ")[len(m):]) == "":
-				fence = "" // a closing fence is at least as long and has no info string
-			}
-			continue
-		}
-		if fence == "" && !visit(i) {
-			return
-		}
-	}
-}
+// specFenceIndent is the most columns a fence may be indented by to open a
+// code block in a spec, Markdown's own limit.
+const specFenceIndent = 3
 
 // answersSection finds the answers section in a spec's lines: the index of
 // its heading (the last `## Answers` line outside a fenced code block) and
 // the index one past its last line (the next `## ` heading outside a fence,
-// or the end), or -1 and 0 when the spec has no such heading.
+// or the end), or -1 and 0 when the spec has no such heading. A spec about
+// specs quotes `## Answers` lines inside fences. A fence opens after at most
+// three spaces, as Markdown has it: a line indented four is an example's
+// text, and must not hide the section below it.
 func answersSection(lines []string) (head, end int) {
 	head = -1
-	outsideFences(lines, 0, func(i int) bool {
+	flowcore.OutsideFences(lines, 0, specFenceIndent, func(i int) bool {
 		if strings.TrimRight(lines[i], " \t\r") == answersHeading {
 			head = i
 		}
@@ -308,7 +277,7 @@ func answersSection(lines []string) (head, end int) {
 		return -1, 0
 	}
 	end = len(lines)
-	outsideFences(lines, head+1, func(i int) bool {
+	flowcore.OutsideFences(lines, head+1, specFenceIndent, func(i int) bool {
 		if strings.HasPrefix(lines[i], "## ") {
 			end = i
 			return false

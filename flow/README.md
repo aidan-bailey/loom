@@ -14,7 +14,7 @@ Moved into loom from the private claude-flow repo at d937675 on 2026-11-05. Its 
 | `plugin/docs/` | `plugin/docs/dispatch.md`, `plugin/docs/design-session.md` (the design session's side of the supervised option), `plugin/docs/records.md` |
 | `lib/` | the Python and bash tools, their tests (`*_test.py`, `lib/test.sh`), `lib/guarded-agents.txt`, `lib/banned-tokens.txt`, `lib/prices.toml`, `lib/estimates.toml` (the mechanical form's code cap) |
 | `superpowers/` | loom's copy of superpowers, specialised for Claude Code: a squashed subtree of obra/superpowers; `superpowers/UPSTREAM.md` names the upstream version and lists every change loom made |
-| `embed.go` | the Go package: the embed, `Write`, `SuperpowersDir`, `RosterID`, `Guarded`, `GuardedMode`, `IsRoot` |
+| `embed.go` | the Go package: the embed, `Write`, `SuperpowersDir`, `RosterID`, `Guarded`, `GuardedMode`, `IsRoot`, `SameTools` |
 | `PROVENANCE.md` | pin changes from the move on |
 
 ## Names
@@ -34,7 +34,7 @@ Claude namespaces a plugin's names: the skills are `/flow:init`, `/flow:retro` a
 | `conf` | `flowconf.py`: key, status, show, state, drafts, vacuous, roster, gates, docs-check, doctor |
 | `check-plan` | `check_plan.py`, with three lints over the stories' text, printed as `WARN [lint]` lines: a `Fails without:` test that neither the plan nor the tree holds, a `pub` Rust item's doc link to an item the plan keeps private, a mechanical story's task whose fenced code passes the cap, and a brief story's fenced block, its length past `[brief] line_cap`, and a task its drafter's risk file lists without its sketch's labels; each story's **Form** (full, mechanical or brief); a lint warning for a plan's `**Plan review:**` line, which a plan drafted before 2026-11-20 may carry and the run ignores; `--skeleton PLAN` checks a skeleton's names contract, story list, **Drafts after:** lines, an epic's Part line and the story budget (`plan_skeleton.py`); `--skeleton --json PLAN` prints the story list the draft engine reads (spec, part, budget, contract lines, `**Parallel:**` pairs, and each entry's id, title, tier, form, files, **Drafts after:** ids and landmine markers) |
 | `join` | `plan_join.py`: the stories from the drafts, each story's opening lines from its skeleton entry |
-| `premises` | `plan_premises.py`, which also flags a type a step adds that a generated file (the profile's `generated` globs) already declares |
+| `premises` | `plan_premises.py`, which also flags a type a step adds that a generated file (the profile's `generated` globs) already declares: a TypeScript or JavaScript block is compared with generated TypeScript and JavaScript only, any other block with every generated file, and third-party code (a top-level `vendor/` or `third_party/`, any `node_modules/`) with none |
 | `plan-review` | `plan_review.py --select`: which stories the draft engine's plan review (`flow:risk-reviewer`) reads: a landmine marker in a full story's code, or a task its drafter's risk file (`D/risk/`) lists, a brief story's sketches included; never a mechanical story, and a failure when a mechanical story's risk file lists a task its Form reason doesn't name or a brief story's listed task has no sketch |
 | `estimate` | `plan_estimate.py`: a skeleton's stories priced by form, stage by stage, from the run records (the repo's once it has 3 engine runs, else the home store's) or `lib/estimates.toml`'s priors, with the `**Budget:**` line to paste |
 | `conformance` | `plan_conformance.py` |
@@ -48,6 +48,10 @@ Claude namespaces a plugin's names: the skills are `/flow:init`, `/flow:retro` a
 | `guard` | Go: the PreToolUse hook |
 | `path FILE` | Go: the absolute path of a file in this session's plugin (inside a session only) |
 | `import CHECKOUT` | Go: copy a claude-flow checkout's `records/` into `<global dir>/flow/records`, and say where its profiles go |
+
+The engines read a script's answer from its exit code and output. Where 1 is an answer (`check-plan`, `premises`, `conformance`, `join`, `doctor`), the script prints what it found to stdout first: Python exits 1 for an uncaught exception too, so an exit 1 with nothing on stdout, or with a traceback on stderr, stops the engine with the reason. A script that adds such an exit must keep to this. `SameTools` compares a root's `lib/` with the build's, and the error of a root that differs says to replace the copy.
+
+The tools that read a plan's text (`check-plan`, `join`, `premises`, `conformance`) take a code block's ends from one rule, `Fences` in `lib/check_plan.py`: a fence opens at any indent, and closes only on the same character, at least as long, indented at most three columns more (a tab counts four), with nothing but white space after it. So a longer fence holds a shorter one. The Go side reads plans by the same rule (`internal/flowcore/fences.go`), and the tests of both read `testdata/fences.md`, a plan of quoted headings, with the stories it holds in `testdata/fences.json` (neither is embedded). A fence that never closes hides everything below it, so it is named by its line: by `check-plan` before the problems it causes, by `check-plan --skeleton` for the head and the spec, and by `join` for the head and for each draft that has one.
 
 ## Data
 

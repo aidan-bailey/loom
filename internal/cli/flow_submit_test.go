@@ -295,3 +295,10 @@ func TestFlowPipelines_CallsNoDaemon(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "plan  ended  docs/plan.md\n", out)
 }
+
+func TestSubmitEstimate_NamesTheException(t *testing.T) {
+	root, _ := stubFlowRoot(t, map[string]stubScript{"plan_estimate.py": {errOut: trace, code: 1}})
+	_, err := submitEstimate(root, "docs/plan.md")
+	assert.ErrorContains(t, err, "plan_estimate.py exited 1")
+	assert.ErrorContains(t, err, "ValueError: bad byte")
+}
