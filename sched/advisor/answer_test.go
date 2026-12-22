@@ -18,7 +18,6 @@ func TestParsePrior(t *testing.T) {
 	assert.Equal(t, 12, a.MemoryGB)
 	assert.Len(t, []rune(a.Note), MaxNote, "cut")
 	bad := []string{
-		`{"like":"","cpus":5,"memory_gb":1,"io":false,"duration_seconds":1,"note":""}`,
 		`{"like":"","cpus":0,"memory_gb":1,"io":false,"duration_seconds":1,"note":""}`,
 		`{"like":"","cpus":1,"memory_gb":23,"io":false,"duration_seconds":1,"note":""}`,
 		`{"like":"","cpus":1,"memory_gb":1,"io":false,"duration_seconds":86401,"note":""}`,
@@ -29,6 +28,22 @@ func TestParsePrior(t *testing.T) {
 		_, err := ParsePrior([]byte(raw), 4, 22, known)
 		assert.Error(t, err, raw)
 	}
+}
+
+// TestParsePrior_CoresAboveTheLimitAreHeldToIt: feedback thread 67 and job
+// 36074 (2026-12-22) lost the agent's whole estimate, its memory and duration
+// included, to "claims 6 cores: it must be 1-4". Cores are a width, so more
+// than a job may start with is held to that; memory is a need, so more than
+// the cap is still no estimate.
+func TestParsePrior_CoresAboveTheLimitAreHeldToIt(t *testing.T) {
+	known := func(sched.SignatureID) bool { return false }
+	a, err := ParsePrior([]byte(`{"like":"","cpus":8,"memory_gb":12,"io":true,"duration_seconds":300,"note":"a release build"}`), 4, 22, known)
+	require.NoError(t, err)
+	assert.Equal(t, PriorAnswer{CPUs: 4, MemoryGB: 12, IO: true, DurationSeconds: 300, Note: "a release build"}, a)
+
+	a, err = ParsePrior([]byte(`{"like":"","cpus":4,"memory_gb":12,"io":false,"duration_seconds":300,"note":""}`), 4, 22, known)
+	require.NoError(t, err)
+	assert.Equal(t, 4, a.CPUs, "at the limit")
 }
 
 // TestParsePrior_QuotesAroundALikeAreNotPartOfIt pins what the 2026-11-05
