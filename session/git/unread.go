@@ -30,14 +30,30 @@ func DirtyStatusArgs() []string { return slices.Concat(uncached, dirtyStatus) }
 //   - the notice that an add took a nested repository in as a gitlink, which
 //     nestedCheck judges;
 //   - the notice that a line ending will be converted (core.autocrlf,
-//     core.safecrlf), in git's present wording and the two-line one before it.
+//     core.safecrlf), in git's present wording and the two-line one before it;
+//   - a line of a .gitattributes file git can't use, which says how files are
+//     converted and never which ones there are.
 var harmlessWarnings = regexp.MustCompile(`^(` + strings.Join([]string{
 	`hint:.*`,
 	`warning: adding embedded git repository: .*`,
 	`warning: in the working copy of '.*', (LF|CRLF) will be replaced by (LF|CRLF) the next time Git touches it`,
 	`warning: (LF|CRLF) will be replaced by (LF|CRLF) in .*`,
 	`The file will have its original line endings in your working directory\.?`,
+	`warning: Negative patterns are ignored in git attributes`,
+	`Use '\\!' for literal leading exclamation\.`,
+	`(.* )?is not a valid attribute name: .+:\d+`,
+	`.* not allowed: .*\.gitattributes:\d+`,
 }, `|`) + `)$`)
+
+// unreadForms are the ways git names a path it passed over. They come before
+// harmlessWarnings, since a line can start with the path: the file f in a
+// directory "hint: d" gives "hint: d/f: Permission denied".
+var unreadForms = regexp.MustCompile(`^warning: (could not open directory|unable to access) |` +
+	`: (Permission denied|Operation not permitted|Input/output error|Stale .*file handle|` +
+	`Too many levels of symbolic links|File name too long|Too many open files.*|Cannot allocate memory|` +
+	`Not a directory|No such file or directory|No such device.*|Transport endpoint is not connected|` +
+	`Value too large for defined data type|Structure needs cleaning|Bad message|Remote I/O error|` +
+	`Connection timed out|Host is down|Required key not available)$`)
 
 // UnreadWarning returns the first line of stderr that may say git passed
 // over part of the tree, "" when there is none. Git skips a directory it
@@ -51,7 +67,7 @@ var harmlessWarnings = regexp.MustCompile(`^(` + strings.Join([]string{
 func UnreadWarning(stderr string) string {
 	for _, line := range strings.Split(stderr, "\n") {
 		line = strings.TrimSpace(line)
-		if line != "" && !harmlessWarnings.MatchString(line) {
+		if line != "" && (unreadForms.MatchString(line) || !harmlessWarnings.MatchString(line)) {
 			return line
 		}
 	}

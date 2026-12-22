@@ -22,6 +22,10 @@ func TestUnreadWarning(t *testing.T) {
 		"a line ending, in older git":   {"warning: CRLF will be replaced by LF in a.\nThe file will have its original line endings in your working directory\n", ""},
 		"a nested repository":           {"warning: adding embedded git repository: sub\nhint: You've added another git repository\nhint:\nhint: \tgit rm --cached sub\n", ""},
 		"harmless lines before another": {"warning: adding embedded git repository: sub\nhint: x\nd/f: Permission denied\n", "d/f: Permission denied"},
+		"attribute lines git can't use": {"warning: Negative patterns are ignored in git attributes\nUse '\\!' for literal leading exclamation.\n is not a valid attribute name: .gitattributes:2\nq@ is not a valid attribute name: d/.gitattributes:4\n[attr]foo text not allowed: d/.gitattributes:1\n", ""},
+		"an ignore file it can't read":  {"warning: unable to access 'd/.gitignore': Permission denied\n", "warning: unable to access 'd/.gitignore': Permission denied"},
+		"a path that reads as advice":   {"hint: d/f: Permission denied\n", "hint: d/f: Permission denied"},
+		"a path that reads as a notice": {"warning: adding embedded git repository: x/f: Input/output error\n", "warning: adding embedded git repository: x/f: Input/output error"},
 	} {
 		assert.Equal(t, tc.want, UnreadWarning(tc.stderr), name)
 	}
@@ -136,6 +140,20 @@ func TestKeepWork_AnUnreadableDirectory(t *testing.T) {
 		writeFile(t, f.wt, "README.md", "edited\n")
 		f.requireSnapshot(f.g.KeepWork(keepNow))
 	})
+}
+
+// TestKeepWork_AttributeLinesGitCannotUse: git warns of them at every status,
+// and they hide no file.
+func TestKeepWork_AttributeLinesGitCannotUse(t *testing.T) {
+	f := newKeepFixture(t)
+	writeFile(t, f.wt, ".gitattributes", "!x text\n*.c =bad\n*.d q@\n")
+	writeFile(t, f.wt, "d/.gitattributes", "[attr]foo text\n")
+	writeFile(t, f.wt, "d/f", "new\n")
+
+	f.requireSnapshot(f.g.KeepWork(keepNow))
+	out, err := exec.Command("git", "-C", f.wt, "status", "--porcelain", "--untracked-files=all").CombinedOutput()
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "not a valid attribute name", "git warns")
 }
 
 // untrackedCaches are the ways a checkout gets an untracked cache: by either
