@@ -121,9 +121,9 @@ var probeWorktreeRepo = func(worktreePath string) (repoPath, headSHA string, err
 }
 
 // probeWorktreeDirty reports whether the worktree has uncommitted changes.
-// Both flags are pinned because the answer decides whether the tree is
-// deleted: a user's status.showUntrackedFiles=no, or a submodule's ignore
-// setting, would make a tree that holds work read clean.
+// The answer decides whether the tree is deleted, so git.DirtyStatusArgs pins
+// what would make a tree that holds work read clean: a user's
+// status.showUntrackedFiles=no, a submodule's ignore setting, git's caches.
 // Package-level var so tests stub it without a git fixture (mirrors
 // probeWorktreeRepo). On any git error, or a warning that git may not have
 // read all of the tree (git.UnreadWarning), it returns true — the safe
@@ -132,7 +132,7 @@ var probeWorktreeRepo = func(worktreePath string) (repoPath, headSHA string, err
 var probeWorktreeDirty = func(worktreePath string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), orphanProbeTimeout)
 	defer cancel()
-	cmd := internalexec.GitCommand(ctx, worktreePath, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+	cmd := internalexec.GitCommand(ctx, worktreePath, git.DirtyStatusArgs()...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

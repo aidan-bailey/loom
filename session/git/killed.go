@@ -202,11 +202,12 @@ func (k *keeper) git(env []string, dir string, args ...string) (string, error) {
 	return k.run(nil, env, dir, args...)
 }
 
-// look is git for a command that reads the worktree's files, and fails when
-// git may have passed over some of them (UnreadWarning).
+// look is git for a command that reads a checkout's files. It keeps git from
+// answering out of a cache (uncached), and fails when git may have passed
+// over some of the files (UnreadWarning).
 func (k *keeper) look(env []string, dir string, args ...string) (string, error) {
 	var stderr bytes.Buffer
-	out, err := k.run(&stderr, env, dir, args...)
+	out, err := k.run(&stderr, env, dir, slices.Concat(uncached, args)...)
 	if err != nil {
 		return "", err
 	}
@@ -322,11 +323,9 @@ func firstError(errs ...error) error {
 	return nil
 }
 
-// isDirty reports whether the checkout at dir holds uncommitted work. The
-// flags are pinned since a user's own settings can hide both untracked files
-// and a submodule's edits.
+// isDirty reports whether the checkout at dir holds uncommitted work.
 func (k *keeper) isDirty(dir string) (bool, error) {
-	out, err := k.look(nil, dir, "-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+	out, err := k.look(nil, dir, dirtyStatus...)
 	return out != "", err
 }
 

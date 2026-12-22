@@ -2,8 +2,27 @@ package git
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
+
+// uncached goes before every command that looks for work in a checkout, so
+// that git looks at the files. From its untracked cache git leaves out a
+// directory it couldn't list the time before, and gives no second warning; a
+// file system monitor's word that nothing changed is taken as it is. Both
+// can be on by the user's config or by the index alone, and git passes these
+// settings on to the status it runs in a submodule.
+var uncached = []string{"-c", "core.untrackedCache=false", "-c", "core.fsmonitor=false"}
+
+// dirtyStatus prints a line for each uncommitted change in a checkout. The
+// flags are pinned since a user's own settings can hide both untracked files
+// and a submodule's edits.
+var dirtyStatus = []string{"status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"}
+
+// DirtyStatusArgs are the arguments of the git status whose silence lets a
+// checkout be deleted: it has uncommitted changes when git prints a line,
+// fails, or warns that it may have missed something (UnreadWarning).
+func DirtyStatusArgs() []string { return slices.Concat(uncached, dirtyStatus) }
 
 // harmlessWarnings are the lines git prints on stderr about a tree it read
 // whole:

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,45 +49,40 @@ func skipAsRoot(t *testing.T) {
 // snapshot of another change must not pass for whole.
 func TestKeepWork_AnUnreadableDirectory(t *testing.T) {
 	skipAsRoot(t)
-	untracked := func(f *keepFixture) string {
-		writeFile(f.t, f.wt, "secret/w", "work\n")
-		return "secret"
-	}
-	tracked := func(f *keepFixture) string {
-		writeFile(f.t, f.wt, "d/f", "edited\n")
-		return "d"
-	}
-	for name, tc := range map[string]struct {
-		hide   func(f *keepFixture) string
-		change bool
-	}{
-		"an untracked one":                        {untracked, false},
-		"an untracked one, beside a change":       {untracked, true},
-		"an edited tracked file":                  {tracked, false},
-		"an edited tracked file, beside a change": {tracked, true},
-	} {
+	for name, change := range map[string]bool{"alone": false, "beside a change": true} {
 		t.Run(name, func(t *testing.T) {
 			f := newKeepFixture(t)
-			writeFile(t, f.wt, "d/f", "one\n")
-			runGit(t, f.wt, "add", "d/f")
-			runGit(t, f.wt, "commit", "-q", "-m", "d/f")
-			dir := tc.hide(f)
+			writeFile(t, f.wt, "secret/w", "work\n")
 			require.NotEmpty(t, f.status(), "there is work in it")
-			if tc.change {
+			if change {
 				writeFile(t, f.wt, "README.md", "edited\n")
 			}
 			untouched := f.requireUntouched()
-			restore := makeUnreadable(t, filepath.Join(f.wt, dir))
-			require.NotContains(t, f.status(), dir+"/", "git's output doesn't show it")
+			restore := makeUnreadable(t, filepath.Join(f.wt, "secret"))
+			require.NotContains(t, f.status(), "secret", "git's output doesn't show it")
 
 			got := f.g.KeepWork(keepNow)
 
 			f.requireLeft(got)
-			assert.ErrorContains(t, got.Left, dir+"/")
+			assert.ErrorContains(t, got.Left, "secret/")
 			restore()
 			untouched()
 		})
 	}
+
+	// Asked of isDirty alone: KeepWork would leave this tree anyway, since it
+	// can't look for a repository in a tracked directory it can't enter.
+	t.Run("with an edited tracked file", func(t *testing.T) {
+		f := newKeepFixture(t)
+		writeFile(t, f.wt, "d/f", "one\n")
+		f.commit("one")
+		writeFile(t, f.wt, "d/f", "edited\n")
+		makeUnreadable(t, filepath.Join(f.wt, "d"))
+		require.Empty(t, f.status(), "git's output doesn't show it")
+
+		_, err := f.g.newKeeper(keepNow).isDirty(f.wt)
+		assert.ErrorContains(t, err, "d/")
+	})
 
 	t.Run("beside a file of its untracked parent", func(t *testing.T) {
 		f := newKeepFixture(t)
@@ -140,6 +136,81 @@ func TestKeepWork_AnUnreadableDirectory(t *testing.T) {
 		writeFile(t, f.wt, "README.md", "edited\n")
 		f.requireSnapshot(f.g.KeepWork(keepNow))
 	})
+}
+
+// untrackedCaches are the ways a checkout gets an untracked cache: by either
+// setting, or by an index that has one of its own.
+var untrackedCaches = map[string][]string{
+	"core.untrackedCache": {"config", "core.untrackedCache", "true"},
+	"feature.manyFiles":   {"config", "feature.manyFiles", "true"},
+	"the index's own":     {"update-index", "--force-untracked-cache"},
+}
+
+// warmUntrackedCache has git cache that it saw nothing in dirs, as the
+// statuses an agent runs do. Git trusts the cache for a directory older than
+// the index, so dirs, which must not be able to be read, are dated back.
+func warmUntrackedCache(t *testing.T, wt string, dirs ...string) {
+	t.Helper()
+	old := time.Now().Add(-time.Hour)
+	for _, dir := range dirs {
+		require.NoError(t, os.Chtimes(dir, old, old))
+	}
+	gitOut(t, wt, "status")
+	gitOut(t, wt, "status")
+	cmd := exec.Command("git", append([]string{"-C", wt}, dirtyStatus...)...)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err)
+	require.Empty(t, string(out), "git says nothing of the directory any more")
+}
+
+// TestKeepWork_AnUnreadableDirectoryInTheUntrackedCache: git warns of a
+// directory it can't list once, and then answers from its cache.
+func TestKeepWork_AnUnreadableDirectoryInTheUntrackedCache(t *testing.T) {
+	skipAsRoot(t)
+	for name, enable := range untrackedCaches {
+		t.Run(name, func(t *testing.T) {
+			f := newKeepFixture(t)
+			runGit(t, f.wt, enable...)
+			writeFile(t, f.wt, "secret/w", "work\n")
+			makeUnreadable(t, filepath.Join(f.wt, "secret"))
+			warmUntrackedCache(t, f.wt, f.wt, filepath.Join(f.wt, "secret"))
+
+			got := f.g.KeepWork(keepNow)
+			f.requireLeft(got)
+			assert.ErrorContains(t, got.Left, "secret/")
+		})
+	}
+
+	t.Run("of a nested repository", func(t *testing.T) {
+		f := newKeepFixture(t)
+		sub := filepath.Join(f.wt, "sub")
+		clone(t, upstream(t), sub)
+		runGit(t, sub, "config", "core.untrackedCache", "true")
+		writeFile(t, sub, "secret/w", "work\n")
+		makeUnreadable(t, filepath.Join(sub, "secret"))
+		warmUntrackedCache(t, sub, sub, filepath.Join(sub, "secret"))
+
+		got := f.g.KeepWork(keepNow)
+		f.requireLeft(got)
+		assert.ErrorContains(t, got.Left, "secret/")
+	})
+}
+
+// TestKeepWork_AFileSystemMonitor: a monitor that is wrong hides no edit, and
+// one that writes to stderr doesn't keep a tree whose work can be kept.
+func TestKeepWork_AFileSystemMonitor(t *testing.T) {
+	f := newKeepFixture(t)
+	hook := filepath.Join(t.TempDir(), "monitor")
+	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\necho noise >&2\nprintf 'tok\\0'\n"), 0o755))
+	runGit(t, f.repo, "config", "core.fsmonitor", hook)
+	runGit(t, f.wt, "update-index", "--fsmonitor")
+	gitOut(t, f.wt, "status")
+	gitOut(t, f.wt, "status")
+	writeFile(t, f.wt, "README.md", "edited\n")
+	require.Empty(t, f.status(), "the monitor hides the edit")
+
+	ref := f.requireSnapshot(f.g.KeepWork(keepNow))
+	assert.Equal(t, "edited", gitOut(t, f.repo, "show", ref+":README.md"))
 }
 
 // TestKeepWork_ALineEndingNotice: git warns of each file it converts, which

@@ -199,12 +199,8 @@ func takeSkippedSubmodules(git func(args ...string) (string, error)) error {
 }
 
 // scratchConfig goes before every command on the scratch index: a split
-// index would leave a sharedindex file in the worktree's git dir, and a file
-// system monitor or an untracked cache, copied with the index, could answer
-// for a file without git looking at it.
-var scratchConfig = append([]string{
-	"-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
-}, noHooks...)
+// index would leave a sharedindex file in the worktree's git dir.
+var scratchConfig = append([]string{"-c", "core.splitIndex=false"}, noHooks...)
 
 // seedIndex copies the worktree's index to index, or writes nothing when it
 // has none. Starting from it, git add hashes only what changed. Git trusts
@@ -349,7 +345,7 @@ func (c *nestedCheck) inside(dir string, hasHead bool) error {
 // nothing of the latter: it takes the files as the outer repository's. env
 // names another index than the checkout's own.
 func (c *nestedCheck) inIndex(dir string, env []string) error {
-	out, err := c.k.git(env, dir, append(slices.Clone(scratchConfig), "ls-files", "-s", "-z")...)
+	out, err := c.k.look(env, dir, append(slices.Clone(scratchConfig), "ls-files", "-s", "-z")...)
 	if err != nil {
 		return fmt.Errorf("list the files %s tracks: %w", c.rel(dir), err)
 	}

@@ -661,6 +661,56 @@ func TestProbeWorktreeDirty_AnUnreadableDirectory(t *testing.T) {
 	}
 }
 
+// TestProbeWorktreeDirty_SeesPastGitsCaches: git's untracked cache and a file
+// system monitor can both answer "nothing" for a tree that holds work.
+func TestProbeWorktreeDirty_SeesPastGitsCaches(t *testing.T) {
+	for name, enable := range map[string][]string{
+		"core.untrackedCache": {"config", "core.untrackedCache", "true"},
+		"feature.manyFiles":   {"config", "feature.manyFiles", "true"},
+		"the index's own":     {"update-index", "--force-untracked-cache"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads any path")
+			}
+			f := newLeftTreeFixture(t)
+			wt := f.add(t, "cached")
+			runGit(t, wt, enable...)
+			secret := filepath.Join(wt, "secret")
+			require.NoError(t, os.Mkdir(secret, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(secret, "w"), []byte("work"), 0o644))
+			require.NoError(t, os.Chmod(secret, 0))
+			t.Cleanup(func() { _ = os.Chmod(secret, 0o755) })
+			// Git trusts the cache for a directory older than the index.
+			old := time.Now().Add(-time.Hour)
+			require.NoError(t, os.Chtimes(wt, old, old))
+			require.NoError(t, os.Chtimes(secret, old, old))
+			gitStatus(t, wt)
+			gitStatus(t, wt)
+			out, err := exec.Command("git", "-C", wt, "status", "--porcelain").CombinedOutput()
+			require.NoError(t, err)
+			require.Empty(t, string(out), "git says nothing of the directory any more")
+
+			assert.True(t, probeWorktreeDirty(wt))
+		})
+	}
+
+	t.Run("a file system monitor", func(t *testing.T) {
+		f := newLeftTreeFixture(t)
+		wt := f.add(t, "monitored")
+		hook := filepath.Join(t.TempDir(), "monitor")
+		require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nprintf 'tok\\0'\n"), 0o755))
+		runGit(t, f.repo, "config", "core.fsmonitor", hook)
+		runGit(t, wt, "update-index", "--fsmonitor")
+		gitStatus(t, wt)
+		gitStatus(t, wt)
+		require.NoError(t, os.WriteFile(filepath.Join(wt, "f"), []byte("edited"), 0o644))
+		require.Empty(t, gitStatus(t, wt), "the monitor hides the edit")
+
+		assert.True(t, probeWorktreeDirty(wt))
+	})
+}
+
 // gitStatus is `git status --porcelain` as the user's settings have it.
 func gitStatus(t *testing.T, dir string) string {
 	t.Helper()
