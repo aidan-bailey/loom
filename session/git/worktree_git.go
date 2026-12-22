@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -179,13 +180,32 @@ var ErrTimeout = errors.New("git did not answer in time")
 // IsTimeout reports whether err comes from a git command that timed out.
 func IsTimeout(err error) bool { return errors.Is(err, ErrTimeout) }
 
-// runGitCore is the single implementation behind every git runner here:
-// env overlay, explicit deadline, and combined or stdout-only output.
+// runGitCore runs git with an env overlay, an explicit deadline, and
+// combined or stdout-only output.
 func (g *GitWorktree) runGitCore(extraEnv []string, timeout time.Duration, stdoutOnly bool, path string, args ...string) (string, error) {
+	return g.runGitCall(gitCall{env: extraEnv, timeout: timeout, stdoutOnly: stdoutOnly}, path, args...)
+}
+
+// gitCall is how runGitCall runs a command.
+type gitCall struct {
+	env        []string // added to the command's environment
+	timeout    time.Duration
+	stdoutOnly bool // else stdout and stderr together
+	// stderr, with stdoutOnly, takes what git prints there, which is
+	// otherwise seen only when git fails.
+	stderr *bytes.Buffer
+}
+
+// runGitCall is the single implementation behind every git runner here.
+func (g *GitWorktree) runGitCall(call gitCall, path string, args ...string) (string, error) {
+	timeout, stdoutOnly := call.timeout, call.stdoutOnly
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	c := internalexec.GitCommand(ctx, path, args...)
-	c.Env = append(c.Env, extraEnv...)
+	c.Env = append(c.Env, call.env...)
+	if call.stderr != nil {
+		c.Stderr = call.stderr
+	}
 
 	t0 := time.Now()
 	var output []byte
@@ -202,7 +222,9 @@ func (g *GitWorktree) runGitCore(extraEnv []string, timeout time.Duration, stdou
 	if err != nil {
 		if stdoutOnly {
 			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) {
+			if call.stderr != nil {
+				output = call.stderr.Bytes()
+			} else if errors.As(err, &exitErr) {
 				output = exitErr.Stderr
 			}
 		}

@@ -1,0 +1,40 @@
+package git
+
+import (
+	"regexp"
+	"strings"
+)
+
+// harmlessWarnings are the lines git prints on stderr about a tree it read
+// whole:
+//   - advice, on lines of its own ("hint: …");
+//   - the notice that an add took a nested repository in as a gitlink, which
+//     nestedCheck judges;
+//   - the notice that a line ending will be converted (core.autocrlf,
+//     core.safecrlf), in git's present wording and the two-line one before it.
+var harmlessWarnings = regexp.MustCompile(`^(` + strings.Join([]string{
+	`hint:.*`,
+	`warning: adding embedded git repository: .*`,
+	`warning: in the working copy of '.*', (LF|CRLF) will be replaced by (LF|CRLF) the next time Git touches it`,
+	`warning: (LF|CRLF) will be replaced by (LF|CRLF) in .*`,
+	`The file will have its original line endings in your working directory\.?`,
+}, `|`) + `)$`)
+
+// UnreadWarning returns the first line of stderr that may say git passed
+// over part of the tree, "" when there is none. Git skips a directory it
+// can't list or a file it can't stat with only a warning and exits 0, so a
+// status that prints nothing may have seen nothing.
+//
+// It names the harmless lines, not the harmful ones: a message this doesn't
+// know, from a newer git or from a clean filter git ran, makes a tree stay,
+// where a missed one would let it be deleted. stderr must be of a command
+// internalexec.GitCommand built, which keeps git's messages untranslated.
+func UnreadWarning(stderr string) string {
+	for _, line := range strings.Split(stderr, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !harmlessWarnings.MatchString(line) {
+			return line
+		}
+	}
+	return ""
+}

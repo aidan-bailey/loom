@@ -617,6 +617,50 @@ func TestProbeWorktreeDirty_SeesWhatASettingHides(t *testing.T) {
 	})
 }
 
+// TestProbeWorktreeDirty_AnUnreadableDirectory: git passes over what it can't
+// read and exits 0, so a status that prints nothing may have seen nothing.
+func TestProbeWorktreeDirty_AnUnreadableDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any path")
+	}
+	f := newLeftTreeFixture(t)
+	write := func(wt, name, text string) {
+		t.Helper()
+		p := filepath.Join(wt, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		require.NoError(t, os.WriteFile(p, []byte(text), 0o644))
+	}
+	for i, tc := range []struct {
+		name, file string // the file is in the directory git can't read
+		change     bool   // another change, which git sees
+		dirty      bool
+	}{
+		{"an untracked one", "secret/w", false, true},
+		{"an untracked one, beside a change", "secret/w", true, true},
+		{"an edited tracked file", "d/f", false, true},
+		{"an edited tracked file, beside a change", "d/f", true, true},
+		{"an ignored one", "ignored/w", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wt := f.add(t, fmt.Sprintf("unreadable%d", i))
+			write(wt, ".gitignore", "/ignored/\n")
+			write(wt, "d/f", "one")
+			runGit(t, wt, "add", ".")
+			runGit(t, wt, "commit", "-qm", "d")
+			write(wt, tc.file, "work")
+			if tc.change {
+				write(wt, "new", "n")
+			}
+			dir := filepath.Join(wt, filepath.Dir(tc.file))
+			require.NoError(t, os.Chmod(dir, 0))
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+			require.Equal(t, tc.change, gitStatus(t, wt) != "", "git's output shows only the other change")
+
+			assert.Equal(t, tc.dirty, probeWorktreeDirty(wt))
+		})
+	}
+}
+
 // gitStatus is `git status --porcelain` as the user's settings have it.
 func gitStatus(t *testing.T, dir string) string {
 	t.Helper()

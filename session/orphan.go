@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -124,14 +125,18 @@ var probeWorktreeRepo = func(worktreePath string) (repoPath, headSHA string, err
 // deleted: a user's status.showUntrackedFiles=no, or a submodule's ignore
 // setting, would make a tree that holds work read clean.
 // Package-level var so tests stub it without a git fixture (mirrors
-// probeWorktreeRepo). On any git error it returns true — the safe default
-// that routes an unverifiable worktree to needs-review instead of auto-clean.
+// probeWorktreeRepo). On any git error, or a warning that git may not have
+// read all of the tree (git.UnreadWarning), it returns true — the safe
+// default that routes an unverifiable worktree to needs-review instead of
+// auto-clean.
 var probeWorktreeDirty = func(worktreePath string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), orphanProbeTimeout)
 	defer cancel()
 	cmd := internalexec.GitCommand(ctx, worktreePath, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil {
+	if err != nil || git.UnreadWarning(stderr.String()) != "" {
 		return true
 	}
 	return len(strings.TrimSpace(string(out))) > 0

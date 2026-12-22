@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -194,8 +195,30 @@ func (g *GitWorktree) newKeeper(now time.Time) *keeper {
 // git runs a git command under what is left of the call's deadline and
 // returns its stdout.
 func (k *keeper) git(env []string, dir string, args ...string) (string, error) {
-	env = append([]string{noOptionalLocks}, env...)
-	return k.g.runGitCore(env, time.Until(k.deadline), true, dir, args...)
+	return k.run(nil, env, dir, args...)
+}
+
+// look is git for a command that reads the worktree's files, and fails when
+// git may have passed over some of them (UnreadWarning).
+func (k *keeper) look(env []string, dir string, args ...string) (string, error) {
+	var stderr bytes.Buffer
+	out, err := k.run(&stderr, env, dir, args...)
+	if err != nil {
+		return "", err
+	}
+	if line := UnreadWarning(stderr.String()); line != "" {
+		return "", fmt.Errorf("git may not have read all of it: %s", boundOutput(line))
+	}
+	return out, nil
+}
+
+func (k *keeper) run(stderr *bytes.Buffer, env []string, dir string, args ...string) (string, error) {
+	return k.g.runGitCall(gitCall{
+		env:        append([]string{noOptionalLocks}, env...),
+		timeout:    time.Until(k.deadline),
+		stdoutOnly: true,
+		stderr:     stderr,
+	}, dir, args...)
 }
 
 // noSuchRef reports whether a `rev-parse --verify --quiet` failed by
@@ -298,7 +321,7 @@ func firstError(errs ...error) error {
 // flags are pinned since a user's own settings can hide both untracked files
 // and a submodule's edits.
 func (k *keeper) isDirty(dir string) (bool, error) {
-	out, err := k.git(nil, dir, "-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+	out, err := k.look(nil, dir, "-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
 	return out != "", err
 }
 

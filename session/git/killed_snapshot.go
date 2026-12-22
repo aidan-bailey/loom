@@ -51,12 +51,12 @@ func (k *keeper) treeWork(tip string) (head, snapshot string, err error) {
 // into the repository.
 func (k *keeper) checkSize() error {
 	wt := k.g.worktreePath
-	untracked, err := k.git(nil, wt, "ls-files", "--others", "--exclude-standard", "-z")
+	untracked, err := k.look(nil, wt, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return fmt.Errorf("list its new files: %w", err)
 	}
 	// Plumbing: git diff would refresh the worktree's index.
-	changed, err := k.git(nil, wt, "diff-index", "--name-only", "-z", "--no-renames", "HEAD", "--")
+	changed, err := k.look(nil, wt, "diff-index", "--name-only", "-z", "--no-renames", "HEAD", "--")
 	if err != nil {
 		return fmt.Errorf("list its changed files: %w", err)
 	}
@@ -95,8 +95,10 @@ func (k *keeper) snapshot(head string, nested *nestedCheck) (string, error) {
 	defer os.RemoveAll(dir)
 	index := filepath.Join(dir, "index")
 	env := []string{"GIT_INDEX_FILE=" + index}
+	// Each looks at the files or only at the scratch index; one that may have
+	// missed a file must fail, or the snapshot would claim to be whole.
 	raw := func(args ...string) (string, error) {
-		return k.git(env, wt, append(slices.Clone(scratchConfig), args...)...)
+		return k.look(env, wt, append(slices.Clone(scratchConfig), args...)...)
 	}
 	run := func(args ...string) (string, error) {
 		out, err := raw(args...)
