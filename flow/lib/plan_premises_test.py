@@ -464,6 +464,16 @@ class GeneratedClashTest(PlanPremisesTest):
         self.plan_creating("notes/chart.txt", "", "export interface ChartFrame {}")
         self.assert_clash("gen/types.go")
 
+    def test_a_typescript_fence_word_outranks_the_files_extension(self):
+        self.generate({"gen/types.go": GO_FRAME})
+        self.plan_creating("notes/chart.txt", "ts", "export interface ChartFrame {}")
+        self.assert_no_clash()
+
+    def test_a_rust_fence_word_outranks_the_files_extension(self):
+        self.generate({"gen/types.go": GO_FRAME})
+        self.plan_creating("web/chart.ts", "rust", "pub struct ChartFrame {}")
+        self.assert_clash("gen/types.go")
+
     def test_third_party_code_is_not_compared(self):
         for path in ("vendor/x/a.go", "third_party/x/a.go", "web/node_modules/x/a.ts"):
             self.generate({path: GO_FRAME}, globs=("vendor/**", "third_party/**", "web/node_modules/**"))
