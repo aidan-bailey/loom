@@ -69,7 +69,7 @@ func (m *Model) admitJobs() {
 	m.reprobeHeld()
 	policy, paused := m.refreshPolicy()
 	waiting := map[sched.JobID]string{}
-	var start, borrow []sched.JobID
+	var start, borrow, noRoom []sched.JobID
 	var grants sched.Grants
 	var idle sched.HostIdle
 	var starved sched.JobID
@@ -124,7 +124,7 @@ func (m *Model) admitJobs() {
 			delete(waiting, id)
 			delete(granted.Waiting, id)
 		}
-		start, starved, borrow, pred = dec.Start, dec.Starved, bor.Start, g.Predict
+		start, starved, borrow, pred, noRoom = dec.Start, dec.Starved, bor.Start, g.Predict, dec.NoRoom
 		// Spare cores for the jobs it starts, when nothing else waits (job
 		// scaling spec §5.3); a borrower gets none (memory borrowing spec
 		// §5.2).
@@ -136,6 +136,7 @@ func (m *Model) admitJobs() {
 		q.moved()
 	}
 	q.waiting = waiting
+	m.noteNoRoom(noRoom, waiting, now)
 	started := false
 	for _, id := range start {
 		if i := q.index(id); i >= 0 && q.store.Jobs[i].State == sched.Queued {

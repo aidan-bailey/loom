@@ -164,6 +164,7 @@ func TestAdmit_AJobOnlyAPausedJobKeepsOutIsNeverTheHead(t *testing.T) {
 			assert.Equal(t, []JobID{2}, d.Start, "%s, job %d: the small job starts", name, head.ID)
 			assert.Zero(t, d.Starved, name)
 			assert.Contains(t, d.Waiting[head.ID], "paused", name)
+			assert.Equal(t, []JobID{head.ID}, d.NoRoom, name)
 		}
 	}
 
@@ -176,6 +177,7 @@ func TestAdmit_AJobOnlyAPausedJobKeepsOutIsNeverTheHead(t *testing.T) {
 	} {
 		assert.Empty(t, d.Start, name)
 		assert.Equal(t, "waits for job 1, which has waited past 10m", d.Waiting[2], name)
+		assert.Empty(t, d.NoRoom, "%s: a running job's end makes room", name)
 	}
 }
 
