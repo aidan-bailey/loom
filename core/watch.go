@@ -51,8 +51,9 @@ type watchState struct {
 	// origin/<base>, unrendered.
 	prompt       string
 	resumePrompt string
-	// repo is the repository's owner/name, read from origin's URL when the
-	// config names a hook (it is the hook's LOOM_WATCH_REPO).
+	// repo is the repository the last tick read, as gh names it
+	// (HOST/OWNER/NAME): every write names it with -R, and the hook gets its
+	// owner/name.
 	repo string
 	// snap is the last decided tick's snapshot, nil before the first and
 	// after a tick that decided nothing.
@@ -126,8 +127,8 @@ func (m *Model) decideWatch(res watchResult) (watch.Snapshot, []watch.Action) {
 func applyWatchFacts(st *watchState, res watchResult) {
 	st.viewer, st.memPath, st.checkout = res.viewer, res.memPath, res.checkout
 	st.base, st.baseSHA, st.startOK = res.base, res.baseSHA, res.startOK
-	if res.slug != "" {
-		st.repo = res.slug
+	if res.repo != "" {
+		st.repo = res.repo
 	}
 	if res.mem != nil {
 		st.mem, st.memLoaded = *res.mem, true

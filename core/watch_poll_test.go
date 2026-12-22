@@ -155,8 +155,19 @@ type watchRig struct {
 
 var watchViewRE = regexp.MustCompile(`issue view (\d+)`)
 
+// originSlug is the owner/name a gh with one remote would give the
+// repository: the last two parts of origin's URL as it is at this moment
+// (tests repoint it).
+func (r *watchRig) originSlug() string {
+	r.t.Helper()
+	url := gitOut(r.t, r.repo, "remote", "get-url", "origin")
+	return filepath.Base(filepath.Dir(url)) + "/" + strings.TrimSuffix(filepath.Base(url), ".git")
+}
+
 func (r *watchRig) answer(argv string) (string, error) {
 	switch {
+	case strings.HasPrefix(argv, "repo view --json"):
+		return "https://github.com/" + r.originSlug() + "\n", nil
 	case strings.Contains(argv, "api user"):
 		return r.viewer + "\n", r.viewerErr
 	case strings.Contains(argv, "pr list"):
@@ -352,29 +363,29 @@ func TestWatchPoll_TheMemoryIsLoadedOnceAndABadFileStopsTheWatcher(t *testing.T)
 	assert.Nil(t, res.mem, "once loaded, the memory belongs to the loop: the job does not reread it")
 }
 
-func TestWatchPoll_OriginsSlugIsReadOnlyForAHook(t *testing.T) {
-	files := watchFiles(watchHookTestConfig)
-	files[".loom-watch/hook.sh"] = "exit 0\n"
-	res := newWatchRig(t, files).job()
-	require.Empty(t, res.err)
-	assert.True(t, strings.HasSuffix(res.slug, "/origin"), "the last two parts of origin's URL: %q", res.slug)
-
-	res = newWatchRig(t, watchFiles(watchTestConfig)).job()
-	require.Empty(t, res.err)
-	assert.Empty(t, res.slug, "nothing reads the remote when no hook needs it")
+func TestHookRepo_IsOwnerAndNameWithoutTheHost(t *testing.T) {
+	assert.Equal(t, "Me/Fork", hookRepo("github.com/Me/Fork"))
+	assert.Empty(t, hookRepo(""))
 }
 
-func TestRepoSlug(t *testing.T) {
-	for remote, want := range map[string]string{
-		"git@github.com:aidan-bailey/loom.git":       "aidan-bailey/loom",
-		"https://github.com/aidan-bailey/loom":       "aidan-bailey/loom",
-		"https://github.com/aidan-bailey/loom.git/":  "aidan-bailey/loom",
-		"ssh://git@github.com/aidan-bailey/loom.git": "aidan-bailey/loom",
-		"/srv/git/origin.git":                        "git/origin",
-		"loom":                                       "",
-		"":                                           "",
-	} {
-		assert.Equal(t, want, repoSlug(remote), remote)
+// Every gh command of a poll is about the repository gh named first, and says
+// so: a default that moves mid-poll changes none of them.
+func TestWatchPoll_EveryCallNamesTheRepositoryGhAnswered(t *testing.T) {
+	rig := newWatchRig(t, watchFiles(watchTestConfig))
+	rig.addSession("heal 8", 8, session.Paused)
+	rig.views[8] = ghIssueJSON(8, "OPEN")
+
+	res := rig.job()
+
+	require.Empty(t, res.err)
+	repo := "github.com/" + rig.originSlug()
+	assert.Equal(t, repo, res.repo)
+	calls := rig.gh.calls
+	require.Len(t, calls, 5, "the repository, the viewer, the PRs, the issues and one view: %v", calls)
+	assert.Equal(t, "repo view --json url --jq .url", calls[0])
+	assert.Equal(t, "api user --jq .login --hostname github.com", calls[1])
+	for _, c := range calls[2:] {
+		assert.True(t, strings.HasSuffix(c, " -R "+repo), c)
 	}
 }
 
@@ -382,7 +393,7 @@ func TestWatchRequest_CopiesWhatTheJobNeedsOffTheLoop(t *testing.T) {
 	rig := newWatchRig(t, watchFiles(watchTestConfig))
 	rig.addSession("heal 7", 7, session.Paused)
 	st := rig.m.watchFor(rig.ws)
-	st.viewer, st.repo = "cached", "o/r"
+	st.viewer = "cached"
 
 	rq := rig.m.watchRequest(rig.ws, true, 9)
 
@@ -394,7 +405,6 @@ func TestWatchRequest_CopiesWhatTheJobNeedsOffTheLoop(t *testing.T) {
 	assert.Equal(t, rig.ws.ctx.ConfigDir, rq.configDir)
 	assert.Equal(t, "loom/", rq.prefix)
 	assert.Equal(t, "cached", rq.viewer)
-	assert.Equal(t, "o/r", rq.slug)
 	assert.True(t, rq.loadMem, "the memory is not loaded yet")
 	require.Len(t, rq.sessions, 1)
 	assert.Equal(t, "heal 7", rq.sessions[0].Title)
@@ -683,7 +693,7 @@ func TestWatchPoll_TheHookNudgesAReadySessionWithAnOpenPR(t *testing.T) {
 	assert.Equal(t, "polyoxide\n", string(workspace), "the hook's environment names the workspace")
 	repo, err := os.ReadFile(filepath.Join(cfgDir, "hook-repo.txt"))
 	require.NoError(t, err)
-	assert.Equal(t, res.slug+"\n", string(repo), "and the repository's owner/name")
+	assert.Equal(t, rig.originSlug()+"\n", string(repo), "and the repository's owner/name, without the host")
 }
 
 func TestWatchPoll_AFailedHookCostsOnlyThatIssuesNudges(t *testing.T) {

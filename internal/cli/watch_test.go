@@ -265,7 +265,7 @@ func TestWriteWatchJSON_CarriesAFailedActionsText(t *testing.T) {
 
 // watchableRepo registers a repository as name whose origin holds a
 // loom-watch.json and its prompt on main, and puts a fake gh first on PATH
-// that finds no PRs and no issues: a poll of it, dry run or not, succeeds
+// that names origin's repository and finds no PRs and no issues: a poll of it, dry run or not, succeeds
 // without a network. It returns the path of the file the fake gh appends a
 // line to on every call, so a test can tell a command that polls from one
 // that does not. (A bare `git init` repository has no commit, and the daemon
@@ -293,7 +293,13 @@ func watchableRepo(t *testing.T, name string) (ghLog string) {
 
 	bin := t.TempDir()
 	ghLog = filepath.Join(t.TempDir(), "gh.log")
-	script := "#!/bin/sh\necho \"$*\" >> '" + ghLog + "'\nif [ \"$1\" = api ]; then echo octocat; else echo '[]'; fi\n"
+	script := "#!/bin/sh\necho \"$*\" >> '" + ghLog + `'
+case "$1 $2" in
+  "api user") echo octocat ;;
+  "repo view") git remote get-url origin | sed -E 's#(\.git)?/?$##; s#^.*/([^/]+/[^/]+)$#https://github.com/\1#' ;;
+  *) echo '[]' ;;
+esac
+`
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	registeredAt(t, name, repo, "")
