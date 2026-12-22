@@ -356,7 +356,7 @@ func TestDeliverWatch_ADryResultAnswersItsRequester(t *testing.T) {
 		tmpl, err := watch.ParseTitleTemplate("heal {issue}")
 		require.NoError(t, err)
 
-		m.Deliver(watchResult{ws: ws, dry: true, req: 4, startOK: true, tmpl: tmpl})
+		m.Deliver(watchResult{ws: ws, dry: true, req: 4, check: repoCheck{verdict: repoOK}, startOK: true, tmpl: tmpl})
 
 		r := requestReply(t, m, 4)
 		require.NoError(t, r.Err)
@@ -368,7 +368,7 @@ func TestDeliverWatch_ADryResultAnswersItsRequester(t *testing.T) {
 		m.watchFor(ws).polling = true
 		m.SetWorkspacesForTest()
 
-		m.Deliver(watchResult{ws: ws, dry: true, req: 4, startOK: true})
+		m.Deliver(watchResult{ws: ws, dry: true, req: 4, check: repoCheck{verdict: repoOK}, startOK: true})
 
 		r := requestReply(t, m, 4)
 		assert.ErrorIs(t, r.Err, ErrRefused)
@@ -391,7 +391,7 @@ func TestDeliverWatch_ADryViewComesWhollyFromItsPoll(t *testing.T) {
 		st.snap = oldSnap
 
 		m.Deliver(watchResult{
-			ws: ws, dry: true, req: 4, startOK: true, tmpl: tmpl, viewer: "bot",
+			ws: ws, dry: true, req: 4, check: repoCheck{verdict: repoOK}, startOK: true, tmpl: tmpl, viewer: "bot",
 			snap: watch.Snapshot{Viewer: "bot", Considered: 3, Unconsidered: 1, Issues: []github.WatchIssue{{Number: 5}}},
 		})
 
@@ -411,7 +411,7 @@ func TestDeliverWatch_ADryViewComesWhollyFromItsPoll(t *testing.T) {
 		st.polling = true
 
 		m.Deliver(watchResult{
-			ws: ws, dry: true, req: 4, startOK: true, tmpl: tmpl, viewer: "bot",
+			ws: ws, dry: true, req: 4, check: repoCheck{verdict: repoOK}, startOK: true, tmpl: tmpl, viewer: "bot",
 			snap: watch.Snapshot{Viewer: "bot", Considered: 2, Unconsidered: 1, Issues: []github.WatchIssue{{Number: 5}}},
 		})
 

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -85,9 +86,11 @@ func watchFiles(cfg string) map[string]string {
 
 // watchGH answers every gh command from a script and hands every other
 // command (git) to the real executor, so a poll's git half runs against
-// real repositories.
+// real repositories. git, when it takes a command (ok), answers it instead;
+// for CombinedOutput, out is what the command printed on both streams.
 type watchGH struct {
 	answer func(argv string) (string, error)
+	git    func(argv string) (out string, ok bool, err error)
 	calls  []string
 }
 
@@ -104,12 +107,22 @@ func (w *watchGH) Output(c *exec.Cmd) ([]byte, error) {
 	if isGHCmd(c) {
 		return w.ask(c)
 	}
+	if w.git != nil {
+		if out, ok, err := w.git(strings.Join(c.Args[1:], " ")); ok {
+			return []byte(out), err
+		}
+	}
 	return internalexec.Default{}.Output(c)
 }
 
 func (w *watchGH) CombinedOutput(c *exec.Cmd) ([]byte, error) {
 	if isGHCmd(c) {
 		return w.ask(c)
+	}
+	if w.git != nil {
+		if out, ok, err := w.git(strings.Join(c.Args[1:], " ")); ok {
+			return []byte(out), err
+		}
 	}
 	return internalexec.Default{}.CombinedOutput(c)
 }
@@ -151,23 +164,85 @@ type watchRig struct {
 	prsErr    error
 	issues    []string
 	views     map[int]string
+
+	// originURL and originErr, when set, are what git answers about origin's
+	// URL. Origin itself always stays a local path: every poll fetches it.
+	// remotesErr fails the read of the other remotes, and fetchWords, when set,
+	// is what a failed fetch prints.
+	originURL  string
+	originErr  error
+	remotesErr error
+	fetchWords string
+	// repos is what gh calls a repository, by the name it is asked about ("" for
+	// its default), and repoErrs the failures. By default gh's default is
+	// origin's repository on github.com and a name is its own answer.
+	repos    map[string]string
+	repoErrs map[string]error
 }
 
 var watchViewRE = regexp.MustCompile(`issue view (\d+)`)
 
-// originSlug is the owner/name a gh with one remote would give the
-// repository: the last two parts of origin's URL as it is at this moment
-// (tests repoint it).
+// failedCmd is the error of a command that printed words on stderr and
+// exited 1, as Output returns it.
+func failedCmd(t *testing.T, words string) error {
+	t.Helper()
+	_, err := exec.Command("sh", "-c", `printf '%s\n' "$1" >&2; exit 1`, "sh", words).Output()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.NotEmpty(t, exit.Stderr)
+	return err
+}
+
+// gitAnswer stands in for the reads of the remotes the test overrides.
+func (r *watchRig) gitAnswer(argv string) (string, bool, error) {
+	switch {
+	case strings.HasSuffix(argv, " remote get-url origin") && (r.originURL != "" || r.originErr != nil):
+		return r.originURL + "\n", true, r.originErr
+	case strings.HasSuffix(argv, " remote -v") && r.remotesErr != nil:
+		return "", true, r.remotesErr
+	case strings.Contains(argv, " fetch ") && r.fetchWords != "":
+		return r.fetchWords + "\n", true, failedCmd(r.t, r.fetchWords)
+	}
+	return "", false, nil
+}
+
+var lastTwoPartsRE = regexp.MustCompile(`([^/:]+/[^/:]+?)(\.git)?/?$`)
+
+// originSlug is the owner/name in origin's URL as it is at this moment (tests
+// repoint it): what a gh with one remote works on.
 func (r *watchRig) originSlug() string {
 	r.t.Helper()
-	url := gitOut(r.t, r.repo, "remote", "get-url", "origin")
-	return filepath.Base(filepath.Dir(url)) + "/" + strings.TrimSuffix(filepath.Base(url), ".git")
+	url := r.originURL
+	if url == "" {
+		url = gitOut(r.t, r.repo, "remote", "get-url", "origin")
+	}
+	m := lastTwoPartsRE.FindStringSubmatch(url)
+	require.NotNil(r.t, m, "no owner/name in %q", url)
+	return m[1]
+}
+
+// repoView answers gh repo view for name, "" for gh's default.
+func (r *watchRig) repoView(name string) (string, error) {
+	if err := r.repoErrs[name]; err != nil {
+		return "", err
+	}
+	repo, ok := r.repos[name]
+	switch {
+	case ok:
+	case name == "":
+		repo = "github.com/" + r.originSlug()
+	default:
+		repo = name
+	}
+	return "https://" + repo + "\n", nil
 }
 
 func (r *watchRig) answer(argv string) (string, error) {
 	switch {
 	case strings.HasPrefix(argv, "repo view --json"):
-		return "https://github.com/" + r.originSlug() + "\n", nil
+		return r.repoView("")
+	case strings.HasPrefix(argv, "repo view "):
+		return r.repoView(strings.Fields(argv)[2])
 	case strings.Contains(argv, "api user"):
 		return r.viewer + "\n", r.viewerErr
 	case strings.Contains(argv, "pr list"):
@@ -206,8 +281,8 @@ func newWatchRig(t *testing.T, files map[string]string) *watchRig {
 	repo := filepath.Join(t.TempDir(), "repo")
 	runGit(t, t.TempDir(), "clone", "-q", origin, repo)
 
-	rig := &watchRig{t: t, origin: origin, repo: repo, viewer: "bot", views: map[int]string{}}
-	rig.gh = &watchGH{answer: rig.answer}
+	rig := &watchRig{t: t, origin: origin, repo: repo, viewer: "bot", views: map[int]string{}, repos: map[string]string{}, repoErrs: map[string]error{}}
+	rig.gh = &watchGH{answer: rig.answer, git: rig.gitAnswer}
 	rig.ws = watchWorkspace(t, repo, true)
 	rig.m = NewForTest(Options{GHExec: rig.gh})
 	rig.m.SetWorkspacesForTest(rig.ws)
@@ -338,6 +413,23 @@ func TestWatchPoll_AFailedFetchStartsNothingButStillReadsTheConfig(t *testing.T)
 	assert.NoDirExists(t, res.checkout, "no refresh without a fetch")
 }
 
+// The failed fetch's words become every start's wait reason in the view, and
+// git quotes the remote's URL there, whose user can be a token.
+func TestWatchPoll_AFailedFetchQuotesNoURLsUser(t *testing.T) {
+	rig := newWatchRig(t, watchFiles(watchTestConfig))
+	rig.issues = []string{ghIssueJSON(7, "OPEN")}
+	rig.fetchWords = "fatal: could not read Password for 'https://s3cret@github.com': terminal prompts disabled"
+
+	res := rig.tick()
+
+	const words = "could not read Password for 'https://github.com': terminal prompts disabled"
+	assert.Contains(t, res.startWhy, words)
+	view, err := json.Marshal(rig.m.watchViewOf(rig.ws, rig.ws.watch.actions))
+	require.NoError(t, err)
+	assert.Contains(t, string(view), words, "the issue's wait reason")
+	assert.NotContains(t, string(view), "s3cret")
+}
+
 func TestWatchPoll_TheMemoryIsLoadedOnceAndABadFileStopsTheWatcher(t *testing.T) {
 	rig := newWatchRig(t, watchFiles(watchTestConfig))
 	path := filepath.Join(rig.ws.ctx.ConfigDir, "watch.json")
@@ -363,9 +455,28 @@ func TestWatchPoll_TheMemoryIsLoadedOnceAndABadFileStopsTheWatcher(t *testing.T)
 	assert.Nil(t, res.mem, "once loaded, the memory belongs to the loop: the job does not reread it")
 }
 
-func TestHookRepo_IsOwnerAndNameWithoutTheHost(t *testing.T) {
-	assert.Equal(t, "Me/Fork", hookRepo("github.com/Me/Fork"))
-	assert.Empty(t, hookRepo(""))
+// Origin may be repointed at any time, so its URL is read on every poll, with
+// a hook and without one, and only gh's own answer reaches the hook.
+func TestWatchPoll_OriginsNameIsReadOnEveryPoll(t *testing.T) {
+	for name, cfg := range map[string]string{"with a hook": watchHookTestConfig, "without one": watchTestConfig} {
+		t.Run(name, func(t *testing.T) {
+			rig := newWatchRig(t, watchFiles(cfg))
+			reads := 0
+			rig.gh.git = func(argv string) (string, bool, error) {
+				if strings.HasSuffix(argv, " remote get-url origin") {
+					reads++
+				}
+				return "", false, nil
+			}
+
+			rig.tick()
+			require.Empty(t, rig.ws.watch.err)
+			rig.tick()
+
+			assert.Equal(t, 2, reads)
+			assert.Equal(t, "github.com/"+rig.originSlug(), rig.ws.watch.repo)
+		})
+	}
 }
 
 // Every gh command of a poll is about the repository gh named first, and says

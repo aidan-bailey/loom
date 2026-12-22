@@ -85,9 +85,11 @@ type watchResult struct {
 	err string
 
 	viewer string
-	// repo is the repository every gh command of the poll names with -R, as
-	// gh names it (HOST/OWNER/NAME); "" when the poll ended before gh said.
+	// repo is gh's default repository, as gh names it (HOST/OWNER/NAME), ""
+	// when the poll ended before gh said. check is whether it is the one to
+	// act on: every gh command of the poll then names it with -R.
 	repo     string
+	check    repoCheck
 	memPath  string
 	checkout string
 	// mem is the memory file's contents, nil when this poll did not load it.
@@ -194,6 +196,8 @@ type watchPoll struct {
 	// rev is what the config and prompts are read at: the fetched commit,
 	// or origin/<base> as it stands when the fetch failed.
 	rev string
+	// originHost and originSlug are what origin's URL names (parseOrigin).
+	originHost, originSlug string
 }
 
 func (p *watchPoll) run() watchResult {
@@ -213,7 +217,9 @@ func (p *watchPoll) run() watchResult {
 	if err := p.readGitHub(ctx); err != nil {
 		return p.fail(err)
 	}
-	p.runHooks()
+	if p.res.check.verdict == repoOK {
+		p.runHooks()
+	}
 	return p.res
 }
 
@@ -224,7 +230,7 @@ func (p *watchPoll) fail(err error) watchResult {
 }
 
 // readGit is the poll's git half, in order: the base and its checkout, the
-// config and prompts, the memory. The first fault ends it.
+// config and prompts, the memory, origin's name. The first fault ends it.
 func (p *watchPoll) readGit() error {
 	if err := p.syncBase(); err != nil {
 		return err
@@ -232,7 +238,10 @@ func (p *watchPoll) readGit() error {
 	if err := p.loadConfig(); err != nil {
 		return err
 	}
-	return p.loadMemory()
+	if err := p.loadMemory(); err != nil {
+		return err
+	}
+	return p.readOrigin()
 }
 
 // syncBase resolves the base branch, fetches it and refreshes the watcher
@@ -339,29 +348,23 @@ func hasHook(cfg watch.Config) bool {
 	return cfg.Hook != nil && len(cfg.Hook.Command) > 0
 }
 
-// hookRepo is repo (HOST/OWNER/NAME) as the hook is given it: owner/name.
-func hookRepo(repo string) string {
-	_, slug, _ := strings.Cut(repo, "/")
-	return slug
-}
-
 // ownPR reports whether pr is the watcher's PR for issue n (spec §2: all
 // four terms, decided by watch.OwnPR).
 func (p *watchPoll) ownPR(pr github.WatchPR, n int) bool {
 	return watch.OwnPR(pr, n, p.res.viewer, p.res.tmpl.BranchPattern(p.rq.prefix, n))
 }
 
-// readGitHub is the poll's gh half: the repository, which every later call
-// names, the viewer (once), the PRs, the
-// labelled issues, and the views of the issues the watcher's sessions and
-// live PRs name (viewNamed). The first failed read ends the poll: ownership or
-// the issue set is unknown, so nothing is decided.
+// readGitHub is the poll's gh half: the repository (checkRepo), which every
+// later call names, the viewer (once), the PRs, the labelled issues, and the
+// views of the issues the watcher's sessions and live PRs name (viewNamed).
+// The first failed read ends the poll: ownership or the issue set is unknown,
+// so nothing is decided. A repository that isn't the one to act on ends it
+// before anything of it is read; the loop then says why (watchRepoFault).
 func (p *watchPoll) readGitHub(ctx context.Context) error {
-	repo, err := github.DefaultRepo(ctx, p.rq.repo, "", p.r)
-	if err != nil {
-		return fmt.Errorf("gh repository: %w", err)
+	if err := p.checkRepo(ctx); err != nil || p.res.check.verdict != repoOK {
+		return err
 	}
-	p.res.repo = repo
+	repo := p.res.repo
 	if p.res.viewer == "" {
 		host, _, _ := strings.Cut(repo, "/")
 		viewer, err := github.Viewer(ctx, p.rq.repo, host, p.r)

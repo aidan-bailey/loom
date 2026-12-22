@@ -22,13 +22,14 @@ const watchFetchTimeout = 60 * time.Second
 var ErrNoSuchPath = errors.New("no such file at that revision")
 
 // runGitCombined runs one git command in dir under timeout, returning its
-// combined output in the error when it fails.
+// combined output in the error when it fails, without the user part of a
+// remote's URL: a token there would reach the watcher's status.
 func runGitCombined(dir string, r CommandRunner, timeout time.Duration, args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	c := internalexec.GitCommand(ctx, dir, args...)
 	if out, err := r.CombinedOutput(c); err != nil {
-		return fmt.Errorf("git %s: %s (%w)", strings.Join(args, " "), strings.TrimSpace(string(out)), err)
+		return fmt.Errorf("git %s: %s (%w)", strings.Join(args, " "), internalexec.WithoutURLUsers(strings.TrimSpace(string(out))), err)
 	}
 	return nil
 }

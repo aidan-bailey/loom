@@ -127,7 +127,7 @@ func (m *Model) decideWatch(res watchResult) (watch.Snapshot, []watch.Action) {
 func applyWatchFacts(st *watchState, res watchResult) {
 	st.viewer, st.memPath, st.checkout = res.viewer, res.memPath, res.checkout
 	st.base, st.baseSHA, st.startOK = res.base, res.baseSHA, res.startOK
-	if res.repo != "" {
+	if res.check.verdict == repoOK {
 		st.repo = res.repo
 	}
 	if res.mem != nil {
@@ -183,14 +183,19 @@ func watchIssueNamed(st *watchState, snap *watch.Snapshot, n int) bool {
 }
 
 // deliverWatch applies a poll result. The in-flight bit clears first,
-// whatever the result is. A dry result is handled before any check of the
-// switch (its requester is waiting, and a dry run of a switched-off watcher
-// is what to expect before switching it on) and stores nothing. A result for a
-// workspace the model no longer serves, or whose watcher is switched off,
+// whatever the result is. A round whose repository isn't the one to act on
+// ends in that fault (watchRepoFault), dry or not: its snapshot is empty. A
+// dry result is handled before any check of the switch (its requester is
+// waiting, and a dry run of a switched-off watcher is what to expect before
+// switching it on) and stores nothing. A result for a workspace the model no
+// longer serves, or whose watcher is switched off,
 // records nothing. Otherwise the tick is kept (storeWatch).
 func (m *Model) deliverWatch(res watchResult) {
 	if st := res.ws.watch; st != nil {
 		st.polling = false
+	}
+	if res.err == "" {
+		res.err = watchRepoFault(res)
 	}
 	if res.dry {
 		var snap watch.Snapshot
