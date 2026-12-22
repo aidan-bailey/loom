@@ -577,6 +577,7 @@ class FenceTest(unittest.TestCase):
             ("backticks for tildes", "~~~", F3, "code"),
             ("an info word", F3, F3 + "rust", "code"),
             ("trailing white space", F3, F3 + " \t", "close"),
+            ("a non-breaking space", F3, F3 + "\u00a0", "code"),
             ("a carriage return", F3 + "\r", F3 + "\r", "close"),
             ("three columns more", F3, "   " + F3, "close"),
             ("four columns more", F3, "    " + F3, "code"),

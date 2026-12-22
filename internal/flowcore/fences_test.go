@@ -32,6 +32,7 @@ func TestOutsideFences(t *testing.T) {
 		{"backticks for tildes", "~~~", f3, false},
 		{"an info word", f3, f3 + "rust", false},
 		{"trailing white space", f3, f3 + " \t", true},
+		{"a non-breaking space", f3, f3 + "\u00a0", false},
 		{"a carriage return", f3 + "\r", f3 + "\r", true},
 		{"three columns more", f3, "   " + f3, true},
 		{"four columns more", f3, "    " + f3, false},
