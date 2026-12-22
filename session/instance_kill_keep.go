@@ -16,8 +16,8 @@ import (
 // told of it. The notice is made at once, while the worktree can still say
 // what the work was.
 type killKept struct {
-	ref    string
-	notice error
+	ref, sha string
+	notice   error
 }
 
 // LeftTreeError is the notice of a kill that left the worktree in place, for
@@ -66,9 +66,13 @@ func (i *Instance) removeWorktree(gw *git.GitWorktree) (left bool, notices []err
 		}
 		notices = append(notices, fmt.Errorf("killed %s, but %s: check what is in it, then delete it", i.Title, oneLine(leftover)))
 	}
-	if kept.EntryUnread || len(kept.Unkept) > 0 {
+	// A failed kill before this one may have kept what this one couldn't.
+	unkept := slices.DeleteFunc(kept.Unkept, func(sha string) bool {
+		return slices.ContainsFunc(i.killKept, func(k killKept) bool { return k.sha == sha })
+	})
+	if kept.EntryUnread || len(unkept) > 0 {
 		// Last: the lock would refuse a retry.
-		notices = slices.Insert(notices, 0, i.keepEntry(gw, kept.Unkept))
+		notices = slices.Insert(notices, 0, i.keepEntry(gw, unkept))
 	}
 	return false, slices.Concat(i.takeKept(), notices), nil
 }
@@ -76,7 +80,7 @@ func (i *Instance) removeWorktree(gw *git.GitWorktree) (left bool, notices []err
 // addKept records a ref this kill made or found, once.
 func (i *Instance) addKept(gw *git.GitWorktree, ref git.KeptRef) {
 	if !slices.ContainsFunc(i.killKept, func(k killKept) bool { return k.ref == ref.Name }) {
-		i.killKept = append(i.killKept, killKept{ref: ref.Name, notice: i.keptNotice(gw, ref)})
+		i.killKept = append(i.killKept, killKept{ref: ref.Name, sha: ref.SHA, notice: i.keptNotice(gw, ref)})
 	}
 }
 
@@ -128,21 +132,23 @@ func (i *Instance) moveStash(gw *git.GitWorktree, now time.Time) (notices []erro
 
 // keepEntry keeps git's entry for a worktree that is gone, which may be all
 // that names a commit no ref could be made for, and returns the notice that
-// says which commits those are and how to drop the entry. When the entry
-// can't be locked, the next prune takes it, and the notice says so.
+// says which commits those are and how to drop the entry. It doesn't call
+// them the session's: one can be a stray (git.KeptStray). An entry git can't
+// place can't be locked, and the next prune takes it; the notice says so.
 func (i *Instance) keepEntry(gw *git.GitWorktree, unkept []string) error {
 	path := gw.GetWorktreePath()
 	stays := "stays, locked"
+	drop := fmt.Sprintf("git worktree unlock %s && git worktree prune", shellWord(path))
 	if err := gw.LockEntry(); err != nil {
 		log.For("session").Warn("kill.entry_not_locked", "title", i.Title, "worktree", path, "err", err.Error())
 		stays = "stays only until the next `git worktree prune`"
+		drop = "git worktree prune"
 	}
-	drop := fmt.Sprintf("git worktree unlock %s && git worktree prune", shellWord(path))
 	if len(unkept) == 0 {
 		return fmt.Errorf("could not read all that git's entry for %s's worktree %s names, so the entry %s; to drop it: %s", i.Title, path, stays, drop)
 	}
-	return fmt.Errorf("could not put %s's commits %s under a ref; get each back with: git branch <new name> <commit>; git's entry for its worktree %s names them and %s; to drop it after that: %s",
-		i.Title, strings.Join(unkept, ", "), path, stays, drop)
+	return fmt.Errorf("could not put commits %s under a ref; get each back with: git branch <new name> <commit>; git's entry for %s's worktree %s %s; to drop it after that: %s",
+		strings.Join(unkept, ", "), i.Title, path, stays, drop)
 }
 
 // keptNotice says where a kill put a piece of work and how to get it back.
@@ -156,6 +162,8 @@ func (i *Instance) keptNotice(gw *git.GitWorktree, ref git.KeptRef) error {
 	switch ref.Kind {
 	case git.KeptCommits:
 		return fmt.Errorf("kept %s's commits as %s; get them back with: git branch <new name> %s", i.Title, ref.Name, word)
+	case git.KeptStray:
+		return fmt.Errorf("kept a commit that may be another worktree's, not %s's, as %s, since git can't read which worktree it is of; get it back with: git branch <new name> %s", i.Title, ref.Name, word)
 	case git.KeptStash:
 		return fmt.Errorf("kept %s's paused stash as %s; %s", i.Title, ref.Name, restore)
 	case git.KeptAutostash:

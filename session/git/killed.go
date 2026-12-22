@@ -83,6 +83,9 @@ const (
 	// KeptAutostash is the edits a stopped rebase or merge had set aside, a
 	// stash commit too.
 	KeptAutostash
+	// KeptStray is the commit of a worktree entry git can't place: another
+	// worktree's, or this one's when its own entry was not found.
+	KeptStray
 )
 
 // String implements fmt.Stringer for logs.
@@ -96,6 +99,8 @@ func (k KeptKind) String() string {
 		return "stash"
 	case KeptAutostash:
 		return "autostash"
+	case KeptStray:
+		return "stray"
 	default:
 		return fmt.Sprintf("KeptKind(%d)", int(k))
 	}
@@ -296,12 +301,12 @@ func (k *keeper) keepTree() error {
 		// Its first parent is HEAD.
 		err = k.put(KeptChanges, snapshot)
 	} else {
-		err = k.keepCommit(head)
+		err = k.keepCommit(KeptCommits, head)
 	}
 	if err != nil {
 		return err
 	}
-	if err := k.keepCommit(tip); err != nil {
+	if err := k.keepCommit(KeptCommits, tip); err != nil {
 		return err
 	}
 	return k.putAutostashes(aside)
@@ -323,13 +328,13 @@ func (k *keeper) keepWithoutTree() error {
 			failed = append(failed, sha)
 		}
 	}
-	try(head, k.keepCommit(head))
-	try(tip, k.keepCommit(tip))
+	try(head, k.keepCommit(KeptCommits, head))
+	try(tip, k.keepCommit(KeptCommits, tip))
 	for _, sha := range aside {
 		try(sha, k.put(KeptAutostash, sha))
 	}
 	for _, sha := range strays {
-		err := k.keepCommit(sha)
+		err := k.keepCommit(KeptStray, sha)
 		if err != nil && found {
 			// Another worktree's, so no reason for this branch to stay.
 			log.For("git").Warn("kill.stray_not_kept", "sha", sha, "repo", k.g.repoPath, "err", err.Error())
@@ -374,11 +379,11 @@ func (k *keeper) tip() (string, error) {
 
 // keepCommit puts sha under a killed ref when nothing that outlives the kill
 // holds it. "" is no commit.
-func (k *keeper) keepCommit(sha string) error {
+func (k *keeper) keepCommit(kind KeptKind, sha string) error {
 	if sha == "" || k.isHeld(sha) {
 		return nil
 	}
-	return k.put(KeptCommits, sha)
+	return k.put(kind, sha)
 }
 
 // isHeld reports whether sha is on a branch, remote branch, tag, killed ref

@@ -379,7 +379,7 @@ func TestKeepWork_AnAdminDirItCannotRead(t *testing.T) {
 
 			got := f.g.KeepWork(keepNow)
 
-			assert.Equal(t, []KeptRef{{killedDevX, head, KeptCommits}}, got.Refs)
+			assert.Equal(t, []KeptRef{{killedDevX, head, KeptStray}}, got.Refs, "git can't say that it is this worktree's")
 			assert.ErrorContains(t, got.BranchStays, "admin dir", "its set-aside edits are still unknown")
 		})
 
@@ -394,7 +394,7 @@ func TestKeepWork_AnAdminDirItCannotRead(t *testing.T) {
 			require.NoError(t, os.RemoveAll(f.wt))
 
 			f.requireKept(f.g.KeepWork(keepNow),
-				KeptRef{killedDevX, tip, KeptCommits}, KeptRef{killedDevX + "-2", head, KeptCommits})
+				KeptRef{killedDevX, tip, KeptCommits}, KeptRef{killedDevX + "-2", head, KeptStray})
 		})
 
 		t.Run(name+", another's", func(t *testing.T) {

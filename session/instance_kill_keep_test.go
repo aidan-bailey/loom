@@ -534,44 +534,45 @@ func TestKill_CommandsSurviveASpaceInThePath(t *testing.T) {
 	})
 }
 
-// gitFailsOnce is the real git, but for the first command that has all of
-// args: do runs in its place, and it fails.
-type gitFailsOnce struct {
-	args   gitFailing
-	do     func()
-	failed bool
-}
+// gitHook is the real git, but a command it returns an error for fails with
+// that error instead of running.
+type gitHook func(c *exec.Cmd) error
 
-func (g *gitFailsOnce) fail(c *exec.Cmd) error {
-	if g.failed || !g.args.hit(c) {
-		return nil
-	}
-	g.failed = true
-	if g.do != nil {
-		g.do()
-	}
-	return errors.New("fatal: Unable to create 'packed-refs.lock': File exists.")
-}
-
-func (g *gitFailsOnce) Run(c *exec.Cmd) error {
-	if err := g.fail(c); err != nil {
+func (h gitHook) Run(c *exec.Cmd) error {
+	if err := h(c); err != nil {
 		return err
 	}
 	return c.Run()
 }
 
-func (g *gitFailsOnce) Output(c *exec.Cmd) ([]byte, error) {
-	if err := g.fail(c); err != nil {
+func (h gitHook) Output(c *exec.Cmd) ([]byte, error) {
+	if err := h(c); err != nil {
 		return nil, err
 	}
 	return c.Output()
 }
 
-func (g *gitFailsOnce) CombinedOutput(c *exec.Cmd) ([]byte, error) {
-	if err := g.fail(c); err != nil {
+func (h gitHook) CombinedOutput(c *exec.Cmd) ([]byte, error) {
+	if err := h(c); err != nil {
 		return nil, err
 	}
 	return c.CombinedOutput()
+}
+
+// gitFailsOnce fails the first command that has all of args, and runs do, if
+// any, in its place.
+func gitFailsOnce(do func(), args ...string) gitHook {
+	failed := false
+	return func(c *exec.Cmd) error {
+		if failed || !gitFailing(args).hit(c) {
+			return nil
+		}
+		failed = true
+		if do != nil {
+			do()
+		}
+		return errors.New("fatal: Unable to create 'packed-refs.lock': File exists.")
+	}
 }
 
 // failedKill kills the session, whose cleanup must fail, and returns the
@@ -595,7 +596,7 @@ func TestKill_ARetryNamesWhatTheFailedKillKept(t *testing.T) {
 	t.Run("uncommitted work, when the branch delete failed", func(t *testing.T) {
 		f := newKillFixture(t)
 		f.write("untracked.txt", "untracked\n")
-		f.recordOn(f.branch, &gitFailsOnce{args: gitFailing{"branch", "-D"}})
+		f.recordOn(f.branch, gitFailsOnce(nil, "branch", "-D"))
 
 		failure := f.failedKill()
 		ref, _ := onlyRef(t, f.repo)
@@ -616,7 +617,7 @@ func TestKill_ARetryNamesWhatTheFailedKillKept(t *testing.T) {
 		stash, err := f.inst.getGitWorktree().StashChanges("[loom] stash from an older pause")
 		require.NoError(t, err)
 		gitIn(t, f.wt, "checkout", "--", ".")
-		f.recordOn(f.branch, &gitFailsOnce{args: gitFailing{"branch", "-D"}})
+		f.recordOn(f.branch, gitFailsOnce(nil, "branch", "-D"))
 		f.inst.getGitWorktree().SetStashRef(stash)
 
 		f.failedKill()
@@ -635,10 +636,10 @@ func TestKill_ARetryNamesWhatTheFailedKillKept(t *testing.T) {
 		f.write("untracked.txt", "untracked\n")
 		// A file where the trash would be, so git removes the tree.
 		require.NoError(t, os.WriteFile(filepath.Join(f.inst.ConfigDir, "worktree-trash"), nil, 0o644))
-		f.recordOn(f.branch, &gitFailsOnce{args: gitFailing{"worktree", "remove"}, do: func() {
+		f.recordOn(f.branch, gitFailsOnce(func() {
 			assert.NoError(t, os.Remove(filepath.Join(f.wt, "untracked.txt")))
 			assert.NoError(t, os.Remove(filepath.Join(f.wt, "README.md")))
-		}})
+		}, "worktree", "remove"))
 
 		f.failedKill()
 		whole, _ := onlyRef(t, f.repo)
@@ -651,6 +652,31 @@ func TestKill_ARetryNamesWhatTheFailedKillKept(t *testing.T) {
 		assert.Equal(t, "untracked\n", readFile(t, filepath.Join(restorePrinted(t, f.repo, lines[0]), "untracked.txt")))
 		assert.NoDirExists(t, f.wt)
 	})
+
+	// The retry looks again, and can't make the ref it can't see is there.
+	t.Run("a commit the retry can't keep", func(t *testing.T) {
+		f := newKillFixture(t)
+		gitIn(t, f.wt, "checkout", "-q", "--detach")
+		head := f.commit(f.wt, "one.txt", "one\n")
+		require.NoError(t, os.RemoveAll(f.wt))
+		f.recordOn(f.branch, gitFailsOnce(nil, "worktree", "prune"))
+
+		f.failedKill()
+		ref, sha := onlyRef(t, f.repo)
+		require.Equal(t, head, sha)
+		f.recordOn(f.branch, gitHook(func(c *exec.Cmd) error {
+			if slices.Contains(c.Args, "for-each-ref") || slices.Contains(c.Args, "update-ref") {
+				return errors.New("the test fails this command")
+			}
+			return nil
+		}))
+
+		text := strings.Join(f.killNotice(), "\n")
+
+		assert.Contains(t, text, "kept x's commits as "+ref+";")
+		assert.Contains(t, text, "could not be put under a ref", "fixture: the retry failed to keep it")
+		assert.NotContains(t, text, "could not put commits", "it is kept")
+	})
 }
 
 // TestKill_AFailedKillDoesNotSayKilled: a notice that comes with a failed
@@ -662,7 +688,7 @@ func TestKill_AFailedKillDoesNotSayKilled(t *testing.T) {
 	require.NoError(t, err)
 	gitIn(t, f.wt, "checkout", "--", ".")
 	blockKilledRefs(t, f.repo)
-	f.recordOn(f.branch, &gitFailsOnce{args: gitFailing{"branch", "-D"}})
+	f.recordOn(f.branch, gitFailsOnce(nil, "branch", "-D"))
 	f.inst.getGitWorktree().SetStashRef(stash)
 
 	failure := f.failedKill()
@@ -697,7 +723,7 @@ func TestKill_CommitsOnlyTheEntryNamesStay(t *testing.T) {
 			lines := f.killNotice()
 
 			require.GreaterOrEqual(t, len(lines), 2)
-			assert.True(t, strings.HasPrefix(lines[0], "could not put x's commits "+head+", "+aside+" under a ref; get each back with: git branch <new name> <commit>; "), lines[0])
+			assert.True(t, strings.HasPrefix(lines[0], "could not put commits "+head+", "+aside+" under a ref; get each back with: git branch <new name> <commit>; "), lines[0])
 			assert.Contains(t, lines[1], "kept x's branch "+f.branch+", because ")
 			assert.Equal(t, tip, branchTip(t, f.repo, f.branch))
 
@@ -710,4 +736,54 @@ func TestKill_CommitsOnlyTheEntryNamesStay(t *testing.T) {
 			assert.NotContains(t, gitIn(t, f.repo, "worktree", "list"), f.wt)
 		})
 	}
+}
+
+// TestKill_ACommitGitCannotPlaceIsNotCalledTheSessions: a kill also keeps the
+// commit of a worktree entry git can't place, since the prune deletes it.
+// That can be another session's work.
+func TestKill_ACommitGitCannotPlaceIsNotCalledTheSessions(t *testing.T) {
+	// unplace empties the file that says which worktree dir's entry is of.
+	unplace := func(t *testing.T, dir string) {
+		t.Helper()
+		require.NoError(t, os.Truncate(filepath.Join(gitIn(t, dir, "rev-parse", "--absolute-git-dir"), "gitdir"), 0))
+	}
+
+	t.Run("another worktree's", func(t *testing.T) {
+		f := newKillFixture(t)
+		other := filepath.Join(t.TempDir(), "other")
+		gitIn(t, f.repo, "worktree", "add", "-q", "--detach", other)
+		head := f.commit(other, "two.txt", "two\n")
+		unplace(t, other)
+		require.NoError(t, os.RemoveAll(f.wt))
+
+		lines := f.killNotice()
+
+		ref, sha := onlyRef(t, f.repo)
+		assert.Equal(t, head, sha)
+		require.Len(t, lines, 1)
+		assert.True(t, strings.HasPrefix(lines[0], "kept a commit that may be another worktree's, not x's, as "+ref+", "), lines[0])
+		assert.Empty(t, branchTip(t, f.repo, f.branch))
+		runPrinted(t, f.repo, lines[0], "; get it back with: ", "<new name>", "back")
+		assert.Equal(t, head, branchTip(t, f.repo, "back"))
+	})
+
+	// The session's own entry can't be locked either, so the notice must not
+	// say that it is, nor print an unlock that fails.
+	t.Run("maybe its own", func(t *testing.T) {
+		f := newKillFixture(t)
+		gitIn(t, f.wt, "checkout", "-q", "--detach")
+		head := f.commit(f.wt, "one.txt", "one\n")
+		unplace(t, f.wt)
+		require.NoError(t, os.RemoveAll(f.wt))
+
+		lines := f.killNotice()
+
+		ref, sha := onlyRef(t, f.repo)
+		assert.Equal(t, head, sha)
+		require.Len(t, lines, 3)
+		assert.Contains(t, lines[0], "kept a commit that may be another worktree's, not x's, as "+ref+", ")
+		assert.True(t, strings.HasPrefix(lines[1], "could not read all that git's entry for x's worktree "+f.wt+" names, so the entry stays only until the next `git worktree prune`; "), lines[1])
+		assert.Contains(t, lines[2], "kept x's branch "+f.branch+", because ")
+		runPrinted(t, f.repo, lines[1], "; to drop it: ")
+	})
 }
