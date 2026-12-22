@@ -22,7 +22,7 @@ Pause follows the same shape: once the agent is stopped and its files archived, 
 
 ## What a kill keeps
 
-`Instance.Kill` runs its git half, `removeWorktree` (`session/instance_kill_keep.go`), after the agent's session and the terminal pane's shell are closed, so that nothing of the session's own writes into the tree meanwhile. The order is the point:
+`Instance.Kill` runs its git half, `removeWorktree` (`session/instance_kill_keep.go`), after the agent's session and the terminal pane's shell are closed, so that nothing of the session's own writes into the tree meanwhile. It holds the repository's lock (`git.LockForKill`) throughout, because core runs kills as separate jobs: two sessions sharing a commit nothing else holds would each find it on the other's branch, and then delete both (`TestKill_TwoAtOnceKeepACommitTheyShare`). Closing the agent comes before the lock and the archives after it, so kills in one repository wait only for each other's git work. The order is the point:
 
 1. `KeepStash`, then `DropStash`: the stash an older build's pause left goes under a killed ref before its entry goes. An entry the user dropped makes no ref; a ref that can't be made leaves the entry listed.
 2. `KeepWork` puts uncommitted changes, and commits nothing else holds, under `refs/loom/killed/`, or answers that something must stay.

@@ -17,7 +17,11 @@ import (
 // branch stay, since their work could not be kept. notices are what the user
 // must hear, one line each. err is a cleanup a retry can finish; the refs
 // made before it stand, and the retry names those of the worktree again.
+//
+// It holds the repository's kill lock throughout (git.LockForKill): what
+// another kill's branch holds is safe only while that branch stays.
 func (i *Instance) removeWorktree(gw *git.GitWorktree) (left bool, notices []error, err error) {
+	defer gw.LockForKill()()
 	now := time.Now()
 	notices = i.moveStash(gw, now)
 	kept := gw.KeepWork(now)
