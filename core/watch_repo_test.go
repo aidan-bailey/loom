@@ -201,6 +201,212 @@ func TestWatchRepo_AnSSHOriginMatchesWhateverItsHost(t *testing.T) {
 	}
 }
 
+// The hosts are compared as the URLs write them, letter case, user and port
+// aside.
+func TestWrittenHost(t *testing.T) {
+	for url, want := range map[string]string{
+		"git@GHE.corp:acme/app.git":                      "ghe.corp",
+		"github-work:me/fork":                            "github-work",
+		"git@ssh.github.com:me/fork":                     "github.com",
+		"ssh://git@ssh.github.com:443/me/fork":           "github.com",
+		"ssh://git@ghe.corp:2222/acme/app":               "ghe.corp",
+		"https://user:s3cret@www.GitHub.com:443/me/fork": "github.com",
+		"/srv/git/fork.git":                              "",
+		"file:///srv/git/fork":                           "",
+		"C:/x/y":                                         "",
+	} {
+		assert.Equal(t, want, writtenHost(url), "%q", url)
+	}
+}
+
+// markOrigin is what makes origin gh's default when gh's is on another host,
+// or may be. Tried with gh 2.102.0 on two hosts: `gh repo set-default origin`
+// exits 1 there with "does not correspond to any git remotes" and writes
+// nothing, while these two work with no record, one on origin or one on the
+// other remote.
+const markOrigin = "`gh repo set-default --unset`, then `git config remote.origin.gh-resolved base`,"
+
+// The older fault names what works for its hosts: gh's own command when gh's
+// default is on the host origin's URL writes, as in the usual fork
+// (TestWatchRepo_AnotherDefaultDecidesNothing has its whole text).
+func TestWatchRepo_TheAdviceWorksForOriginsHost(t *testing.T) {
+	const own = "`gh repo set-default origin`"
+	for _, c := range []struct{ def, origin, named, run string }{
+		{"github.com/up/loom", "https://github.com/me/loom", "me/loom", own},
+		{"github.com/up/loom", "ssh://git@ssh.github.com:443/me/loom", "me/loom", own},
+		{"ghe.corp/up/loom", "git@GHE.corp:me/loom.git", "me/loom", own},
+		{"github.com/up/loom", "/srv/me/loom", "me/loom", own},
+		{"github.com/up/loom", "git@ghe.corp:me/loom.git", "me/loom", markOrigin},
+		{"github.com/up/loom", "https://ghe.corp/me/loom", "me/loom", markOrigin},
+		{"github.com/me/loom", "https://ghe.corp/me/loom", "ghe.corp/me/loom", markOrigin},
+		{"github.com/up/loom", "github-work:me/loom", "me/loom", markOrigin},
+	} {
+		rig := newHookedRig(t, c.def, c.origin)
+
+		rig.tick()
+
+		assert.Equal(t, "gh's default repository here is "+c.def+", not origin's "+c.named+": run "+c.run+" in "+rig.repo, rig.assertFaulted(), c.origin)
+	}
+}
+
+// An ssh origin says no host gh's answer can be held against. A remote of the
+// same owner and name on another host may then be the one gh prefers, as it
+// does one called github: the watcher works on neither until gh's default is
+// origin's, and what it remembers of origin is no move.
+func TestWatchRepo_AMirrorOnAnotherHostIsNotOrigin(t *testing.T) {
+	const alias = "; if that changes nothing and ghe.corp is an ssh alias, write the same host in both remotes' URLs (`git remote set-url`)"
+	for _, mirror := range []struct{ url, names string }{
+		{"git@github.com:acme/app.git", "github.com/acme/app"},
+		{"https://github.com/Acme/App", "github.com/Acme/App"},
+		{"ssh://git@ssh.github.com:443/acme/app", "github.com/acme/app"},
+		{"gh-mirror:acme/app", "gh-mirror/acme/app"},
+	} {
+		for _, recorded := range []string{"", "ghe.corp/acme/app"} {
+			t.Run(mirror.url+" recorded="+recorded, func(t *testing.T) {
+				rig := newRepoRig(t, "github.com/acme/app", "git@ghe.corp:acme/app.git")
+				runGit(t, rig.repo, "remote", "add", "github", mirror.url)
+				if recorded != "" {
+					rig.remember(recorded)
+				}
+				before := rig.file()
+				want := "gh's default repository here is github.com/acme/app, and nothing shows that it is origin's, whose URL names the host ghe.corp: " +
+					"it may be that of github (" + mirror.names + "). Run " + markOrigin + " in " + rig.repo + alias
+
+				rig.tick()
+				assert.Equal(t, want, rig.assertFaulted())
+
+				rig.switchOn()
+				assert.Equal(t, want, rig.assertFaulted(), "`loom watch on` doesn't make it origin's")
+				assert.Equal(t, before, rig.file())
+				assert.Empty(t, rig.setAside())
+				assert.Empty(t, rig.ws.watch.repo)
+
+				// What the fault's commands leave, and what gh then answers.
+				runGit(t, rig.repo, "config", "remote.origin.gh-resolved", "base")
+				rig.repos[""] = "ghe.corp/acme/app"
+				rig.tick()
+				rig.assertDecided()
+				assert.Equal(t, "ghe.corp/acme/app", rig.memory().Repo)
+				assert.Empty(t, rig.setAside())
+			})
+		}
+	}
+}
+
+// The mirror was renamed on its host, so gh's default has a new name, which it
+// also gives for origin's name there.
+func TestWatchRepo_ARenamedMirrorIsNotOrigin(t *testing.T) {
+	rig := newHookedRig(t, "github.com/acme/app2", "git@ghe.corp:acme/app.git")
+	rig.repos["github.com/acme/app"] = "github.com/acme/app2"
+	runGit(t, rig.repo, "remote", "add", "github", "git@github.com:acme/app.git")
+
+	rig.tick()
+
+	assert.Contains(t, rig.assertFaulted(), "it may be that of github (github.com/acme/app). Run "+markOrigin)
+
+	runGit(t, rig.repo, "remote", "set-url", "github", "git@github.com:acme/app2.git")
+	rig.tick()
+	assert.Contains(t, rig.assertFaulted(), "it may be that of github (acme/app2). Run "+markOrigin)
+}
+
+// An ssh alias of github.com beside another remote: gh's answer can't change,
+// so what settles it is gh's record that origin was chosen, or, when the other
+// is on the host gh answers with, one host in both URLs.
+func TestWatchRepo_AnSSHAliasBesideATwin(t *testing.T) {
+	const doubt = "nothing shows that it is origin's, whose URL names the host github-work"
+
+	rig := newHookedRig(t, "github.com/me/fork", "github-work:me/fork")
+	runGit(t, rig.repo, "remote", "add", "mirror", "git@gitlab.com:me/fork.git")
+	rig.tick()
+	assert.Contains(t, rig.assertFaulted(), doubt)
+	runGit(t, rig.repo, "config", "remote.mirror.gh-resolved", "base")
+	rig.tick()
+	assert.Contains(t, rig.assertFaulted(), doubt, "the mirror was chosen, not origin")
+	runGit(t, rig.repo, "config", "remote.origin.gh-resolved", "me/other")
+	rig.tick()
+	assert.Contains(t, rig.assertFaulted(), doubt, "a record on origin that names another repository")
+	runGit(t, rig.repo, "config", "remote.origin.gh-resolved", "base")
+	rig.tick()
+	rig.assertDecided() // gh takes origin's record before the mirror's
+
+	// gh ranks these two before origin, and takes their record first.
+	for _, name := range []string{"upstream", "GitHub"} {
+		rig = newHookedRig(t, "github.com/me/fork", "github-work:me/fork")
+		runGit(t, rig.repo, "remote", "add", name, "home:me/fork")
+		runGit(t, rig.repo, "config", "remote."+name+".gh-resolved", "base")
+		runGit(t, rig.repo, "config", "remote.origin.gh-resolved", "base")
+		rig.tick()
+		assert.Contains(t, rig.assertFaulted(), doubt, "only the second command was run")
+		runGit(t, rig.repo, "config", "--unset", "remote."+name+".gh-resolved")
+		rig.tick()
+		rig.assertDecided()
+	}
+
+	rig = newHookedRig(t, "github.com/me/fork", "github-work:me/fork")
+	runGit(t, rig.repo, "remote", "add", "second", "git@github.com:me/fork.git")
+	runGit(t, rig.repo, "config", "remote.origin.gh-resolved", "base")
+	rig.tick()
+	assert.Contains(t, rig.assertFaulted(), doubt, "a gh that lost origin's host answers with the second's the same way")
+	runGit(t, rig.repo, "remote", "set-url", "second", "GitHub-Work:Me/Fork.git")
+	rig.tick()
+	rig.assertDecided()
+
+	rig = newHookedRig(t, "github.com/me/new", "github-work:me/old")
+	rig.repos["github.com/me/old"] = "github.com/me/new"
+	runGit(t, rig.repo, "remote", "add", "second", "github-work:me/new")
+	rig.ws.insts = nil
+	rig.tick()
+	rig.assertDecided() // renamed, and both URLs write one host
+}
+
+// The other side: gh's default is on the host origin's URL writes, so a remote
+// of the same name elsewhere is no doubt about it, nor is one of another name.
+func TestWatchRepo_AMirrorIsNoFaultWhenGhIsOnOriginsHost(t *testing.T) {
+	for _, c := range []struct{ def, origin, other string }{
+		{"github.com/me/fork", "git@github.com:me/fork.git", "git@gitlab.com:me/fork.git"},
+		{"github.com/me/fork", "ssh://git@ssh.github.com:443/me/fork", "git@gitlab.com:me/fork.git"},
+		{"ghe.corp/me/fork", "git@GHE.corp:me/fork.git", "git@github.com:me/fork.git"},
+		{"ghe.corp/me/fork", "https://ghe.corp/me/fork", "git@github.com:me/fork.git"},
+		{"github.com/me/fork", "github-work:me/fork", "git@github.com:up/loom.git"},
+		{"github.com/me/fork", "github-work:me/fork", "/srv/me/fork"},
+		{"github.com/me/fork", "/srv/me/fork.git", "git@github.com:me/fork.git"},
+	} {
+		rig := newHookedRig(t, c.def, c.origin)
+		rig.ws.insts = nil // no session that could be the mirror's
+		runGit(t, rig.repo, "remote", "add", "mirror", c.other)
+
+		rig.tick()
+
+		rig.assertDecided()
+		assert.Equal(t, c.def, rig.memory().Repo)
+	}
+}
+
+// A local origin says no host at all, and gh never takes it for its default:
+// its renamed repository matches as it does without another remote.
+func TestWatchRepo_ALocalOriginHasNoTwins(t *testing.T) {
+	rig := newHookedRig(t, "github.com/me/new", "/srv/me/old.git")
+	rig.repos["github.com/me/old"] = "github.com/me/new"
+	rig.remember("github.com/me/new")
+	runGit(t, rig.repo, "remote", "add", "github", "git@github.com:me/new.git")
+
+	rig.tick()
+
+	rig.assertDecided()
+	assert.Equal(t, "github.com/me/new", rig.ws.watch.repo)
+}
+
+// With the repository recorded, only the search for twins reads the remotes.
+func TestWatchRepo_TheTwinsCannotBeRead(t *testing.T) {
+	rig := newHookedRig(t, "github.com/me/fork", "github-work:me/fork")
+	rig.remember("github.com/me/fork")
+	rig.remotesErr = failedCmd(t, "fatal: bad config")
+
+	rig.tick()
+
+	assert.Equal(t, "the repository's other remotes: exit status 1: fatal: bad config", rig.assertFaulted())
+}
+
 func TestWatchRepo_GhCannotSay(t *testing.T) {
 	rig := newHookedRig(t, "", "git@github.com:me/fork.git")
 	rig.repoErrs[""] = failedCmd(t, "no git remotes found")
@@ -442,6 +648,40 @@ func TestWatchRepoChange_AnotherRemoteStopsAnUnrecordedWatcher(t *testing.T) {
 			assert.Equal(t, "github.com/me/loom", rig.memory().Repo, "with nothing that could be upstream's there is nothing to ask")
 		})
 	}
+}
+
+// A mirror of the same name on another host is another remote too: memory from
+// before the watcher recorded its repository may be that one's.
+func TestWatchRepoChange_AMirrorOnAnotherHostStopsAnUnrecordedWatcher(t *testing.T) {
+	for _, origin := range []string{"git@ghe.corp:acme/app.git", "https://ghe.corp/acme/app"} {
+		rig := newRepoRig(t, "ghe.corp/acme/app", origin)
+		runGit(t, rig.repo, "remote", "add", "github", "git@github.com:acme/app.git")
+		rig.remember("")
+
+		rig.tick()
+		assert.Equal(t, "this repository also has the remote github (github.com/acme/app), and nothing records which one the watcher's memory belongs to: "+
+			"run `loom watch on` to say origin (ghe.corp/acme/app)", rig.assertFaulted())
+
+		rig.switchOn()
+		rig.assertDecided()
+		assert.Equal(t, "ghe.corp/acme/app", rig.memory().Repo)
+	}
+}
+
+// The answer is about the repository the question named. gh's default moves to
+// the mirror before the poll it starts.
+func TestWatchRepoChange_AnAnswerAboutOriginIsNotOneAboutItsMirror(t *testing.T) {
+	rig := newRepoRig(t, "ghe.corp/acme/app", "git@ghe.corp:acme/app.git")
+	runGit(t, rig.repo, "remote", "add", "github", "git@github.com:acme/app.git")
+	rig.remember("")
+	rig.tick()
+	require.Contains(t, rig.assertFaulted(), "to say origin (ghe.corp/acme/app)")
+
+	rig.repos[""] = "github.com/acme/app"
+	rig.switchOn()
+
+	assert.Contains(t, rig.assertFaulted(), "nothing shows that it is origin's")
+	assert.Empty(t, rig.ws.watch.confirm)
 }
 
 func TestWatchRepoChange_EveryOtherRemoteIsNamed(t *testing.T) {
@@ -842,6 +1082,27 @@ func TestWatchRepoChange_AnUnansweredOldNameWaits(t *testing.T) {
 	rig.assertDecided()
 }
 
+// dryConfirm is what a dry run says instead of "run `loom watch on` to": that
+// answers only a question the watcher has asked, and a dry run asks none.
+const dryConfirm = "switch the watcher on, then run `loom watch on` once more when `loom watch status` asks, to "
+
+// What the dry run of a switched-off watcher says to do works, step by step.
+func TestWatchRepoChange_ADryRunsAdviceConfirmsOrigin(t *testing.T) {
+	rig := newLoomRig(t)
+	off := false
+	rig.ws.cfg.Mutate(func(c *config.Config) { c.Watch = &off })
+	runGit(t, rig.repo, "remote", "add", "upstream", "git@github.com:up/loom.git")
+	rig.remember("")
+	require.ErrorContains(t, rig.dryRun(), dryConfirm+"say origin (github.com/me/loom)")
+
+	rig.switchOn()
+	assert.Contains(t, rig.assertFaulted(), "run `loom watch on` to say origin (github.com/me/loom)", "status asks")
+	rig.switchOn()
+
+	rig.assertDecided()
+	assert.Equal(t, "github.com/me/loom", rig.memory().Repo)
+}
+
 // A dry run says what the next tick would say, and changes neither the file
 // nor the model.
 func TestWatchRepoChange_ADryRunChangesNothing(t *testing.T) {
@@ -873,7 +1134,14 @@ func TestWatchRepoChange_ADryRunChangesNothing(t *testing.T) {
 			assert.Equal(t, state, *st)
 
 			rig.tick()
-			assert.ErrorContains(t, err, "dry run: "+rig.assertFaulted(), "the tick's own fault")
+			fault := rig.assertFaulted()
+			if name == "another remote" || name == "an unanswered name" {
+				// The tick asks, and then once is enough.
+				require.Contains(t, fault, "run `loom watch on` to ")
+				assert.ErrorContains(t, rig.dryRun(), "dry run: "+fault)
+				fault = strings.Replace(fault, "run `loom watch on` to ", dryConfirm, 1)
+			}
+			assert.ErrorContains(t, err, "dry run: "+fault, "the tick's own fault")
 		})
 	}
 }
