@@ -228,8 +228,9 @@ func TestSendHold_ThePromptOverlayKeepsItsText(t *testing.T) {
 }
 
 // TestKillPrompt_SaysWhatADiscardKeeps: discarding a recoverable session
-// loses no uncommitted work, so its question must not say it does. A plain
-// kill's question is unchanged.
+// loses no uncommitted work, so its question must not say it does, nor
+// promise that the worktree goes: one a kill left stays while its reason
+// holds. A plain kill's question is unchanged.
 func TestKillPrompt_SaysWhatADiscardKeeps(t *testing.T) {
 	ask := func(t *testing.T, m *home) string {
 		t.Helper()
@@ -252,7 +253,7 @@ func TestKillPrompt_SaysWhatADiscardKeeps(t *testing.T) {
 
 		asked := ask(t, m)
 
-		assert.Contains(t, asked, "Discard recoverable session 'orphan'? Uncommitted changes are kept under a git ref; the branch stays.")
+		assert.Contains(t, asked, "Discard recoverable session 'orphan'? Uncommitted changes are kept under a git ref; a worktree whose work can't be kept is left. The branch stays.")
 		assert.NotContains(t, asked, "lost")
 	})
 

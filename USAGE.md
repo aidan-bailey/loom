@@ -1371,6 +1371,8 @@ For a `⟲` entry you have two choices:
 - `D` — **discard**: remove the worktree. The branch is kept, so committed
   work survives, and uncommitted changes are
   [kept under a git ref](#get-back-what-a-kill-kept). Ignored files are lost.
+  A worktree whose work can't be kept that way is left, and its entry comes
+  back the next time the daemon starts.
 
 Unactioned `⟲` entries are re-derived from disk and will reappear the
 next time the daemon starts until you recover or discard them.

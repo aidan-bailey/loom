@@ -416,6 +416,18 @@ func TestPreviewPane_ScrolledFooterShowsNewLines(t *testing.T) {
 	}
 }
 
+// TestPreviewPane_ARecoverableSessionsText holds for a tree a kill left too:
+// it can read clean, and a discard leaves it while its reason holds.
+func TestPreviewPane_ARecoverableSessionsText(t *testing.T) {
+	p := NewPreviewPane()
+
+	require.NoError(t, p.UpdateContent(&core.InstanceView{Status: session.Recoverable, Branch: "u/x"}))
+
+	require.True(t, p.previewState.fallback)
+	require.Contains(t, p.previewState.text, "or work a kill couldn't keep.")
+	require.Contains(t, p.previewState.text, "A worktree whose work can't be kept is left.")
+}
+
 func TestPreviewPane_GotoBottomResetsOffset(t *testing.T) {
 	p := NewPreviewPane()
 	p.snapFallback.offset = 7
