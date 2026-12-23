@@ -115,14 +115,10 @@ func skipToTail(file *os.File, n int) error {
 }
 
 // tailOffset is the offset in r (size bytes long) where its last n lines
-// begin: 0 when it has no more than n lines, or when n is negative (all of
-// it); size when n is 0. A final newline ends the last line rather than
-// starting another. It reads backwards in blocks, so a large log costs only
-// its tail.
+// begin: 0 when it has no more than n lines, size when n is 0. A final
+// newline ends the last line rather than starting another. It reads backwards
+// in blocks, so a large log costs only its tail.
 func tailOffset(r io.ReaderAt, size int64, n int) (int64, error) {
-	if n < 0 {
-		return 0, nil
-	}
 	if n == 0 {
 		return size, nil
 	}

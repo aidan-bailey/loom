@@ -564,7 +564,6 @@ func TestJobTailOffset(t *testing.T) {
 		return content[off:]
 	}
 
-	assert.Equal(t, "a\nb\nc\n", tail("a\nb\nc\n", -1), "a negative count is all of it")
 	assert.Equal(t, "", tail("a\nb\nc\n", 0))
 	assert.Equal(t, "c\n", tail("a\nb\nc\n", 1))
 	assert.Equal(t, "b\nc\n", tail("a\nb\nc\n", 2))
