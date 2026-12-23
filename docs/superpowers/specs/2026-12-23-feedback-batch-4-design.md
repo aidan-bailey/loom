@@ -146,7 +146,7 @@ The brief every subagent gets (`session/loom_context_subagent.md`) gains:
 
 **The duplicate is accepted.** An agent that waits in its turn also gets the message, nearly always in the same turn. If it has just reported, the message wakes it and its dispatcher hears a second, one-line report. Leaving the message out could be done only by guessing that the wait was read, and a wrong guess leaves an agent asleep.
 
-**Other ways.** *Only the text, with `loom flow wait`:* it doesn't print the output, and is a flow command. *`--for` on `loom job run` too:* one more way to do the same, and an agent far back in line couldn't change its mind and take the message instead. *Loom wakes the teammate itself when its background command ends:* every agent that Claude does wake would hear twice.
+**Other ways.** *Only the text, with `loom flow wait`:* it doesn't print the output, and is a flow command. *`--for` on `loom job run` too:* one more way to do the same, and piped to `grep` an unfinished job would look like a clean run. *Loom wakes the teammate itself when its background command ends:* every agent that Claude does wake would hear twice.
 
 ## Tests
 
@@ -157,7 +157,7 @@ Beside unit tests for each table row:
 - A chain of two agents' jobs, done and failed: each agent hears of its own job once.
 - Recorded command lines of Claude's shell, with today's preamble (which holds an `eval` of its own), and with `CLAUDE_CODE_SHELL_PREFIX`.
 - A wrong text never names another agent whose call has the same arguments.
-- The brief's 170 is below both its `timeout` and `loom flow wait`'s own cap, and the brief quotes the submission's line as the CLI prints it.
+- The brief's 170 is below both its `timeout` and `loom flow wait`'s own cap.
 - No shipped skill, reference or agent tells anyone to name a dispatch.
 - Once, by hand, with real agents: a teammate, an unnamed subagent and a workflow's agent each wait for a job of 5 minutes with nothing but the brief and report once, after its end, and a delegated controller runs a plan of two tasks to its end without a message from the main session.
 
