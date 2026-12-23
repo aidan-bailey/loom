@@ -5,6 +5,8 @@ Loom's copy of superpowers, specialised for Claude Code. Design:
 
 - Upstream: https://github.com/obra/superpowers
 - Version: v7.1.0, commit `522986dabe61efd8bee711a6ffe30df679cf6195`
+- Claude Code: the specialisations were last checked against 2.1.355 (2026-12-23); the next check reads its
+  changelog from there for the tools and fields the skills name
 - Prefix: `flow/superpowers`, a squashed `git subtree`
 
 ## Taking a release
@@ -118,4 +120,7 @@ Each change loom made to upstream, with the spec section that asks for it.
     `references/branch-guard.md` (as upstream moved SDD's), and SDD's "recovery map" ledger bullet into
     `references/resuming.md`. using-git-worktrees' new base-commit check names `EnterWorktree`, which takes no
     base ref and starts from the remote default branch unless the `worktree.baseRef` setting is `head`;
-    visual-companion.md drops upstream's new Cursor launch with the others.
+    visual-companion.md drops upstream's new Cursor launch with the others. Two changes follow Claude Code rather
+    than upstream: brainstorming's approach pick asks for no preview (2.1.339 removed option previews from the
+    terminal's question dialog, whose schema now refuses the field), and using-superpowers' checklist line says
+    what to do with neither to-do tool (2.1.268 offers them on older models only).
