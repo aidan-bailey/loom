@@ -527,13 +527,15 @@ func unwrapped(t *testing.T, p string) string {
 }
 
 // namesADispatch matches text that tells a dispatch to take a name: the
-// implementer's old name, a name parameter spelled out, and the two
-// imperatives. It spares the rule itself and what says what a name does.
+// implementer's old name, a name parameter spelled out, the two imperatives,
+// and a lookup by name. It spares the rule itself and what says what a name
+// does.
 var namesADispatch = regexp.MustCompile(strings.Join([]string{
 	`task-(?:<N>|N|[0-9]+)-impl`,
 	"`name: *[^` ]", // with a value: a bare `name:` is the frontmatter key
 	"(?i:\\b(?:dispatch|launch|spawn)\\b[^.]{0,80}\\bwith (?:a |the )?`?name\\b)",
 	`(?i:\bgive (?:each|every|the|a|an|it|them|your)\b[^.]{0,40}\ba name\b)`,
+	`(?i:\b(?:to|by) (?:the|its|their|that) name\b)`,
 }, "|"))
 
 // With agent teams on, a named agent loses its preloaded skills and wakes only
@@ -544,6 +546,7 @@ func TestSuperpowers_NoDispatchIsNamed(t *testing.T) {
 		"Set `name: review-<N>` on the call.",
 		"Dispatch each reviewer with a name you can message.",
 		"Give each dispatch a name.",
+		"Send it the findings, to the name the ledger records.",
 	} {
 		assert.Regexp(t, namesADispatch, caught)
 	}
@@ -553,6 +556,8 @@ func TestSuperpowers_NoDispatchIsNamed(t *testing.T) {
 		"Dispatched with a `name`, an agent joins the session as a teammate.",
 		"So dispatch an agent that dispatches others without a name.",
 		"The lint fails on a `name:` that doesn't match the filename.",
+		"Send it the findings, to the agent ID the ledger records.",
+		"A change goes back to the names contract.",
 	} {
 		assert.NotRegexp(t, namesADispatch, spared)
 	}
@@ -573,6 +578,23 @@ func TestSuperpowers_NoDispatchIsNamed(t *testing.T) {
 	}
 }
 
+// ledgerTemplate is a ledger line as a skill's text spells it.
+var ledgerTemplate = regexp.MustCompile("`(Task <N>: [^`]*)`")
+
+// otherImplementerLines is each ledger line text spells that records an
+// implementer or an agent ID, and doesn't begin with form.
+func otherImplementerLines(text, form string) []string {
+	var out []string
+	for _, m := range ledgerTemplate.FindAllStringSubmatch(text, -1) {
+		line := m[1]
+		records := strings.Contains(line, "<ID>") || strings.Contains(line, "implementer")
+		if records && !strings.HasPrefix(line, form) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
 // The fix loop finds its implementer by the agent ID the ledger records, which
 // resumes an agent where a name doesn't after a restart.
 func TestSuperpowers_FixLoopResumesTheLedgersAgent(t *testing.T) {
@@ -583,20 +605,29 @@ func TestSuperpowers_FixLoopResumesTheLedgersAgent(t *testing.T) {
 	resuming := unwrapped(t, dir+"references/resuming.md")
 
 	assert.Contains(t, skill, "Ledger the implementer's agent ID from the dispatch result (`"+form+"`) — fix-loop rounds 1-3 resume this agent.")
-	assert.Contains(t, fix, "to the agent ID the ledger records.")
+	assert.Contains(t, fix, "to the last agent ID the ledger records for the task.")
 	assert.Contains(t, fix, "ledgered as `"+form+" (round <R>)`")
-	assert.Contains(t, fix, "If that ID can't be resumed (the ledger is from another session), dispatch a fresh implementer carrying the brief path, the report-file path, and the findings")
+	assert.Contains(t, fix, "If that ID can't be resumed (the ledger is from another session), dispatch a fresh implementer carrying the brief path, the report-file path, and the findings, and ledger its ID the same way (`"+form+"`).")
 	assert.Contains(t, resuming, "A task whose last line is its implementer's ID may not have reported: read its report file and `git log` before you dispatch it again.")
-	for _, text := range []string{skill, fix, resuming} {
-		assert.Equal(t, strings.Count(text, "Task <N>: implementer"), strings.Count(text, form), "the implementer's ledger line has one form")
+	assert.Contains(t, resuming, "When that line ends in a round (`"+form+" (round <R>)`), the task is mid-loop at that round: go on with the loop there, instead of dispatching the task again.")
+
+	assert.Equal(t, []string{"Task <N>: dispatched <ID>", "Task <N>: implementer <name>"},
+		otherImplementerLines("`Task <N>: dispatched <ID>`, then `Task <N>: implementer <name>`", form))
+	assert.Empty(t, otherImplementerLines("`"+form+" (round <R>)`, then `Task <N>: minor (deferred): <one-liner>`", form))
+	for p, text := range map[string]string{"SKILL.md": skill, "fix-loop.md": fix, "resuming.md": resuming} {
+		assert.Contains(t, text, "`"+form, "%s spells the implementer's ledger line", p)
+		assert.Empty(t, otherImplementerLines(text, form), "%s spells it in another form", p)
 	}
 }
 
 // An implementer whose report only says that it waits for a job reports again
 // once the job's message wakes it: reviewing it or replacing it then would be
-// work on half a task.
+// work on half a task. Its report gives no status, so SKILL.md opens the file
+// that says so for that too.
 func TestSuperpowers_AWaitingImplementerHasNotReported(t *testing.T) {
 	handling := unwrapped(t, "superpowers/skills/subagent-driven-development/references/handling-reports.md")
 	const waiting = "**Only waiting for a job:** An implementer that reports only that it waits for a job has not reported. Don't review its work, and don't dispatch in its place: its job's message wakes it, and it reports again. If you are a subagent yourself, wait for that job in your own turn, with `loom job wait N --for 170`, again for as long as it says that the job hasn't ended."
 	assert.Contains(t, handling, waiting+" **NEEDS_CONTEXT:**")
+	skill := unwrapped(t, "superpowers/skills/subagent-driven-development/SKILL.md")
+	assert.Contains(t, skill, "**Any other status, or none** (DONE_WITH_CONCERNS, NEEDS_CONTEXT, BLOCKED): read [references/handling-reports.md](references/handling-reports.md) and follow it, every time you get one.")
 }

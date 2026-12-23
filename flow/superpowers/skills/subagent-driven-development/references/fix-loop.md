@@ -21,11 +21,13 @@ Everything else enters the loop. A fix round is one fix dispatch plus one
 scoped re-review. Five rounds maximum per task:
 
 **Rounds 1-3 — resume the original implementer.** Send it the open findings
-verbatim with SendMessage, to the agent ID the ledger records. Its context is
-intact: it knows the task, the code, and its own choices. If that ID can't be
-resumed (the ledger is from another session), dispatch a fresh implementer
-carrying the brief path, the report-file path, and the findings — the report
-file is the persistent memory either way.
+verbatim with SendMessage, to the last agent ID the ledger records for the
+task. Its context is intact: it knows the task, the code, and its own
+choices. If that ID can't be resumed (the ledger is from another session),
+dispatch a fresh implementer carrying the brief path, the report-file path,
+and the findings, and ledger its ID the same way
+(`Task <N>: implementer <ID>`). The report file is the persistent memory
+either way.
 
 **Rounds 4-5 — dispatch a fresh `superpowers:implementer` on a more capable model** (per
 SKILL.md's Model Selection, ledgered as `Task <N>: implementer <ID> (round <R>)`),
