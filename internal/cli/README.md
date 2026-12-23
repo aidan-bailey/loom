@@ -15,7 +15,8 @@ The `loom workspace`, `loom account`, `loom session`, `loom web`, `loom sweep`, 
 | `web_open.go`, `open_unix.go`, `open_windows.go` | `open` (built by `newWebOpenCmd`), `webLocalOrigin`, `defaultDesktopName`; the opener: `openBrowser` (the seam tests replace), `startBrowser`, `openerCommand` (the platform's command, in the `_unix.go` and `_windows.go` files), `waitOpener`, `openerWait` |
 | `job.go` | `JobCmd` (built by `newJobCmd`) and `submit`, `cancel`; `claimFlags` (`submission`: the argv, directory, environment and `$LOOM_LAUNCH` a job is sent with; `--local`, `--remote` and `--env` are its placement and environment flags), `client.submitJob`, `client.awaitJob`, `ExitError` (a command's exit code, which `main.go` honours), the helpers the other files share |
 | `worker.go` | `WorkerCmd` (built by `newWorkerCmd`) with `enroll` (prints the daemon's single-use token and the worker's command line) and the worker's own run (`serveWorker`: the refusals in order, then `worker.Run` with `cli.Build`; `workerRun`, `workerOS` and `workerEUID` are the seams tests replace) |
-| `job_follow.go` | `run`, `wait`, `logs`; `jobFollower` (the follower of `run`, `wait` and `logs -f`), `jobOutcome` (a job's last line and exit code), `interruptible` and `notifySignals` (the interrupt), `tailOffset` |
+| `job_follow.go` | `run`, `wait`, `logs`; `jobFollower` (the follower of `run`, `wait` and `logs -f`), `jobOutcome` (a job's last line and exit code), `interruptible` and `notifySignals` (the interrupt) |
+| `job_output.go` | `jobOutput` (a job's log, held open with its place in it, over a requeue too), `tailOffset` |
 | `job_list.go` | `list` and `writeJobList` |
 | `job_unix.go`, `job_windows.go` | `signalExit` (the name of the signal that killed a job to the exit code 128 + its number, through `unix.SignalNum`, or the n of a `SIG<n>` name; the Windows stub maps none) |
 | `sweep.go` | `SweepCmd` (built by `newSweepCmd`, with `--dry-run`, `--after` and `--verbose`) and `writeSweepReport` |
@@ -74,7 +75,7 @@ The run engine's judge effects on `runFX` live in `flow_run_judge.go`. `Manager`
 | `job submit` | `SubmitJob` and a wait for its `Reply` (`submitJob`), then for the replica to hold the job (`awaitJob`); prints where it stands |
 | `job run` | `SubmitJob` without a message, then follows the job (`follow`) and exits with its code |
 | `job wait` | follows an existing job (`follow`); an interrupt asks for a message (`NotifyJob`) when the job has an owner and has not ended |
-| `job logs` | `Queue()` for the log's path, then the file on disk; `-f` follows until the job ends |
+| `job logs` | `Queue()` for the log's path, then the file on disk (`jobOutput`); `-f` follows until the job ends |
 | `job list` | `Queue()` (read only) |
 | `job cancel` | `CancelJob` with `CancelFromCLI`, then a wait for its `Reply` (`request`) |
 | `sweep` | `SweepBuilds` (dry run with `--dry-run`, the threshold `--after` or else `build_sweep_after_hours`), then a wait for its `Reply`, whose `Sweep` report it prints |

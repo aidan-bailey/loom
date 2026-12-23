@@ -529,30 +529,6 @@ func TestJobTailOffset(t *testing.T) {
 	assert.Equal(t, long.String()[len("line 00001\n"):], tail(long.String(), 4999))
 }
 
-func TestJobCopyLog_CopiesOnlyWhatIsNew(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "output.log")
-	var out bytes.Buffer
-	f := &jobFollower{out: &out}
-
-	require.NoError(t, f.copyLog(path), "a job that has not started has no log yet")
-	assert.Empty(t, out.String())
-
-	require.NoError(t, os.WriteFile(path, []byte("ab"), 0o600))
-	require.NoError(t, f.copyLog(path))
-	assert.Equal(t, "ab", out.String())
-
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
-	require.NoError(t, err)
-	_, err = file.WriteString("cd")
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	require.NoError(t, f.copyLog(path))
-	assert.Equal(t, "abcd", out.String(), "the second read starts where the first stopped")
-
-	require.NoError(t, f.copyLog(path))
-	assert.Equal(t, "abcd", out.String(), "nothing new, nothing copied")
-}
-
 // `run` follows the job to its end: the job's output goes to stdout, its
 // progress to stderr, and the command exits with the job's exit code. `logs`
 // and `wait` then read the finished job back.
@@ -1269,13 +1245,12 @@ func TestJobRun_AJobWhosePrerequisiteFailsExits125(t *testing.T) {
 }
 
 func TestJobFollower_NoteAttempt(t *testing.T) {
-	f := &jobFollower{off: 120, started: true}
+	f := &jobFollower{started: true}
 	assert.Empty(t, f.noteAttempt(core.JobView{ID: 7}), "the first view sets the attempt")
-	assert.Equal(t, int64(120), f.off)
+	assert.True(t, f.started)
 	assert.Empty(t, f.noteAttempt(core.JobView{ID: 7}), "the same attempt says nothing")
 	line := f.noteAttempt(core.JobView{ID: 7, Attempt: 1, LastRequeue: "memory ran short (1.2 GB free)"})
 	assert.Equal(t, "job 7 requeued: memory ran short (1.2 GB free); following its next attempt", line)
-	assert.Zero(t, f.off, "the next attempt's log is read from its start")
 	assert.False(t, f.started)
 	assert.True(t, f.queued, "its next start is reported")
 }

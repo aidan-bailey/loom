@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/signal"
 	"strings"
@@ -136,14 +135,13 @@ func (d *client) say(format string, a ...any) {
 	fmt.Fprintf(d.errOut, "loom: "+format+"\n", a...)
 }
 
-// jobFollower follows one job: it copies the job's output to out as the log
-// grows and, unless quiet, says on stderr where the job stands in the queue
-// and when it starts.
+// jobFollower follows one job: it copies the job's log as it grows and,
+// unless quiet, says on stderr where the job stands in the queue and when it
+// starts.
 type jobFollower struct {
 	d       *client
 	id      sched.JobID
-	out     io.Writer
-	off     int64
+	log     jobOutput // the job's output, with the place reached in it
 	quiet   bool
 	queued  bool
 	started bool
@@ -163,8 +161,7 @@ type jobFollower struct {
 }
 
 // noteAttempt notices a requeue: a view of a later attempt than the last
-// resets the log's offset and the start report, and returns the line to
-// say; "" otherwise.
+// resets the start report, and returns the line to say; "" otherwise.
 func (f *jobFollower) noteAttempt(v core.JobView) string {
 	if !f.attemptSeen {
 		f.attempt, f.attemptSeen, f.gaveBack = v.Attempt, true, v.GaveBack
@@ -173,7 +170,7 @@ func (f *jobFollower) noteAttempt(v core.JobView) string {
 	if v.Attempt == f.attempt {
 		return ""
 	}
-	f.attempt, f.off, f.started, f.queued, f.last, f.rung, f.lent, f.noRoom = v.Attempt, 0, false, true, "", "", false, false
+	f.attempt, f.started, f.queued, f.last, f.rung, f.lent, f.noRoom = v.Attempt, false, true, "", "", false, false
 	if v.GaveBack > f.gaveBack {
 		f.gaveBack = v.GaveBack
 		return fmt.Sprintf("job %d restarted to lend memory back; following its next attempt", v.ID)
@@ -271,11 +268,16 @@ func (f *jobFollower) run() (core.JobView, error) {
 		if !ok {
 			return v, &noJobError{id: f.id}
 		}
-		if line := f.noteAttempt(v); line != "" && !f.quiet {
-			f.d.say("%s", line)
+		if line := f.noteAttempt(v); line != "" {
+			if err := f.log.nextAttempt(); err != nil {
+				return v, err
+			}
+			if !f.quiet {
+				f.d.say("%s", line)
+			}
 		}
 		// The view comes first, so a job seen ended has a complete log.
-		if err := f.copyLog(v.LogPath); err != nil {
+		if err := f.log.copy(v.LogPath); err != nil {
 			return v, err
 		}
 		f.report(v)
@@ -343,31 +345,6 @@ func (f *jobFollower) report(v core.JobView) {
 	}
 }
 
-// copyLog copies what the log at path has gained since the last call to out.
-// A log that does not exist yet (a job still queued) has gained nothing.
-func (f *jobFollower) copyLog(path string) error {
-	if path == "" {
-		return nil
-	}
-	file, err := os.Open(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil
-	case err != nil:
-		return fmt.Errorf("read the job's output: %w", err)
-	}
-	defer file.Close()
-	if _, err := file.Seek(f.off, io.SeekStart); err != nil {
-		return fmt.Errorf("read the job's output: %w", err)
-	}
-	n, err := io.Copy(f.out, file)
-	f.off += n
-	if err != nil {
-		return fmt.Errorf("copy the job's output: %w", err)
-	}
-	return nil
-}
-
 // follow follows job id to its end, with its output on out, then writes the
 // outcome and returns the exit code it asks for (an *ExitError, or nil for
 // exit 0). A job the daemon does not know, a lost daemon or an output.log
@@ -378,7 +355,8 @@ func (f *jobFollower) copyLog(path string) error {
 // command (interrupted). queuedHere is true for a job this command queued,
 // so its start is reported even when it never waited.
 func (d *client) follow(out io.Writer, id sched.JobID, signalled func() os.Signal, queuedHere bool) error {
-	f := &jobFollower{d: d, id: id, out: out, queued: queuedHere}
+	f := &jobFollower{d: d, id: id, log: jobOutput{out: out}, queued: queuedHere}
+	defer f.log.close()
 	v, err := f.run()
 	var (
 		noJob *noJobError
@@ -400,7 +378,7 @@ func (d *client) follow(out io.Writer, id sched.JobID, signalled func() os.Signa
 	case errors.Is(err, context.Canceled):
 		return d.interrupted(id, signalled())
 	}
-	// What is left is a log that can't be read (copyLog's errors). The view
+	// What is left is a log that can't be read (jobOutput's errors). The view
 	// was read before the log, so a job it shows ended is not running: the
 	// line says how it ended. The exit is exitNotRun all the same, since its
 	// output was not passed on.
@@ -615,9 +593,10 @@ func newJobLogsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			lines := -1
+			var lines *int
 			if c.Flags().Changed("tail") {
-				lines = int(min(tail, 1<<31-1))
+				n := int(min(tail, 1<<31-1))
+				lines = &n
 			}
 			ctx, signalled, stop := interruptible(c.Context())
 			defer stop()
@@ -636,86 +615,18 @@ func newJobLogsCmd() *cobra.Command {
 	return cmd
 }
 
-// logs prints job id's output (all of it with tail below 0, else the last
-// tail lines) and, with follow, goes on printing until the job ends.
-func (d *client) logs(out io.Writer, id sched.JobID, tail int, follow bool) error {
-	v, ok := jobOf(d.Queue(), id)
-	if !ok {
-		return fmt.Errorf("there is no job %d", id)
-	}
-	off, err := tailOffsetOf(v.LogPath, tail)
-	if err != nil {
+// logs prints job id's output (the last tail lines of it, or all with nil)
+// and, with follow, goes on printing until the job ends.
+func (d *client) logs(out io.Writer, id sched.JobID, tail *int, follow bool) error {
+	f := &jobFollower{d: d, id: id, log: jobOutput{out: out, tail: tail}, quiet: true}
+	defer f.log.close()
+	if follow {
+		_, err := f.run()
 		return err
 	}
-	f := &jobFollower{d: d, id: id, out: out, off: off, quiet: true}
-	if !follow {
-		return f.copyLog(v.LogPath)
+	v, ok := jobOf(d.Queue(), id)
+	if !ok {
+		return &noJobError{id: id}
 	}
-	_, err = f.run()
-	return err
-}
-
-// tailOffsetOf is where the last n lines of the file at path begin (see
-// tailOffset); a log that does not exist yet begins at 0.
-func tailOffsetOf(path string, n int) (int64, error) {
-	if n < 0 || path == "" {
-		return 0, nil
-	}
-	file, err := os.Open(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return 0, nil
-	case err != nil:
-		return 0, fmt.Errorf("read the job's output: %w", err)
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return 0, fmt.Errorf("read the job's output: %w", err)
-	}
-	return tailOffset(file, info.Size(), n)
-}
-
-// tailOffset is the offset in r (size bytes long) where its last n lines
-// begin: 0 when it has no more than n lines, or when n is negative (all of
-// it); size when n is 0. A final newline ends the last line rather than
-// starting another. It reads backwards in blocks, so a large log costs only
-// its tail.
-func tailOffset(r io.ReaderAt, size int64, n int) (int64, error) {
-	if n < 0 {
-		return 0, nil
-	}
-	if n == 0 {
-		return size, nil
-	}
-	end := size
-	if size > 0 {
-		last := make([]byte, 1)
-		if _, err := r.ReadAt(last, size-1); err != nil && !errors.Is(err, io.EOF) {
-			return 0, fmt.Errorf("read the job's output: %w", err)
-		}
-		if last[0] == '\n' {
-			end--
-		}
-	}
-	buf := make([]byte, 32<<10)
-	seen := 0
-	for end > 0 {
-		step := min(int64(len(buf)), end)
-		start := end - step
-		if _, err := r.ReadAt(buf[:step], start); err != nil && !errors.Is(err, io.EOF) {
-			return 0, fmt.Errorf("read the job's output: %w", err)
-		}
-		for i := step - 1; i >= 0; i-- {
-			if buf[i] != '\n' {
-				continue
-			}
-			seen++
-			if seen == n {
-				return start + i + 1, nil
-			}
-		}
-		end = start
-	}
-	return 0, nil
+	return f.log.copy(v.LogPath)
 }
