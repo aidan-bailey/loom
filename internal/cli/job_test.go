@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1294,6 +1295,124 @@ func TestJobRun_AnInterruptStopsTheCopyBeforeItAsks(t *testing.T) {
 	assert.Equal(t, 143, exitCode(t, err), "%s", errOut)
 	assert.Equal(t, "one\n", out.String())
 	assert.True(t, strings.HasSuffix(errOut.String(), "loom: job 1 continues; a message will bring its result (loom job wait 1 follows it again)\n"), "%s", errOut)
+}
+
+// failingWriter is an output whose every write fails with err, once the test
+// has closed fail; wrote closes at the first.
+type failingWriter struct {
+	err         error
+	wrote, fail chan struct{}
+	once        sync.Once
+}
+
+func (w *failingWriter) Write([]byte) (int, error) {
+	w.once.Do(func() { close(w.wrote) })
+	<-w.fail
+	return 0, w.err
+}
+
+// A write that fails because an interrupt also took its reader still has the
+// message asked for. A reader that is gone with no interrupt ends the follower
+// silently with a shell's 141, and asks for nothing. Any other failed write is
+// said, as it was.
+func TestJobWait_AReaderThatIsGone(t *testing.T) {
+	d, launch := modSession(t)
+	dir := t.TempDir()
+	t.Setenv(claudemod.EnvLaunch, launch)
+	submitted(t, d, dir, "echo one; await end", "one\n")
+	t.Cleanup(func() { open(t, dir, "end") })
+	grace := pipeGrace
+	t.Cleanup(func() { pipeGrace = grace })
+	const continues = "loom: job 1 continues; a message will bring its result to whoever submitted it (loom job wait 1 follows it again)\n"
+
+	const (
+		never  = iota
+		before // the write fails
+		after  // the write has failed
+	)
+	follow := func(t *testing.T, writeErr error, stderrToo bool, interrupted int) (code int, said string, asked bool) {
+		var replied atomic.Bool
+		c, errOut := editedClient(t, d, func(frame []byte) ([]byte, bool) {
+			if isEvent(frame, "Reply") { // the client's one request is the one for a message
+				replied.Store(true)
+			}
+			return frame, false
+		})
+		ctx, interrupt := context.WithCancel(context.Background())
+		defer interrupt()
+		c.ctx = ctx
+		_, err := c.awaitJob(1)
+		require.NoError(t, err)
+		w := &failingWriter{err: writeErr, wrote: make(chan struct{}), fail: make(chan struct{})}
+		fail := sync.OnceFunc(func() { close(w.fail) })
+		defer fail()
+		var out io.Writer = w
+		if stderrToo {
+			out, c.errOut = io.Discard, w
+		}
+		pipeGrace = 10 * time.Millisecond
+		if interrupted == after {
+			pipeGrace = 30 * time.Second
+		}
+		ended := make(chan error, 1)
+		go func() { ended <- c.follow(out, 1, func() os.Signal { return syscall.SIGTERM }, nil) }()
+		select {
+		case <-w.wrote:
+		case <-time.After(30 * time.Second):
+			require.Fail(t, "the follower wrote nothing")
+		}
+		if interrupted == before {
+			interrupt()
+		}
+		fail()
+		if interrupted == after {
+			time.Sleep(100 * time.Millisecond) // a follower that doesn't wait for the interrupt has ended
+			interrupt()
+		}
+		select {
+		case err = <-ended:
+		case <-time.After(30 * time.Second):
+			require.Fail(t, "the follower never ended")
+		}
+		return exitCode(t, err), errOut.String(), replied.Load()
+	}
+
+	for _, tc := range []struct {
+		name        string
+		err         error
+		stderr      bool
+		interrupted int
+		code        int
+		said        string
+		asked       bool
+	}{
+		{"stdout's, taken by the interrupt", syscall.EPIPE, false, before, 143, continues, true},
+		{"stdout's, just before the interrupt", syscall.EPIPE, false, after, 143, continues, true},
+		{"stdout's, with no interrupt", syscall.EPIPE, false, never, 141, "", false},
+		{"stderr's, taken by the interrupt", syscall.EPIPE, true, before, 143, "", true},
+		{"stderr's, with no interrupt", syscall.EPIPE, true, never, 141, "", false},
+		{"another failure, at an interrupt", syscall.EIO, false, before, 143, continues, true},
+		{"another failure, with no interrupt", syscall.EIO, false, never, 125,
+			"loom: copy the job's output: input/output error; job 1 may still be running (loom job wait 1 follows it again)\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, said, asked := follow(t, tc.err, tc.stderr, tc.interrupted)
+			assert.Equal(t, tc.code, code)
+			assert.Equal(t, tc.said, said)
+			assert.Equal(t, tc.asked, asked, "asked for a message")
+		})
+	}
+
+	open(t, dir, "end")
+	d.waitFinished(t, 1)
+	for name, interrupted := range map[string]int{"with no interrupt": never, "at an interrupt": before} {
+		t.Run("of a job that has ended, "+name, func(t *testing.T) {
+			code, said, asked := follow(t, syscall.EPIPE, false, interrupted)
+			assert.Equal(t, 141, code)
+			assert.Empty(t, said)
+			assert.False(t, asked)
+		})
+	}
 }
 
 // An interrupt stops `logs` in the middle of a log, an ended job's too: it has

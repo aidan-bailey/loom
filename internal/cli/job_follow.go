@@ -392,11 +392,20 @@ func (f *jobFollower) report(v core.JobView) {
 // run (mayStillRun), and with how it ended once it was seen ended. An interrupt
 // (signalled names it) leaves the job running and ends the command
 // (interrupted). sub is the submission of a job this command queued, so its
-// start is reported even when it never waited; nil for any other.
+// start is reported even when it never waited; nil for any other. A reader that
+// has gone ends it silently (withReaders).
 func (d *client) follow(out io.Writer, id sched.JobID, signalled func() os.Signal, sub *sched.Submit) error {
+	return d.withReaders(out, func(out io.Writer) error { return d.followRead(out, id, signalled, sub) })
+}
+
+// followRead is follow while somebody reads the command's output.
+func (d *client) followRead(out io.Writer, id sched.JobID, signalled func() os.Signal, sub *sched.Submit) error {
 	f := &jobFollower{d: d, id: id, log: jobOutput{out: out}, sub: sub, queued: sub != nil, chain: sub != nil}
 	defer f.log.close()
 	v, err := f.runAcrossOutages()
+	if d.unread(err) {
+		return err
+	}
 	var (
 		noJob *noJobError
 		lost  *lostDaemonError

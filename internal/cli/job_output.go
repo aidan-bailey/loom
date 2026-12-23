@@ -25,9 +25,9 @@ type jobOutput struct {
 	// next says that a later attempt has begun, so the path may hold another
 	// log than file.
 	next bool
-	// until ends a copy short of the log's end when it ends: the job of an
-	// interrupted follower can write faster than the output is read. nil
-	// copies to the end.
+	// until ends a copy short of the log's end when it ends, with its error:
+	// the job of an interrupted follower can write faster than the output is
+	// read. nil copies to the end.
 	until context.Context
 }
 
@@ -181,6 +181,9 @@ func (o *jobOutput) rest() error {
 		from = readUntil{ctx: o.until, Reader: o.file}
 	}
 	if _, err := io.Copy(o.out, from); err != nil {
+		if o.until != nil && o.until.Err() != nil {
+			err = o.until.Err() // a write under way at the interrupt can fail for it
+		}
 		return fmt.Errorf("copy the job's output: %w", err)
 	}
 	return nil
