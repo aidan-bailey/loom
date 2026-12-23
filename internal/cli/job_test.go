@@ -1480,6 +1480,45 @@ func TestJobRun_AnInterruptAfterTheJobLeftTheListGivesItsOutcome(t *testing.T) {
 	assert.Regexp(t, `^loom: job 1 failed in \S+ \(exit 7\)\n$`, errOut.String())
 }
 
+// A daemon that is there but answers nothing can't keep an interrupted follower:
+// the request for a message and the wait for its answer have one bound.
+func TestJobWait_AnInterruptOutlastsASilentDaemon(t *testing.T) {
+	d, _, _ := waitingJobs(t)
+	join, wait := Join, notifyWait
+	t.Cleanup(func() { Join, notifyWait = join, wait })
+	notifyWait = 200 * time.Millisecond
+	for _, tc := range []struct {
+		name string
+		lost func(frame []byte, f rpc.Frame) bool
+	}{
+		{"that doesn't answer the request", func(_ []byte, f rpc.Frame) bool { return f.ID != 0 || f.Event != "" }},
+		{"that sends no Reply after it", func(frame []byte, _ rpc.Frame) bool { return isEvent(frame, "Reply") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var silent atomic.Bool
+			Join = func() (*rpc.Client, error) {
+				a, b := net.Pipe()
+				d.srv.Serve(a)
+				return rpc.Dial(&frameEdit{ReadWriteCloser: b, edit: func(frame []byte) ([]byte, bool) {
+					var f rpc.Frame
+					if silent.Load() && assert.NoError(t, json.Unmarshal(frame, &f)) && tc.lost(frame, f) {
+						return nil, false
+					}
+					return frame, false
+				}})
+			}
+			f := newFollower(t).start("wait", "1")
+			f.waitFor("up\n")
+			silent.Store(true)
+			f.sigs <- syscall.SIGTERM
+
+			f.endsWith(143)
+			assert.True(t, strings.HasSuffix(f.errOut.String(),
+				"loom: no message was asked for: the daemon did not answer\nloom: job 1 continues (loom job wait 1 follows it again)\n"), "%s", f.errOut)
+		})
+	}
+}
+
 // The helps say what a last line can't tell an agent that stopped its
 // follower's background task.
 func TestJobHelp_SaysWhatAnInterruptLeaves(t *testing.T) {

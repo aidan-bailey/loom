@@ -547,12 +547,26 @@ func interruptedLine(v core.JobView, asked, run bool) string {
 // askForMessage sends NotifyJob on a copy of the client whose context is not
 // the interrupted one (client.await would give up at once), and reports
 // whether the daemon took it. A refusal or no answer is written to errOut.
+// notifyWait bounds all of it: the request waits for the daemon's answer with
+// no timeout of its own, so it is left behind when none comes.
 func (d *client) askForMessage(id sched.JobID) bool {
 	n := *d
 	n.ctx = context.Background()
-	n.NotifyJob(id, notifyReq)
+	deadline := time.Now().Add(notifyWait)
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		n.NotifyJob(id, notifyReq)
+	}()
+	select {
+	case <-sent:
+	case <-time.After(notifyWait):
+		d.say("no message was asked for: the daemon did not answer")
+		return false
+	}
 	var reply core.Reply
-	got, err := n.await(notifyWait, func(events []core.Event) bool {
+	left := max(time.Until(deadline), time.Millisecond) // await takes 0 for no bound
+	got, err := n.await(left, func(events []core.Event) bool {
 		for _, ev := range events {
 			if r, ok := ev.(core.Reply); ok && r.Req == notifyReq {
 				reply = r
