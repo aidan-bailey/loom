@@ -248,12 +248,62 @@ func TestJobSubmission_TheClaim(t *testing.T) {
 	}{
 		{"--cpus", "0", "--cpus is 0: it must be at least 1"},
 		{"--cpus", "-4", "--cpus is -4: it must be at least 1"},
-		{"--mem", "0", "--mem is 0: it must be at least 1"},
+		{"--mem", "0", `--mem is "0": it must be whole GB, at least 1, as 4 or 4G`},
+		{"--mem", "", `--mem is "": it must be whole GB, at least 1, as 4 or 4G`},
 	} {
 		f, c, args = parsedSubmit(t, tc.flag, tc.value, "--", "true")
 		_, err = f.submission(c, args, true, 20)
 		require.Error(t, err, tc.flag+" "+tc.value)
 		assert.Equal(t, tc.want, err.Error())
+	}
+}
+
+// --mem takes the number alone or with the unit it is in, and nothing else:
+// a fraction or another unit would be claimed as something it doesn't say.
+func TestParseGB(t *testing.T) {
+	for s, want := range map[string]int{
+		"4": 4, "4G": 4, "4g": 4, "4GB": 4, "4gb": 4, "4GiB": 4, "4gib": 4, "+4": 4, "010": 10, "010G": 10, "1": 1, "12gB": 12,
+	} {
+		got, err := parseGB(s)
+		assert.NoError(t, err, s)
+		assert.Equal(t, want, got, s)
+	}
+	for _, s := range []string{
+		"", "0", "0G", "-1", "1.5", "4M", "4T", "4 G", " 4", "0x4", "1_000", "G", "4GG", "4B", "4iB", "99999999999999999999", "99999999999999999999G",
+	} {
+		_, err := parseGB(s)
+		assert.EqualError(t, err, fmt.Sprintf(`--mem is "%s": it must be whole GB, at least 1, as 4 or 4G`, s))
+	}
+}
+
+// A --mem loom can't read is refused in loom's words, not the flag parser's
+// (which come with the usage), and queues nothing.
+func TestJobMem_ARefusalIsOneLine(t *testing.T) {
+	isolateWorkspaces(t)
+	t.Setenv(claudemod.EnvLaunch, "")
+	d := serveDaemon(t, "true")
+	const refusal = `--mem is "1.5": it must be whole GB, at least 1, as 4 or 4G`
+
+	out, errOut, err := runJob(t, "run", "-d", "x", "--mem", "1.5", "--", "true")
+	exit := exitOf(t, err)
+	assert.Equal(t, 125, exit.Code)
+	assert.Equal(t, "loom: nothing was submitted: "+refusal, exit.Msg)
+	assert.Empty(t, out+errOut)
+
+	out, _, err = runJob(t, "submit", "-d", "x", "--mem", "1.5", "--", "true")
+	require.EqualError(t, err, refusal)
+	assert.False(t, errors.As(err, &exit), "submit keeps exit 1")
+	assert.Empty(t, out)
+	assert.Empty(t, d.jobs())
+
+	_, _, err = runJob(t, "submit", "-d", "x", "--no-notify", "--mem", "1GiB", "--", "true")
+	require.NoError(t, err)
+	assert.Equal(t, 1, d.waitFinished(t, 1).Claim.MemoryGB)
+}
+
+func TestJobMem_TheHelpNamesItsUnit(t *testing.T) {
+	for _, c := range []*cobra.Command{newJobSubmitCmd(), newJobRunCmd()} {
+		assert.Regexp(t, `(?m)^ +--mem GB +GB of memory to claim, whole and at least 1, as 4 or 4G `, c.Flags().FlagUsages(), c.Name())
 	}
 }
 
@@ -401,7 +451,7 @@ func TestJobSubmit_RefusalsArePrintedAndQueueNothing(t *testing.T) {
 	}{
 		{"exclusive with cpus", []string{"submit", "-d", "x", "--exclusive", "--cpus", "2", "--", "true"}, "--exclusive claims everything: drop --cpus, --mem and --io"},
 		{"zero cpus", []string{"submit", "-d", "x", "--cpus", "0", "--", "true"}, "--cpus is 0: it must be at least 1"},
-		{"zero memory", []string{"submit", "-d", "x", "--mem", "0", "--", "true"}, "--mem is 0: it must be at least 1"},
+		{"zero memory", []string{"submit", "-d", "x", "--mem", "0", "--", "true"}, `--mem is "0": it must be whole GB, at least 1, as 4 or 4G`},
 		{"over the cpu cap", []string{"submit", "-d", "x", "--cpus", "5000", "--", "true"}, "claims 5000 cores; this host's cap is"},
 		{"over the memory cap", []string{"submit", "-d", "x", "--mem", "500000", "--", "true"}, "claims 500000 GB; this host's cap is"},
 		{"empty description", []string{"submit", "-d", "", "--", "true"}, "the description is empty"},
