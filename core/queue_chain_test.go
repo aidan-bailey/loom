@@ -342,14 +342,146 @@ func TestJobQueue_AChainThatSucceedsSendsOneMessage(t *testing.T) {
 	require.Equal(t, sched.Queued, rec.State, "released")
 	rec.State, rec.Started = sched.Running, rec.Ready.Add(2*time.Second)
 	rec.Ended = rec.Started.Add(9*time.Minute + 12*time.Second)
+	wqWriteLog(t, m, 2, "test result: ok\n")
 	wqEnd(t, m, 2, sched.Done, &sched.Exit{Code: 0, Ended: rec.Ended})
 	wqPump(t, m)
 
 	msgs, _, err = m.ModInbox("L1", "")
 	require.NoError(t, err)
 	require.Len(t, msgs, 1)
-	head, _, _ := strings.Cut(msgs[0].Text, "\n")
-	assert.Equal(t, `[loom] job 2 "run tests" finished: exit 0 after 9m12s (2s in the queue, after job 1 "build tests", done in 3m10s).`, head)
+	assert.Equal(t, `[loom] job 2 "run tests" finished: exit 0 after 9m12s (2s in the queue, after job 1 "build tests", done in 3m10s).`+"\n"+
+		`Job 1 "build tests" was done in 3m10s. Log: `+wqLogPath(m, 1)+"\n"+
+		"Log: "+wqLogPath(m, 2)+" (1 line). Last 1 line:\n\ntest result: ok", msgs[0].Text)
+}
+
+// wqLogPath is job id's log.
+func wqLogPath(m *Model, id sched.JobID) string {
+	return filepath.Join(m.queue.jobDir(id), sched.LogFile)
+}
+
+// wqWriteLog writes body as job id's log.
+func wqWriteLog(t *testing.T, m *Model, id sched.JobID, body string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(wqLogPath(m, id), []byte(body), 0o600))
+}
+
+// wqReleasedPair is a paused queue whose job 1, "build tests", ended done in
+// 3m10s and released job 2, "run tests", which was held after it and asks for
+// a message when notify is set. seed adds a record of the same owner.
+func wqReleasedPair(t *testing.T, notify bool) (m *Model, seed func(r sched.Record, desc string, notify bool)) {
+	t.Helper()
+	withMod(t)
+	m = wqModel(t)
+	wqPaused(t, m)
+	seed = wqChainOwner(t, m)
+	build := wqRunning(t, 1)
+	build.Started = build.Submitted.Add(-190 * time.Second)
+	build.Ended = build.Submitted
+	seed(build, "build tests", true)
+	seed(wqHeld(t, 2, 1, 1), "run tests", notify)
+	wqEnd(t, m, 1, sched.Done, &sched.Exit{Code: 0})
+	wqPump(t, m)
+	require.Equal(t, sched.Queued, wqRecord(t, m, 2).State, "released")
+	return m, seed
+}
+
+// wqStart makes queued job id a running one.
+func wqStart(t *testing.T, m *Model, id sched.JobID) {
+	t.Helper()
+	rec := &m.queue.store.Jobs[m.queue.index(id)]
+	require.Equal(t, sched.Queued, rec.State)
+	rec.State, rec.Started = sched.Running, rec.Ready
+}
+
+// Job 1 sent no message, so job 2's names it and its log whatever became of
+// job 2, just above job 2's own log (ADEVT-1921).
+func TestJobQueue_AChainsMessageNamesItsJobsWhateverTheEnd(t *testing.T) {
+	ran := func(state sched.State, exit *sched.Exit) func(*testing.T, *Model) {
+		return func(t *testing.T, m *Model) {
+			wqStart(t, m, 2)
+			wqWriteLog(t, m, 2, "one\n")
+			wqEnd(t, m, 2, state, exit)
+		}
+	}
+	cases := []struct {
+		name string
+		end  func(t *testing.T, m *Model)
+		head string
+		log  bool // whether job 2 ran, and so has a log
+	}{
+		{"done", ran(sched.Done, &sched.Exit{Code: 0}), `[loom] job 2 "run tests" finished: exit 0 after `, true},
+		{"failed", ran(sched.Failed, &sched.Exit{Code: 1}), `[loom] job 2 "run tests" finished: exit 1 after `, true},
+		{"killed by a signal", ran(sched.Failed, &sched.Exit{Code: -1, Signal: "SIGKILL"}), `[loom] job 2 "run tests" was killed by SIGKILL after `, true},
+		{"cancelled while running", func(t *testing.T, m *Model) {
+			m.queue.store.Jobs[m.queue.index(2)].CancelReason = "with loom job cancel"
+			ran(sched.Cancelled, nil)(t, m)
+		}, `[loom] job 2 "run tests" was cancelled with loom job cancel after `, true},
+		{"cancelled while queued", func(t *testing.T, m *Model) {
+			require.NoError(t, m.cancelJob(2, "with loom job cancel"))
+		}, `[loom] job 2 "run tests" was cancelled with loom job cancel after `, false},
+		{"lost", ran(sched.Lost, nil), `[loom] job 2 "run tests" was lost: `, true},
+		{"could not start", func(t *testing.T, m *Model) {
+			m.queue.store.Jobs[m.queue.index(2)].Failure = "its folder is gone"
+			wqEnd(t, m, 2, sched.Failed, nil)
+		}, `[loom] job 2 "run tests" could not start: its folder is gone.`, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m, _ := wqReleasedPair(t, true)
+
+			c.end(t, m)
+			wqPump(t, m)
+
+			msgs, _, err := m.ModInbox("L1", "")
+			require.NoError(t, err)
+			require.Len(t, msgs, 1)
+			head, rest, _ := strings.Cut(msgs[0].Text, "\n")
+			assert.True(t, strings.HasPrefix(head, c.head), head)
+			want := `Job 1 "build tests" was done in 3m10s. Log: ` + wqLogPath(m, 1)
+			if c.log {
+				want += "\nLog: " + wqLogPath(m, 2) + " (1 line). Last 1 line:\n\none"
+			}
+			assert.Equal(t, want, rest)
+		})
+	}
+}
+
+// The port line says "its log" of the message's own job, so the chain's lines
+// come below it.
+func TestJobQueue_AChainsLinesFollowThePortHint(t *testing.T) {
+	m, _ := wqReleasedPair(t, true)
+	wqStart(t, m, 2)
+	wqWriteLog(t, m, 2, "Error: listen EADDRINUSE: address already in use :::4310\n")
+
+	wqEnd(t, m, 2, sched.Failed, &sched.Exit{Code: 1})
+	wqPump(t, m)
+
+	msgs, _, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	_, rest, _ := strings.Cut(msgs[0].Text, "\n")
+	assert.Equal(t, "Its log says a port was already in use. If another job binds it too, submit both with --lock port:4310 so they take turns.\n"+
+		`Job 1 "build tests" was done in 3m10s. Log: `+wqLogPath(m, 1)+"\n"+
+		"Log: "+wqLogPath(m, 2)+" (1 line). Last 1 line:\n\nError: listen EADDRINUSE: address already in use :::4310", rest)
+}
+
+// A quiet job's failure is told by a job it cancelled, with the failed job's
+// log: the chain's lines are the failed job's too.
+func TestJobQueue_AQuietRootsBranchMessageNamesTheRootsChain(t *testing.T) {
+	m, seed := wqReleasedPair(t, false)
+	seed(wqHeld(t, 3, 2, 1), "bench", true)
+	wqStart(t, m, 2)
+	wqWriteLog(t, m, 2, "2 failed\n")
+
+	wqEnd(t, m, 2, sched.Failed, &sched.Exit{Code: 1})
+	wqPump(t, m)
+
+	msgs, _, err := m.ModInbox("L1", "")
+	require.NoError(t, err)
+	require.Len(t, msgs, 1, "job 3's")
+	assert.Equal(t, `[loom] job 3 "bench" was cancelled because job 2 "run tests" failed (exit 1).`+"\n"+
+		`Job 1 "build tests" was done in 3m10s. Log: `+wqLogPath(m, 1)+"\n"+
+		"Log: "+wqLogPath(m, 2)+" (1 line). Last 1 line:\n\n2 failed", msgs[0].Text)
 }
 
 func TestJobQueue_AFailedJobsMessageNamesTheChainItCancelled(t *testing.T) {

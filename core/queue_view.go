@@ -2,7 +2,6 @@ package core
 
 import (
 	"cmp"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -441,64 +440,8 @@ func (m *Model) hostUsual() time.Duration {
 // moved on is not shown. A queued job the last pass said nothing about,
 // while admission is paused, waits for that. owners is jobOwners' answer.
 func (m *Model) queueJobView(q *queueState, r sched.Record, owners map[InstanceID]jobOwner) JobView {
-	jv := JobView{
-		ID:           r.ID,
-		State:        r.State,
-		Description:  r.Description,
-		Argv:         slices.Clone(r.Argv),
-		Cwd:          r.Cwd,
-		Owner:        InstanceID(r.Owner),
-		Agent:        r.Agent,
-		Claim:        r.Claim,
-		Need:         r.Claim.Need(q.policy.Caps),
-		Submitted:    r.Submitted,
-		Started:      r.Started,
-		Ended:        r.Ended,
-		Failure:      r.Failure,
-		CancelReason: r.CancelReason,
-		PeakRSSKB:    r.PeakRSSKB,
-		LogPath:      filepath.Join(sched.JobDir(q.dir, r.ID), sched.LogFile),
-		Kind:         r.Kind,
-		Notice:       r.Notice,
-		NoticeWhy:    r.NoticeWhy,
-		Signature:    r.Signature,
-		Sizing:       r.Sizing,
-		Sources:      r.Sources,
-		Learned:      r.Learned,
-		FamilyRuns:   r.FamilyRuns,
-		AboveCap:     r.AboveCap,
-		BelowKB:      r.BelowKB,
-		Unsized:      r.Unsized,
-		AgentWhy:     r.AgentWhy,
-		Spare:        r.Spare,
-		Explored:     r.Explored,
-		After:        r.After,
-		Ready:        r.Ready,
-		Unit:         r.Unit,
-		Uncontained:  r.Uncontained,
-		Attempt:      r.Attempt,
-		Rung:         r.Rung,
-		Requeues:     r.Requeues,
-		LastRequeue:  r.LastRequeue,
-		Requeued:     r.Requeued,
-		NoRequeue:    r.NoRequeue,
-		Borrower:     r.Borrower,
-		LentAt:       r.LentAt,
-		GaveBack:     r.GaveBack,
-		Locks:        slices.Clone(r.Locks),
-
-		Forced:         r.Forced,
-		Parked:         r.Parked,
-		Unparked:       r.Unparked,
-		PausedAt:       r.PausedAt,
-		PauseReclaimed: r.PauseReclaimed,
-		Control:        r.Control,
-		ControlErr:     r.ControlErr,
-	}
-	if r.Exit != nil {
-		e := *r.Exit
-		jv.Exit = &e
-	}
+	jv := JobViewOf(q.dir, r)
+	jv.Need = r.Claim.Need(q.policy.Caps)
 	b := q.beliefOf(r.Signature)
 	var family *sched.Belief
 	if b != nil {
