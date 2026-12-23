@@ -367,4 +367,34 @@ func TestJobSubmit_TheResultGoesToTheAgentWhoseBashCommandItWas(t *testing.T) {
 		submittedBy(t, b, shells.start(t, command)(), 1)
 		end()
 	})
+	t.Run("a join that takes a while", func(t *testing.T) {
+		t.Setenv(envLoomJoinsAfter, "3500ms")
+		slow := newClaudeShells(t, d, launch)
+		verbs := []string{"submit", "run"}
+		command := func(verb string) string {
+			return "loom job " + verb + " -d slow-" + verb + " --cpus 1 --mem 1 -- echo " + verb
+		}
+		var waits []func() string
+		for _, verb := range verbs {
+			end := reported(t, a, command(verb))
+			waits = append(waits, slow.start(t, command(verb)))
+			end()
+		}
+		// As above, but the shell's age is read now and sent after the other
+		// agent's call began: sent as it was read, it would name that one.
+		time.Sleep(3 * time.Second)
+		for _, verb := range verbs {
+			defer reported(t, b, command(verb))()
+		}
+		for _, wait := range waits {
+			wait()
+		}
+		agents := map[string]string{}
+		for _, j := range d.jobs() {
+			agents[j.Description] = j.Agent
+		}
+		for _, verb := range verbs {
+			assert.Equal(t, a, agents["slow-"+verb], verb)
+		}
+	})
 }

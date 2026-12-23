@@ -1685,6 +1685,21 @@ func TestOwnerText_NamesTheSubagent(t *testing.T) {
 	assert.Equal(t, "#3 › ab91bd4", ownerText(core.JobView{Owner: 3, Agent: "ab91bd4b710780552"}))
 }
 
+// The daemon counts a shell's age back from the moment the submission reaches
+// it, so what the join took is added to the age that was read before it.
+func TestSentNow_TheShellsAgeIsThatOfTheSend(t *testing.T) {
+	f := &claimFlags{callerRead: time.Now().Add(-time.Minute)}
+	read := sched.Submit{Launch: "L", Caller: &sched.Caller{Command: "c", AgeMS: 40}}
+
+	sent := f.sentNow(read)
+
+	assert.InDelta(t, 60_040, sent.Caller.AgeMS, 10_000)
+	assert.Equal(t, "c", sent.Caller.Command)
+	assert.Equal(t, "L", sent.Launch)
+	assert.EqualValues(t, 40, read.Caller.AgeMS, "what was read stays as it is")
+	assert.Nil(t, f.sentNow(sched.Submit{}).Caller, "a submission with no caller gets none")
+}
+
 // Inside a flow, a job asks for no message at any time: neither its submitter
 // nor anybody else is woken by one. The marks of a loom session or a job alone
 // say nothing of a flow.

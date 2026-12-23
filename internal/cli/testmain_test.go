@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/aidan-bailey/loom/core/rpc"
 	"github.com/aidan-bailey/loom/internal/testenv"
@@ -54,10 +55,16 @@ func TestMain(m *testing.M) {
 // (runLoomOn).
 const envLoomOn = "LOOM_CLI_TEST_LOOM_ON"
 
+// envLoomJoinsAfter is how long that `loom` takes to reach its daemon, as
+// time.ParseDuration reads it; at once when it isn't set.
+const envLoomJoinsAfter = "LOOM_CLI_TEST_JOINS_AFTER"
+
 // runLoomOn runs this process's arguments as `loom` runs them, on the daemon
 // that listens at sock, and returns the exit code.
 func runLoomOn(sock string) int {
 	Join = func() (*rpc.Client, error) {
+		slow, _ := time.ParseDuration(os.Getenv(envLoomJoinsAfter))
+		time.Sleep(slow)
 		c, err := net.Dial("unix", sock)
 		if err != nil {
 			return nil, err
