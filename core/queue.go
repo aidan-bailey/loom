@@ -115,6 +115,11 @@ type queueState struct {
 	// memory only: a restart forgets it, and the next agent to hit the limit
 	// records it again.
 	limits sched.AccountLimits
+	// noRoom is the queued jobs the last pass left with no room
+	// (sched.Decision.NoRoom), with since when, and those whose owner was
+	// told of it (noteNoRoom). In memory only: a restart tells an owner
+	// again, a minute after it.
+	noRoom map[sched.JobID]noRoomState
 	// doomed holds the IDs retention dropped from the store, whose
 	// directories go once a write of the shorter jobs.json succeeds.
 	doomed []sched.JobID

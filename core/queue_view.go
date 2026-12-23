@@ -115,6 +115,7 @@ type JobView struct {
 	CPU              float64
 	LogPath          string // JobDir(Dir, ID)/output.log
 	Waiting          string
+	NoRoom           bool // queued, and no running job's end has made room for it for noRoomAfter: Waiting says why
 	Notice           sched.Notice
 	NoticeWhy        string
 	// The smart scheduler's sizing (spec 2026-11-05 §5.4).
@@ -530,6 +531,7 @@ func (m *Model) queueJobView(q *queueState, r sched.Record, owners map[InstanceI
 		}
 	}
 	jv.Waiting = q.waitingOf(r)
+	jv.NoRoom = r.State == sched.Queued && q.noRoom[r.ID].shown
 	return jv
 }
 

@@ -28,6 +28,24 @@ type Decision struct {
 	// alone, in queue order: the jobs Borrow may start (memory borrowing
 	// spec §5.2). Admit leaves it nil.
 	OnMemory []JobID
+	// NoRoom is the queued jobs no running job's end makes room for, in
+	// queue order: a claim over a cap, unless a worker may still take the
+	// job (Placement), and a job that would not fit with no job running
+	// (fitter.alone). Waiting says why. Such a job is never the
+	// head and holds no one back, so nothing but its submitter's eye on the
+	// queue would notice it: the model tells them.
+	NoRoom []JobID
+}
+
+// NoRoomAdvice is what the submitter of job id is told once it is one of a
+// Decision's NoRoom: why, which is its Waiting, and for a claim with memory
+// to lower, how to run it on less.
+func NoRoomAdvice(id JobID, c Claim, why string) string {
+	text := fmt.Sprintf("cannot start as it is: %s, and no running job's end changes that", why)
+	if c.Exclusive {
+		return text
+	}
+	return text + fmt.Sprintf("; if the command needs less, cancel it (loom job cancel %d) and submit it again with --mem", id)
 }
 
 // plus is the sum of two needs.
@@ -145,7 +163,8 @@ func Admit(jobs []Record, p Policy, now time.Time, holds map[JobID]Need, limits 
 //     with Sizing.Wait and is never the head either, nor is one f says
 //     would not fit with no job running (fitter.alone): holding the rest
 //     back for it would leave the queue idle while it waits on memory
-//     outside the queue.
+//     outside the queue. The first and the last are Decision.NoRoom: no
+//     running job's end makes room for them.
 //  2. The head is the first job that is not skipped. Once it has waited
 //     p.StarveAfter since it joined the queue (Record.QueuedSince: its
 //     release, for a dependent), it starts if it fits (Decision.Starved
@@ -252,8 +271,17 @@ func admitWith(jobs []Record, p Policy, now time.Time, f fitter, limits AccountL
 			d.Waiting[r.ID] = r.Sizing.Wait()
 			continue
 		}
-		if !p.usable() || r.Claim.exceeds(p.Caps) {
+		if !p.usable() {
 			d.Waiting[r.ID] = waitOver
+			continue
+		}
+		if r.Claim.exceeds(p.Caps) {
+			d.Waiting[r.ID] = waitOver
+			// One a worker may still take (PickRemote left it queued for
+			// a running job's lock) has that job's end to wait for.
+			if r.Placement != PlaceRemote {
+				d.NoRoom = append(d.NoRoom, r.ID)
+			}
 			continue
 		}
 		if why := held.blocks(r); why != "" {
@@ -267,6 +295,7 @@ func admitWith(jobs []Record, p Policy, now time.Time, f fitter, limits AccountL
 			// this pass and the guard can't help it: only memory outside
 			// the queue coming free can.
 			d.Waiting[r.ID] = why
+			d.NoRoom = append(d.NoRoom, r.ID)
 			continue
 		}
 		line = append(line, r)

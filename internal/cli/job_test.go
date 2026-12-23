@@ -1312,6 +1312,39 @@ func TestJobFollower_NoteRung(t *testing.T) {
 	assert.Empty(t, f.noteRung(core.JobView{ID: 7, State: sched.Done, Rung: sched.RungPaused}), "only a running job")
 }
 
+func TestJobFollower_NoteNoRoom(t *testing.T) {
+	f := &jobFollower{}
+	why := "needs ~12 GB at its peak (the host leaves 8 with no job running)"
+	queued := core.JobView{ID: 7, State: sched.Queued, Claim: sched.Claim{CPUs: 4, MemoryGB: 12}, Waiting: why}
+	assert.Empty(t, f.noteAttempt(queued), "the first view sets the attempt")
+	assert.Empty(t, f.noteNoRoom(queued), "a job that waits its turn")
+	queued.NoRoom = true
+	assert.Equal(t, "job 7 cannot start as it is: "+why+", and no running job's end changes that; "+
+		"if the command needs less, cancel it (loom job cancel 7) and submit it again with --mem", f.noteNoRoom(queued))
+	assert.Empty(t, f.noteNoRoom(queued), "said once")
+	running := queued
+	running.State = sched.Running
+	assert.Empty(t, (&jobFollower{}).noteNoRoom(running), "only a queued job")
+	next := queued
+	next.Attempt = 1
+	assert.NotEmpty(t, f.noteAttempt(next))
+	assert.NotEmpty(t, f.noteNoRoom(next), "its next attempt says it again")
+}
+
+func TestJobFollower_PlaceLine(t *testing.T) {
+	f := &jobFollower{}
+	me := core.JobView{ID: 7, State: sched.Queued}
+	q := core.QueueView{Jobs: []core.JobView{{ID: 3, State: sched.Running}, {ID: 5, State: sched.Queued}, me}}
+	assert.Equal(t, "job 7 queued (2nd in line, 1 running)", f.placeLine(me, q))
+	assert.Empty(t, f.placeLine(me, q), "said once while it holds")
+	me.NoRoom = true
+	assert.Empty(t, f.placeLine(me, q), "its place says nothing of when a job with no room starts")
+	me.NoRoom = false
+	assert.Equal(t, "job 7 queued (2nd in line, 1 running)", f.placeLine(me, q), "and is said again once it has room")
+	q.Jobs[1].State = sched.Running
+	assert.Equal(t, "job 7 queued (1st in line, 2 running)", f.placeLine(me, q))
+}
+
 func TestJobList_SaysWhichJobsExplore(t *testing.T) {
 	now := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
 	q := core.QueueView{Jobs: []core.JobView{{ID: 7, State: sched.Running, Description: "nextest", Started: now.Add(-time.Minute),

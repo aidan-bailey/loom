@@ -158,6 +158,8 @@ type jobFollower struct {
 	// seen, and its give-back requeues.
 	lent     bool
 	gaveBack int
+	// Whether this attempt's no-room line was said (noteNoRoom).
+	noRoom bool
 }
 
 // noteAttempt notices a requeue: a view of a later attempt than the last
@@ -171,7 +173,7 @@ func (f *jobFollower) noteAttempt(v core.JobView) string {
 	if v.Attempt == f.attempt {
 		return ""
 	}
-	f.attempt, f.off, f.started, f.queued, f.last, f.rung, f.lent = v.Attempt, 0, false, true, "", "", false
+	f.attempt, f.off, f.started, f.queued, f.last, f.rung, f.lent, f.noRoom = v.Attempt, 0, false, true, "", "", false, false
 	if v.GaveBack > f.gaveBack {
 		f.gaveBack = v.GaveBack
 		return fmt.Sprintf("job %d restarted to lend memory back; following its next attempt", v.ID)
@@ -209,6 +211,33 @@ func (f *jobFollower) noteRung(v core.JobView) string {
 		return fmt.Sprintf("job %d resumed", v.ID)
 	}
 	return ""
+}
+
+// noteNoRoom is the line for a queued job no running job's end makes room
+// for (JobView.NoRoom), said once an attempt; "" otherwise.
+func (f *jobFollower) noteNoRoom(v core.JobView) string {
+	if v.State != sched.Queued || !v.NoRoom || f.noRoom {
+		return ""
+	}
+	f.noRoom = true
+	return fmt.Sprintf("job %d %s", v.ID, sched.NoRoomAdvice(v.ID, v.Claim, v.Waiting))
+}
+
+// placeLine is the line for a queued job's place in line, "" while it is the
+// one last said, and for a job with no room (JobView.NoRoom), whose place
+// says nothing of when it starts: its place is said again once it has room.
+func (f *jobFollower) placeLine(v core.JobView, q core.QueueView) string {
+	if v.NoRoom {
+		f.last = ""
+		return ""
+	}
+	n, running := queuePlace(q, v.ID)
+	line := fmt.Sprintf("job %d queued (%s in line, %d running)", v.ID, ordinal(n), running)
+	if line == f.last {
+		return ""
+	}
+	f.last = line
+	return line
 }
 
 // noJobError is the error of a follower whose job the daemon does not hold.
@@ -268,8 +297,9 @@ func (f *jobFollower) run() (core.JobView, error) {
 }
 
 // report writes the held line when what a held job waits on changes, the
-// queue line when the job's place changes, and the start line when a job
-// seen waiting starts.
+// queue line when the job's place changes, the no-room line of a job no
+// running job's end makes room for, and the start line when a job seen
+// waiting starts.
 func (f *jobFollower) report(v core.JobView) {
 	if f.quiet {
 		return
@@ -277,10 +307,11 @@ func (f *jobFollower) report(v core.JobView) {
 	switch v.State {
 	case sched.Queued:
 		f.queued = true
-		n, running := queuePlace(f.d.Queue(), v.ID)
-		if line := fmt.Sprintf("job %d queued (%s in line, %d running)", v.ID, ordinal(n), running); line != f.last {
+		if line := f.noteNoRoom(v); line != "" {
 			f.d.say("%s", line)
-			f.last = line
+		}
+		if line := f.placeLine(v, f.d.Queue()); line != "" {
+			f.d.say("%s", line)
 		}
 	case sched.Held:
 		f.queued = true // its start is reported

@@ -71,6 +71,35 @@ func TestParsePrior_QuotesAroundALikeAreNotPartOfIt(t *testing.T) {
 	}
 }
 
+// TestParsePrior_PunctuationAloneIsNoLike: on 2026-12-22 four of 468
+// estimates were lost whole to a like of `]`, `")`, `",` and `", `, the
+// debris of an empty string. A like is a belief's ID, which is letters and
+// digits, so anything else around it is dropped, and what is left is still
+// checked against the beliefs given.
+func TestParsePrior_PunctuationAloneIsNoLike(t *testing.T) {
+	known := func(id sched.SignatureID) bool { return id == "abcdef012345" }
+	answer := func(like string) []byte {
+		raw, err := json.Marshal(map[string]any{"like": like, "cpus": 2, "memory_gb": 3, "io": false, "duration_seconds": 60, "note": "n"})
+		require.NoError(t, err)
+		return raw
+	}
+	for _, like := range []string{`]`, `")`, `",`, `", `, `-`, `[]`} {
+		a, err := ParsePrior(answer(like), 4, 22, known)
+		require.NoError(t, err, "like %q", like)
+		assert.Empty(t, a.Like, "like %q is no like", like)
+		assert.Equal(t, 3, a.MemoryGB, "and the estimate is kept")
+	}
+	for _, like := range []string{"[abcdef012345]", "`abcdef012345`", `"abcdef012345",`} {
+		a, err := ParsePrior(answer(like), 4, 22, known)
+		require.NoError(t, err, "like %q", like)
+		assert.Equal(t, sched.SignatureID("abcdef012345"), a.Like, "like %q", like)
+	}
+	for _, like := range []string{"[bbbbbbbbbbbb]", "none", "abcdef,012345"} {
+		_, err := ParsePrior(answer(like), 4, 22, known)
+		assert.Error(t, err, "like %q names no belief given", like)
+	}
+}
+
 func TestParseNote(t *testing.T) {
 	note, err := ParseNote([]byte(`{"note":"  a cold build after the sweep  "}`))
 	require.NoError(t, err)

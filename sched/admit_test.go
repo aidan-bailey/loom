@@ -56,6 +56,7 @@ type admitCase struct {
 	edit    func(*Policy) // nil: admitPolicy as it is
 	start   []JobID
 	waiting map[JobID]string
+	noRoom  []JobID // the jobs no running job's end makes room for
 }
 
 func runAdmitCases(t *testing.T, cases []admitCase) {
@@ -73,6 +74,7 @@ func runAdmitCases(t *testing.T, cases []admitCase) {
 				want = map[JobID]string{}
 			}
 			assert.Equal(t, want, got.Waiting, "why the others wait")
+			assert.ElementsMatch(t, tc.noRoom, got.NoRoom, "the jobs no running job's end makes room for")
 		})
 	}
 }
@@ -170,6 +172,7 @@ func TestAdmit_StarvationGuard(t *testing.T) {
 				2: "needs 10 cores (8 free)",
 				3: "waits for job 2, which has waited past 10m",
 			},
+			noRoom: []JobID{1},
 		},
 		{
 			name: "the starvation time is the policy's: 20 minutes is not enough for 30",
@@ -211,6 +214,7 @@ func TestAdmit_OverCapJobsAreSkipped(t *testing.T) {
 			},
 			start:   []JobID{2, 3},
 			waiting: map[JobID]string{1: over, 4: over},
+			noRoom:  []JobID{1, 4},
 		},
 		{
 			name:  "a claim at a cap is not over it",
@@ -226,8 +230,25 @@ func TestAdmit_OverCapJobsAreSkipped(t *testing.T) {
 			},
 			start:   []JobID{2},
 			waiting: map[JobID]string{1: over},
+			noRoom:  []JobID{1},
 		},
 		{
+			// PickRemote left it queued for a running job's lock: that
+			// job's end sends it to a worker, whose caps are its own.
+			name: "an over-cap job a worker may still take is not one with no room",
+			jobs: []Record{
+				func() Record {
+					r := queuedJob(1, Claim{CPUs: 32, MemoryGB: 2}, 2*time.Hour)
+					r.Placement = PlaceRemote
+					return r
+				}(),
+				queuedJob(2, Claim{CPUs: 32, MemoryGB: 2}, 2*time.Hour),
+			},
+			waiting: map[JobID]string{1: over, 2: over},
+			noRoom:  []JobID{2},
+		},
+		{
+			// No caps to be over: the pause says why, and no claim is at fault.
 			name: "a zero policy admits nothing: even an exclusive job is over its caps",
 			edit: func(p *Policy) { *p = Policy{} },
 			jobs: []Record{
@@ -518,4 +539,13 @@ func TestAdmit_Locks(t *testing.T) {
 			waiting: map[JobID]string{2: "waits for job 1, which has waited past 10m"},
 		},
 	})
+}
+
+func TestNoRoomAdvice(t *testing.T) {
+	why := "needs ~12 GB at its peak (the host leaves 8 with no job running)"
+	assert.Equal(t, "cannot start as it is: "+why+", and no running job's end changes that; "+
+		"if the command needs less, cancel it (loom job cancel 7) and submit it again with --mem",
+		NoRoomAdvice(7, Claim{CPUs: 4, MemoryGB: 12}, why))
+	assert.Equal(t, "cannot start as it is: waits for job 5, which you paused, and no running job's end changes that",
+		NoRoomAdvice(7, Claim{Exclusive: true}, "waits for job 5, which you paused"), "an exclusive claim has no memory to lower")
 }
