@@ -50,6 +50,8 @@ The sessions use `/tmp` because nothing offers them anything else. Loom's contex
 
 A workspace terminal gets one too. When the directory can't be made, the launch goes ahead without either variable, as today, and the failure is logged.
 
+**The daemon's own environment** (found while planning). A `loom` command run in a session's pane starts the daemon when none runs, and the daemon keeps the environment it was spawned with for its whole life. So the launch also sets a marker, `LOOM_SESSION_TMP=<dir>`, and the spawn drops the marker and each of `TMPDIR` and `CLAUDE_CODE_TMPDIR` that equals it: a daemon never carries a session's temp directory, which a kill would remove under it.
+
 **Jobs.** Nothing to build: a job runs with its submitter's environment (`spec.json`), so it inherits the session's `TMPDIR`; a job on a remote worker gets the worker's own. A kill cancels the session's jobs (`cancelOwnerJobs`), so none outlives the directory.
 
 **Claude's temp dir.** With `CLAUDE_CODE_TMPDIR` set, Claude's root for that session is `<dir>/claude-<uid>`, no longer the one `claudetmp.Root()` computes from the daemon's environment.
