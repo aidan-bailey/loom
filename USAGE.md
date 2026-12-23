@@ -1808,7 +1808,8 @@ Every session loom launches gets a temp directory of its own, on disk: `~/.loom/
   { "session_tmp_dir": "/var/tmp/loom" }
   ```
 
-  Loom creates the folder. Keep the path short: tools put sockets under `TMPDIR`, and a socket's path holds about 100 characters. It applies at each session's next launch, no restart needed; a directory made under the old location is left there and no longer archived from or removed, so change it while no session you care about is running or paused. A relative path is ignored (with a warning in `serve.log`). A workspace's own `config.json` doesn't set this.
+  Loom creates the folder. Keep the path short: tools put sockets under `TMPDIR`, and a socket's path holds about 100 characters. It applies at each session's next launch, no restart needed; a directory made under the old location is left there and no longer archived from or removed, so change it while no session is running (a paused one is fine: its scratchpad is parked in the archive). A relative path is ignored (with a warning in `serve.log`), which moves the directories back to `~/.loom/tmp/` the same way. A workspace's own `config.json` doesn't set this.
+- Only a session's own kill removes its directory. `loom reset`, a session recovered from a leftover worktree (it gets a new directory; Claude's files move over at its next launch), and a start that failed leave one behind under `~/.loom/tmp/`. Claude's scratchpads inside are archived a day after they go quiet; the rest you can delete yourself once no running session uses it.
 - If the directory can't be made, the session launches anyway, on the system's temp directory, and `serve.log` says why (`session.tmp_dir_failed`).
 - A path that an agent or a script spells out under `/tmp` still goes to `/tmp`: loom's context tells agents to use `$TMPDIR` instead.
 - The terminal pane's shell is your own and keeps your own `TMPDIR`.

@@ -174,7 +174,7 @@ func Archive(src, zipPath string, m Manifest) (Result, error) {
 	}
 	syncDir(filepath.Dir(zipPath))
 	afterZipInPlace()
-	trash := filepath.Join(filepath.Dir(src), fmt.Sprintf("%s%d-%x", trashPrefix, os.Getpid(), time.Now().UnixNano()))
+	trash := Tombstone(src)
 	if err := os.Rename(src, trash); err != nil {
 		return Result{}, abandonZip(zipPath, written, src, err)
 	}
@@ -419,6 +419,14 @@ func RemoveTree(dir string) error {
 		return nil
 	})
 	return os.RemoveAll(dir)
+}
+
+// Tombstone names the place a directory is renamed to before it is
+// deleted: ".loom-trash-<pid>-<nanoseconds>" beside src, so the rename is
+// atomic and never crosses a filesystem. PurgeTrash removes the ones a
+// delete left behind.
+func Tombstone(src string) string {
+	return filepath.Join(filepath.Dir(src), fmt.Sprintf("%s%d-%x", trashPrefix, os.Getpid(), time.Now().UnixNano()))
 }
 
 // IsLeftover reports whether name is one an interrupted Archive or Restore

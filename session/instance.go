@@ -1259,7 +1259,9 @@ func (i *Instance) Kill() (err error) {
 		return errors.Join(err, NewNotice(notices...))
 	}
 	// The left tree comes back as a recoverable session, which reads its
-	// instructions, its MCP config and Claude's files.
+	// instructions, its MCP config and Claude's files. Its temp dir stays
+	// too: the recovered session is another record with another, and takes
+	// Claude's dir in from this one at its launch (adoptClaudeTemp).
 	if left {
 		return NewNotice(notices...)
 	}
@@ -1270,7 +1272,7 @@ func (i *Instance) Kill() (err error) {
 		i.archiveChat(gitWT.GetWorktreePath(), "kill")
 	}
 	// After the archives, which took Claude's dir out of it: the session's
-	// own temp dir goes with the session, a workspace terminal's too.
+	// own temp dir goes with the session.
 	i.removeSessionTmp()
 	// Last: the file is the record's own only once nothing failed (a failed
 	// kill returned above, its restored Program still naming the file), and

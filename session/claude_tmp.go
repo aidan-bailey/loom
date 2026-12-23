@@ -78,12 +78,16 @@ var archiveClaudeTempFn = archiveClaudeTemp
 // root or the dir is absent, so non-Claude programs need no special case.
 //
 // tmpDir is the session's own temp dir ("" for none), which its launch
-// named in CLAUDE_CODE_TMPDIR. The dir is looked for under the shared root
-// (claudetmp.Root, the daemon's own) and then under tmpDir's
-// (claudeTempRoots): a session launched before it had a temp dir of its
-// own, or whose dir could not be made, left one in the shared root. The
-// session's own comes last, so it is the zip left parked for a resume; an
-// earlier one becomes a permanent archive (claudetmp.ArchiveAs).
+// named in CLAUDE_CODE_TMPDIR. The dir is looked for under every root the
+// session's Claude may have kept it in (claudeTempRoots): the shared one
+// (claudetmp.Root, the daemon's own), where a session launched before it
+// had a temp dir of its own, or whose dir could not be made, left it; the
+// root under every other session's temp dir, where a session recovered
+// from its worktree ran under its first record; and tmpDir's. A worktree's
+// path is one session's alone, so a dir named after it is this session's
+// wherever it lies. The session's own root comes last, so its dir is the
+// zip left parked for a resume; an earlier one becomes a permanent archive
+// (claudetmp.ArchiveAs).
 func archiveClaudeTemp(configDir, worktreePath, tmpDir, reason string) {
 	if configDir == "" || worktreePath == "" {
 		return
@@ -97,16 +101,29 @@ func archiveClaudeTemp(configDir, worktreePath, tmpDir, reason string) {
 
 // claudeTempRoots lists the roots, of those that exist, under which the
 // Claude of a session whose own temp dir is tmpDir may keep its files: the
-// shared one, then tmpDir's when it is another.
+// shared one, then the one under every other session's temp dir
+// (sessionClaudeRoots), then tmpDir's.
 func claudeTempRoots(tmpDir string) []string {
 	var roots []string
-	if root, ok := claudetmp.Root(); ok {
-		roots = append(roots, root)
-	}
-	if tmpDir != "" {
-		if root, ok := claudetmp.RootIn(tmpDir); ok && !slices.Contains(roots, root) {
+	add := func(root string) {
+		if !slices.Contains(roots, root) {
 			roots = append(roots, root)
 		}
+	}
+	if root, ok := claudetmp.Root(); ok {
+		add(root)
+	}
+	own, hasOwn := "", false
+	if tmpDir != "" {
+		own, hasOwn = claudetmp.RootIn(tmpDir)
+	}
+	for _, root := range sessionClaudeRoots() {
+		if !hasOwn || root != own {
+			add(root)
+		}
+	}
+	if hasOwn {
+		add(own)
 	}
 	return roots
 }
@@ -205,13 +222,19 @@ var sweepQuietPeriod = 24 * time.Hour
 
 // SweepClaudeTemp archives (reason "sweep") the Claude temp dirs of
 // configDir's sessions that no longer exist: orphans the auto-clean just
-// removed, sessions an older loom killed, and the backlog from before loom
-// archived anything. It returns how many it archived. It first removes the
-// ".loom-trash-" tombstones older than sweepTrashAge and the ".partial" zips
-// older than sweepPartialAge in configDir's archive dir that an interrupted
-// archive left behind (claudetmp.PurgeTrash, claudetmp.PurgePartials).
+// removed, sessions an older loom killed or a reset deleted, and the
+// backlog from before loom archived anything. It returns how many it
+// archived. It looks under the shared root (claudetmp.Root) and under the
+// root of every session's temp dir (sessionClaudeRoots), where a session
+// whose record is gone left its Claude's files; it archives them and
+// removes no session's temp dir. It first removes what an interrupted
+// archive, restore or kill left behind: the ".loom-trash-" tombstones
+// older than sweepTrashAge under each of those roots and under the
+// sessions' temp root (removeTmpDir's), and the ".partial" zips older than
+// sweepPartialAge in configDir's archive dir (claudetmp.PurgeTrash,
+// claudetmp.PurgePartials).
 //
-// A dir under Claude's root is taken only when all of these hold:
+// A dir under one of Claude's roots is taken only when all of these hold:
 //  1. Its name starts with configDir's encoded worktrees prefix (resolved
 //     or as given) and with no other known config dir's: Claude's encoding
 //     is lossy (foo_bar and foo-bar share a prefix), and a workspace can be
@@ -237,25 +260,36 @@ func SweepClaudeTemp(configDir string, claimed map[string]bool, otherConfigDirs 
 	if configDir == "" {
 		return 0
 	}
-	root, ok := claudetmp.Root()
-	if !ok {
-		return 0
+	lg := log.For("claudetmp")
+	var roots []string
+	if root, ok := claudetmp.Root(); ok {
+		roots = append(roots, root)
 	}
-	// A tombstone only holds content already archived, and one a stop or
-	// crash interrupted mid-delete is otherwise never retried.
-	if n := claudetmp.PurgeTrash(root, sweepTrashAge); n > 0 {
-		log.For("claudetmp").Info("claudetmp.trash_purged", "root", root, "removed", n)
+	for _, root := range sessionClaudeRoots() {
+		if !slices.Contains(roots, root) {
+			roots = append(roots, root)
+		}
+	}
+	// A tombstone only holds content already archived, or a killed
+	// session's scratch, and one a stop or crash interrupted mid-delete is
+	// otherwise never retried.
+	purge := roots
+	if tmpRoot := SessionTmpRoot(); tmpRoot != "" {
+		purge = append(slices.Clone(roots), tmpRoot)
+	}
+	for _, root := range purge {
+		if n := claudetmp.PurgeTrash(root, sweepTrashAge); n > 0 {
+			lg.Info("claudetmp.trash_purged", "root", root, "removed", n)
+		}
+	}
+	if len(roots) == 0 {
+		return 0
 	}
 	// An archive a crash or quit cut short leaves a partial zip that nothing
 	// finishes; its source is only deleted after the zip is complete.
 	adir := ClaudeTmpArchiveDir(configDir)
 	if n := claudetmp.PurgePartials(adir, sweepPartialAge); n > 0 {
-		log.For("claudetmp").Info("claudetmp.partials_purged", "dir", adir, "removed", n)
-	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		log.For("claudetmp").Debug("claudetmp.sweep_read_failed", "root", root, "err", err.Error())
-		return 0
+		lg.Info("claudetmp.partials_purged", "dir", adir, "removed", n)
 	}
 	own := claudetmp.WorktreePrefixes(configDir)
 	foreign := foreignWorktreePrefixes(configDir, otherConfigDirs)
@@ -264,36 +298,43 @@ func SweepClaudeTemp(configDir string, claimed map[string]bool, otherConfigDirs 
 		claimedNames = append(claimedNames, claudetmp.Names(p)...)
 	}
 	archived := 0
-	for _, e := range entries {
-		name := e.Name()
-		if !e.IsDir() || !sweepableClaudeTemp(name, own, foreign) || matchesAnyName(claimedNames, name) {
+	for _, root := range roots {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			lg.Debug("claudetmp.sweep_read_failed", "root", root, "err", err.Error())
 			continue
 		}
-		dir := filepath.Join(root, name)
-		if _, failed := sweepFailedDirs.Load(dir); failed {
-			log.For("claudetmp").Debug("claudetmp.sweep_skip_failed", "dir", dir)
-			continue
-		}
-		if worktreeOnDisk(configDir, name) {
-			continue
-		}
-		if recentlyActive(dir, sweepQuietPeriod) {
-			log.For("claudetmp").Debug("claudetmp.sweep_skip_recent", "dir", dir)
-			continue
-		}
-		if err := archiveClaudeTempDir(configDir, dir, "", "sweep"); err != nil {
-			// An archive dir that can't be written (an unmounted drive) is
-			// tried again by the next sweep; a source that can't be read is
-			// skipped for the rest of the run.
-			if !claudetmp.IsDestination(err) {
-				sweepFailedDirs.Store(dir, struct{}{})
+		for _, e := range entries {
+			name := e.Name()
+			if !e.IsDir() || !sweepableClaudeTemp(name, own, foreign) || matchesAnyName(claimedNames, name) {
+				continue
 			}
-			continue
+			dir := filepath.Join(root, name)
+			if _, failed := sweepFailedDirs.Load(dir); failed {
+				lg.Debug("claudetmp.sweep_skip_failed", "dir", dir)
+				continue
+			}
+			if worktreeOnDisk(configDir, name) {
+				continue
+			}
+			if recentlyActive(dir, sweepQuietPeriod) {
+				lg.Debug("claudetmp.sweep_skip_recent", "dir", dir)
+				continue
+			}
+			if err := archiveClaudeTempDir(configDir, dir, "", "sweep"); err != nil {
+				// An archive dir that can't be written (an unmounted drive)
+				// is tried again by the next sweep; a source that can't be
+				// read is skipped for the rest of the run.
+				if !claudetmp.IsDestination(err) {
+					sweepFailedDirs.Store(dir, struct{}{})
+				}
+				continue
+			}
+			archived++
 		}
-		archived++
 	}
 	if archived > 0 {
-		log.For("claudetmp").Info("claudetmp.sweep_done", "config_dir", configDir, "archived", archived)
+		lg.Info("claudetmp.sweep_done", "config_dir", configDir, "archived", archived)
 	}
 	return archived
 }

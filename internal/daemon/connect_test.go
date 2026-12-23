@@ -348,7 +348,10 @@ func TestConnect_ADaemonThatDidNotStartIsErrDidNotStart(t *testing.T) {
 
 // TestDaemonEnv_DropsASessionsTmpDir: a daemon started from inside a
 // session must not keep that session's temp dir as its own, since a kill
-// of the session removes it. The user's own TMPDIR stays.
+// of the session removes it. That is every temp variable naming the marked
+// dir or a directory beneath it (a nix shell entered in the session makes
+// one of its own there and names it in all four); a temp dir anywhere else
+// is the user's own and stays.
 func TestDaemonEnv_DropsASessionsTmpDir(t *testing.T) {
 	assert.Equal(t, []string{"PATH=/bin"},
 		daemonEnv([]string{"PATH=/bin", "LOOM_SESSION_TMP=/d", "TMPDIR=/d", "CLAUDE_CODE_TMPDIR=/d"}))
@@ -359,4 +362,33 @@ func TestDaemonEnv_DropsASessionsTmpDir(t *testing.T) {
 
 	plain := []string{"PATH=/bin", "TMPDIR=/d", "CLAUDE_CODE_TMPDIR=/d"}
 	assert.Equal(t, plain, daemonEnv(plain), "no marker: nothing of loom's to drop")
+
+	assert.Equal(t, []string{"PATH=/bin"},
+		daemonEnv([]string{"LOOM_SESSION_TMP=/d", "PATH=/bin",
+			"TMPDIR=/d/nix-shell.Ab12", "TMP=/d/nix-shell.Ab12", "TEMP=/d/nix-shell.Ab12", "TEMPDIR=/d/nix-shell.Ab12",
+			"CLAUDE_CODE_TMPDIR=/d/"}),
+		"a directory beneath the session's goes with it at the kill")
+
+	assert.Equal(t, []string{"TMPDIR=/d2", "TMP=/d2/x", "TEMP=/", "TEMPDIR=/elsewhere/d", "MY_TMPDIR=/d"},
+		daemonEnv([]string{"LOOM_SESSION_TMP=/d", "TMPDIR=/d2", "TMP=/d2/x", "TEMP=/", "TEMPDIR=/elsewhere/d", "MY_TMPDIR=/d"}),
+		"a sibling that only starts with the same letters, a parent, and a variable loom does not set")
+
+	assert.Equal(t, []string{"PATH=/bin"},
+		daemonEnv([]string{"LOOM_SESSION_TMP=/d/", "TMPDIR=/d", "PATH=/bin"}), "one dir, two spellings")
+
+	assert.Equal(t, []string{"TMPDIR=/d", "TMP=rel"},
+		daemonEnv([]string{"LOOM_SESSION_TMP=rel", "TMPDIR=/d", "TMP=rel"}),
+		"a marker that names no absolute dir marks nothing but itself")
+}
+
+// TestDaemonCommand_RunsServeInTheGlobalDirWithoutASessionsTmpDir: the
+// command a client starts the daemon with is `loom serve`, in the global
+// dir, on the client's environment less a session's temp dir.
+func TestDaemonCommand_RunsServeInTheGlobalDirWithoutASessionsTmpDir(t *testing.T) {
+	cmd := daemonCommand("/bin/loom", "/global",
+		[]string{"PATH=/bin", "LOOM_SESSION_TMP=/d", "TMPDIR=/d/sub", "CLAUDE_CODE_TMPDIR=/d"})
+
+	assert.Equal(t, []string{"/bin/loom", "serve"}, cmd.Args)
+	assert.Equal(t, "/global", cmd.Dir)
+	assert.Equal(t, []string{"PATH=/bin"}, cmd.Env)
 }

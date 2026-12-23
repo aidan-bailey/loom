@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
@@ -73,8 +74,9 @@ func SessionTmpDir(configDir, title string, createdAt time.Time) string {
 // SessionTmpEnv is the tmux session environment that names dir as the
 // launch's temp directory: TMPDIR for every program and what it runs
 // (mktemp, compilers, the session's queued jobs), the EnvSessionTmp marker,
-// and CLAUDE_CODE_TMPDIR for Claude, which otherwise keeps its scratchpad
-// and task output under /tmp whatever TMPDIR says. Nil for no dir.
+// and CLAUDE_CODE_TMPDIR for Claude, whose scratchpad and task output
+// follow TMPDIR on Linux but stay under /tmp on macOS unless its own
+// variable says otherwise. Nil for no dir.
 func SessionTmpEnv(dir, program string) []string {
 	if dir == "" {
 		return nil
@@ -115,15 +117,22 @@ var sessionTmpName = regexp.MustCompile(`^[0-9a-f]{12}$`)
 // dir directly under root: root must be absolute and clean, and dir a clean
 // path whose parent is root and whose name is one SessionTmpDir gives. It
 // never follows a link: a dir that is itself a link (or a file) is unlinked
-// alone, and RemoveAll unlinks the links inside one.
+// alone, and the delete unlinks the links inside one.
+//
+// The tree is not deleted here. It can be gigabytes, and a job the kill
+// just cancelled may still be writing to it, which makes a delete fail. So
+// dir is renamed to a tombstone under root (claudetmp.Tombstone), which
+// takes the session's name away at once, and the tombstone is handed to
+// removeTmpTrash; one whose delete fails or is cut short stays for the
+// sweep's purge (SweepClaudeTemp).
 //
 // One thing in it may be the only copy of work: a directory under Claude's
 // root (<dir>/claude-<uid>) that no archive took, because the archive
 // failed or because the agent ran a Claude in another directory. When
-// that root still holds a directory that is not an archive's or a restore's
-// own leftover (claudetmp.IsLeftover), every other entry of dir goes, the
-// root stays as it is, and keptClaude says so. A root that can't be read is
-// kept the same way. A dir that is not there is nothing to do.
+// that root still holds such a directory (holdsClaudeDir), every other
+// entry of dir is moved into the tombstone, the root stays as it is, and
+// keptClaude says so. A root that can't be read is kept the same way. A
+// dir that is not there is nothing to do.
 func removeTmpDir(root, dir string) (keptClaude bool, err error) {
 	if !filepath.IsAbs(root) || filepath.Clean(root) != root || filepath.Clean(dir) != dir ||
 		filepath.Dir(dir) != root || !sessionTmpName.MatchString(filepath.Base(dir)) {
@@ -139,12 +148,20 @@ func removeTmpDir(root, dir string) (keptClaude bool, err error) {
 	if !fi.IsDir() {
 		return false, os.Remove(dir)
 	}
+	trash := claudetmp.Tombstone(dir)
 	claude := fmt.Sprintf("claude-%d", os.Getuid())
 	if !holdsClaudeDir(filepath.Join(dir, claude)) {
-		return false, claudetmp.RemoveTree(dir)
+		if err := os.Rename(dir, trash); err != nil {
+			return false, err
+		}
+		removeTmpTrash(trash)
+		return false, nil
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		return true, err
+	}
+	if err := os.Mkdir(trash, 0o700); err != nil {
 		return true, err
 	}
 	var errs []error
@@ -152,17 +169,37 @@ func removeTmpDir(root, dir string) (keptClaude bool, err error) {
 		if e.Name() == claude {
 			continue
 		}
-		if err := claudetmp.RemoveTree(filepath.Join(dir, e.Name())); err != nil {
+		if err := os.Rename(filepath.Join(dir, e.Name()), filepath.Join(trash, e.Name())); err != nil {
 			errs = append(errs, err)
 		}
 	}
+	removeTmpTrash(trash)
 	return true, errors.Join(errs...)
 }
 
+// removeTmpTrash deletes a tombstone removeTmpDir made, off the caller's
+// path: a kill returns once the session's dir has lost its name. A var so
+// a test can see the tombstone, or have it deleted before removeTmpDir
+// returns.
+var removeTmpTrash = func(trash string) { go deleteTmpTrash(trash) }
+
+// deleteTmpTrash deletes the tombstone trash. One it cannot delete (a job
+// still writing into it, files of another user's) is logged and kept for
+// the sweep's purge to retry.
+func deleteTmpTrash(trash string) {
+	if err := claudetmp.RemoveTree(trash); err != nil {
+		log.For("session").Warn("session.tmp_trash_kept", "trash", trash, "err", err.Error())
+	}
+}
+
 // holdsClaudeDir reports whether root, Claude's root under a session's temp
-// dir, holds a directory that may be a session's files: any directory
-// there but an archive's or a restore's leftover. A root that is a link, a
-// file or missing holds none; one that can't be read is taken to hold one.
+// dir, holds a directory that may be a session's files: one named after a
+// working directory, which Claude's encoding of an absolute path starts
+// with "-". Claude keeps directories of its own there in every session
+// (its bundled skills, its edit diffs, a probe per file watch), and they,
+// like an archive's or a restore's leftover, are no one's work. A root that
+// is a link, a file or missing holds none; one that can't be read is taken
+// to hold one.
 func holdsClaudeDir(root string) bool {
 	fi, err := os.Lstat(root)
 	if err != nil {
@@ -176,11 +213,87 @@ func holdsClaudeDir(root string) bool {
 		return true
 	}
 	for _, e := range entries {
-		if e.IsDir() && !claudetmp.IsLeftover(e.Name()) {
+		if e.IsDir() && strings.HasPrefix(e.Name(), "-") {
 			return true
 		}
 	}
 	return false
+}
+
+// sessionClaudeRoots lists Claude's root under every session's temp dir
+// (<SessionTmpRoot()>/<name>/claude-<uid>) that exists, resolved. A
+// session's Claude keeps its files under its own, and the name is derived
+// from the record, so a root can outlive the record that named it: a
+// session recovered from its worktree is another record, and a reset
+// deletes the records and removes no temp dir.
+func sessionClaudeRoots() []string {
+	root := SessionTmpRoot()
+	if root == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	var roots []string
+	for _, e := range entries {
+		if !e.IsDir() || !sessionTmpName.MatchString(e.Name()) {
+			continue
+		}
+		if claude, ok := claudetmp.RootIn(filepath.Join(root, e.Name())); ok {
+			roots = append(roots, claude)
+		}
+	}
+	return roots
+}
+
+// adoptClaudeTemp moves Claude's dir for worktreePath into the root under
+// tmpDir, the temp dir a launch is about to name, when it lies under
+// another session's temp dir instead: a session recovered from its
+// worktree ran there under its first record. The relaunched Claude then
+// finds its files where it is told to look. It moves nothing on any doubt:
+// a dir already under tmpDir's root, more than one elsewhere, or a root it
+// cannot read. What it leaves, the next pause or kill still archives
+// (archiveClaudeTemp). Only Claude's dir moves; the rest of that temp dir
+// is not this session's.
+func adoptClaudeTemp(worktreePath, tmpDir string) {
+	if worktreePath == "" || tmpDir == "" {
+		return
+	}
+	own, _ := claudetmp.RootIn(tmpDir)
+	if _, n, err := claudetmp.Find(own, worktreePath); err != nil || n > 0 {
+		return
+	}
+	var found []string
+	for _, root := range sessionClaudeRoots() {
+		if root == own {
+			continue
+		}
+		dir, n, err := claudetmp.Find(root, worktreePath)
+		if err != nil || n > 1 {
+			return
+		}
+		if n == 1 {
+			found = append(found, dir)
+		}
+	}
+	lg := log.For("claudetmp")
+	if len(found) != 1 {
+		if len(found) > 1 {
+			lg.Warn("claudetmp.adopt_ambiguous", "worktree", worktreePath, "dirs", strings.Join(found, " "))
+		}
+		return
+	}
+	dst := filepath.Join(own, filepath.Base(found[0]))
+	err := os.MkdirAll(own, 0o700)
+	if err == nil {
+		err = os.Rename(found[0], dst)
+	}
+	if err != nil {
+		lg.Warn("claudetmp.adopt_failed", "from", found[0], "to", dst, "err", err.Error())
+		return
+	}
+	lg.Info("claudetmp.adopted", "from", found[0], "to", dst)
 }
 
 // removeSessionTmp removes i's temp dir at the end of a kill that

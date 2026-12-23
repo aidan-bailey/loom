@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/session/claudetmp"
 	"github.com/aidan-bailey/loom/session/tmux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -182,6 +183,72 @@ func tmpDirUnder(t *testing.T, root, name string) (dir, scratch string) {
 	return dir, scratch
 }
 
+// tmpTrash makes removeTmpDir hand its tombstones to the test instead of
+// deleting them behind the caller, and returns where it collects them.
+func tmpTrash(t *testing.T) *[]string {
+	t.Helper()
+	var got []string
+	prev := removeTmpTrash
+	removeTmpTrash = func(trash string) { got = append(got, trash) }
+	t.Cleanup(func() { removeTmpTrash = prev })
+	return &got
+}
+
+// inlineTmpTrash makes removeTmpDir delete its tombstones before it
+// returns, so a test can see the delete's outcome.
+func inlineTmpTrash(t *testing.T) {
+	t.Helper()
+	prev := removeTmpTrash
+	removeTmpTrash = deleteTmpTrash
+	t.Cleanup(func() { removeTmpTrash = prev })
+}
+
+// tombstones lists what removeTmpDir left moved aside under root.
+func tombstones(t *testing.T, root string) []string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(root, ".loom-trash-*"))
+	require.NoError(t, err)
+	return found
+}
+
+// TestRemoveTmpDir_MovesTheDirAsideAndDeletesItBehind: a session's scratch
+// can be gigabytes, and a job the kill just cancelled may still be writing
+// to it. The dir is renamed to a tombstone under the root, so its name is
+// gone at once, and the tree is deleted off the kill's path; a delete that
+// fails leaves a tombstone the sweep's purge retries.
+func TestRemoveTmpDir_MovesTheDirAsideAndDeletesItBehind(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "tmp")
+	trash := tmpTrash(t)
+	dir, scratch := tmpDirUnder(t, root, "0123456789ab")
+
+	kept, err := removeTmpDir(root, dir)
+
+	require.NoError(t, err)
+	assert.False(t, kept)
+	assert.NoDirExists(t, dir, "the session's name is gone at once")
+	require.Len(t, *trash, 1, "the tree is handed on to be deleted")
+	tomb := (*trash)[0]
+	assert.Equal(t, root, filepath.Dir(tomb), "a tombstone directly under the root")
+	assert.True(t, claudetmp.IsLeftover(filepath.Base(tomb)), "which the sweep's purge knows: %s", tomb)
+	assert.FileExists(t, filepath.Join(tomb, filepath.Base(scratch)), "nothing is deleted on the kill's path")
+
+	deleteTmpTrash(tomb)
+	assert.NoDirExists(t, tomb)
+
+	*trash = nil
+	held, scratch := tmpDirUnder(t, root, "ba9876543210")
+	notes := filepath.Join(held, claudeUID(), "-some-cwd", "sess-1", "scratchpad", "notes.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(notes), 0o700))
+	require.NoError(t, os.WriteFile(notes, []byte("plan"), 0o600))
+	kept, err = removeTmpDir(root, held)
+	require.NoError(t, err)
+	assert.True(t, kept)
+	assert.FileExists(t, notes, "Claude's root stays where it is")
+	assert.NoFileExists(t, scratch)
+	require.Len(t, *trash, 1, "the rest is moved aside together")
+	assert.FileExists(t, filepath.Join((*trash)[0], filepath.Base(scratch)))
+}
+
 // TestRemoveTmpDir_RefusesWhatIsNotADirectChildOfTheRoot: the one deletion
 // loom makes of a whole tree may reach a session's own dir and nothing
 // else, whatever a caller hands it.
@@ -244,6 +311,7 @@ func TestRemoveTmpDir_UnlinksASymlinkAndLeavesItsTarget(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "tmp")
 	require.NoError(t, os.MkdirAll(root, 0o700))
 	_, outside := tmpDirUnder(t, t.TempDir(), "elsewhere")
+	inlineTmpTrash(t)
 
 	link := filepath.Join(root, "0123456789ab")
 	require.NoError(t, os.Symlink(filepath.Dir(outside), link))
@@ -261,6 +329,7 @@ func TestRemoveTmpDir_UnlinksASymlinkAndLeavesItsTarget(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, kept, "a link under Claude's root is no directory of Claude's")
 	assert.NoDirExists(t, dir)
+	assert.Empty(t, tombstones(t, root), "the tree was deleted")
 	assert.FileExists(t, outside, "a link inside the dir is not followed")
 }
 
@@ -275,11 +344,13 @@ func TestRemoveTmpDir_RemovesAReadOnlyTree(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(ro, "file.go"), []byte("x"), 0o400))
 	require.NoError(t, os.Chmod(ro, 0o500))
 	t.Cleanup(func() { _ = os.Chmod(ro, 0o700) })
+	inlineTmpTrash(t)
 
 	_, err := removeTmpDir(root, dir)
 
 	require.NoError(t, err)
 	assert.NoDirExists(t, dir)
+	assert.Empty(t, tombstones(t, root), "and nothing of it is left moved aside")
 }
 
 // TestRemoveTmpDir_KeepsAClaudeRootThatStillHoldsADir: a dir of Claude's
@@ -308,4 +379,26 @@ func TestRemoveTmpDir_KeepsAClaudeRootThatStillHoldsADir(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, kept, "only what an archive or restore left behind, which is safe elsewhere")
 	assert.NoDirExists(t, gone)
+}
+
+// TestRemoveTmpDir_ClaudesOwnHousekeepingIsNoSessionsDir: every Claude
+// keeps directories of its own beside the per-directory ones (its bundled
+// skills, its edit diffs, a probe per file watch), so a root that holds
+// only those holds no scratchpad, and the kill of an ordinary session
+// leaves nothing behind. Only a directory named after a working directory,
+// which Claude's encoding starts with "-", may be a session's files.
+func TestRemoveTmpDir_ClaudesOwnHousekeepingIsNoSessionsDir(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "tmp")
+	dir, _ := tmpDirUnder(t, root, "0123456789ab")
+	claude := filepath.Join(dir, claudeUID())
+	for _, own := range []string{"bundled-skills/2.1.0/skill", "bash-edit-diff", "fswatch-probe-1a2b3c", "scratch"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(claude, own), 0o700))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(claude, "bash-edit-diff", "a.diff"), []byte("x"), 0o600))
+
+	kept, err := removeTmpDir(root, dir)
+
+	require.NoError(t, err)
+	assert.False(t, kept)
+	assert.NoDirExists(t, dir)
 }

@@ -157,11 +157,16 @@ func (i *Instance) resetHookLaunch() {
 // program rewritten by BuildResumeCommand: --resume <id> for the recorded
 // conversation, else --continue), not the full command.
 // startFreshWithRecovery and CrashRestart always start a new Claude
-// process, so an unregistered account fails the launch here.
+// process, so an unregistered account fails the launch here. A session
+// recovered from its worktree first takes its Claude's files in from the
+// temp dir it ran in under its old record (adoptClaudeTemp).
 func (i *Instance) recoveryLaunch() (launch string, env []string, err error) {
 	le, err := i.launchEnv(true)
 	if err != nil {
 		return "", nil, err
+	}
+	if gw := i.getGitWorktree(); gw != nil && !i.IsWorkspaceTerminal {
+		adoptClaudeTemp(gw.GetWorktreePath(), le.TmpDir)
 	}
 	sessionID, transcriptPath := i.ClaudeSession()
 	le.Program = BuildResumeCommand(le.Program, sessionID, transcriptPath)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,11 +30,8 @@ func CrashLogPath(globalDir string) string {
 
 // spawn starts `loom serve` (this executable) for globalDir detached
 // (detach), so it outlives the terminal and the client that started it,
-// with no stdio and this process's environment (less a session's temp dir:
-// daemonEnv), from which it resolves the same global dir. It starts in the global dir, never the client's working
-// directory, which it would otherwise keep for its whole life (a worktree
-// removed later, a disk unmounted). It returns a channel that receives the
-// daemon's exit. A test seam: tests serve in process instead.
+// with no stdio, as daemonCommand builds it. It returns a channel that
+// receives the daemon's exit. A test seam: tests serve in process instead.
 var spawn = func(globalDir string) (<-chan error, error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -44,9 +42,7 @@ var spawn = func(globalDir string) (<-chan error, error) {
 		return nil, fmt.Errorf("start the loom daemon: %w", err)
 	}
 	defer null.Close()
-	cmd := exec.Command(exe, "serve")
-	cmd.Dir = globalDir
-	cmd.Env = daemonEnv(os.Environ())
+	cmd := daemonCommand(exe, globalDir, os.Environ())
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = null, null, null
 	detach(cmd)
 	if err := cmd.Start(); err != nil {
@@ -57,14 +53,34 @@ var spawn = func(globalDir string) (<-chan error, error) {
 	return exited, nil
 }
 
+// daemonCommand is the command that starts globalDir's daemon: exe serve,
+// on environ less a session's temp dir (daemonEnv), from which it resolves
+// the same global dir. It starts in the global dir, never the client's
+// working directory, which it would otherwise keep for its whole life (a
+// worktree removed later, a disk unmounted).
+func daemonCommand(exe, globalDir string, environ []string) *exec.Cmd {
+	cmd := exec.Command(exe, "serve")
+	cmd.Dir = globalDir
+	cmd.Env = daemonEnv(environ)
+	return cmd
+}
+
+// sessionTmpVars are the variables that may name a session's temp dir in
+// the environment of a command run inside it: the two loom's launch sets,
+// and the ones a shell entered there (nix develop) points at a directory
+// of its own beneath it. Claude's root (claudetmp.Root) reads TMP and TEMP
+// too.
+var sessionTmpVars = []string{"TMPDIR", "TMP", "TEMP", "TEMPDIR", claudetmp.EnvTmpDir}
+
 // daemonEnv is env as a daemon spawned from it should have it. A loom
 // command run inside a session carries that session's temp dir (the
 // session.EnvSessionTmp marker, with TMPDIR and CLAUDE_CODE_TMPDIR naming
 // the same dir), and a kill of the session removes it: a daemon that kept
 // it would write its own temp files, and look for every Claude's, in a
-// directory that is gone. So the marker goes, and each of the two
-// variables that still names the marked dir; one set to anything else is
-// the user's own and stays. Without the marker env comes back as it is.
+// directory that is gone. So the marker goes, and each of sessionTmpVars
+// that names the marked dir or a directory beneath it; one set to anything
+// else is the user's own and stays. Without the marker, or with one that
+// names no absolute path, nothing else goes.
 func daemonEnv(env []string) []string {
 	marker := session.EnvSessionTmp + "="
 	dir, marked := "", false
@@ -78,14 +94,26 @@ func daemonEnv(env []string) []string {
 	}
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
+		name, value, _ := strings.Cut(kv, "=")
 		switch {
-		case strings.HasPrefix(kv, marker):
-		case kv == "TMPDIR="+dir, kv == claudetmp.EnvTmpDir+"="+dir:
+		case name == session.EnvSessionTmp:
+		case slices.Contains(sessionTmpVars, name) && within(value, dir):
 		default:
 			out = append(out, kv)
 		}
 	}
 	return out
+}
+
+// within reports whether path is dir or lies beneath it, whatever the
+// spelling. Two absolute paths only: a relative one names a different
+// directory for every process.
+func within(path, dir string) bool {
+	if !filepath.IsAbs(path) || !filepath.IsAbs(dir) {
+		return false
+	}
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // ErrNoDaemon: ConnectNoSpawn found no daemon holding the lock.
