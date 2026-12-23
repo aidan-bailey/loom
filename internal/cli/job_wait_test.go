@@ -82,6 +82,40 @@ func TestJobWaitFor_AJobThatHasNotEnded(t *testing.T) {
 	}
 }
 
+// A queued job with no room is said to have none, with what to do about it: its
+// place in line says nothing of when it starts, and to a submitter that takes no
+// messages nobody else says so. A queued job that has room, and a job that runs,
+// stand as they do.
+func TestJobWaitFor_AJobWithNoRoom(t *testing.T) {
+	d, dir := rejoinFixture(t)
+	t.Cleanup(func() { open(t, dir, "end") })
+	queued(t, 1, dir, "echo up; await end", "--exclusive")
+	d.waitLog(t, 1, "up\n")
+	queued(t, 2, dir, "true", "--cpus=1")
+	queued(t, 3, dir, "true", "--cpus=1")
+	r := restartableDaemon(t, d)
+	r.joinThrough = editQueue(t, func(q *core.QueueView) {
+		for i := range q.Jobs {
+			if q.Jobs[i].ID != 3 {
+				q.Jobs[i].NoRoom, q.Jobs[i].Waiting = true, "needs ~12 GB at its peak (the host leaves 8 with no job running)"
+			}
+		}
+	})
+
+	for id, stands := range map[int]string{
+		1: `running \S+`,
+		2: `it cannot start as it is: needs ~12 GB at its peak \(the host leaves 8 with no job running\), and no running job's end changes that; ` +
+			`if the command needs less, cancel it \(loom job cancel 2\) and submit it again with --mem`,
+		3: `queued \(2nd in line\)`,
+	} {
+		out, errOut, err := runJob(t, "wait", fmt.Sprint(id), "--for", "3")
+
+		assert.Equal(t, 75, exitCode(t, err))
+		assert.Empty(t, out)
+		assert.Regexp(t, fmt.Sprintf(`^loom: job %d hasn't ended after 3 s: %s\. Go on with loom job wait %d --for 3\n$`, id, stands, id), errOut)
+	}
+}
+
 // The bound is a time, counted from the command's start: a wait that has it
 // behind it when the daemon is joined looks at the job once, and gives a job
 // that has ended its own end.

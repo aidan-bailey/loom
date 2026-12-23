@@ -130,10 +130,21 @@ func (d *client) waitFor(out io.Writer, w boundedWait, signalled func() os.Signa
 		case d.Err() != nil:
 			d.say("%s", w.away())
 		default:
-			d.say("job %d hasn't ended after %d s: %s. Go on with %s", w.id, w.secs, standing(d.Queue(), v), w.again())
+			d.say("job %d hasn't ended after %d s: %s. Go on with %s", w.id, w.secs, unended(d.Queue(), v), w.again())
 		}
 		return &ExitError{Code: exitStillRunning}
 	})
+}
+
+// unended is how q's queue stands for job v at the bound: standing, but for a
+// queued job with no room (JobView.NoRoom) why it has none and what to do about
+// it. Its place in line says nothing of when it starts, and a submitter that
+// takes no messages isn't told by one.
+func unended(q core.QueueView, v core.JobView) string {
+	if v.State == sched.Queued && v.NoRoom {
+		return "it " + sched.NoRoomAdvice(v.ID, v.Claim, v.Waiting)
+	}
+	return standing(q, v)
 }
 
 // endWithin follows w's job in silence to its end, and returns its last view.
