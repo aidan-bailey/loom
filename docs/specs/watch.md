@@ -24,7 +24,7 @@ Any other answer is a fault: the watcher decides nothing that tick, `status` and
 | `status` says | It means | What to do |
 |---|---|---|
 | `gh's default repository here is <A>, not origin's <B>` | `gh`, and so every session, would work on another repository: upstream's in a fork, or a mirror's, which can have the same owner and name on another host | what it says, in the repository: `gh repo set-default origin`, or the two commands under [Choosing origin across hosts](#choosing-origin-across-hosts) when the remotes' URLs name more than one host. Either moves the PR badges, the issue picker and your own `gh pr create` there too. When origin is on another host than `<A>`, `gh` must also be logged in there: `gh auth login --hostname <host>`. When origin is a local path, no command helps: its URL must name the repository on its host (`git remote set-url origin <URL>`) |
-| `gh can't say which repository it works on here` | `gh` failed; its words follow | what they say, or what the message goes on to name, as above |
+| `gh can't say which repository it works on here` | `gh` failed; its words follow | what they say, or what the message names: the same commands, and the login on origin's host if `gh` has none |
 | `origin remote: …` or `origin's URL does not name an owner/name` | there is no origin to compare with | fix the remote; the URL is not printed, since it can hold a token (where `git` or `gh` quotes one, its user part is left out) |
 | `this repository also has the remote …, and nothing records which one the watcher's memory … to` | there is memory, or a watcher session, from before the watcher recorded its repository, and another remote on a network host with another owner or name, or the same on another host | `loom watch on`, if they are origin's. If they are the other's, make that remote `gh`'s default (`gh repo set-default <remote>`), wait for the next tick, which records it, then do the same for origin: the watcher moves as below. Across hosts, use [the two commands](#choosing-origin-across-hosts) for each |
 | `the watcher worked on <A> until now, and its sessions … are still open` (or `an action there is still running`) | the watcher moved to another repository | finish or kill them |
@@ -35,7 +35,10 @@ Any other answer is a fault: the watcher decides nothing that tick, `status` and
 
 **`loom watch on` as an answer.** It confirms only what the last tick's fault asked: switching on a watcher that has not asked yet confirms nothing, and neither does it skip the wait for open sessions. A dry run asks nothing: when it meets one of these questions first, switch the watcher on, then run `loom watch on` once more when `loom watch status` asks.
 
-**Not covered:** a `GH_REPO` in the daemon's environment doesn't move the watcher, whose commands name their repository, but it can move a session's own `gh` if the session inherits it.
+**Not covered:** a `GH_REPO` in the daemon's environment doesn't move the watcher, whose commands name their repository, but it can move a session's own `gh` if the session inherits it. Two setups keep the watcher stopped, and the commands its message names don't help:
+
+- a `GH_HOST` in the daemon's environment that names another host than origin's: `gh` then passes over origin. Take it out of that environment;
+- a GitHub Enterprise host whose ssh `HostName` isn't its web host (`Host ghe.corp` with `HostName 10.0.0.5`): `gh` takes origin to be on the ssh one, where it can't be logged in, and passes over it. An https URL for origin works.
 
 ### Choosing origin across hosts
 

@@ -189,14 +189,18 @@ func (p *watchPoll) readOrigin() error {
 func (p *watchPoll) checkRepo(ctx context.Context) error {
 	repo, err := github.DefaultRepo(ctx, p.rq.repo, "", p.r)
 	if err != nil {
-		return p.repoFailed(fmt.Errorf("gh can't say which repository it works on here: %s (%w)", p.chooseOrigin(), err))
+		fix := p.chooseOrigin()
+		if p.originHost != "" { // gh passes over a remote on a host it isn't logged in to
+			fix += "; if gh isn't logged in to " + ghLogin(p.reachedHost(ctx))
+		}
+		return p.repoFailed(fmt.Errorf("gh can't say which repository it works on here: %s (%w)", fix, err))
 	}
 	p.res.repo = repo
 	c := &p.res.check
 	host, slug, _ := strings.Cut(repo, "/")
 	origin := p.originHost
-	if p.originSSH != "" && !strings.EqualFold(host, origin) {
-		origin = ghHost(p.sshHost(ctx, p.originSSH))
+	if !strings.EqualFold(host, origin) {
+		origin = p.reachedHost(ctx)
 	}
 	sameHost := origin == "" || strings.EqualFold(host, origin)
 	if sameHost && strings.EqualFold(slug, p.originSlug) {
@@ -212,9 +216,23 @@ func (p *watchPoll) checkRepo(ctx context.Context) error {
 	c.verdict, c.origin, c.fix = repoElsewhere, p.originSlug, p.chooseOrigin()
 	if !sameHost {
 		c.origin = named
-		c.fix += fmt.Sprintf("; gh must also be logged in to %s: `gh auth login --hostname %[1]s`", origin)
+		c.fix += "; gh must also be logged in to " + ghLogin(origin)
 	}
 	return nil
+}
+
+// ghLogin names host and the command that logs gh in there.
+func ghLogin(host string) string {
+	return host + ": `gh auth login --hostname " + host + "`"
+}
+
+// reachedHost is the host origin's URL reaches: for an ssh one, where ssh takes
+// it.
+func (p *watchPoll) reachedHost(ctx context.Context) string {
+	if p.originSSH == "" {
+		return p.originHost
+	}
+	return ghHost(p.sshHost(ctx, p.originSSH))
 }
 
 // sshHost is the host that ssh reaches for host, which its config may make an
@@ -229,9 +247,11 @@ func (p *watchPoll) sshHost(ctx context.Context, host string) string {
 	ctx, cancel := context.WithTimeout(ctx, watchGitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "ssh", "-G", host)
-	cmd.Dir, cmd.WaitDelay = p.rq.repo, time.Second // a config's Match exec may outlive ssh
+	// A command of the config's (Match exec) may leave a process behind that keeps
+	// the output open: ssh itself has then ended well and said all it had to.
+	cmd.Dir, cmd.WaitDelay = p.rq.repo, time.Second
 	out, err := p.r.Output(cmd)
-	if err != nil {
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return host
 	}
 	for _, line := range strings.Split(string(out), "\n") {

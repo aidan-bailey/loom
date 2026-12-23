@@ -6,12 +6,14 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
+	internalexec "github.com/aidan-bailey/loom/internal/exec"
 	"github.com/aidan-bailey/loom/log"
 	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/watch"
@@ -250,6 +252,23 @@ func TestWatchRepo_AnSSHOriginIsOnTheHostSSHReaches(t *testing.T) {
 	assert.Contains(t, rig.assertFaulted(), "not origin's work/me/fork: ", "a failed ssh says nothing, as for gh")
 }
 
+// An ssh config's Match exec may start a process that stays, with ssh's stderr
+// open: ssh has answered and ended all the same.
+func TestWatchRepo_SSHLeavesAProcessBehind(t *testing.T) {
+	rig := newHookedRig(t, "github.com/me/fork", "work:me/fork")
+	rig.gh.ssh = func(c *exec.Cmd) (string, error) {
+		sh := exec.Command("sh", "-c", "sleep 5 >/dev/null & echo hostname github.com")
+		c.Path, c.Args, c.Err = sh.Path, sh.Args, sh.Err
+		out, err := internalexec.Default{}.Output(c)
+		assert.ErrorIs(t, err, exec.ErrWaitDelay)
+		return string(out), err
+	}
+
+	rig.tick()
+
+	rig.assertDecided()
+}
+
 func TestWatchRepo_ARenameBehindAnAliasIsNoFault(t *testing.T) {
 	rig := newHookedRig(t, "github.com/me/new", "work:me/old")
 	rig.sshOut["work"] = "hostname github.com\n"
@@ -299,11 +318,18 @@ func TestWatchRepo_GhCannotSay(t *testing.T) {
 	rig.tick()
 
 	const words = " (gh repo view: exit status 1: no git remotes found)"
-	assert.Equal(t, "gh can't say which repository it works on here: run "+ownCommand+" in "+rig.repo+words, rig.assertFaulted())
+	login := func(host string) string {
+		return "; if gh isn't logged in to " + host + ": `gh auth login --hostname " + host + "`"
+	}
+	assert.Equal(t, "gh can't say which repository it works on here: run "+ownCommand+" in "+rig.repo+login("github.com")+words, rig.assertFaulted())
 
 	runGit(t, rig.repo, "remote", "add", "github", "git@ghe.corp:me/fork.git")
 	rig.tick()
-	assert.Equal(t, "gh can't say which repository it works on here: run "+markOrigin+" in "+rig.repo+words, rig.assertFaulted())
+	assert.Equal(t, "gh can't say which repository it works on here: run "+markOrigin+" in "+rig.repo+login("github.com")+words, rig.assertFaulted())
+
+	rig.originURL, rig.sshOut["work"] = "work:me/fork", "hostname ghe.corp\n"
+	rig.tick()
+	assert.Contains(t, rig.assertFaulted(), " in "+rig.repo+login("ghe.corp")+words, "gh logs in to the host the alias stands for")
 
 	runGit(t, rig.repo, "remote", "remove", "github")
 	rig.remotesErr = failedCmd(t, "fatal: bad config")
