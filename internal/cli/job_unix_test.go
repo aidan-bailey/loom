@@ -102,7 +102,9 @@ func TestJobWait_OnAClosedPipe(t *testing.T) {
 			assert.Equal(t, tc.code, string(code))
 			said, err := os.ReadFile(filepath.Join(dir, "said"))
 			require.NoError(t, err)
-			assert.Equal(t, "loom: sized 4c/6G (default)\n"+tc.last, string(said))
+			// How the job was sized is said after the first copy, which meets the
+			// closed pipe itself when it is slow enough to read "two" as well.
+			assert.Equal(t, tc.last, strings.TrimPrefix(string(said), "loom: sized 4c/6G (default)\n"))
 		})
 	}
 }

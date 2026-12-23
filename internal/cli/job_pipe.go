@@ -12,7 +12,9 @@ import (
 )
 
 // errReaderGone is the end of a follower one of whose streams is a pipe that
-// nobody reads any more, with no interrupt at hand.
+// nobody reads any more. An interrupt within pipeGrace comes before it, unless
+// the job was already seen ended: there is no message to ask for then, and the
+// end is this one all the same.
 var errReaderGone = errors.New("nobody reads the output any more")
 
 // pipeGrace is how long a write to a closed pipe waits for an interrupt. A
@@ -25,8 +27,9 @@ var pipeGrace = 200 * time.Millisecond
 // SIGPIPE, which would leave an interrupted follower no time to ask for its
 // message, so the signal is caught here and the write fails instead. Its
 // channel is not the interrupts': a closed pipe is none. When the reader goes
-// and no interrupt comes, d's context ends with errReaderGone, and the command
-// says nothing and exits with 141, as a shell reports a death by SIGPIPE.
+// and no interrupt comes, d's context ends with errReaderGone. The command then
+// says nothing and exits with 141, as a shell reports a death by SIGPIPE, and
+// so it does whenever the output of a job seen ended can't be passed on for it.
 func (d *client) withReaders(out io.Writer, follow func(out io.Writer) error) error {
 	pipes := make(chan os.Signal, 1)
 	signal.Notify(pipes, syscall.SIGPIPE)
@@ -47,14 +50,16 @@ func (d *client) withReaders(out io.Writer, follow func(out io.Writer) error) er
 }
 
 // unread reports whether a follower ends because nobody reads it any more:
-// err is its error so far. An interrupt that came first is not that.
+// err is its error so far. An interrupt that came first is not that while the
+// job goes on, since the copy it ends has the interrupt's error
+// (jobOutput.until); the output of a job seen ended heeds none.
 func (d *client) unread(err error) bool {
 	return errors.Is(err, errReaderGone) || errors.Is(context.Cause(d.ctx), errReaderGone)
 }
 
 // readStream is a follower's stdout or stderr. A write that finds its reader
 // gone (EPIPE) waits up to pipeGrace for an interrupt to end ctx, and ends it
-// with gone when none comes.
+// with gone when none comes. It fails with errReaderGone either way.
 type readStream struct {
 	io.Writer
 	ctx  context.Context
