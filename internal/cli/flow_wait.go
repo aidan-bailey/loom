@@ -216,6 +216,9 @@ func (d *client) waitStep(out io.Writer, label string, id sched.JobID, logPath s
 	if err != nil {
 		return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow wait: job %d goes on, but %v (loom flow wait wait %s follows it again)", id, err, label)}
 	}
+	if cantTell(missing) {
+		return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow wait: %v", missing)}
+	}
 	if missing != nil {
 		fmt.Fprintf(out, "lost %s: %v\n", label, missing)
 		return &ExitError{Code: exitLost}

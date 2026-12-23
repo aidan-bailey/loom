@@ -240,7 +240,8 @@ func (d *client) waitAgent(out io.Writer, dir, id string, deadline time.Time) er
 }
 
 // settleAgent records the end of run id's current job, under the lock: v, or,
-// with missing set (findJob's error), that there is no such job to read.
+// with missing set (findJob's error), that there is no such job to read. While
+// what became of the job can't be told (cantTell) it records nothing.
 func (d *client) settleAgent(dir, id string, v core.JobView, missing error) (*agentRun, error) {
 	unlock, err := lockAgents(dir)
 	if err != nil {
@@ -253,6 +254,9 @@ func (d *client) settleAgent(dir, id string, v core.JobView, missing error) (*ag
 	}
 	if run.Ended() || run.Current().Read {
 		return run, nil
+	}
+	if cantTell(missing) {
+		return nil, &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow agent: %v; the record is left as it is", missing)}
 	}
 	job := run.Current()
 	job.Read = true

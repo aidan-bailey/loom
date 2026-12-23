@@ -490,7 +490,8 @@ func (d *client) waitRun(out io.Writer, conf flowConf, dir, name string, deadlin
 // chain, submitChain), under the run lock, saving the record when anything
 // changed (spec §5.2, §5.4). A step a requeue's cut kept from its next
 // generation still has its last generation's job, which the cascade
-// cancelled, so the next advance queues it again.
+// cancelled, so the next advance queues it again. While what became of a
+// step's job can't be told (cantTell) it saves nothing.
 func (d *client) advance(conf flowConf, dir, name string) (*gateRun, error) {
 	unlock, err := lockRuns(dir)
 	if err != nil {
@@ -520,6 +521,8 @@ func (d *client) advance(conf flowConf, dir, name string) (*gateRun, error) {
 		}
 		v, missing := d.findJob(st.Job())
 		switch {
+		case cantTell(missing):
+			return nil, &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow gates: %v; the record is left as it is", missing)}
 		case missing != nil:
 			st.Verdict, st.Why = verdictInfra, missing.Error()
 		case !v.State.Finished():

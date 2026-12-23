@@ -122,6 +122,7 @@ func TestLookupJob(t *testing.T) {
 				require.EqualError(t, err, tc.why)
 				var noJob *noJobError
 				assert.ErrorAs(t, err, &noJob)
+				assert.Equal(t, strings.HasPrefix(tc.why, "loom can't tell"), cantTell(err))
 				assert.Zero(t, v)
 				return
 			}
@@ -137,6 +138,7 @@ func TestLookupJob(t *testing.T) {
 		require.ErrorAs(t, err, &noJob)
 		assert.Regexp(t, `^job 15's result can't be read: parse .*/15/record\.json: `, err.Error())
 		assert.NotContains(t, err.Error(), "no longer kept")
+		assert.True(t, cantTell(err))
 	})
 	t.Run("a kept result's times, exit and log", func(t *testing.T) {
 		v, err := lookupJob(core.QueueView{NextID: 20, Dir: dir}, 14)
@@ -501,6 +503,103 @@ func TestRunFX_FollowSaysWhichKindOfMissingAJobIs(t *testing.T) {
 	assert.Equal(t, agentFailed, r.Status)
 	assert.Equal(t, "there is no job 99", r.Why)
 	assert.Empty(t, r.Path)
+}
+
+// unknowns are the two ways in which a command can't tell what became of job
+// id, kept but not in the list: hide brings it about, and what it returns ends
+// it. text is what is said meanwhile.
+func unknowns(t *testing.T, d *testDaemon, id sched.JobID) map[string]struct {
+	text string
+	hide func() (show func())
+} {
+	t.Helper()
+	r := restartableDaemon(t, d)
+	record := filepath.Join(d.jobDir(id), sched.ResultFile)
+	return map[string]struct {
+		text string
+		hide func() (show func())
+	}{
+		"a list that didn't load": {`loom can't tell what became of job \d+: jobs\.json could not be loaded: torn`, func() func() {
+			r.joinThrough = editQueue(t, func(q *core.QueueView) { q.Jobs, q.NextID, q.Paused = nil, 0, "jobs.json could not be loaded: torn" })
+			return func() { r.joinThrough = nil }
+		}},
+		"a result that can't be read": {`job \d+'s result can't be read: parse .+`, func() func() {
+			kept, err := os.ReadFile(record)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(record, []byte("{torn"), 0o600))
+			return func() { require.NoError(t, os.WriteFile(record, kept, 0o600)) }
+		}},
+	}
+}
+
+// What can't be told of a job now is no end of it: nothing is recorded, and a
+// later wait reads the job.
+func TestFlow_AJobNothingCanBeToldOfEndsNoRecord(t *testing.T) {
+	t.Run("agent", func(t *testing.T) {
+		d, conf, _ := agentFixture(t, "intermediate-dev")
+		_, _, err := runAgent(t, "work", "run", "intermediate-dev", "--name", "dev")
+		require.NoError(t, err)
+		d.waitFinished(t, 1)
+		d.leaves(t, 1)
+		record := agentPath(filepath.Join(conf.state, "agents"), "dev")
+		before, err := os.ReadFile(record)
+		require.NoError(t, err)
+		for name, u := range unknowns(t, d, 1) {
+			show := u.hide()
+			out, _, err := runAgent(t, "", "wait", "dev", "60")
+			show()
+			assert.Equal(t, exitNotRun, flowExit(err), name)
+			require.Error(t, err, name)
+			assert.Regexp(t, `^loom flow agent: `+u.text+`; the record is left as it is$`, err.Error())
+			assert.Empty(t, out, name)
+			after, err := os.ReadFile(record)
+			require.NoError(t, err)
+			assert.Equal(t, string(before), string(after), name)
+		}
+		out, _, err := runAgent(t, "", "wait", "dev", "60")
+		require.NoError(t, err)
+		assert.True(t, strings.HasPrefix(out, "done dev: DONE\n"), out)
+	})
+	t.Run("gates", func(t *testing.T) {
+		d, conf := keptGates(t, "echo one", "echo two")
+		record := runPath(filepath.Join(conf.state, "gates"), "story-abc")
+		before, err := os.ReadFile(record)
+		require.NoError(t, err)
+		for name, u := range unknowns(t, d, 2) {
+			show := u.hide()
+			out, _, err := runFlow(t, "gates", "wait", "60")
+			show()
+			assert.Equal(t, exitNotRun, flowExit(err), name)
+			require.Error(t, err, name)
+			assert.Regexp(t, `^loom flow gates: `+u.text+`; the record is left as it is$`, err.Error())
+			assert.Empty(t, out, name)
+			after, err := os.ReadFile(record)
+			require.NoError(t, err)
+			assert.Equal(t, string(before), string(after), name)
+		}
+		out, _, err := runFlow(t, "gates", "wait", "60")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "ended: 2 PASS\n")
+	})
+	t.Run("step", func(t *testing.T) {
+		d, _ := flowJobsDaemon(t)
+		_, _, err := runFlow(t, "wait", "start", "build", "--", "sh", "-c", "echo out; exit 7")
+		require.NoError(t, err)
+		d.waitFinished(t, 1)
+		d.leaves(t, 1)
+		for name, u := range unknowns(t, d, 1) {
+			show := u.hide()
+			out, _, err := runFlow(t, "wait", "wait", "build", "60")
+			show()
+			assert.Equal(t, exitNotRun, flowExit(err), name)
+			require.Error(t, err, name)
+			assert.Regexp(t, `^loom flow wait: `+u.text+`$`, err.Error())
+			assert.Empty(t, out, name)
+		}
+		out, _, err := runFlow(t, "wait", "wait", "build", "60")
+		assert.Equal(t, 7, flowExit(err))
+		assert.Equal(t, "done build exit 7\n", out)
+	})
 }
 
 func TestDiscuss_SettlesAKeptTurnNobodyFollowed(t *testing.T) {

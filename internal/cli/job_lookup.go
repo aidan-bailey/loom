@@ -11,10 +11,22 @@ import (
 )
 
 // noJobError is the error for a job the daemon doesn't list and whose folder
-// holds no result. why says which kind of missing it is.
-type noJobError struct{ why string }
+// holds no result. why says which kind of missing it is; unknown is set for
+// the two that say nothing of the job, a list that didn't load and a result
+// that can't be read: a later look may find it.
+type noJobError struct {
+	why     string
+	unknown bool
+}
 
 func (e *noJobError) Error() string { return e.why }
+
+// cantTell reports whether missing, findJob's error, leaves open what became
+// of the job: nothing may then be recorded or said of its end.
+func cantTell(missing error) bool {
+	var e *noJobError
+	return errors.As(missing, &e) && e.unknown
+}
 
 // findJob is job id from the daemon's list, else from the result kept in its
 // folder (lookupJob). A job just submitted may not be in the list yet: awaitJob
@@ -38,20 +50,20 @@ func lookupJob(q core.QueueView, id sched.JobID) (core.JobView, error) {
 		return v, nil
 	}
 	if q.NextID == 0 && q.Paused != "" && len(q.Jobs) == 0 {
-		return core.JobView{}, &noJobError{fmt.Sprintf("loom can't tell what became of job %d: %s", id, q.Paused)}
+		return core.JobView{}, &noJobError{why: fmt.Sprintf("loom can't tell what became of job %d: %s", id, q.Paused), unknown: true}
 	}
 	r, err := sched.ReadResult(q.Dir, id)
 	switch {
 	case err == nil:
 		return core.JobViewOf(q.Dir, r), nil
 	case !errors.Is(err, fs.ErrNotExist):
-		return core.JobView{}, &noJobError{fmt.Sprintf("job %d's result can't be read: %v", id, err)}
+		return core.JobView{}, &noJobError{why: fmt.Sprintf("job %d's result can't be read: %v", id, err), unknown: true}
 	}
 	later := func(j core.JobView) bool { return j.ID > id }
 	if id >= 1 && (id < q.NextID || slices.ContainsFunc(q.Jobs, later)) {
-		return core.JobView{}, &noJobError{sched.GoneJobText(id)}
+		return core.JobView{}, &noJobError{why: sched.GoneJobText(id)}
 	}
-	return core.JobView{}, &noJobError{sched.NoJobText(id)}
+	return core.JobView{}, &noJobError{why: sched.NoJobText(id)}
 }
 
 // outputGone reports whether job v's output is gone: v ran, and read says
