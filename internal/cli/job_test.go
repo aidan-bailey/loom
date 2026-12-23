@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1631,7 +1632,7 @@ func TestJobHelp_SaysWhatTheTailIsCutTo(t *testing.T) {
 // tells it how to submit work and which flags claim resources. A flag renamed
 // on the commands but not there would send agents to a command that refuses
 // it, so every flag the bullet names must exist on both `submit` and
-// `run`. Neither file promises that builds and tests run directly, which the
+// `run`, but for `wait`'s --for. Neither file promises that builds and tests run directly, which the
 // bullet contradicts (spec §8). The bullet also tells the agent that a
 // job's message goes back to the subagent that submitted it (subagent job
 // results spec §9).
@@ -1654,7 +1655,9 @@ func TestJobContext_NamesOnlyFlagsTheCommandsHave(t *testing.T) {
 		assert.Contains(t, para, "subagent", name)
 		assert.Contains(t, para, "the message goes back to whoever did, a subagent included.", name)
 		flags := flagName.FindAllString(para, -1)
-		assert.ElementsMatch(t, []string{"--cpus", "--mem", "--io", "--exclusive", "--lock", "--local", "--remote", "--env", "--after"}, flags, name)
+		assert.ElementsMatch(t, []string{"--cpus", "--mem", "--io", "--exclusive", "--lock", "--local", "--remote", "--env", "--after", "--for"}, flags, name)
+		assert.NotNil(t, newJobWaitCmd().Flags().Lookup("for"))
+		flags = slices.DeleteFunc(flags, func(flag string) bool { return flag == "--for" })
 		for _, flag := range flags {
 			for _, command := range []*cobra.Command{newJobSubmitCmd(), newJobRunCmd()} {
 				assert.NotNil(t, command.Flags().Lookup(strings.TrimPrefix(flag, "--")), "%s: loom job %s has no %s", name, command.Name(), flag)

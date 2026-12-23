@@ -135,7 +135,8 @@ func TestSubagentContext_SaysHowToWaitForAJob(t *testing.T) {
 	for _, want := range []string{
 		"**Stay in your turn until the job has ended:** `loom job wait N --for 170`, with Bash's `timeout` at 180000,",
 		"**Never end your turn to wait**, neither for a job nor for a command in the background,",
-		"**A `[loom] job N` message tells you nothing new** when a wait has shown you that job's end.",
+		"**A `[loom] job N` message tells you nothing new** when a wait has shown you that job's end. " +
+			"If it wakes you after your report, nothing has changed: say so in one line, and if you are asked for your report again, hand back that line alone.",
 	} {
 		assert.Contains(t, section, want)
 	}
@@ -147,13 +148,15 @@ func TestSubagentContext_SaysHowToWaitForAJob(t *testing.T) {
 	}
 }
 
-// The shared fragment sends a subagent to its own cut, promises no agent that
-// it may end its turn, and says what a Bash timeout does to a follower.
+// The shared fragment says how a subagent waits, since a fork has its parent's
+// context and no cut of its own, promises no agent that it may end its turn, and
+// says what a Bash timeout does to a follower.
 func TestLoomContextShared_WhoFollowsAJobAndHow(t *testing.T) {
 	shared := string(loomContextShared)
 	assert.Contains(t, shared, "- **Or follow it:** in the main conversation, `loom job run -d \"<what>\" -- <cmd>` with Bash's `run_in_background`,")
 	assert.Contains(t, shared, "the message goes back to whoever did, a subagent included. A result loom can't place")
-	assert.Contains(t, shared, "A Bash timeout can move the follower to the background, where it goes on. A subagent waits as its own context says.\n")
+	assert.Contains(t, shared, "A Bash timeout can move the follower to the background, where it goes on. "+
+		"A subagent, a fork included, waits in its turn instead: `loom job wait N --for 170`, with Bash's `timeout` at 180000, again until the job has ended.\n")
 	assert.NotContains(t, shared, "end its turn")
 	assert.NotContains(t, shared, "A timeout, an interrupt")
 }

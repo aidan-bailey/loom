@@ -158,19 +158,22 @@ func TestLoomContext_SaysWhatStoppingAFollowerLeaves(t *testing.T) {
 
 // The wait a subagent is told to make ends before the Bash timeout it is told to
 // give it, which is the longest Claude Code lets a subagent's call run in the
-// foreground, and is as long as a flow wait's (waitCap).
+// foreground, and is as long as a flow wait's (waitCap). The shared fragment has
+// it too, for a fork, which never gets the subagent's.
 func TestLoomContext_ASubagentsWaitFitsItsBashCall(t *testing.T) {
-	b, err := os.ReadFile(loomContextSubagent)
-	require.NoError(t, err)
-	m := regexp.MustCompile("`loom job wait N --for (\\d+)`, with Bash's `timeout` at (\\d+)").FindSubmatch(b)
-	require.NotNil(t, m)
-	wait, err := time.ParseDuration(string(m[1]) + "s")
-	require.NoError(t, err)
-	timeout, err := time.ParseDuration(string(m[2]) + "ms")
-	require.NoError(t, err)
-	assert.Less(t, wait, timeout)
-	assert.Equal(t, waitCap, wait)
-	assert.Equal(t, 3*time.Minute, timeout)
+	for _, path := range []string{loomContextSubagent, "../../session/loom_context_shared.md"} {
+		b, err := os.ReadFile(path)
+		require.NoError(t, err)
+		m := regexp.MustCompile("`loom job wait N --for (\\d+)`, with Bash's `timeout` at (\\d+)").FindSubmatch(b)
+		require.NotNil(t, m, path)
+		wait, err := time.ParseDuration(string(m[1]) + "s")
+		require.NoError(t, err)
+		timeout, err := time.ParseDuration(string(m[2]) + "ms")
+		require.NoError(t, err)
+		assert.Less(t, wait, timeout)
+		assert.Equal(t, waitCap, wait)
+		assert.Equal(t, 3*time.Minute, timeout)
+	}
 	assert.Contains(t, newJobWaitCmd().Long, "--for 170 with Bash's timeout at 180000")
 }
 
