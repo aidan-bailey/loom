@@ -136,7 +136,7 @@ func TestSubagentContext_SaysHowToWaitForAJob(t *testing.T) {
 		"**Stay in your turn until the job has ended:** `loom job wait N --for 170`, with Bash's `timeout` at 180000,",
 		"**Never end your turn to wait**, neither for a job nor for a command in the background,",
 		"**A `[loom] job N` message tells you nothing new** when a wait has shown you that job's end. " +
-			"If it wakes you after your report, nothing has changed: say so in one line, and if you are asked for your report again, hand back that line alone.",
+			"If such a message wakes you after your report, nothing has changed: say so in one line, and if you are asked for your report again, hand back that line alone. If no wait has shown you the job's end, the message is news: finish the work and report.",
 	} {
 		assert.Contains(t, section, want)
 	}
