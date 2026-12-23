@@ -1043,12 +1043,15 @@ func TestJobRun_AnInterruptAsksForAMessageWhenTheJobHasAnOwner(t *testing.T) {
 	require.NoError(t, d.loop.ModHello(launch, core.ModHello{Mod: 1}))
 	carried := playMod(t, d.loop, launch, "", "")
 	t.Setenv(claudemod.EnvLaunch, launch)
+	dir := t.TempDir()
+	t.Cleanup(func() { open(t, dir, "end") })
 	interruptWhen(t, syscall.SIGTERM, func() bool { return d.job(1).State == sched.Running })
 
-	_, errOut, err := runJob(t, "run", "-d", "nap", "--", "sleep", "2")
+	_, errOut, err := runJob(t, "run", "-d", "nap", "--", "sh", "-c", jobScript("await end"), "sh", dir)
 
 	assert.Equal(t, 143, exitCode(t, err))
 	assert.Contains(t, errOut, "loom: job 1 continues; a message will bring its result (loom job wait 1 follows it again)\n")
+	open(t, dir, "end")
 	select {
 	case text := <-carried:
 		assert.Contains(t, text, `[loom] job 1 "nap" finished: exit 0`, "the notice the interrupt asked for")
