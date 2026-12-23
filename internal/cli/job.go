@@ -475,7 +475,8 @@ func newJobCancelCmd() *cobra.Command {
 		Use:   "cancel ID",
 		Short: "Cancel a queued or running job",
 		Long: "A queued job is cancelled at once. A running job's processes get SIGTERM, and SIGKILL ten seconds later " +
-			"if they are still there; the job ends as cancelled either way.",
+			"if they are still there; the job ends as cancelled either way.\n\n" +
+			"Jobs held after the cancelled one (--after) are cancelled with it. The ID can be any session's job, so cancel only your own.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {

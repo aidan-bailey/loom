@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,10 @@ type jobOutput struct {
 	// next says that a later attempt has begun, so the path may hold another
 	// log than file.
 	next bool
+	// until ends a copy short of the log's end when it ends: the job of an
+	// interrupted follower can write faster than the output is read. nil
+	// copies to the end.
+	until context.Context
 }
 
 // copy writes what the open log gained since the last call to out, opening
@@ -171,8 +176,25 @@ func (o *jobOutput) rest() error {
 	if o.file == nil {
 		return nil
 	}
-	if _, err := io.Copy(o.out, o.file); err != nil {
+	var from io.Reader = o.file
+	if o.until != nil {
+		from = readUntil{ctx: o.until, Reader: o.file}
+	}
+	if _, err := io.Copy(o.out, from); err != nil {
 		return fmt.Errorf("copy the job's output: %w", err)
 	}
 	return nil
+}
+
+// readUntil is a reader that fails with ctx's error once ctx has ended.
+type readUntil struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r readUntil) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
 }

@@ -34,19 +34,25 @@ var (
 
 // liveBuffer is an output a test reads while the command writes it, which
 // both of a follower's streams also keep in order (all). With hold set, the
-// first write waits until the test closes it, having closed held.
+// first write waits until the test closes it, having closed held; gone, when
+// set, is what every write after that one fails with.
 type liveBuffer struct {
 	mu         sync.Mutex
 	b          bytes.Buffer
 	all        *liveBuffer
 	hold, held chan struct{}
+	gone       error
 	once       sync.Once
 }
 
 func (l *liveBuffer) Write(p []byte) (int, error) {
 	if l.hold != nil {
-		l.once.Do(func() { close(l.held) })
+		first := false
+		l.once.Do(func() { first = true; close(l.held) })
 		<-l.hold
+		if !first && l.gone != nil {
+			return 0, l.gone
+		}
 	}
 	if l.all != nil {
 		_, _ = l.all.Write(p)

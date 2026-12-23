@@ -78,7 +78,7 @@ The run engine's judge effects on `runFX` live in `flow_run_judge.go`. `Manager`
 | `web status` | `Web()` (read only); the `Local:` row is `core.LocalOrigin` of the served address, shown only while serving (`none (<why>)` when it has no local origin); the `Terminal:` row is `WebView.Terminal`, shown always |
 | `job submit` | `SubmitJob` and a wait for its `Reply` (`submitJob`), then for the replica to hold the job (`awaitJob`); prints where it stands |
 | `job run` | `SubmitJob` once, without a message, then follows the job (`follow`), over a daemon lost and reached again too (`runAcrossOutages`), and exits with its code |
-| `job wait` | follows an existing job as `job run` does (`follow`), 125 when it can't join; an interrupt asks for a message (`NotifyJob`) when the job has an owner and has not ended |
+| `job wait` | follows an existing job as `job run` does (`follow`), 125 when it can't join; an interrupt asks for a message (`NotifyJob`) when the job has an owner and has not ended, and the last line says that it goes to whoever submitted the job, with no `job cancel`, which only `job run` names |
 | `job logs` | `Queue()` for the log's path, then the file on disk (`jobOutput`); `-f` follows until the job ends, as `job run` does |
 | `job list` | `Queue()` (read only) |
 | `job cancel` | `CancelJob` with `CancelFromCLI`, then a wait for its `Reply` (`request`) |

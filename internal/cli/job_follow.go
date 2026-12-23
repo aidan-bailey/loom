@@ -298,6 +298,10 @@ func (f *jobFollower) run() (core.JobView, error) {
 		if err := f.d.ctx.Err(); err != nil && !v.State.Finished() {
 			return v, err
 		}
+		f.log.until = f.d.ctx
+		if v.State.Finished() {
+			f.log.until = nil // its output goes out whole
+		}
 		if line := f.noteAttempt(v); line != "" {
 			if err := f.log.nextAttempt(); err != nil {
 				return v, err
@@ -415,7 +419,7 @@ func (d *client) follow(out io.Writer, id sched.JobID, signalled func() os.Signa
 		}
 		return &ExitError{Code: code}
 	case errors.Is(err, context.Canceled):
-		return d.interrupted(id, signalled())
+		return d.interrupted(id, signalled(), sub)
 	}
 	// What is left is a job the daemon never reported (firstView) or a log
 	// that can't be read (jobOutput's errors). The view was read before the
@@ -458,36 +462,77 @@ func submitFailure(err error) error {
 
 // interrupted ends a follower that sig interrupted. The job is never
 // cancelled by it. A job that has an owner and has not ended gets a message
-// asked for (the follower's job was submitted without one), and the line says
-// so only when the daemon took the request; otherwise it says how to follow
-// the job again. With the daemon away there is nobody to ask. The exit code
-// is the signal's.
-func (d *client) interrupted(id sched.JobID, sig os.Signal) error {
-	d.events() // writes the daemon's pending notices before the outcome line
-	v, _ := jobOf(d.Queue(), id)
+// asked for (the follower's job was submitted without one), and so does a job
+// `run` submitted from a session but has no view of yet. The daemon can take
+// notifyWait to answer, so the job's state is read again after it, and
+// interruptedLine says how the job stands then. With the daemon away there is
+// nobody to ask. sub is follow's. The exit code is the signal's.
+func (d *client) interrupted(id sched.JobID, sig os.Signal, sub *sched.Submit) error {
+	exit := &ExitError{Code: interruptCode(sig)}
+	v := d.latest(core.JobView{ID: id})
+	if !v.State.Finished() && d.Err() != nil {
+		d.say("job %d may still be running; no message was asked for: the loom daemon is away (loom job wait %d follows it again)", id, id)
+		return exit
+	}
+	unseen := v.State == ""
+	owned := v.Owner != 0 || (unseen && sub != nil && sub.Launch != "")
+	asked := owned && !v.State.Finished() && d.askForMessage(id)
+	v = d.latest(v)
 	switch {
 	case v.State.Finished():
 		line, _ := jobOutcome(v)
 		d.say("%s", line)
-	case d.Err() != nil:
-		d.say("job %d may still be running; no message was asked for: the loom daemon is away (loom job wait %d follows it again)", id, id)
-	case v.Owner != 0 && d.askForMessage(id):
-		d.say("%s", continuesLine(v))
+	case !asked && d.Err() != nil: // lost since: how the job stands isn't known
+		d.say("%s", followAgain(id))
 	default:
-		d.say("job %d continues (loom job wait %d follows it again)", id, id)
+		d.say("%s", interruptedLine(v, asked, sub != nil))
 	}
-	return &ExitError{Code: interruptCode(sig)}
+	return exit
 }
 
-// continuesLine is what an interrupted follower says of a job that keeps
-// running and will send a message: to the subagent that submitted it when it
-// has one.
-func continuesLine(v core.JobView) string {
-	to := ""
-	if v.Agent != "" {
-		to = fmt.Sprintf(" to this subagent (%s)", core.ShortAgent(v.Agent))
+// latest is the daemon's latest view of the job v shows, or v when it lists
+// no such job.
+func (d *client) latest(v core.JobView) core.JobView {
+	d.events()
+	if now, ok := jobOf(d.Queue(), v.ID); ok {
+		return now
 	}
-	return fmt.Sprintf("job %d continues; a message will bring its result%s (loom job wait %d follows it again)", v.ID, to, v.ID)
+	return v
+}
+
+// interruptedLine is the last line of an interrupted follower whose job goes
+// on: how the job stands (one not seen yet reads as running), who is sent its
+// result when a message was asked for, and what can be done with it. run says
+// that the command submitted the job itself. `wait` can follow another
+// session's job, so it neither names the cancel nor says that the message
+// comes to its reader.
+func interruptedLine(v core.JobView, asked, run bool) string {
+	stands, waits := "continues", true
+	switch {
+	case v.State == sched.Held:
+		stands = "is still held"
+	case v.State == sched.Queued && v.Attempt > 0:
+		stands = "is queued again"
+	case v.State == sched.Queued:
+		stands = "is still queued"
+	default:
+		waits = false
+	}
+	message := ""
+	if asked {
+		message = "; a message will bring its result"
+		switch {
+		case !run:
+			message += " to whoever submitted it"
+		case v.Agent != "":
+			message += fmt.Sprintf(" to this subagent (%s)", core.ShortAgent(v.Agent))
+		}
+	}
+	cancel := ""
+	if run && waits {
+		cancel = fmt.Sprintf(", loom job cancel %d cancels it", v.ID)
+	}
+	return fmt.Sprintf("job %d %s%s (loom job wait %d follows it again%s)", v.ID, stands, message, v.ID, cancel)
 }
 
 // askForMessage sends NotifyJob on a copy of the client whose context is not
@@ -521,6 +566,13 @@ func (d *client) askForMessage(id sched.JobID) bool {
 	return true
 }
 
+// followerEnds is what the help of `run` and `wait` says of a follower's end,
+// for a reader who never sees the follower's last line: an agent that stops
+// its background task.
+const followerEnds = "A timeout, an interrupt (Ctrl-C) or stopping its background task ends the follower, never the job: " +
+	"loom job wait N follows it again, loom job cancel N cancels it. " +
+	"A restart of the loom daemon ends neither: the follower waits for the daemon and carries on."
+
 func newJobRunCmd() *cobra.Command {
 	var f claimFlags
 	cmd := &cobra.Command{
@@ -530,9 +582,8 @@ func newJobRunCmd() *cobra.Command {
 			"and the command exits with the job's exit code: the job's own; 128 plus N for a job killed by signal N; " +
 			"125 for a job that was lost, could not start or was cancelled, when the follower can't go on " +
 			"(the daemon stayed away for 10 minutes, does not know the job or never reported it, or the output can't be read), " +
-			"and when nothing was submitted; 130, 143 or 129 when an interrupt ends the follower. " +
-			"No message is sent when the job ends. An interrupt (Ctrl-C, a Bash timeout) leaves the job running: " +
-			"when it belongs to a session, that session is sent a message with its result.",
+			"and when nothing was submitted; 130, 143 or 129 when an interrupt ends the follower.\n\n" + followerEnds + " " +
+			"No message is sent when a followed job ends. An interrupted follower asks for one when the job belongs to a session.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
@@ -578,7 +629,8 @@ func newJobWaitCmd() *cobra.Command {
 			"and the exit code is the job's own; 128 plus N for a job killed by signal N; " +
 			"125 for a job that was lost, could not start or was cancelled, and when the follower can't go on " +
 			"(the daemon stayed away for 10 minutes or does not know the job, or the output can't be read); " +
-			"130, 143 or 129 when an interrupt ends the follower, which leaves the job running.",
+			"130, 143 or 129 when an interrupt ends the follower.\n\n" + followerEnds + " " +
+			"An interrupted follower asks for a message with the result, which goes to the session that submitted the job.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {

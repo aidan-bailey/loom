@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -49,6 +50,26 @@ func TestJobOutput_CopiesWhatTheLogGainedOnce(t *testing.T) {
 
 	require.NoError(t, o.copy(path))
 	assert.Equal(t, "abcd", out.String(), "nothing new, nothing copied")
+}
+
+// An interrupt ends a copy short of the log's end; without one to heed the
+// copy goes on to it.
+func TestJobOutput_StopsWhenInterrupted(t *testing.T) {
+	_, path, o, out := outputFixture(t)
+	var interrupt context.CancelFunc
+	o.until, interrupt = context.WithCancel(context.Background())
+	logged(t, path, "one\n")
+	require.NoError(t, o.copy(path))
+	assert.Equal(t, "one\n", out.String())
+
+	logged(t, path, "two\n")
+	interrupt()
+	assert.ErrorIs(t, o.copy(path), context.Canceled)
+	assert.Equal(t, "one\n", out.String())
+
+	o.until = nil
+	require.NoError(t, o.copy(path))
+	assert.Equal(t, "one\ntwo\n", out.String())
 }
 
 // `logs --tail N -f` starts at the last N lines of the log it then goes on
