@@ -83,7 +83,7 @@ func FixGatesBrief(st *State, s *Story, base, head string, res GateResult, decis
 	fmt.Fprintf(&b, "Fix the gates %s fails. The story's commits are %s..%s; its section is plan lines %d-%d of %s.\n\n", storyName(s), base, head, s.Line, s.End, st.Plan)
 	b.WriteString("Failing steps:\n")
 	for _, f := range res.Failing {
-		where := "no log" // its output is gone
+		where := "no log" // its output is gone or couldn't be copied, or its job is missing
 		if f.Log != "" {
 			where = "log: " + f.Log
 		}
