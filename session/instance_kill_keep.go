@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -216,21 +218,34 @@ func markLeftOf(gw *git.GitWorktree, repo, why string) error {
 // settleLeftoverMark sets the marker of a directory the cleanup left on disk.
 // It keeps one, with the reason, while a load could find a repository for the
 // tree and delete it: git may name another than the record, moved or cloned
-// since, and one that is gone may come back. A directory no git knows loses
-// its marker.
+// since, and one that is gone may come back. A directory proved to be no
+// git's (disowned) loses its marker.
 func (i *Instance) settleLeftoverMark(gw *git.GitWorktree, why error) {
-	repo, _, err := probeWorktreeRepo(gw.GetWorktreePath())
+	path := gw.GetWorktreePath()
+	repo, _, err := probeWorktreeRepo(path)
 	switch {
 	case err == nil:
 		err = markLeftOf(gw, repo, oneLine(why))
-	case gw.RepoGone():
+	case gw.RepoGone() || !disowned(path, err):
 		err = markLeft(gw, oneLine(why))
 	default:
-		err = git.UnmarkLeftTree(gw.GetWorktreePath())
+		err = git.UnmarkLeftTree(path)
 	}
 	if err != nil {
-		log.For("session").Warn("kill.leftover_mark_failed", "title", i.Title, "worktree", gw.GetWorktreePath(), "err", err.Error())
+		log.For("session").Warn("kill.leftover_mark_failed", "title", i.Title, "worktree", path, "err", err.Error())
 	}
+}
+
+// disowned reports whether probeErr, probeWorktreeRepo's answer for the tree
+// at path, proves that no repository has it: there is no .git, or git ran to
+// its end and said so. A git that was killed (exit code -1), timed out or
+// didn't start has said nothing, and may answer the next load.
+func disowned(path string, probeErr error) bool {
+	if _, err := os.Lstat(filepath.Join(path, ".git")); errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	var exit *exec.ExitError
+	return errors.As(probeErr, &exit) && exit.ExitCode() > 0
 }
 
 // leaveTree marks a worktree the kill leaves, so that the next load offers it

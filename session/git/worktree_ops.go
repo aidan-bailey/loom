@@ -88,16 +88,17 @@ func writeTitleSidecar(worktreePath, title string) {
 	}
 }
 
-// removeTitleSidecar deletes the title sidecar if present, and the marker of
-// a tree a kill left (MarkLeftTree) once that tree is gone from disk: while
-// it is there, only the marker keeps the startup sweep from deleting it when
-// it reads clean. Best-effort.
+// removeTitleSidecar deletes the title sidecar and the marker of a tree a kill
+// left (MarkLeftTree), if present. A marked tree that is still on disk keeps
+// both: the marker alone keeps the startup sweep from deleting it when it
+// reads clean, and the row it comes back as needs its title. Best-effort.
 func removeTitleSidecar(worktreePath string) {
-	paths := []string{WorktreeTitleSidecarPath(worktreePath)}
-	if _, err := os.Lstat(worktreePath); os.IsNotExist(err) {
-		paths = append(paths, worktreePath+leftMarkSuffix)
+	if _, err := os.Lstat(worktreePath); !os.IsNotExist(err) {
+		if _, left := ReadLeftMark(worktreePath); left {
+			return
+		}
 	}
-	for _, path := range paths {
+	for _, path := range []string{WorktreeTitleSidecarPath(worktreePath), worktreePath + leftMarkSuffix} {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			log.For("git").Debug("worktree.title_sidecar_remove_failed", "path", path, "err", err.Error())
 		}
@@ -105,7 +106,7 @@ func removeTitleSidecar(worktreePath string) {
 }
 
 // RemoveTitleSidecar deletes the title sidecar if present, and the marker of
-// a tree a kill left once that tree is gone. Exported for callers outside this package that remove
+// a tree a kill left, unless that tree is still there. Exported for callers outside this package that remove
 // a worktree without going through GitWorktree.Cleanup — e.g.
 // session.RemoveOrphanWorktree, which force-removes an orphaned worktree
 // directly via `git worktree remove`. Best-effort, mirroring
@@ -720,7 +721,8 @@ func (g *GitWorktree) cleanup(deleteBranch, toTrash, keepEntry bool) (err error)
 	}
 
 	// Drop the title sidecar so it doesn't linger beside a now-removed
-	// worktree (best-effort; never blocks cleanup).
+	// worktree (best-effort; never blocks cleanup). A marked tree that is
+	// still there keeps it.
 	removeTitleSidecar(g.worktreePath)
 
 	if len(errs) > 0 {

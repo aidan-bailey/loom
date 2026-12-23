@@ -45,13 +45,14 @@ func MarkLeftTree(worktreePath string, m LeftMark) error {
 	return nil
 }
 
-// UnmarkLeftTree deletes the marker beside worktreePath, for a directory that
+// UnmarkLeftTree deletes the marker and the title beside worktreePath, for a directory that
 // is left but that no git answers for: no load deletes that one, and a row
 // for it would name a branch that is gone.
 func UnmarkLeftTree(worktreePath string) error {
 	if err := os.Remove(worktreePath + leftMarkSuffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("unmark %s: %w", worktreePath, err)
 	}
+	removeTitleSidecar(worktreePath)
 	return nil
 }
 

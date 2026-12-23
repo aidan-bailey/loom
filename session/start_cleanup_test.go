@@ -139,6 +139,7 @@ func TestKill_ADirectoryGitNoLongerTracksIsANotice(t *testing.T) {
 			assert.DirExists(t, f.wt, "the directory is left")
 			_, marked := git.ReadLeftMark(f.wt)
 			assert.False(t, marked, "and not marked for the next load")
+			assert.NoFileExists(t, git.WorktreeTitleSidecarPath(f.wt), "nor is its title kept for a row")
 			assert.Empty(t, branchTip(t, f.repo, f.branch), "the branch is deleted")
 			assert.False(t, f.inst.Started(), "the instance is not put back for a retry")
 		})
