@@ -141,7 +141,15 @@ func (f *fakeFX) Save(st *State) error {
 		f.crashed = true
 		return errCrash
 	}
-	return Save(f.path, st)
+	// Save's bytes without Save's two syncs. The restart tests save tens of
+	// thousands of times, and a sync is free only where the temp dir is in
+	// RAM: on a disk the package ran for half an hour instead of seconds.
+	// TestSaveLoad_RoundTrips holds Save itself.
+	b, err := encode(st)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(f.path, b, 0o600)
 }
 
 func (f *fakeFX) AgentStarted(name string) (bool, error) {
