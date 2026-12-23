@@ -656,6 +656,12 @@ func newJobRunCmd() *cobra.Command {
 	return cmd
 }
 
+// notFollowed ends a `wait` of job id that could not join the daemon, with
+// again as the command that tries again. Exit 1 would read as the job's own.
+func notFollowed(id sched.JobID, join *joinError, again string) error {
+	return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom: job %d was not followed: %v; %s tries again", id, join, again)}
+}
+
 func newJobWaitCmd() *cobra.Command {
 	var f waitFlags
 	cmd := &cobra.Command{
@@ -668,7 +674,8 @@ func newJobWaitCmd() *cobra.Command {
 			"130, 143 or 129 when an interrupt ends the follower.\n\n" + followerEnds + " " +
 			"An interrupted follower asks for a message with the result, which goes to the session that submitted the job, except inside a flow run.\n\n" +
 			"With --for S it waits at most S seconds from its start, prints nothing meanwhile, and asks for no message. " +
-			"Of a job that has ended by then it prints the end of its log (--tail lines of it) and the log's path, and exits as above. " +
+			"Of a job that has ended by then it prints the end of its log (--tail lines of it) and the log's path, and exits with the job's code " +
+			"(125 for one that did not run to an exit), also when the log can't be read, which it prints instead. " +
 			"Otherwise it says on stderr where the job stands, or that the daemon is away, and exits with 75: run it again. " +
 			"--for 170 with Bash's timeout at 180000 fits a subagent's call, which Claude Code moves to the background after 3 minutes.",
 		Args: cobra.ExactArgs(1),
@@ -685,24 +692,19 @@ func newJobWaitCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			again := fmt.Sprintf("loom job wait %d", id)
-			if bounded != nil {
-				bounded.id = id
-				again = bounded.again()
-			}
 			ctx, signalled, stop := interruptible(c.Context())
 			defer stop()
 			c.SetContext(ctx)
+			if bounded != nil {
+				bounded.id = id
+				return bounded.run(c, signalled)
+			}
 			err = withDaemon(c, func(d *client) error {
-				if bounded != nil {
-					return d.waitFor(c.OutOrStdout(), *bounded, signalled)
-				}
 				return d.follow(c.OutOrStdout(), id, signalled, nil)
 			})
-			// Exit 1 would read as the job's own.
 			var join *joinError
 			if errors.As(err, &join) {
-				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom: job %d was not followed: %v; %s tries again", id, join, again)}
+				return notFollowed(id, join, waitCommand(id))
 			}
 			return err
 		},

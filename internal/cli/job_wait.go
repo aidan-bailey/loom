@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/core/rpc"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/spf13/cobra"
 )
@@ -32,17 +33,17 @@ type boundedWait struct {
 	tail     int
 }
 
-// waitFlags are the flags of `loom job wait`. secs is text, so that a value
-// that is no number is refused with this command's code rather than cobra's.
+// waitFlags are the flags of `loom job wait`. They are text, so that a value that
+// is no number is refused with this command's code rather than cobra's.
 type waitFlags struct {
 	secs string
-	tail int
+	tail string
 }
 
 // add registers the flags on c.
 func (f *waitFlags) add(c *cobra.Command) {
 	c.Flags().StringVar(&f.secs, "for", "", "Wait at most `S` seconds, 1–3600, then exit with 75 if the job hasn't ended")
-	c.Flags().IntVar(&f.tail, "tail", defaultTail, "With --for, lines of the log's end to print, 0–200")
+	c.Flags().StringVar(&f.tail, "tail", strconv.Itoa(defaultTail), "With --for, the last `N` lines of the log to print, 0–200")
 }
 
 // bound is the wait the flags ask for of the job named id, begun at began, but
@@ -54,21 +55,50 @@ func (f *waitFlags) bound(c *cobra.Command, id string, began time.Time) (*bounde
 	}
 	bounded := c.Flags().Changed("for")
 	secs, err := strconv.Atoi(f.secs)
+	tail, tailErr := strconv.Atoi(f.tail)
 	switch {
 	case bounded && (err != nil || secs < 1 || secs > maxWaitFor):
 		return refuse("--for is %q: it must be whole seconds from 1 to %d", f.secs, maxWaitFor)
-	case f.tail < 0 || f.tail > maxTail:
-		return refuse("--tail is %d: it must be 0–%d", f.tail, maxTail)
+	case tailErr != nil || tail < 0 || tail > maxTail:
+		return refuse("--tail is %s: it must be 0–%d", f.tail, maxTail)
 	case !bounded && c.Flags().Changed("tail"):
-		return refuse("--tail goes with --for: loom job logs %s --tail %d prints the end of a log", id, f.tail)
+		return refuse("--tail goes with --for: loom job logs %s --tail %d prints the end of a log", id, tail)
 	case !bounded:
 		return nil, nil
 	}
-	return &boundedWait{secs: secs, deadline: began.Add(time.Duration(secs) * time.Second), tail: f.tail}, nil
+	return &boundedWait{secs: secs, deadline: began.Add(time.Duration(secs) * time.Second), tail: tail}, nil
 }
 
 // again is the command that waits on.
 func (w boundedWait) again() string { return fmt.Sprintf("loom job wait %d --for %d", w.id, w.secs) }
+
+// away is the line of a wait whose bound came with no daemon to ask.
+func (w boundedWait) away() string {
+	return fmt.Sprintf("job %d may still be running: the loom daemon is away. Go on with %s", w.id, w.again())
+}
+
+// run is `loom job wait --for`. It joins the daemon as every command does, but
+// no longer than w allows, or than an interrupt does (c's context): a join that
+// goes on is left behind, and the job stands as with a daemon lost since.
+func (w boundedWait) run(c *cobra.Command, signalled func() os.Signal) error {
+	ctx, cancel := context.WithDeadline(c.Context(), w.deadline)
+	defer cancel()
+	err := withClient(c, func() (*rpc.Client, error) { return connectWithin(ctx, Join) }, func(d *client) error {
+		return d.waitFor(c.OutOrStdout(), w, signalled)
+	})
+	var join *joinError
+	switch ended := ctx.Err(); { // nil, which no failed join is, while the wait may go on
+	case !errors.As(err, &join):
+		return err
+	case !errors.Is(err, ended): // the join's own failure
+		return notFollowed(w.id, join, w.again())
+	case errors.Is(ended, context.Canceled):
+		sayOnStderr(c)(followAgain(w.id))
+		return &ExitError{Code: interruptCode(signalled())}
+	}
+	sayOnStderr(c)(w.away())
+	return &ExitError{Code: exitStillRunning}
+}
 
 // waitFor waits for w's job until w's deadline, printing nothing meanwhile. Of
 // a job that has ended by then it prints the end of the log on out, how it
@@ -88,13 +118,17 @@ func (d *client) waitFor(out io.Writer, w boundedWait, signalled func() os.Signa
 			return err
 		case err == nil:
 			return d.printEnd(out, v, w.tail)
-		case errors.As(err, &noJob), errors.As(err, &lost):
-			d.say("%v", err)
+		case errors.As(err, &noJob):
+			d.say("%v", noJob)
+			return &ExitError{Code: exitNotRun}
+		case errors.As(err, &lost):
+			lost.again = w.again()
+			d.say("%v", lost)
 			return &ExitError{Code: exitNotRun}
 		case !errors.Is(err, context.DeadlineExceeded):
 			return d.leave(v, w.id, signalled())
 		case d.Err() != nil:
-			d.say("job %d may still be running: the loom daemon is away. Go on with %s", w.id, w.again())
+			d.say("%s", w.away())
 		default:
 			d.say("job %d hasn't ended after %d s: %s. Go on with %s", w.id, w.secs, standing(d.Queue(), v), w.again())
 		}

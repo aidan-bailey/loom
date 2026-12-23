@@ -1602,7 +1602,7 @@ func TestJobHelp_SaysWhatAnInterruptLeaves(t *testing.T) {
 		assert.NotContains(t, c.Long, "A timeout")
 	}
 	wait := newJobWaitCmd().Long
-	for _, want := range []string{"exits with 75", "no message", "the end of its log"} {
+	for _, want := range []string{"exits with 75", "no message", "the end of its log", "exits with the job's code (125 for one that did not run to an exit), also when the log can't be read"} {
 		assert.Contains(t, wait, want)
 	}
 	cancel := newJobCancelCmd().Long

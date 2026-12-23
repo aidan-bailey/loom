@@ -98,10 +98,15 @@ func (e *joinError) Unwrap() error { return e.err }
 // connect, and the daemon then hands it the notices kept for the first
 // client (its boot's).
 func withDaemon(cmd *cobra.Command, fn func(c *client) error) error {
+	return withClient(cmd, func() (*rpc.Client, error) { return Join() }, fn)
+}
+
+// withClient is withDaemon with join making the call of Join.
+func withClient(cmd *cobra.Command, join func() (*rpc.Client, error), fn func(c *client) error) error {
 	if Join == nil {
 		return &joinError{err: errors.New("loom: no way to reach the loom daemon")}
 	}
-	rc, err := Join()
+	rc, err := join()
 	if err != nil {
 		return &joinError{err: err}
 	}
