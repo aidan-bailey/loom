@@ -139,8 +139,8 @@ func (m *Model) tidyKept() {
 // to be removed is stripped first: the strip refuses one with no result, and
 // leaves RemoveJobDir only the log and the record, which it takes in that
 // order. So a stop on the way leaves a record, which the next boot counts
-// against the limits again, and never a spec.json or a log that nothing would
-// ever clear.
+// against the limits again, or at the very last an empty folder, and never a
+// spec.json or a log that nothing would ever clear.
 func tidyKeptJob(dir string, strip, trim []sched.JobID) Job {
 	return func() any {
 		for _, id := range strip {
