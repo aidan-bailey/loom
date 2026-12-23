@@ -240,15 +240,20 @@ func (m *Model) workflowAgent(owner InstanceID, agent string) bool {
 // resultRoute is where rec's result goes, as its submitter is told: nowhere
 // when it takes no messages; "" when it asked for none, or there is no session
 // to send one to; nowhere now when the session's mod isn't connected; else to
-// who submitted it (submitter's route).
+// who submitted it (submitter's route). A subagent the mod can't send to (an
+// older loom's launch) is told RouteUnknown, since ModInbox gives its message
+// to the main conversation.
 func (m *Model) resultRoute(rec sched.Record, who JobRoute) JobRoute {
+	inst := m.ownerInst(InstanceID(rec.Owner))
 	switch {
 	case rec.Notice == sched.NoticeUnwanted:
 		return RouteNone
 	case !rec.Notify || rec.Owner == 0:
 		return ""
-	case !m.modConnected(m.ownerInst(InstanceID(rec.Owner))):
+	case !m.modConnected(inst):
 		return RouteNoMod
+	case who == RouteAgent && !m.mods[inst].agents:
+		return RouteUnknown
 	}
 	return who
 }

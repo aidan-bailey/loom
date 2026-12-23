@@ -32,9 +32,9 @@ const (
 )
 
 // ModCall is a Bash call the loom mod reports while it runs (POST /v1/calls):
-// its tool_use_id, the subagent it runs in (Claude's agentId; "" on the main
-// loop) and its command. The mod reports only commands that match
-// claudemod.JobCallPattern.
+// its tool_use_id ("" when Claude gave the mod none, which names no call), the
+// subagent it runs in (Claude's agentId; "" on the main loop) and its command.
+// The mod reports only commands that match claudemod.JobCallPattern.
 type ModCall struct {
 	ID      string `json:"id"`
 	Agent   string `json:"agent,omitempty"`
@@ -48,9 +48,13 @@ type ModCall struct {
 // reportedCall is a call a link keeps, in flight or ended: uses is how many
 // submits without a text it may still account for, one per match of jobCall in
 // its command, and unquoted is its command as the shell reads it (unquoted).
-// began and ended are when its reports came; ended is zero while it runs.
+// poller is the module instance that reported it. began and ended are when its
+// reports came; ended is zero while it runs. Both are wall-clock times with no
+// monotonic reading (Round(0)): they are compared with a shell's age, which
+// counts the time the host slept, as Go's monotonic clock doesn't.
 type reportedCall struct {
 	ModCall
+	poller       string
 	uses         int
 	unquoted     string
 	began, ended time.Time
@@ -58,23 +62,24 @@ type reportedCall struct {
 
 // ModCall records a call launch's mod reports starting, or marks it ended: it
 // is kept for endedCallKept after that. A call already recorded stays as it is
-// (a retried report), and a command with no match is not kept. poller is as
-// ModAsk's: another than the latest hello's is ErrModSuperseded.
+// (a retried report; a call with no ID is never taken for one), and a command
+// with no match is not kept. poller is as ModAsk's: another than the latest
+// hello's is ErrModSuperseded.
 func (m *Model) ModCall(launch, poller string, c ModCall, ended bool) error {
 	inst, l, err := m.askLink(launch, poller)
 	if err != nil {
 		return err
 	}
-	now := time.Now()
+	now := time.Now().Round(0)
 	l.calls = slices.DeleteFunc(l.calls, func(x *reportedCall) bool { return x.forgotten(now) })
-	i := slices.IndexFunc(l.calls, func(x *reportedCall) bool { return x.ID == c.ID })
+	i := slices.IndexFunc(l.calls, func(x *reportedCall) bool { return x.is(c) })
 	switch {
 	case ended:
 		if i >= 0 && l.calls[i].ended.IsZero() {
 			l.calls[i].ended = now
 		}
 		return nil
-	case i >= 0:
+	case i >= 0 && c.ID != "":
 		return nil
 	}
 	uses := len(jobCall.FindAllStringIndex(c.Command, -1))
@@ -86,8 +91,31 @@ func (m *Model) ModCall(launch, poller string, c ModCall, ended bool) error {
 		log.For("core").Info("mod.call_dropped", "instance", inst.Title, "call", l.calls[drop].ID)
 		l.calls = slices.Delete(l.calls, drop, drop+1)
 	}
-	l.calls = append(l.calls, &reportedCall{ModCall: c, uses: uses, unquoted: unquoted(c.Command), began: now})
+	l.calls = append(l.calls, &reportedCall{ModCall: c, uses: uses, unquoted: unquoted(c.Command), poller: poller, began: now})
 	return nil
+}
+
+// is reports whether r, as the mod reports it, is this call: the one with its
+// ID. A report with none is of a call with none that is in flight and has its
+// agent and command. Which of several such calls it is doesn't matter: they
+// are one agent's, and between them count for the same shells.
+func (c *reportedCall) is(r ModCall) bool {
+	if r.ID != "" {
+		return c.ID == r.ID
+	}
+	return c.ID == "" && c.ended.IsZero() && c.Agent == r.Agent && c.Command == r.Command
+}
+
+// endOthersCalls marks the calls in flight that a module instance other than
+// poller reported as ended now: poller's hello has replaced that instance, so
+// its report of their ends would be ErrModSuperseded.
+func (l *modLink) endOthersCalls(poller string) {
+	now := time.Now().Round(0)
+	for _, c := range l.calls {
+		if c.poller != poller && c.ended.IsZero() {
+			c.ended = now
+		}
+	}
 }
 
 // forgotten reports whether the call ended more than endedCallKept before now.
@@ -134,7 +162,7 @@ func (m *Model) submitter(launch string, s sched.Submit, now time.Time) (agent s
 		found = m.attribution(launch, s.Argv)
 		spend = found
 	} else {
-		start := now.Add(-time.Duration(s.Caller.AgeMS) * time.Millisecond)
+		start := now.Round(0).Add(-time.Duration(s.Caller.AgeMS) * time.Millisecond)
 		for _, c := range m.callsOf(launch) {
 			if c.Command != s.Caller.Command || c.forgotten(now) || !c.ranAt(start) {
 				continue

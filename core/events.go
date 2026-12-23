@@ -225,7 +225,7 @@ type JobRoute string
 const (
 	RouteAgent   JobRoute = "agent"   // back to the subagent in the view's Agent
 	RouteMain    JobRoute = "main"    // to the main conversation, which submitted it
-	RouteUnknown JobRoute = "unknown" // to the main conversation, since loom can't tell who did
+	RouteUnknown JobRoute = "unknown" // to the main conversation, since loom can't tell who did, or its mod can't send to the subagent
 	RouteNone    JobRoute = "none"    // nowhere: the submitter takes no messages
 	RouteNoMod   JobRoute = "no-mod"  // nowhere now: the session's mod isn't connected
 )

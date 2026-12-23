@@ -419,6 +419,172 @@ func TestModCall_AnEndedCallIsForgottenAfterAnHour(t *testing.T) {
 	assert.Equal(t, []string{"kept", "running"}, callIDs(m))
 }
 
+// The host may sleep between a call and its submission: the shell's age counts
+// the sleep and Go's monotonic clock doesn't, so the times a call keeps carry
+// none, and are compared by the wall clock.
+func TestModCall_ItsTimesAreTheWallClocks(t *testing.T) {
+	m := callModel(t)
+	reportCall(t, m, ModCall{ID: "c1", Agent: "a1", Command: "loom job run -- true"})
+	require.NoError(t, m.ModCall("L1", "p", ModCall{ID: "c1"}, true))
+	reportCall(t, m, ModCall{ID: "c2", Agent: "a1", Command: "loom job run -- true"})
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Poller: "p2", Agents: true}))
+
+	calls := m.mods[m.instByLaunch("L1")].calls
+	require.Len(t, calls, 2)
+	for _, c := range calls {
+		assert.True(t, c.began == c.began.Round(0), "%s began: a monotonic reading in %s", c.ID, c.began)
+		assert.True(t, c.ended == c.ended.Round(0), "%s ended: a monotonic reading in %s", c.ID, c.ended)
+	}
+}
+
+// A module that loads in place of another ends the calls the other left in
+// flight, whose ends it would have reported: a shell that started before still
+// has its call, and a later one with the same text is another call's.
+func TestModHello_ANewModuleEndsTheOldOnesCalls(t *testing.T) {
+	const text = "loom job run -- true"
+	c := ModCall{ID: "c1", Agent: "a1", Command: text}
+	hello := func(t *testing.T, m *Model, poller string) {
+		t.Helper()
+		require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Poller: poller, Agents: true}))
+	}
+	// from is the agent of a shell that starts so long after the hello.
+	from := func(t *testing.T, m *Model, after time.Duration) string {
+		t.Helper()
+		agent, _, _ := m.submitter("L1", calledJob(t, text, 0, "true"), time.Now().Add(after))
+		return agent
+	}
+
+	t.Run("in flight at the reload", func(t *testing.T) {
+		m := callModel(t)
+		reportCall(t, m, c)
+		hello(t, m, "p2")
+		assert.Equal(t, "a1", from(t, m, 0), "the shell from before it")
+		assert.Empty(t, from(t, m, 10*time.Second), "one from after it")
+
+		require.NoError(t, m.ModCall("L1", "p2", ModCall{ID: "c2", Agent: "a2", Command: text}, false))
+		assert.Equal(t, "a2", from(t, m, 10*time.Second), "is the new call's alone")
+	})
+	t.Run("ended before the reload", func(t *testing.T) {
+		m := callModel(t)
+		reportRan(t, m, time.Now(), ranCall{c, time.Minute, 30 * time.Second})
+		ended := m.mods[m.instByLaunch("L1")].calls[0].ended
+		hello(t, m, "p2")
+		assert.Equal(t, ended, m.mods[m.instByLaunch("L1")].calls[0].ended)
+	})
+	t.Run("the same module says hello again", func(t *testing.T) {
+		m := callModel(t)
+		reportCall(t, m, c)
+		hello(t, m, "p")
+		assert.Equal(t, "a1", from(t, m, 10*time.Second), "it will report the end itself")
+	})
+	// A daemon that restarted knows no module until one says hello, and takes
+	// a call from any.
+	for _, by := range []struct {
+		poller string
+		want   string
+	}{{"p2", "a1"}, {"p1", ""}} {
+		t.Run("reported before any hello by "+by.poller, func(t *testing.T) {
+			withMod(t)
+			m := wqModel(t)
+			modInst(t, m, "owner")
+			require.NoError(t, m.ModCall("L1", by.poller, c, false))
+			hello(t, m, "p2")
+			assert.Equal(t, "a1", from(t, m, 0))
+			assert.Equal(t, by.want, from(t, m, 10*time.Second))
+		})
+	}
+}
+
+// The module sends an empty ID for a call Claude gave none: it names no call,
+// so a second is no retried report of the first, and an end that has only the
+// agent and the command ends a call of just those, never another.
+func TestModCall_AnEmptyIDNamesNoCall(t *testing.T) {
+	const text = "loom job run -- true"
+	first := ModCall{Agent: "a1", Command: text}
+	second := ModCall{Agent: "a2", Command: "loom job run -- /bin/false"}
+	named := ModCall{ID: "c1", Agent: "a2", Command: second.Command}
+	end := func(t *testing.T, m *Model, c ModCall) {
+		t.Helper()
+		require.NoError(t, m.ModCall("L1", "p", c, true))
+	}
+	// running is whether each call L1's link holds is in flight, oldest first.
+	running := func(m *Model) []bool {
+		var out []bool
+		for _, c := range m.mods[m.instByLaunch("L1")].calls {
+			out = append(out, c.ended.IsZero())
+		}
+		return out
+	}
+
+	t.Run("a second call after the first ended", func(t *testing.T) {
+		m := callModel(t)
+		reportCall(t, m, first)
+		end(t, m, first)
+		reportCall(t, m, second)
+		rec, route := submitRouted(t, m, calledJob(t, second.Command, 0, "/bin/false"))
+		assert.Equal(t, "a2", rec.Agent)
+		assert.Equal(t, RouteAgent, route)
+	})
+	t.Run("an end is its own call's", func(t *testing.T) {
+		m := callModel(t)
+		reportCall(t, m, first)
+		reportCall(t, m, named)
+		reportCall(t, m, second)
+		end(t, m, second)
+		assert.Equal(t, []bool{true, true, false}, running(m))
+		end(t, m, second)
+		end(t, m, ModCall{Agent: "a2", Command: text})
+		end(t, m, ModCall{Agent: "a3", Command: text})
+		assert.Equal(t, []bool{true, true, false}, running(m), "and nobody's ends nothing")
+	})
+	t.Run("one agent's two commands", func(t *testing.T) {
+		m := callModel(t)
+		reportCall(t, m, ModCall{Agent: "a2", Command: text})
+		reportCall(t, m, second)
+		end(t, m, second)
+		assert.Equal(t, []bool{true, false}, running(m))
+	})
+	t.Run("two alike end one by one", func(t *testing.T) {
+		m := callModel(t)
+		reportCall(t, m, first)
+		reportCall(t, m, first)
+		end(t, m, first)
+		assert.Equal(t, []bool{false, true}, running(m))
+		end(t, m, first)
+		assert.Equal(t, []bool{false, false}, running(m))
+	})
+}
+
+// A mod that can't send to a subagent (an older loom's launch) submits its
+// result to the main conversation, so the route says so: unknown, whose line
+// has the subagent follow the job. The record keeps the agent, which the main
+// conversation's copy names.
+func TestSubmitJob_NoRouteToAnAgentTheModCantReach(t *testing.T) {
+	const text = "loom job submit -- true"
+	withMod(t)
+	m := wqModel(t)
+	modInst(t, m, "owner")
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Poller: "p"}))
+	reportCall(t, m, ModCall{ID: "c1", Agent: "a1", Command: text})
+	sub := calledJob(t, text, 0, "true")
+	sub.Key = "k"
+
+	rec, route := submitRouted(t, m, sub)
+	assert.Equal(t, "a1", rec.Agent)
+	assert.Equal(t, RouteUnknown, route)
+
+	main := calledJob(t, "loom job submit -- /bin/true", 0, "/bin/true")
+	reportCall(t, m, ModCall{ID: "c2", Command: main.Caller.Command})
+	_, route = submitRouted(t, m, main)
+	assert.Equal(t, RouteMain, route, "the main conversation's own is as before")
+
+	_, route = submitRouted(t, m, sub)
+	assert.Equal(t, RouteUnknown, route, "a keyed answer says the same")
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Poller: "p", Agents: true}))
+	_, route = submitRouted(t, m, sub)
+	assert.Equal(t, RouteAgent, route, "until a mod that can says hello")
+}
+
 // Where a result goes, when it isn't the match that decides: nowhere now with
 // no live mod, and nothing said when no message was asked for or there is no
 // session to send one to.
