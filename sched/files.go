@@ -59,13 +59,22 @@ func checkJobPath(dir string, id JobID) error {
 // is the package's other removal. The path is JobDir(dir, id), built from the
 // ID, never a path read from a file, and must pass checkJobPath. os.RemoveAll
 // removes a link inside the directory, never what it points at. A directory
-// already gone is no error.
+// already gone is no error. The log goes first: of a stripped directory a
+// removal cut short then leaves the record, which LoadResults still finds, and
+// never a log alone, which it doesn't.
 func RemoveJobDir(dir string, id JobID) error {
 	if err := checkJobPath(dir, id); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(JobDir(dir, id)); err != nil {
-		return fmt.Errorf("remove job %d's directory: %w", id, err)
+	jobDir := JobDir(dir, id)
+	paths := []string{jobDir}
+	if info, err := os.Lstat(jobDir); err == nil && info.IsDir() { // through a link the log would be another tree's
+		paths = []string{filepath.Join(jobDir, LogFile), jobDir}
+	}
+	for _, path := range paths {
+		if err := os.RemoveAll(path); err != nil {
+			return fmt.Errorf("remove job %d's directory: %w", id, err)
+		}
 	}
 	return nil
 }

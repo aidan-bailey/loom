@@ -124,7 +124,7 @@ Everything is under `<globalDir>/jobs/`, in directories of mode 0700 and files o
 | `<id>/exit.json` | `Exit`: the exit code or signal, the end time, the command's max RSS, its CPU seconds, on Linux the bytes it read and wrote (from `/proc/self/io` after the shim reaps it), and the start error if the exec failed |
 | `<id>/record.json` | a finished job's result: `{"version": 1, "record": {…}}`, its `Record` as it left the list (`WriteResult`). `ReadResult` refuses a newer version, another job's record and one of a job that hadn't ended |
 
-`JobDir(dir, id)` is `<dir>/<id>`, `CreateJobDir` makes it only if it does not exist (a submit never writes into a directory it did not create), `StripJobDir` leaves only `output.log` and `record.json` once the job has left `jobs.json`, and `RemoveJobDir` removes the whole of it: a result past the limits (`KeepResults` results, `KeepResultsBytes` in all), or a submit's take-back of a directory it just created. A folder with no `record.json` is stripped by nothing.
+`JobDir(dir, id)` is `<dir>/<id>`, `CreateJobDir` makes it only if it does not exist (a submit never writes into a directory it did not create), `StripJobDir` leaves only `output.log` and `record.json` once the job has left `jobs.json`, and `RemoveJobDir` removes the whole of it, the log first: a result past the limits (`KeepResults` results, `KeepResultsBytes` in all), or a submit's take-back of a directory it just created. A folder with no `record.json` is stripped by nothing.
 
 ## The runtime
 

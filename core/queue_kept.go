@@ -101,8 +101,8 @@ func (m *Model) loadKept() {
 // tidyKept strips the folders of the kept results that hold more than a
 // result, and removes the results past the limits, off the loop. The caller
 // has just saved or loaded jobs.json, so that a job in q.kept is in neither
-// list; one that is in the list all the same is left alone. A strip that fails
-// is tried again at the next boot.
+// list; one that is in the list all the same is left alone. A strip or a trim
+// that fails is logged, and tried again only at the next boot.
 func (m *Model) tidyKept() {
 	q := m.queue
 	if !q.keptMoved {
@@ -131,8 +131,11 @@ func (m *Model) tidyKept() {
 }
 
 // tidyKeptJob strips the folders of strip and removes those of trim. A folder
-// to be removed is stripped first: the strip refuses one with no result, and a
-// stop halfway leaves a result, not a spec.json that nothing would ever clear.
+// to be removed is stripped first: the strip refuses one with no result, and
+// leaves RemoveJobDir only the log and the record, which it takes in that
+// order. So a stop on the way leaves a record, which the next boot counts
+// against the limits again, and never a spec.json or a log that nothing would
+// ever clear.
 func tidyKeptJob(dir string, strip, trim []sched.JobID) Job {
 	return func() any {
 		for _, id := range strip {
