@@ -141,6 +141,7 @@ func TestAdmitGreedy_AJobTheBudgetCannotHoldAloneIsNeverTheHead(t *testing.T) {
 	assert.Equal(t, JobID(0), d.Starved)
 	assert.Equal(t, "needs ~12 GB at its peak (the host leaves 11 with no job running)", d.Waiting[1])
 	assert.Empty(t, d.OnMemory, "no borrow can start a job whose peak alone passes the budget")
+	assert.Equal(t, []JobID{1}, d.NoRoom, "the job its submitter is told of")
 
 	// The ladder's holdoff starts nothing, and its reason is the one shown,
 	// though memory short enough for it leaves every job a budget too small.
@@ -149,6 +150,7 @@ func TestAdmitGreedy_AJobTheBudgetCannotHoldAloneIsNeverTheHead(t *testing.T) {
 	d = AdmitGreedy(jobs, p, t0, held)
 	assert.Empty(t, d.Start)
 	assert.Equal(t, held.Holdoff, d.Waiting[1])
+	assert.Empty(t, d.NoRoom, "under the holdoff nothing starts, whatever its size")
 
 	g.BudgetKB = gb(12)
 	d = AdmitGreedy(jobs, p, t0, g)
@@ -161,6 +163,7 @@ func TestAdmitGreedy_AJobTheBudgetCannotHoldAloneIsNeverTheHead(t *testing.T) {
 	d = AdmitGreedy(append(jobs, running(4, Claim{CPUs: 1, MemoryGB: 2})), p, t0, g)
 	assert.Empty(t, d.Start)
 	assert.Equal(t, "needs ~12 GB at its peak (forecast leaves 10)", d.Waiting[1])
+	assert.Empty(t, d.NoRoom, "job 4's end makes room for it")
 	assert.Equal(t, "waits for job 1, which has waited past 10m", d.Waiting[2])
 }
 
