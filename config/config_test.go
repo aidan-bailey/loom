@@ -731,6 +731,31 @@ func TestClaudeTmpArchiveRoot(t *testing.T) {
 	}
 }
 
+// TestSettings_SessionTmpRoot: session_tmp_dir is optional, takes a leading ~, and
+// must be absolute, so a relative value never names a directory under
+// wherever loom happens to run.
+func TestSettings_SessionTmpRoot(t *testing.T) {
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		value, want string
+		wantErr     bool
+	}{
+		{value: "", want: ""},
+		{value: "/var/tmp/loom", want: "/var/tmp/loom"},
+		{value: "~/loom-tmp", want: filepath.Join(home, "loom-tmp")},
+		{value: "loom-tmp", wantErr: true},
+	} {
+		root, err := (&Config{Settings: Settings{SessionTmpDir: tc.value}}).SessionTmpRoot()
+		if tc.wantErr {
+			assert.Error(t, err, "value %q", tc.value)
+			continue
+		}
+		require.NoError(t, err, "value %q", tc.value)
+		assert.Equal(t, tc.want, root, "value %q", tc.value)
+	}
+}
+
 // TestClaudeTmpArchiveDir_LoadsFromConfigJSON: the setting round-trips
 // through config.json under its documented key, and an unset one is not
 // written.

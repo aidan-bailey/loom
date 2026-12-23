@@ -345,3 +345,18 @@ func TestConnect_ADaemonThatDidNotStartIsErrDidNotStart(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "the loom daemon did not start: it exited (exit status 1)")
 }
+
+// TestDaemonEnv_DropsASessionsTmpDir: a daemon started from inside a
+// session must not keep that session's temp dir as its own, since a kill
+// of the session removes it. The user's own TMPDIR stays.
+func TestDaemonEnv_DropsASessionsTmpDir(t *testing.T) {
+	assert.Equal(t, []string{"PATH=/bin"},
+		daemonEnv([]string{"PATH=/bin", "LOOM_SESSION_TMP=/d", "TMPDIR=/d", "CLAUDE_CODE_TMPDIR=/d"}))
+
+	assert.Equal(t, []string{"TMPDIR=/mine", "PATH=/bin", "CLAUDE_CODE_TMPDIR=/theirs"},
+		daemonEnv([]string{"TMPDIR=/mine", "LOOM_SESSION_TMP=/d", "PATH=/bin", "CLAUDE_CODE_TMPDIR=/theirs"}),
+		"a temp dir the session's shell set itself is the user's")
+
+	plain := []string{"PATH=/bin", "TMPDIR=/d", "CLAUDE_CODE_TMPDIR=/d"}
+	assert.Equal(t, plain, daemonEnv(plain), "no marker: nothing of loom's to drop")
+}

@@ -228,6 +228,14 @@ func (c *Config) SetScheduler(s SchedulerSettings) {
 	c.Settings.Scheduler = &block
 }
 
+// SessionTmpRoot returns SessionTmpDir with a leading ~ expanded, or ""
+// when it is unset; a value that is not absolute is an error.
+func (c *Config) SessionTmpRoot() (string, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Settings.SessionTmpRoot()
+}
+
 // ClaudeTmpArchiveRoot returns ClaudeTmpArchiveDir with a leading ~
 // expanded, or "" when it is unset. A value that is not absolute after
 // expansion is an error: the caller keeps the default location rather than

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/log"
+	"github.com/aidan-bailey/loom/session"
+	"github.com/aidan-bailey/loom/session/claudetmp"
 )
 
 // LogPath is globalDir's daemon log, which a client's errors point at.
@@ -27,8 +29,8 @@ func CrashLogPath(globalDir string) string {
 
 // spawn starts `loom serve` (this executable) for globalDir detached
 // (detach), so it outlives the terminal and the client that started it,
-// with no stdio and this process's environment, from which it resolves the
-// same global dir. It starts in the global dir, never the client's working
+// with no stdio and this process's environment (less a session's temp dir:
+// daemonEnv), from which it resolves the same global dir. It starts in the global dir, never the client's working
 // directory, which it would otherwise keep for its whole life (a worktree
 // removed later, a disk unmounted). It returns a channel that receives the
 // daemon's exit. A test seam: tests serve in process instead.
@@ -44,6 +46,7 @@ var spawn = func(globalDir string) (<-chan error, error) {
 	defer null.Close()
 	cmd := exec.Command(exe, "serve")
 	cmd.Dir = globalDir
+	cmd.Env = daemonEnv(os.Environ())
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = null, null, null
 	detach(cmd)
 	if err := cmd.Start(); err != nil {
@@ -52,6 +55,37 @@ var spawn = func(globalDir string) (<-chan error, error) {
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	return exited, nil
+}
+
+// daemonEnv is env as a daemon spawned from it should have it. A loom
+// command run inside a session carries that session's temp dir (the
+// session.EnvSessionTmp marker, with TMPDIR and CLAUDE_CODE_TMPDIR naming
+// the same dir), and a kill of the session removes it: a daemon that kept
+// it would write its own temp files, and look for every Claude's, in a
+// directory that is gone. So the marker goes, and each of the two
+// variables that still names the marked dir; one set to anything else is
+// the user's own and stays. Without the marker env comes back as it is.
+func daemonEnv(env []string) []string {
+	marker := session.EnvSessionTmp + "="
+	dir, marked := "", false
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, marker); ok {
+			dir, marked = v, true
+		}
+	}
+	if !marked {
+		return env
+	}
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		switch {
+		case strings.HasPrefix(kv, marker):
+		case kv == "TMPDIR="+dir, kv == claudetmp.EnvTmpDir+"="+dir:
+		default:
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // ErrNoDaemon: ConnectNoSpawn found no daemon holding the lock.

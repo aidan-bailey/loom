@@ -857,7 +857,9 @@ func (i *Instance) SetCreatedBy(name string) {
 // launchEnv snapshots the launch fields under one lock, so a concurrent
 // SetLaunchOptions can't tear them, and resolves the account's config dir.
 // When launching, an unregistered account on a Claude program is an error
-// (*MissingAccountError); otherwise it just yields no config dir.
+// (*MissingAccountError); otherwise it just yields no config dir. A launch
+// also makes the session's temp dir (ensureSessionTmp), after the account
+// resolved: a refused launch makes nothing.
 func (i *Instance) launchEnv(launching bool) (LaunchEnv, error) {
 	i.mu.RLock()
 	env := LaunchEnv{Program: i.program, HeadroomProxy: i.headroomProxy, CacheTTL1h: i.cacheTTL1h}
@@ -876,6 +878,9 @@ func (i *Instance) launchEnv(launching bool) (LaunchEnv, error) {
 		if _, err := account.EnsureOnboarded(dir); err != nil {
 			log.For("account").Warn("onboarding.mark_failed", "account", name, "err", err.Error())
 		}
+	}
+	if launching {
+		env.TmpDir = i.ensureSessionTmp()
 	}
 	return env, nil
 }

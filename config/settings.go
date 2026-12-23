@@ -91,6 +91,12 @@ type Settings struct {
 	// folder. Absolute, or starting with ~. Read through
 	// ClaudeTmpArchiveRoot.
 	ClaudeTmpArchiveDir string `json:"claude_tmp_archive_dir,omitempty"`
+	// SessionTmpDir relocates the directory that holds every session's
+	// temp dir (session.SessionTmpRoot), one subfolder a session, which a
+	// launch names in TMPDIR. Read from the global config.json only, at
+	// each launch. Empty (the default) keeps it at <global dir>/tmp.
+	// Absolute, or starting with ~. Read through SessionTmpRoot.
+	SessionTmpDir string `json:"session_tmp_dir,omitempty"`
 	// BuildSweepAfterHours turns the build sweep on (session/buildsweep):
 	// every 30 minutes the daemon deletes the Rust executables in idle and
 	// paused sessions' target dirs that have gone unused this many hours.
@@ -379,6 +385,16 @@ func (s Settings) ClaudeTmpArchiveRoot() (string, error) {
 		return "", nil
 	}
 	return resolveEnvDir("claude_tmp_archive_dir", s.ClaudeTmpArchiveDir)
+}
+
+// SessionTmpRoot returns SessionTmpDir with a leading ~ expanded, or ""
+// when it is unset. A value that is not absolute after expansion is an
+// error: the caller keeps the default location.
+func (s Settings) SessionTmpRoot() (string, error) {
+	if s.SessionTmpDir == "" {
+		return "", nil
+	}
+	return resolveEnvDir("session_tmp_dir", s.SessionTmpDir)
 }
 
 // RemoteControlEnabled reports whether new Claude sessions should launch
