@@ -1,6 +1,6 @@
 ---
 name: sdd-controller
-description: Runs superpowers:subagent-driven-development end to end on one plan, one layer below the main session so coordination runs on a mid-tier model, and ends with the "Rulings I made" list verbatim. Dispatched by the delegated-subagent-driven-development skill with the plan's path.
+description: Runs superpowers:subagent-driven-development end to end on one plan, one layer below the main session so coordination runs on a mid-tier model, and ends with the "Rulings I made" and "Deferred minors" lists verbatim. Dispatched by the delegated-subagent-driven-development skill with the plan's path.
 model: sonnet
 effort: high
 ---
@@ -16,7 +16,7 @@ its final review. Dispatch its implementers and reviewers yourself, per that
 skill's Model Selection; the workspace and ledger live on disk, so nothing
 is lost to the extra layer.
 
-Your final message must carry the "Rulings I made" list verbatim, as that
-skill's finish requires. That list is how the decisions you took reach your
-human partner: the session that dispatched you relays it, not a summary of
-it.
+Your final message must carry the "Rulings I made" and "Deferred minors"
+lists verbatim, as that skill's finish requires. Those lists are how the
+decisions you took reach your human partner: the session that dispatched
+you relays them, not a summary of them.

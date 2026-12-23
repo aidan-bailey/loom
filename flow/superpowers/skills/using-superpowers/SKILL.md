@@ -55,9 +55,9 @@ Claude Code allows nested subagents, so when your human partner asks for it,
 or has said the session model is too expensive to spend on coordination,
 run a whole plan's subagent-driven development one layer down with
 superpowers:delegated-subagent-driven-development and the plan's path. Its
-final message carries a "Rulings I made" list: relay that list to your human
-partner verbatim, never summarised; it is how the decisions taken on their
-behalf reach them.
+final message carries "Rulings I made" and "Deferred minors" lists: relay
+those lists to your human partner verbatim, never summarised; they are how
+the decisions taken on their behalf reach them.
 
 ## User Instructions
 

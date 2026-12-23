@@ -21,6 +21,10 @@ the final reviewer is the second pair of eyes.
 prove each step with a test you watched fail and then pass, and leave a
 record that survives your own forgetting.
 
+**Never on main:** if you are on `main` or `master`, your first action is
+to create a branch for this plan (see Setup). No commit of this plan lands
+on main unless your human partner explicitly asked for main.
+
 **Narration:** between tool calls, narrate at most one short line — the
 ledger and the tool results carry the record.
 
@@ -72,6 +76,9 @@ superpowers:using-git-worktrees to create one or verify the existing one.
 Never start implementation on a main/master branch without your human
 partner's explicit consent.
 
+Before your first edit, read
+[references/branch-guard.md](references/branch-guard.md) and follow it.
+
 Conversation memory does not survive compaction. An inline executor that
 loses its place re-implements tasks whose commits already exist — the same
 failure as a controller re-dispatching them, paid for in your own context.
@@ -86,7 +93,7 @@ and the new one resumes from the same ledger.
   `${CLAUDE_PLUGIN_ROOT}/skills/subagent-driven-development/scripts/`; run each
   from the working tree you're executing in.
 - Each plan owns a workspace: at skill start, run
-  `${CLAUDE_PLUGIN_ROOT}/skills/subagent-driven-development/scripts/sdd-workspace PLAN_FILE` — it
+  `bash ${CLAUDE_PLUGIN_ROOT}/skills/subagent-driven-development/scripts/sdd-workspace PLAN_FILE` — it
   prints the plan's git-ignored directory
   (`<repo-root>/.superpowers/sdd/<plan-basename>/`), home to every
   artifact for THIS plan: ledger, briefs, review packages. Another plan's
@@ -101,7 +108,8 @@ and the new one resumes from the same ledger.
 - Create the ledger with its identity as the first line:
   `# SDD ledger — plan: <plan file path>`.
 - `git clean -fdx` will destroy the workspace (it's git-ignored scratch);
-  if that happens, recover from `git log`.
+  if that happens, recover the completed tasks from `git log`. Rulings and
+  deferred minors are not in git: they are lost.
 
 Read the plan once, note its context and Global Constraints, and create a
 todo per task (TaskCreate/TaskUpdate, or TodoWrite where that is the tool
@@ -133,7 +141,7 @@ in the workspace and read its tail; read a brief, not the whole plan.
 
 ### 1. Take the task
 
-- Run `${CLAUDE_SKILL_DIR}/scripts/task-start PLAN_FILE N`. It prints the brief
+- Run `bash ${CLAUDE_SKILL_DIR}/scripts/task-start PLAN_FILE N`. It prints the brief
   path and BASE (the commit the task's range is cut from) in one call.
   Read the brief for every task, including ones you remember from setup:
   what you remember is a summary, the brief has the exact values,
@@ -176,7 +184,7 @@ in this session — not inferred from the diff looking right:
 - Every test the brief names exists and ran in this task, and you read
   the output.
 - The final test run for the task passed — `task-done` is that run, and
-  it writes the command and result into the ledger line.
+  it writes the command, exit status, summary line, and log filename into the ledger line.
 - Every `Expected:` line in the brief was compared against real output.
 - Every deviation from the brief has a `Ruling:` line in the ledger.
 
@@ -185,19 +193,26 @@ the claim. If any item is missing, the task is not complete: finish it.
 
 ### 4. Complete the task
 
-Run `${CLAUDE_SKILL_DIR}/scripts/task-done PLAN_FILE N BASE -- <test command>`
+Run `bash ${CLAUDE_SKILL_DIR}/scripts/task-done PLAN_FILE N BASE -- <test command>`
 with the test command the brief names for the whole task. It runs the
 tests, keeps the full output in the workspace, prints the tail, and — only
 if they pass — appends the completion line to the ledger:
 
-`Task <N>: complete (commits <base7>..<head7>, tests: <command> → <result>)`
+`Task <N>: complete (commits <base7>..<head7>, tests: <command> → exit 0 — <last line> (log: task-<N>-tests.log))`
 
 A failing run records nothing; the task is not complete. When it records,
 mark the todo complete and take the next task.
 
 ## Final Review
 
-Run `${CLAUDE_PLUGIN_ROOT}/skills/subagent-driven-development/scripts/review-package PLAN_FILE MERGE_BASE HEAD`
+Before the review package, finish the plan's closing sections. The last
+task's brief ends at the first plan-level heading after it (`task-brief`
+names it), so nothing from there on is in any brief. Read those sections
+and run every check they name, comparing each `Expected:` line; fix any
+failure like a failing step before building the package. Plan-authoring
+notes (self-review, execution handoff) are not steps.
+
+Run `bash ${CLAUDE_PLUGIN_ROOT}/skills/subagent-driven-development/scripts/review-package PLAN_FILE MERGE_BASE HEAD`
 (MERGE_BASE = the commit the branch started from, e.g.
 `git merge-base main HEAD`) and review from the file it prints.
 

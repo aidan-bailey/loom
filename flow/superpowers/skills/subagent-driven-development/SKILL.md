@@ -43,6 +43,9 @@ superpowers:using-git-worktrees to create one or verify the existing one.
 Never start implementation on a main/master branch without your human
 partner's explicit consent.
 
+Before you dispatch Task 1, read
+[references/branch-guard.md](references/branch-guard.md) and follow it.
+
 Conversation memory does not survive compaction. In real sessions,
 controllers that lost their place have re-dispatched entire completed task
 sequences — the single most expensive failure observed. Track progress in
@@ -60,11 +63,9 @@ a ledger file, not only in todos.
   else: it says whose ledger it is and where to resume.
 - Create the ledger with its identity as the first line:
   `# SDD ledger — plan: <plan file path>`.
-- The ledger is your recovery map: the commits it names exist in git even
-  when your context no longer remembers creating them. After compaction,
-  trust the ledger and `git log` over your own recollection.
 - `git clean -fdx` will destroy the workspace (it's git-ignored scratch); if
-  that happens, recover from `git log`.
+  that happens, recover the completed tasks from `git log`. Rulings and
+  deferred minors are not in git: they are lost.
 
 Read the plan once, note its context and Global Constraints, and create a
 todo per task (TaskCreate/TaskUpdate, or TodoWrite where that is the tool
@@ -139,7 +140,8 @@ Record BASE (`git rev-parse HEAD`) before dispatching — the review package
 and fix-round diffs need it.
 
 - **Task brief:** before dispatching an implementer, run
-  `bash ${CLAUDE_SKILL_DIR}/scripts/task-brief PLAN_FILE N` — it extracts the task's full text to a
+  `bash ${CLAUDE_SKILL_DIR}/scripts/task-brief PLAN_FILE N` — it writes the plan header (whose
+  Global Constraints bind every task) and the task's full text to a
   uniquely named file and prints the path. Compose the dispatch so the
   brief stays the single source of
   requirements. Your dispatch should contain: (1) one line on where this

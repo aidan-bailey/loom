@@ -4,7 +4,7 @@ Loom's copy of superpowers, specialised for Claude Code. Design:
 [`docs/superpowers/specs/2026-12-02-claude-specialised-superpowers-design.md`](../../docs/superpowers/specs/2026-12-02-claude-specialised-superpowers-design.md).
 
 - Upstream: https://github.com/obra/superpowers
-- Version: v7.0.2, commit `22f0b463e7a5e579904dd6211a520321035526f7`
+- Version: v7.1.0, commit `522986dabe61efd8bee711a6ffe30df679cf6195`
 - Prefix: `flow/superpowers`, a squashed `git subtree`
 
 ## Taking a release
@@ -13,7 +13,9 @@ Loom's copy of superpowers, specialised for Claude Code. Design:
 git subtree pull --prefix=flow/superpowers https://github.com/obra/superpowers <tag> --squash
 ```
 
-Keep each file deleted below deleted (a conflict on one is upstream changing it: `git rm` it again), then
+Keep each file deleted below deleted (a conflict on one is upstream changing it: `git rm` it again, and when it
+is a dispatch template or `claude-code-tools.md`, make upstream's change in the agent or skill that holds its
+text, as specialisations 3 and 9 name them), then
 check every specialisation below against what upstream changed, update the version above, and follow
 `docs/claude/updating-superpowers.md`.
 
@@ -27,8 +29,8 @@ Each change loom made to upstream, with the spec section that asks for it.
    `.claude-plugin/marketplace.json`, `hooks/hooks-cursor.json`, `hooks/run-hook.cmd`; the six non-Claude
    `skills/using-superpowers/references/*-tools.md`; upstream's project files (`AGENTS.md`, `.github/`,
    `CODE_OF_CONDUCT.md`, `.pre-commit-config.yaml`, `assets/`, `scripts/`, `docs/`); every test but
-   `tests/brainstorm-server/` (less `windows-lifecycle.test.sh`) and `tests/claude-code/test-sdd-workspace.sh`
-   and `test-executing-plans-scripts.sh`. `hooks/hooks.json` runs `session-start` with `"$BASH"` under `"shell": "bash"` (no PATH lookup,
+   `tests/brainstorm-server/` (less `windows-lifecycle.test.sh`) and `tests/claude-code/test-sdd-workspace.sh`,
+   `test-executing-plans-scripts.sh` and `test-worktree-finishing-mechanics.sh`. `hooks/hooks.json` runs `session-start` with `"$BASH"` under `"shell": "bash"` (no PATH lookup,
    as upstream's `run-hook.cmd` did), and the script emits Claude Code's output only. `using-superpowers`' platform list became a pointer to `claude-code-tools.md`;
    `writing-skills` and `executing-plans` lost their links to the removed references. The companion
    (`server.cjs`) reads its version from `.claude-plugin/plugin.json` instead of the Codex manifest, and
@@ -101,3 +103,19 @@ Each change loom made to upstream, with the spec section that asks for it.
     and it weighs a gap only the partner could close as important, since a plan's agents settle open questions from
     the design alone; plus a read-only line for its Bash. Unproven: `flow/PROVENANCE.md` holds the measurement that
     keeps or drops it.
+14. **v7.1.0's additions get the same treatment (2026-12-23).** The pull's conflicts were the files of 1, re-deleted
+    (with upstream's new `docs/releasing.md`), and text 3, 5, 6, 8 and 10 had changed. Its new
+    `tests/claude-code/test-worktree-finishing-mechanics.sh` is kept and runs in `flow/lib/test.sh`: it runs the
+    snippets of the two skills 8 changed, read from loom's copy. `hooks/session-start` stays a
+    bash script, since `hooks.json` starts it with `"$BASH"` (upstream's became POSIX `sh` for hosts without bash),
+    and takes upstream's escape functions (bash 4+'s substitutions, `replace_all` on 3.x), whose result its ledger
+    lines read from `using_superpowers_escaped` too. The implementer template's new opening (the brief starts with
+    the plan header) is in `agents/implementer.md`, and `claude-code-tools.md`'s second list to relay, "Deferred
+    minors", is in `agents/sdd-controller.md`, the delegated skill and using-superpowers. Executing-plans runs its
+    scripts with upstream's `bash` prefix on the substituted paths, and requesting-code-review's "Executing a plan?"
+    paragraph names the agent where upstream names the template. To stay under their 16,000 characters,
+    executing-plans' "Branch before your first edit" paragraph and its excuse row moved whole into its
+    `references/branch-guard.md` (as upstream moved SDD's), and SDD's "recovery map" ledger bullet into
+    `references/resuming.md`. using-git-worktrees' new base-commit check names `EnterWorktree`, which takes no
+    base ref and starts from the remote default branch unless the `worktree.baseRef` setting is `head`;
+    visual-companion.md drops upstream's new Cursor launch with the others.

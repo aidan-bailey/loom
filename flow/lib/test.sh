@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # lib/test.sh — loom's gate for flow's tools: every unit test in lib/, the
 # agent lint, then the upstream tests of loom's superpowers copy that still
-# apply (its SDD and executing-plans helper scripts, and its companion server,
+# apply (its SDD and executing-plans helper scripts, the shell snippets its
+# worktree and finishing skills give an agent, and its companion server,
 # which needs node and its ws dependency: SKIPPED without them). CI runs it
 # (.github/workflows/flow.yml), with the companion's dependency installed; run
 # it after changing flow/.
@@ -32,7 +33,8 @@ failed() {
   tail -n 40 "$out" | sed 's/^/  | /' >&2
   status=1
 }
-for script in "$sp"/claude-code/test-sdd-workspace.sh "$sp"/claude-code/test-executing-plans-scripts.sh; do
+for script in "$sp"/claude-code/test-sdd-workspace.sh "$sp"/claude-code/test-executing-plans-scripts.sh \
+  "$sp"/claude-code/test-worktree-finishing-mechanics.sh; do
   bash "$script" >"$out" 2>&1 || failed "$script"
 done
 companion="$sp/brainstorm-server"

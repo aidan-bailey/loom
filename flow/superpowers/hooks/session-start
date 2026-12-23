@@ -6,7 +6,7 @@
 # in the project's repository (a plan's workspace is deleted when it
 # finishes), since a compacted session has forgotten it was running one.
 
-set -euo pipefail
+set -eu
 
 # The plugin root, from $0 with no dirname: a SessionStart:startup hook can run
 # with a broken or empty PATH (anthropics/claude-code#43127) before any
@@ -18,14 +18,41 @@ case "$0" in
 esac
 PLUGIN_ROOT="${SCRIPT_DIR}/.."
 
+nl='
+'
+tab='	'
+if [ -n "${BASH_VERSION:-}" ]; then
+  # shellcheck disable=SC3045 # bash builtin avoids a subshell fork (#2081)
+  printf -v cr '\r'
+else
+  cr=$(printf '\r' 2>/dev/null || true)
+fi
+
 # Read using-superpowers with the read builtin. read returns 1 at end of file,
 # hence || true; the loop drops trailing newlines.
 skill_md="${PLUGIN_ROOT}/skills/using-superpowers/SKILL.md"
 using_superpowers_content="Error reading using-superpowers skill"
 if [ -r "$skill_md" ]; then
-  IFS= read -r -d '' using_superpowers_content < "$skill_md" || true
-  while [[ $using_superpowers_content == *$'\n' ]]; do
-    using_superpowers_content="${using_superpowers_content%$'\n'}"
+  if [ -n "${BASH_VERSION:-}" ]; then
+    # shellcheck disable=SC3045 # bash builtin reads the whole file in one call
+    IFS= read -r -d '' using_superpowers_content < "$skill_md" || true
+  else
+    using_superpowers_content=""
+    first_line=1
+    while IFS= read -r line || [ -n "$line" ]; do
+      if [ "$first_line" -eq 1 ]; then
+        using_superpowers_content=$line
+        first_line=0
+      else
+        using_superpowers_content="${using_superpowers_content}${nl}${line}"
+      fi
+    done < "$skill_md"
+  fi
+  while :; do
+    case "$using_superpowers_content" in
+      *"$nl") using_superpowers_content=${using_superpowers_content%"$nl"} ;;
+      *) break ;;
+    esac
   done
 fi
 
@@ -37,22 +64,58 @@ if [[ $input =~ \"source\"[[:space:]]*:[[:space:]]*\"([a-z]+)\" ]]; then
   source="${BASH_REMATCH[1]}"
 fi
 
-# Escape a string for JSON embedding with bash parameter substitution, into
-# escaped (no subshell).
-escape_for_json() {
-    local s="$1"
-    s="${s//\\/\\\\}"
-    s="${s//\"/\\\"}"
-    s="${s//$'\n'/\\n}"
-    s="${s//$'\r'/\\r}"
-    s="${s//$'\t'/\\t}"
-    escaped="$s"
-}
+# Escape string for JSON embedding without a $(...) subshell. The result is
+# left in using_superpowers_escaped, for the ledger lines below too.
+case "${BASH_VERSION:-}" in
+  [4-9].*|[1-9][0-9].*)
+    # Fast C-level passes on bash 4+ (Linux and Git Bash on Windows).
+    # Stock macOS /bin/bash is 3.2, whose pat_subst is quadratic on
+    # multibyte strings, so 3.x uses replace_all below.
+    # shellcheck disable=SC3060
+    escape_for_json() {
+      s=$1
+      s="${s//\\/\\\\}"
+      s="${s//\"/\\\"}"
+      [ -z "$cr" ] || s="${s//"$cr"/\\r}"
+      s="${s//"$nl"/\\n}"
+      s="${s//"$tab"/\\t}"
+      using_superpowers_escaped=$s
+    }
+    ;;
+  *)
+    replace_all() {
+      rest=$1
+      out=""
+      while :; do
+        case "$rest" in
+          *"$2"*)
+            out="${out}${rest%%"$2"*}$3"
+            rest=${rest#*"$2"}
+            ;;
+          *)
+            escaped="${out}${rest}"
+            break
+            ;;
+        esac
+      done
+    }
+
+    escape_for_json() {
+      escaped=$1
+      replace_all "$escaped" '\' '\\'
+      replace_all "$escaped" '"' '\"'
+      [ -z "$cr" ] || replace_all "$escaped" "$cr" '\r'
+      replace_all "$escaped" "$nl" '\n'
+      replace_all "$escaped" "$tab" '\t'
+      using_superpowers_escaped=$escaped
+    }
+    ;;
+esac
 
 session_context=""
 if [[ $source != resume ]]; then
   escape_for_json "$using_superpowers_content"
-  session_context="<EXTREMELY_IMPORTANT>\nYou have superpowers.\n\n**Below is the full content of your 'superpowers:using-superpowers' skill - your introduction to using skills. For all other skills, use the 'Skill' tool:**\n\n${escaped}\n</EXTREMELY_IMPORTANT>"
+  session_context="<EXTREMELY_IMPORTANT>\nYou have superpowers.\n\n**Below is the full content of your 'superpowers:using-superpowers' skill - your introduction to using skills. For all other skills, use the 'Skill' tool:**\n\n${using_superpowers_escaped}\n</EXTREMELY_IMPORTANT>"
 fi
 
 # The in-flight ledgers, on compact and resume. No git (a broken PATH, or a
@@ -82,7 +145,7 @@ if [[ -n $ledger_lines ]]; then
   if [[ -n $session_context ]]; then
     session_context+="\n\n"
   fi
-  session_context+="$escaped"
+  session_context+="$using_superpowers_escaped"
 fi
 if [[ -z $session_context ]]; then
   exit 0

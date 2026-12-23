@@ -24,7 +24,7 @@ theme system and embedded as a workbench panel.
 
 ## Vendored code: superpowers
 
-`flow/superpowers/` is [obra/superpowers](https://github.com/obra/superpowers) v7.0.2 (commit `22f0b463`),
+`flow/superpowers/` is [obra/superpowers](https://github.com/obra/superpowers) v7.1.0 (commit `522986da`),
 © Jesse Vincent, distributed under the MIT License (its `LICENSE` ships beside it). Loom modified it to run
 under Claude Code only, inside loom; `flow/superpowers/UPSTREAM.md` lists every change.
 

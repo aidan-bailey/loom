@@ -19,5 +19,6 @@ workspace and ledger live on disk, so nothing is lost to the extra layer.
 This is for a whole plan only. Nesting a single task's dispatch buys nothing
 and adds a seat.
 
-End with the "Rulings I made" list verbatim, as that skill's finish
-requires: the session you report to relays it, not a summary of it.
+End with the "Rulings I made" and "Deferred minors" lists verbatim, as that
+skill's finish requires: the session you report to relays them, not a
+summary of them.

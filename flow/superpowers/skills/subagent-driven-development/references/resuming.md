@@ -10,3 +10,7 @@ resume the loop at the next round. A ledger whose first line names a
 different plan file — or a stray ledger at the old flat path
 `.superpowers/sdd/progress.md` — is another plan's progress: leave it in
 place and start your own, fresh.
+
+The ledger is your recovery map: the commits it names exist in git even
+when your context no longer remembers creating them. After compaction,
+trust the ledger and `git log` over your own recollection.
