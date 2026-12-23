@@ -174,7 +174,7 @@ func (m *Model) workspaceRemoteFor(cwd string) (WorkspaceRemote, bool) {
 	return copyWorkspaceRemote(w), true
 }
 
-// remoteNewerWarning is submitJob's warning when remote.json is from a newer
+// remoteNewerWarning is submitRouted's warning when remote.json is from a newer
 // loom: its settings can't be read, so a build job that isn't forced local
 // runs locally, whatever its workspace has.
 const remoteNewerWarning = "remote.json is from a newer loom; running locally"

@@ -642,9 +642,8 @@ func TestJobQueue_NotifyJobRefusesAnUnwantedMessage(t *testing.T) {
 	assert.True(t, wqRecord(t, m, 15).Notify)
 }
 
-// Nobody is waiting for it, so nothing keeps the record of a job whose message
-// is unwanted: it is written whole, and a daemon that reads it back still
-// sends none.
+// That a job's message is unwanted is saved with the job as it is submitted, a
+// job of no session's included, and a daemon that loads the queue keeps it.
 func TestJobQueue_AnUnwantedMessageSurvivesARestart(t *testing.T) {
 	dir := t.TempDir()
 	m := wqModelAt(t, dir)
