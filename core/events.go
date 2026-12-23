@@ -217,6 +217,19 @@ type ViewsChanged struct {
 
 func (ViewsChanged) coreEvent() {}
 
+// JobRoute is where a submission's result goes, as the submitter reads it:
+// "" from a daemon that doesn't say, or when no message was asked for.
+type JobRoute string
+
+// The routes of a job's result.
+const (
+	RouteAgent   JobRoute = "agent"   // back to the subagent in the view's Agent
+	RouteMain    JobRoute = "main"    // to the main conversation, which submitted it
+	RouteUnknown JobRoute = "unknown" // to the main conversation, since loom can't tell who did, or its mod can't send to the subagent
+	RouteNone    JobRoute = "none"    // nowhere: the submitter takes no messages
+	RouteNoMod   JobRoute = "no-mod"  // nowhere now: the session's mod isn't connected
+)
+
 // Reply answers a request made with a ReqID: at once when the request is
 // refused, when it finishes for a long operation. ID names the instance it
 // concerns (for Create the new one, for Recover the adopted one). Err is
@@ -229,17 +242,20 @@ func (ViewsChanged) coreEvent() {}
 // warning. The notices the TUI shows for an operation are emitted as usual;
 // the Reply is for the requester that waits on it.
 type Reply struct {
-	Req     ReqID
-	ID      InstanceID
-	Err     error
-	Notice  error
-	Issue   github.Issue
-	Turns   transcript.Page
-	Diff    git.Patch
-	Mockup  mockup.Page
-	JobLog  sched.LogRead
-	Sweep   buildsweep.Report
-	Job     sched.JobID
+	Req    ReqID
+	ID     InstanceID
+	Err    error
+	Notice error
+	Issue  github.Issue
+	Turns  transcript.Page
+	Diff   git.Patch
+	Mockup mockup.Page
+	JobLog sched.LogRead
+	Sweep  buildsweep.Report
+	Job    sched.JobID
+	// Route is where SubmitJob's job sends its result; empty on every other
+	// reply and on a refusal.
+	Route   JobRoute
 	Beliefs sched.BeliefsPage
 	Agent   AgentPage
 	// Note is the note FileFeedback filed.

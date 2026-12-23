@@ -67,7 +67,7 @@ The root's `serve.go` finds the tmux server (`TmuxServer`), runs the nesting gua
 
 `Connect` (`connect.go`), the TUI's side:
 - makes the global dir (a first launch with a new `LOOM_GLOBAL_DIR`, or `LOOM_HOME` and no `~/.loom`, has none, and the spawn starts the daemon in it);
-- reads the record and dials, or spawns `os.Executable() serve` detached (`spawn`: `Setsid` on Unix, `DETACHED_PROCESS` on Windows; stdio to `/dev/null`; the global dir as its working directory, never the client's, which it would keep for its whole life; the client's environment), backing off until a daemon answers;
+- reads the record and dials, or spawns `os.Executable() serve` detached (`spawn`: `Setsid` on Unix, `DETACHED_PROCESS` on Windows; stdio to `/dev/null`; the global dir as its working directory, never the client's, which it would keep for its whole life; the client's environment less what says which flow, job or session the client belongs to, `clientMarks`), backing off until a daemon answers;
 - waits past its timeout (`connectTimeout`, in the root) up to `bootTimeout` for a live daemon still booting (a boot relaunches every dead agent before it listens);
 - starts another (up to `maxSpawns`) when the one it started stood down for a daemon that has gone since;
 - quotes what a daemon that exited early added to `serve.log` and `serve-crash.log` (`LogPath`, `CrashLogPath`).

@@ -77,13 +77,15 @@ func JobViewOf(dir string, r sched.Record) JobView {
 	return jv
 }
 
-// ChainLines is one line for each job whose result was folded into v's,
-// nearest first: how long it took and where its log is. job finds a job by
-// ID. A job's result was folded into the next one's when that one was held
-// after it and then released (its Ready is after its Submitted); one that had
-// ended before the next was submitted sent its own message, so the walk ends
-// there. A job no longer listed is said and ends the walk, and so does the
-// chainListed-th line.
+// ChainLines is one line for each job that ran before v in its chain, nearest
+// first: how long it took and where its log is. job finds a job by ID. A job
+// ran before the next one when that one was held after it and then released
+// (its Ready is after its Submitted); one that had ended before the next was
+// submitted held nothing up, so the walk ends there. Its result may come with
+// v's message alone, or its submitter may have been told of it already, when
+// no later job's message goes to the same agent (settleChain): it gets its
+// line either way. A job no longer listed is said and ends the walk, and so
+// does the chainListed-th line.
 func ChainLines(v JobView, job func(sched.JobID) (JobView, bool)) []string {
 	var lines []string
 	for v.After != 0 && v.Ready.After(v.Submitted) {

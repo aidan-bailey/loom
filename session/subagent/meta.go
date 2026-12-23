@@ -3,6 +3,7 @@ package subagent
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -72,6 +73,33 @@ func SubagentsDir(transcriptPath string) string {
 		return ""
 	}
 	return filepath.Join(strings.TrimSuffix(transcriptPath, ".jsonl"), "subagents")
+}
+
+// WorkflowAgent reports whether agentID is one that a Claude Code workflow
+// runs in the session whose transcript is at transcriptPath: Claude keeps such
+// an agent's transcript and sidecar in a folder per run,
+// <SubagentsDir>/workflows/<run>/agent-<id>.jsonl and .meta.json, and either
+// one says so. No message can reach such an agent. It is false when either
+// argument is empty, when agentID could escape the folder, and when the
+// folders can't be read.
+func WorkflowAgent(transcriptPath, agentID string) bool {
+	dir := SubagentsDir(transcriptPath)
+	if dir == "" || !ValidAgentID(agentID) {
+		return false
+	}
+	runs := filepath.Join(dir, "workflows")
+	entries, err := os.ReadDir(runs)
+	if err != nil {
+		return false
+	}
+	for _, run := range entries {
+		for _, ext := range []string{".jsonl", ".meta.json"} {
+			if _, err := os.Stat(filepath.Join(runs, run.Name(), "agent-"+agentID+ext)); err == nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // MetaPath returns where Claude writes agentID's sidecar for the session

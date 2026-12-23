@@ -114,3 +114,33 @@ func TestParseMeta_LinkFields(t *testing.T) {
 	assert.Empty(t, m.ToolUseID)
 	assert.Nil(t, m.Finished, "an absent key is nil, not false")
 }
+
+// A workflow's agent has its files under subagents/workflows/<run>; a plain
+// subagent's are in subagents itself, and one with no files is no workflow's.
+func TestWorkflowAgent(t *testing.T) {
+	root := t.TempDir()
+	transcript := filepath.Join(root, "sess.jsonl")
+	put := func(parts ...string) {
+		path := filepath.Join(append([]string{root, "sess", "subagents"}, parts...)...)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+	}
+	assert.False(t, WorkflowAgent(transcript, "a1"), "no folder at all")
+
+	put("agent-plain.jsonl")
+	put("agent-plain.meta.json")
+	assert.False(t, WorkflowAgent(transcript, "plain"), "no workflow has run")
+
+	put("workflows", "wf_1", "journal.jsonl")
+	put("workflows", "wf_1", "agent-log.jsonl")
+	put("workflows", "wf_2", "agent-meta.meta.json")
+	put("workflows", "agent-stray.jsonl")
+	for id, want := range map[string]bool{
+		"log": true, "meta": true, // either file is enough, in any run's folder
+		"plain": false, "gone": false, "stray": false,
+		"": false, "*": false, "../wf_1/agent-log": false,
+	} {
+		assert.Equal(t, want, WorkflowAgent(transcript, id), "%q", id)
+	}
+	assert.False(t, WorkflowAgent("", "log"))
+}

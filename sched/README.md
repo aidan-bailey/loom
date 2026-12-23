@@ -5,7 +5,7 @@ The work scheduler's package. This file covers the logic half: the job types, th
 ## Files
 
 - `doc.go` — the package comment.
-- `job.go` — `JobID`, `State` (with `Held`, `State.Finished` and `State.Waiting`), `Claim`, `Caps`, `Need`, `Host`, `Policy`, `Notice` (with `NoticeCarried`), `Record` (with `Record.QueuedSince` and `Record.Remote`), `Exit` and `Submit`, with `Claim.Need`, `Submit.Validate`, `CheckClaim`, the placements `PlaceLocal` and `PlaceRemote`, `MaxRemoteEnv` and `ValidEnvName`.
+- `job.go` — `JobID`, `State` (with `Held`, `State.Finished` and `State.Waiting`), `Claim`, `Caps`, `Need`, `Host`, `Policy`, `Notice` (with `NoticeCarried` and `NoticeUnwanted`), `Record` (with `Record.QueuedSince` and `Record.Remote`), `Exit`, `Caller` and `Submit`, with `Claim.Need`, `Submit.Validate`, `CheckClaim`, the placements `PlaceLocal` and `PlaceRemote`, `MaxRemoteEnv`, `MaxCallerBytes` and `ValidEnvName`.
 - `policy.go` — `Resolve`: a `config.SchedulerSettings` and a `Host` in, a `Policy` or an error out.
 - `admit.go` — `Admit` and its `Decision`.
 - `remote.go` — `RemotePick` and `PickRemote`: which queued remote-eligible jobs go to which idle workers.

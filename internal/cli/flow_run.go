@@ -35,7 +35,7 @@ var engineArgv = func(id string) ([]string, error) {
 }
 
 // envFlowRun marks the jobs a run submits (planning amendment 1).
-const envFlowRun = "LOOM_FLOW_RUN"
+const envFlowRun = flow.EnvRun
 
 func newFlowRunCmd() *cobra.Command {
 	cmd := &cobra.Command{

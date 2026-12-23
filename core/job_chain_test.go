@@ -52,7 +52,7 @@ func TestChainLines(t *testing.T) {
 		jobs []sched.Record
 		want []string
 	}{
-		{"each job folded into the next, nearest first", []sched.Record{first, second, third}, []string{line15, line14}},
+		{"each job before it, nearest first", []sched.Record{first, second, third}, []string{line15, line14}},
 		{"a job that has left the list is said, and nothing after the gap", []sched.Record{wqReleased(13, 0, "setup", time.Second), second, third},
 			[]string{line15, "Job 14, which came before it, is no longer listed."}},
 		{"a job after none", []sched.Record{with(third, func(r *sched.Record) { r.After = 0 })}, nil},

@@ -494,6 +494,10 @@ name, an agent's own dispatches report back to it. So dispatch an agent that
 dispatches others without a name, and message it by the agent id the launch
 returns. A teammate can't name its own dispatches either.
 
+Give no dispatch a name: a teammate also starts without the skills its
+definition preloads (`flow:habits` for the developers), and nothing wakes it
+when a background command of its own ends.
+
 If a dispatch goes quiet, suspect the agent before the channel: check `ps`
 and `git log`.
 

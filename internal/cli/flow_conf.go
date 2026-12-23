@@ -295,7 +295,10 @@ func cutDescription(s string) string {
 }
 
 // submitFlowJob submits sub. Tests replace it to refuse one.
-var submitFlowJob = func(d *client, sub sched.Submit) (sched.JobID, error) { return d.submitJob(sub) }
+var submitFlowJob = func(d *client, sub sched.Submit) (sched.JobID, error) {
+	id, _, err := d.submitJob(sub)
+	return id, err
+}
 
 // cancelJobs asks the daemon to cancel ids, the last first, so a held job
 // is cancelled before the job it runs after. Each refusal is said on

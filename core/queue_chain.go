@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -115,15 +116,19 @@ func cascadeReason(root sched.Record) string {
 }
 
 // settleChain does what rec's end does to the jobs held after it, and sends
-// rec's message (spec §5.3–§5.5). Done, it releases them, and its message
-// goes with theirs (carried); any other end cancels them down the chain, and
-// one message per branch says so. With none held after it, rec's message
-// goes as it always did.
+// rec's message (spec §5.3–§5.5). Done, it releases them, and its message goes
+// with the messages of those that go to the same agent (carried); with none
+// such it sends its own, or its submitter would never hear. Any other end
+// cancels them down the chain, and each agent with a message due hears once a
+// branch (sendCascadeNotices). With none held after it, rec's message goes as
+// it always did.
 func (m *Model) settleChain(rec sched.Record) {
 	now := time.Now()
 	if rec.State == sched.Done {
-		if released := m.releaseDependents(rec, now); len(released) > 0 {
-			m.carry(rec.ID, released)
+		released := m.releaseDependents(rec, now)
+		by := slices.DeleteFunc(released, func(id sched.JobID) bool { return !carries(m.queue.store.Jobs[m.queue.index(id)], rec) })
+		if len(by) > 0 {
+			m.carry(rec.ID, by)
 			return
 		}
 		m.sendJobNotice(rec)
@@ -188,8 +193,24 @@ func wantsNotice(rec sched.Record) bool {
 	return rec.Notify && rec.Owner != 0 && rec.Notice == sched.NoticeNone
 }
 
+// recipient is whom a job's message goes to: its owner, and the subagent of it
+// that submitted the job ("" for the main conversation, or unknown).
+type recipient struct {
+	owner uint64
+	agent string
+}
+
+func recipientOf(rec sched.Record) recipient { return recipient{rec.Owner, rec.Agent} }
+
+// carries reports whether by's message can report rec's result: by sends one,
+// and it goes to rec's recipient.
+func carries(by, rec sched.Record) bool {
+	return wantsNotice(by) && recipientOf(by) == recipientOf(rec)
+}
+
 // carry records that job id's message goes with the messages of the jobs by
-// (spec §5.5), when it would send one. The settle's save writes it.
+// (spec §5.5), each of which goes to the same recipient, when it would send
+// one. The settle's save writes it.
 func (m *Model) carry(id sched.JobID, by []sched.JobID) {
 	q := m.queue
 	i := q.index(id)
@@ -213,11 +234,12 @@ func jobsPossessive(ids []sched.JobID) string {
 }
 
 // sendCascadeNotices sends the messages of the cascade root's end set off
-// (spec §5.5), one per branch, each carrying root's log. root sends its own
-// when it notifies, with a line naming every job the cascade cancelled, each
-// of which it then carries. Otherwise each job the cascade cancelled that
-// notifies sends one, naming root's end and the jobs below it, unless a job
-// above it already does, which then carries it.
+// (spec §5.5), each carrying root's log: one per recipient and branch. root
+// sends its own when it notifies, with a line naming every job the cascade
+// cancelled. Each of those that notifies sends one too, naming root's end and
+// the jobs below it, unless a job above it already does to the same recipient,
+// which then carries it. So a chain of one agent's jobs is one message, and in
+// a chain of several agents' each hears of its own.
 func (m *Model) sendCascadeNotices(root sched.Record, links []chainLink) {
 	q := m.queue
 	parent := make(map[sched.JobID]sched.JobID, len(links))
@@ -238,28 +260,27 @@ func (m *Model) sendCascadeNotices(root sched.Record, links []chainLink) {
 		slices.Sort(out)
 		return out
 	}
-	reporter := map[sched.JobID]sched.JobID{}
+	// reporters is, for each job, who above it or itself sends a message, by
+	// recipient. A job shares its parent's map unless it adds itself.
+	reporters := map[sched.JobID]map[recipient]sched.JobID{}
 	if wantsNotice(root) {
-		reporter[root.ID] = root.ID
-	}
-	for _, l := range links {
-		if rep := reporter[l.after]; rep != 0 {
-			reporter[l.id] = rep
-			m.carry(l.id, []sched.JobID{rep})
-			continue
-		}
-		if wantsNotice(q.store.Jobs[q.index(l.id)]) {
-			reporter[l.id] = l.id
-		}
-	}
-	if reporter[root.ID] == root.ID {
+		reporters[root.ID] = map[recipient]sched.JobID{recipientOf(root): root.ID}
 		m.sendNotice(root, m.jobHead(root)+"\n"+m.cancelledLine(below(root.ID)), root.ID)
 	}
 	for _, l := range links {
-		if reporter[l.id] != l.id {
+		rec := q.store.Jobs[q.index(l.id)]
+		above := reporters[l.after]
+		reporters[l.id] = above
+		if !wantsNotice(rec) {
 			continue
 		}
-		rec := q.store.Jobs[q.index(l.id)]
+		if rep, ok := above[recipientOf(rec)]; ok {
+			m.carry(l.id, []sched.JobID{rep})
+			continue
+		}
+		own := map[recipient]sched.JobID{recipientOf(rec): l.id}
+		maps.Copy(own, above)
+		reporters[l.id] = own
 		head := fmt.Sprintf("[loom] job %d %q was cancelled because job %d %q %s.", rec.ID, rec.Description, root.ID, root.Description, endedHow(root))
 		if under := below(l.id); len(under) > 0 {
 			head += "\n" + m.cancelledLine(under)

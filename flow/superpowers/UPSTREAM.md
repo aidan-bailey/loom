@@ -59,11 +59,23 @@ Each change loom made to upstream, with the spec section that asks for it.
    through `${CLAUDE_SKILL_DIR}`. `allowed-tools` is not added: whether it accepts a substituted path can't be
    checked without a live session.
 6. **Claude Code's tools by name, no other-harness branches (spec §5.2).** Todos name TaskCreate/TaskUpdate or
-   TodoWrite (the ledger alone with neither); SDD dispatches its implementer as `task-<N>-impl`, ledgers the
-   name, and its fix loop resumes it with SendMessage; SDD's waiting paragraph says results arrive as task
+   TodoWrite (the ledger alone with neither); SDD's waiting paragraph says results arrive as task
    notifications (ListAgents when one seems lost) instead of bounded waits; the "no subagent tool" branches
    (SDD's When-to-Use node, executing-plans' description and When-to-Use bullet and graph label, SDD's
-   "without bash" fallback) are gone.
+   "without bash" fallback) are gone. SDD gives no dispatch a name: with agent teams on, a named agent loses
+   its preloaded skills and wakes only the main session, and a name doesn't resume an agent after a restart
+   (until 2026-12-23 loom named its implementer `task-<N>-impl`). As upstream does, it records the
+   implementer's agent identity from the dispatch result and resumes that agent: here its ID, ledgered as
+   `Task <N>: implementer <ID>`, with SendMessage. `fix-loop.md` resumes the last ID the ledger records for the
+   task, and falls back to a fresh implementer, ledgered with its round
+   (`Task <N>: implementer <ID> (round <R>)`), where that ID can't be resumed (the ledger is from another
+   session), where upstream's fallback is for a harness that can't message a live subagent. `resuming.md` has a task whose last line is that ID checked before it is dispatched again, and
+   where that line ends in a round it goes on with the fix loop instead. `handling-reports.md` holds that an
+   implementer which only waits for a work-queue job has not reported, and that a job's message which comes to
+   the controller, or an implementer silent after its job's end, has the controller send it the result. SDD
+   opens that file for a report with no status too (`Any other status, or none`), since such a report gives
+   none: the file has the controller ask for the status, but for a report that says only that nothing has
+   changed, after which the last report stands.
 7. **SDD and executing-plans fit the compaction cut with room (spec §4.1).** SDD's "When to Use" and "The
    Process" moved whole into `references/when-to-use.md` and `references/process.md`, and executing-plans'
    "The Process" into `references/process.md`, each with a pointer where it stood; both skills are under 16,000
@@ -77,6 +89,9 @@ Each change loom made to upstream, with the spec section that asks for it.
    forked skill (`context: fork`, `agent: superpowers:sdd-controller`, the plan as its argument) carrying
    `claude-code-tools.md`'s "controller one layer down" option, which using-superpowers now names in place of
    the pointer to that file (deleted), with the rule to relay the rulings list verbatim.
+   `agents/sdd-controller.md` also says to give no dispatch a name (2026-12-23): the controller is itself a
+   subagent, so with agent teams on a named agent's end never reaches it and it sleeps until someone messages
+   it; the agent says it too because a compaction may cut SDD's rule.
 10. **The companion, diagnosis and skill writing speak Claude Code (spec §7.2–§7.4).** visual-companion.md keeps
     only Claude Code's launch and adds a Monitor on `$STATE_DIR/events` so a browser click wakes the session;
     diagnosing-superpowers names Claude Code's history paths (`session-discovery.md`) and the current session's

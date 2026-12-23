@@ -62,6 +62,7 @@ func TestDroppable(t *testing.T) {
 		{"a message sent", jobs{owed(func(r *sched.Record) { r.Notice = sched.NoticeSent }), wqOld(2, 0)}, ids{1}},
 		{"a message carried", jobs{owed(func(r *sched.Record) { r.Notice = sched.NoticeCarried }), wqOld(2, 0)}, ids{1}},
 		{"a message given up", jobs{owed(func(r *sched.Record) { r.Notice = sched.NoticeUndelivered }), wqOld(2, 0)}, ids{1}},
+		{"a message its submitter doesn't want", jobs{owed(func(r *sched.Record) { r.Notify, r.Notice = false, sched.NoticeUnwanted }), wqOld(2, 0)}, ids{1}},
 		{"no owner to tell", jobs{owed(func(r *sched.Record) { r.Owner = 0 }), wqOld(2, 0)}, ids{1}},
 		{"no message asked for", jobs{owed(func(r *sched.Record) { r.Notify = false }), wqOld(2, 0)}, ids{1}},
 

@@ -314,12 +314,12 @@ func TestQueueLadder_ARequeuedJobIsNoStarvingHeadAtOnce(t *testing.T) {
 // one dropped by mistake loses what the job is (a flow run's mark lets its
 // owner's pause cancel it, a lost key lets a resent gate queue twice).
 var (
-	requeueKept = []string{"ID", "Order", "Owner", "Agent", "Description", "Argv", "Cwd", "Notify", "Tail", "Submitted",
+	requeueKept = []string{"ID", "Order", "Owner", "Agent", "Description", "Argv", "Cwd", "Notify", "Notice", "NoticeWhy", "Tail", "Submitted",
 		"Asked", "Signature", "Checkout", "Unsized", "Sources", "Learned", "FamilyRuns", "AboveCap", "BelowKB", "AgentWhy",
 		"After", "Ready", "NoRequeue", "Kind", "AccountKey", "Run", "Locks", "Key", "Placement", "RemoteNote", "RemoteEnv", "RemoteForced"}
 	requeueSet   = []string{"Claim", "State", "Attempt", "Requeues", "LastRequeue", "GaveBack", "NoBorrow", "Requeued"}
-	requeueReset = []string{"Started", "Ended", "PID", "Exit", "Failure", "PeakRSSKB", "CancelReason", "SignalledAt", "Notice",
-		"NoticeWhy", "Sizing", "Adopted", "Spare", "Explored", "HoldBroke", "Unit", "Cgroup", "Uncontained", "Rung", "RungAt",
+	requeueReset = []string{"Started", "Ended", "PID", "Exit", "Failure", "PeakRSSKB", "CancelReason", "SignalledAt",
+		"Sizing", "Adopted", "Spare", "Explored", "HoldBroke", "Unit", "Cgroup", "Uncontained", "Rung", "RungAt",
 		"Laddered", "Requeue", "Starved", "Borrower", "LentAt", "LentSecs", "GivingBack", "Forced", "Parked", "Unparked",
 		"PausedAt", "PausedSecs", "PauseReclaimed", "Control", "ControlErr", "Worker", "RemoteCommit", "RemoteBundle", "RemoteStarted"}
 )
