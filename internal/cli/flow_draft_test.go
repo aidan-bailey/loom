@@ -363,7 +363,7 @@ func denySavesAfterSubmit(t *testing.T, dir string) {
 	}
 	old := submitFlowJob
 	submitFlowJob = func(d *client, sub sched.Submit) (sched.JobID, error) {
-		id, err := d.submitJob(sub)
+		id, err := old(d, sub)
 		_ = os.Chmod(dir, 0o500)
 		return id, err
 	}

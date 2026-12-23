@@ -1092,7 +1092,7 @@ func TestJobRun_AnInterruptWhileTheJobWaitsNamesTheCancel(t *testing.T) {
 			"loom: job 3 is still held; a message will bring its result (loom job wait 3 follows it again, loom job cancel 3 cancels it)\n"},
 		{"wait for a queued job", "loom: job 2 queued (1st in line, 1 running)\n",
 			[]string{"wait", "2"}, 2, sched.Queued,
-			"loom: job 2 is still queued; a message will bring its result to whoever submitted it (loom job wait 2 follows it again)\n"},
+			"loom: job 2 is still queued; a message will bring its result to the main conversation of the session that submitted it (loom job wait 2 follows it again)\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFollower(t).start(tc.args...)
@@ -1255,6 +1255,75 @@ func TestJobRun_AnInterruptBeforeTheFirstViewAsksForAMessage(t *testing.T) {
 	assert.Equal(t, "loom: job 1 continues (loom job wait 1 follows it again)\n", errOut.String(), "from a plain shell there is nobody to message")
 }
 
+// sentClient is editedClient whose requests the test can read, as the wire
+// has them.
+func sentClient(t *testing.T, d *testDaemon, edit func([]byte) ([]byte, bool)) (c *client, errOut *bytes.Buffer, sent *liveBuffer) {
+	t.Helper()
+	a, b := net.Pipe()
+	d.srv.Serve(a)
+	sent = &liveBuffer{}
+	rc, err := rpc.Dial(&frameEdit{ReadWriteCloser: writeTap{ReadWriteCloser: b, to: sent}, edit: edit})
+	require.NoError(t, err)
+	t.Cleanup(func() { rc.Close() })
+	errOut = &bytes.Buffer{}
+	return &client{Client: rc, errOut: errOut, ctx: context.Background()}, errOut, sent
+}
+
+// writeTap is a connection whose writes are copied to to.
+type writeTap struct {
+	io.ReadWriteCloser
+	to io.Writer
+}
+
+func (w writeTap) Write(p []byte) (int, error) {
+	_, _ = w.to.Write(p)
+	return w.ReadWriteCloser.Write(p)
+}
+
+// An interrupted follower asks for no message that its submitter can't take:
+// neither from inside a flow, whatever the job, nor for a job the daemon knows
+// takes none. Its last line promises none then.
+func TestJobInterrupted_AsksForNoMessageNobodyCanTake(t *testing.T) {
+	d, launch, _ := waitingJobs(t)
+	run := &sched.Submit{Launch: launch}
+	for _, tc := range []struct {
+		name  string
+		env   string
+		sub   *sched.Submit
+		fate  sched.Notice
+		asked bool
+	}{
+		{"run in a session", "", run, "", true},
+		{"wait in a session", "", nil, "", true},
+		{"run by a flow agent", "LOOM_FLOW_AGENT", run, "", false},
+		{"wait by a flow run's job", "LOOM_FLOW_RUN", nil, "", false},
+		{"run by an agent that takes no messages", "", run, sched.NoticeUnwanted, false},
+		{"wait for a job whose submitter takes none", "", nil, sched.NoticeUnwanted, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.env != "" {
+				t.Setenv(tc.env, "7")
+			}
+			c, errOut, sent := sentClient(t, d, func(frame []byte) ([]byte, bool) {
+				return editedEvent(t, frame, func(*core.Reply) {}, func(j *core.JobView) { j.Notice = tc.fate }), false
+			})
+			_, err := c.awaitJob(1)
+			require.NoError(t, err)
+
+			err = c.interrupted(1, syscall.SIGTERM, tc.sub)
+
+			assert.Equal(t, 143, exitCode(t, err))
+			if tc.asked {
+				assert.Contains(t, sent.String(), `"method":"NotifyJob"`)
+				assert.Contains(t, errOut.String(), "a message will bring its result")
+				return
+			}
+			assert.NotContains(t, sent.String(), "NotifyJob")
+			assert.Equal(t, "loom: job 1 continues (loom job wait 1 follows it again)\n", errOut.String())
+		})
+	}
+}
+
 // An interrupt ends the copy of the job's output where it is, so the request
 // for a message goes out though the job writes on and nobody reads any more.
 // The output's first write is held until the job has written more and the
@@ -1325,7 +1394,7 @@ func TestJobWait_AReaderThatIsGone(t *testing.T) {
 	t.Cleanup(func() { open(t, dir, "end") })
 	grace := pipeGrace
 	t.Cleanup(func() { pipeGrace = grace })
-	const continues = "loom: job 1 continues; a message will bring its result to whoever submitted it (loom job wait 1 follows it again)\n"
+	const continues = "loom: job 1 continues; a message will bring its result to the main conversation of the session that submitted it (loom job wait 1 follows it again)\n"
 
 	const (
 		never  = iota
@@ -1616,17 +1685,181 @@ func TestOwnerText_NamesTheSubagent(t *testing.T) {
 	assert.Equal(t, "#3 › ab91bd4", ownerText(core.JobView{Owner: 3, Agent: "ab91bd4b710780552"}))
 }
 
-// submit says where a job's result will go, so a subagent knows whether it
-// may end its turn (subagent job results spec §5.5), and names the job, so two
-// submissions can be told apart.
-func TestResultRoute(t *testing.T) {
-	served := sched.Submit{Launch: "L1", Notify: true}
-	assert.Equal(t, "job 16's result comes back to this subagent (ab91bd4)", resultRoute(served, core.JobView{ID: 16, Owner: 3, Agent: "ab91bd4b710780552"}))
-	assert.Equal(t, "job 16's result comes to this session", resultRoute(served, core.JobView{ID: 16, Owner: 3}))
-	assert.Equal(t, "", resultRoute(served, core.JobView{ID: 1}), "an unknown launch: the daemon's warning says so")
-	assert.Equal(t, "", resultRoute(sched.Submit{Launch: "L1"}, core.JobView{ID: 1, Owner: 3}), "--no-notify")
-	assert.Equal(t, "no session to notify: follow it with loom job wait 1", resultRoute(sched.Submit{Notify: true}, core.JobView{ID: 1}))
-	assert.Equal(t, "no session to notify: follow it with loom job wait 1", resultRoute(sched.Submit{}, core.JobView{ID: 1}), "a plain shell, as before")
+// Inside a flow, a job asks for no message at any time: neither its submitter
+// nor anybody else is woken by one. The marks of a loom session or a job alone
+// say nothing of a flow.
+func TestJobSubmission_AFlowsJobTakesNoMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		flow bool
+	}{
+		{"no mark", nil, false},
+		{"a flow agent", map[string]string{"LOOM_FLOW_AGENT": "verifier"}, true},
+		{"a flow run's job", map[string]string{"LOOM_FLOW_RUN": "7"}, true},
+		{"empty marks", map[string]string{"LOOM_FLOW_AGENT": "", "LOOM_FLOW_RUN": ""}, false},
+		{"a session's job", map[string]string{"LOOM_LAUNCH": "L1", "LOOM_JOB": "9"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for name, value := range tc.env {
+				t.Setenv(name, value)
+			}
+			for _, notify := range []bool{true, false} {
+				f, c, args := parsedSubmit(t, "--", "true")
+				sub, err := f.submission(c, args, notify, defaultTail)
+				require.NoError(t, err)
+				assert.Equal(t, tc.flow, sub.NoMessages)
+				assert.Equal(t, notify && !tc.flow, sub.Notify)
+				assert.Nil(t, sub.Caller, "a test's process is no Bash call of Claude's")
+			}
+		})
+	}
+}
+
+// routedTo has the commands' daemon answer each submission with route, on a
+// job of session 3 and agent, in state when it isn't "": what a daemon that
+// serves the session would say.
+func routedTo(t *testing.T, d *testDaemon, route core.JobRoute, agent string, state sched.State) {
+	t.Helper()
+	orig := Join
+	t.Cleanup(func() { Join = orig })
+	Join = func() (*rpc.Client, error) {
+		a, b := net.Pipe()
+		d.srv.Serve(a)
+		return rpc.Dial(&frameEdit{ReadWriteCloser: b, edit: func(frame []byte) ([]byte, bool) {
+			return editedEvent(t, frame, func(r *core.Reply) { r.Route = route }, func(j *core.JobView) {
+				j.Owner, j.Agent = 3, agent
+				if state != "" {
+					j.State = state
+				}
+			}), false
+		}})
+	}
+}
+
+// editedEvent is frame with its Reply changed by reply, or each job of its
+// QueueChanged by job; any other frame as it is.
+func editedEvent(t *testing.T, frame []byte, reply func(*core.Reply), job func(*core.JobView)) []byte {
+	var (
+		f  rpc.Frame
+		ev any
+	)
+	if !assert.NoError(t, json.Unmarshal(frame, &f)) {
+		return frame
+	}
+	switch f.Event {
+	case "Reply":
+		var r core.Reply
+		if !assert.NoError(t, json.Unmarshal(f.Data, &r)) {
+			return frame
+		}
+		reply(&r)
+		ev = r
+	case "QueueChanged":
+		var q core.QueueChanged
+		if !assert.NoError(t, json.Unmarshal(f.Data, &q)) {
+			return frame
+		}
+		for i := range q.View.Jobs {
+			job(&q.View.Jobs[i])
+		}
+		ev = q
+	default:
+		return frame
+	}
+	var err error
+	if f.Data, err = json.Marshal(ev); !assert.NoError(t, err) {
+		return frame
+	}
+	edited, err := json.Marshal(f)
+	assert.NoError(t, err)
+	return append(edited, '\n')
+}
+
+// submit's last line says who will hear of the job, by its ID, and what to do
+// when nobody is sure to: an agent often keeps only that line. It stays the
+// last with a warning, for a held job and for one that has already ended.
+func TestJobSubmit_ItsLastLineSaysWhoWillHear(t *testing.T) {
+	const (
+		toAgent  = "job %d's result comes back to this subagent (ab91bd4)"
+		toMain   = "job %d's result comes to this session"
+		noAgent  = "no message comes to this agent: follow job %[1]d before you finish, with loom job wait %[1]d --for 170"
+		noMod    = "no message can come now: this session's loom mod isn't connected; follow job %[1]d with loom job wait %[1]d --for 170"
+		noOwner  = "no session to notify: follow it with loom job wait %d"
+		agent    = "ab91bd4b710780552"
+		launched = "a-launch-the-daemon-doesn't-serve" // so each submission has a warning too
+	)
+	d, dir := rejoinFixture(t)
+	_, _, err := runJob(t, "submit", "-d", "hog", "--cpus", "1", "--mem", "1", "--no-notify", "--", "sh", "-c", jobScript("await end"), "sh", dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { open(t, dir, "end") })
+	last := sched.JobID(1)
+
+	for _, tc := range []struct {
+		name   string
+		route  core.JobRoute
+		agent  string
+		launch string
+		args   []string
+		env    string
+		want   string // "" for no such line
+	}{
+		{"a subagent's", core.RouteAgent, agent, launched, nil, "",
+			toAgent + ": stay in your turn until then, with loom job wait %[1]d --for 170"},
+		{"the main conversation's", core.RouteMain, "", launched, nil, "", toMain},
+		{"nobody's that loom can tell", core.RouteUnknown, "", launched, nil, "",
+			"job %[1]d's result comes to this session's main conversation: loom can't tell which agent submitted it, so a subagent follows it with loom job wait %[1]d --for 170"},
+		{"one that takes no messages", core.RouteNone, agent, launched, nil, "", noAgent},
+		{"one whose mod is away", core.RouteNoMod, agent, launched, nil, "", noMod},
+		{"a daemon that doesn't say, a subagent's", "", agent, launched, nil, "", toAgent},
+		{"a daemon that doesn't say", "", "", launched, nil, "", toMain},
+		{"a daemon that doesn't say, in a flow", "", "", launched, nil, "LOOM_FLOW_AGENT", noAgent},
+		{"in a flow", core.RouteNone, "", launched, nil, "LOOM_FLOW_RUN", noAgent},
+		{"--no-notify", "", agent, launched, []string{"--no-notify"}, "", ""},
+		{"--no-notify in a flow", core.RouteNone, "", launched, []string{"--no-notify"}, "LOOM_FLOW_AGENT", ""},
+		{"a plain shell", "", "", "", nil, "", noOwner},
+		{"a plain shell with --no-notify", "", "", "", []string{"--no-notify"}, "", noOwner},
+	} {
+		for _, stands := range []struct {
+			name, says string
+			state      sched.State
+			args       []string
+		}{
+			{"started", "", "", nil},
+			{"held", " held: ", "", []string{"--after", "1"}},
+			{"ended", " done", sched.Done, nil},
+		} {
+			t.Run(tc.name+", "+stands.name, func(t *testing.T) {
+				routedTo(t, d, tc.route, tc.agent, stands.state)
+				t.Setenv(claudemod.EnvLaunch, tc.launch)
+				if tc.env != "" {
+					t.Setenv(tc.env, "7")
+				}
+				args := append([]string{"submit", "-d", "x", "--cpus", "1", "--mem", "1"}, tc.args...)
+				args = append(append(args, stands.args...), "--", "true")
+
+				out, errOut, err := runJob(t, args...)
+				last++
+
+				require.NoError(t, err)
+				assert.Contains(t, out, fmt.Sprintf("job %d%s", last, stands.says))
+				if tc.launch != "" {
+					assert.Contains(t, errOut, "loom: this shell's loom session", "with a warning")
+				}
+				if tc.want == "" {
+					assert.NotRegexp(t, "result|message|follow", out)
+					return
+				}
+				assert.True(t, strings.HasSuffix(out, "\n"+fmt.Sprintf(tc.want, last)+"\n"), "%s", out)
+			})
+		}
+	}
+}
+
+// A job whose launch the daemon doesn't serve has no owner: the warning says
+// so, and the last line promises nothing.
+func TestResultRoute_AnUnknownLaunchHasTheWarningAlone(t *testing.T) {
+	assert.Empty(t, resultRoute(sched.Submit{Launch: "L1", Notify: true}, core.JobView{ID: 1}, "", true))
 }
 
 // An interrupted follower's last line says how the job stands, whether a
@@ -1656,15 +1889,15 @@ func TestInterruptedLine(t *testing.T) {
 		{"run, not seen yet", core.JobView{ID: 14}, true, true,
 			"job 14 continues; a message will bring its result (loom job wait 14 follows it again)"},
 		{"wait, queued", view(sched.Queued, 0, ""), true, false,
-			"job 14 is still queued; a message will bring its result to whoever submitted it (loom job wait 14 follows it again)"},
+			"job 14 is still queued; a message will bring its result to the main conversation of the session that submitted it (loom job wait 14 follows it again)"},
 		{"wait, held", view(sched.Held, 0, ""), true, false,
-			"job 14 is still held; a message will bring its result to whoever submitted it (loom job wait 14 follows it again)"},
+			"job 14 is still held; a message will bring its result to the main conversation of the session that submitted it (loom job wait 14 follows it again)"},
 		{"wait, requeued", view(sched.Queued, 2, ""), true, false,
-			"job 14 is queued again; a message will bring its result to whoever submitted it (loom job wait 14 follows it again)"},
+			"job 14 is queued again; a message will bring its result to the main conversation of the session that submitted it (loom job wait 14 follows it again)"},
 		{"wait, running", view(sched.Running, 0, ""), true, false,
-			"job 14 continues; a message will bring its result to whoever submitted it (loom job wait 14 follows it again)"},
+			"job 14 continues; a message will bring its result to the main conversation of the session that submitted it (loom job wait 14 follows it again)"},
 		{"wait, a subagent's", view(sched.Running, 0, agent), true, false,
-			"job 14 continues; a message will bring its result to whoever submitted it (loom job wait 14 follows it again)"},
+			"job 14 continues; a message will bring its result to the subagent that submitted it (ab91bd4) (loom job wait 14 follows it again)"},
 		{"run, a subagent's, queued", view(sched.Queued, 0, agent), true, true,
 			"job 14 is still queued; a message will bring its result to this subagent (ab91bd4) (loom job wait 14 follows it again, loom job cancel 14 cancels it)"},
 		{"run, a subagent's, running", view(sched.Running, 0, agent), true, true,

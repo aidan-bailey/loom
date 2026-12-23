@@ -150,8 +150,9 @@ type jobFollower struct {
 	// submit.
 	sub *sched.Submit
 	// chain says that the lines of the jobs `run`'s job came after
-	// (core.ChainLines) are still to be said: it sends no message, so nobody
-	// else is told of them. False for a job the command did not submit.
+	// (core.ChainLines) are still to be said: a followed job sends no message
+	// that could name them, and one of them that asked for a message has its
+	// own. False for a job the command did not submit.
 	chain bool
 	// rejoined says that the daemon was lost and reached again.
 	rejoined bool
@@ -473,8 +474,9 @@ func submitFailure(err error) error {
 // interrupted ends a follower that sig interrupted. The job is never
 // cancelled by it. A job that has an owner and has not ended gets a message
 // asked for (the follower's job was submitted without one), and so does a job
-// `run` submitted from a session but has no view of yet. The daemon can take
-// notifyWait to answer, so the job's state is read again after it, and
+// `run` submitted from a session but has no view of yet. None is asked for
+// inside a flow (inFlow), nor for a job whose submitter takes none. The daemon
+// can take notifyWait to answer, so the job's state is read again after it, and
 // interruptedLine says how the job stands then. With the daemon away there is
 // nobody to ask. sub is follow's. The exit code is the signal's.
 func (d *client) interrupted(id sched.JobID, sig os.Signal, sub *sched.Submit) error {
@@ -486,7 +488,8 @@ func (d *client) interrupted(id sched.JobID, sig os.Signal, sub *sched.Submit) e
 	}
 	unseen := v.State == ""
 	owned := v.Owner != 0 || (unseen && sub != nil && sub.Launch != "")
-	asked := owned && !v.State.Finished() && d.askForMessage(id)
+	wakes := !inFlow() && v.Notice != sched.NoticeUnwanted
+	asked := owned && wakes && !v.State.Finished() && d.askForMessage(id)
 	v = d.latest(v)
 	switch {
 	case v.State.Finished():
@@ -532,8 +535,10 @@ func interruptedLine(v core.JobView, asked, run bool) string {
 	if asked {
 		message = "; a message will bring its result"
 		switch {
+		case !run && v.Agent != "":
+			message += fmt.Sprintf(" to the subagent that submitted it (%s)", core.ShortAgent(v.Agent))
 		case !run:
-			message += " to whoever submitted it"
+			message += " to the main conversation of the session that submitted it"
 		case v.Agent != "":
 			message += fmt.Sprintf(" to this subagent (%s)", core.ShortAgent(v.Agent))
 		}
@@ -607,7 +612,7 @@ func newJobRunCmd() *cobra.Command {
 			"125 for a job that was lost, could not start or was cancelled, when the follower can't go on " +
 			"(the daemon stayed away for 10 minutes, does not know the job or never reported it, or the output can't be read), " +
 			"and when nothing was submitted; 130, 143 or 129 when an interrupt ends the follower.\n\n" + followerEnds + " " +
-			"No message is sent when a followed job ends. An interrupted follower asks for one when the job belongs to a session.",
+			"No message is sent when a followed job ends. An interrupted follower asks for one when the job belongs to a session, except inside a flow run.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
@@ -621,7 +626,7 @@ func newJobRunCmd() *cobra.Command {
 			defer stop()
 			c.SetContext(ctx)
 			err = withDaemon(c, func(d *client) error {
-				id, err := d.submitJob(sub)
+				id, _, err := d.submitJob(sub)
 				switch {
 				case errors.Is(err, context.Canceled):
 					return &ExitError{
@@ -654,7 +659,7 @@ func newJobWaitCmd() *cobra.Command {
 			"125 for a job that was lost, could not start or was cancelled, and when the follower can't go on " +
 			"(the daemon stayed away for 10 minutes or does not know the job, or the output can't be read); " +
 			"130, 143 or 129 when an interrupt ends the follower.\n\n" + followerEnds + " " +
-			"An interrupted follower asks for a message with the result, which goes to the session that submitted the job.",
+			"An interrupted follower asks for a message with the result, which goes to the session that submitted the job, except inside a flow run.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
