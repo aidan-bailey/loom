@@ -221,14 +221,15 @@ func (d *client) waitStep(out io.Writer, label string, id sched.JobID, logPath s
 		return &ExitError{Code: exitLost}
 	}
 	// The view came first, so a job seen ended has a complete log.
-	if err := appendNew(v.LogPath, logPath); err != nil {
+	read, err := appendNew(v.LogPath, logPath)
+	if err != nil {
 		return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow wait: job %d: %v", id, err)}
 	}
 	if !v.State.Finished() {
 		fmt.Fprintf(out, "running %s: job %d %s\n", label, id, standing(d.Queue(), v))
 		return &ExitError{Code: exitStillRunning}
 	}
-	d.sayOutputGone(v)
+	d.sayOutputGone(v, read)
 	line, code := jobOutcome(v)
 	if !ranToAnEnd(v) {
 		fmt.Fprintf(out, "lost %s: %s\n", label, line)
@@ -276,35 +277,35 @@ func ranToAnEnd(v core.JobView) bool {
 
 // appendNew appends to dst what src holds past dst's own length: dst holds
 // the start of src, as every earlier call copied it. A src not written yet
-// (a job still queued) adds nothing.
-func appendNew(src, dst string) error {
+// (a job still queued) adds nothing; read says whether it was there.
+func appendNew(src, dst string) (read bool, err error) {
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
-		return fmt.Errorf("write the step's log: %w", err)
+		return false, fmt.Errorf("write the step's log: %w", err)
 	}
 	defer out.Close()
 	if src == "" {
-		return out.Close()
+		return false, out.Close()
 	}
 	in, err := os.Open(src)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return out.Close()
+		return false, out.Close()
 	case err != nil:
-		return fmt.Errorf("read the job's output: %w", err)
+		return false, fmt.Errorf("read the job's output: %w", err)
 	}
 	defer in.Close()
 	info, err := out.Stat()
 	if err != nil {
-		return fmt.Errorf("write the step's log: %w", err)
+		return false, fmt.Errorf("write the step's log: %w", err)
 	}
 	if _, err := in.Seek(info.Size(), io.SeekStart); err != nil {
-		return fmt.Errorf("read the job's output: %w", err)
+		return false, fmt.Errorf("read the job's output: %w", err)
 	}
 	if _, err := io.Copy(out, in); err != nil {
-		return fmt.Errorf("copy the job's output: %w", err)
+		return false, fmt.Errorf("copy the job's output: %w", err)
 	}
-	return out.Close()
+	return true, out.Close()
 }
 
 // waitSeconds is a wait's bound from its argument: waitCap when there is

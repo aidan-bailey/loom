@@ -576,23 +576,24 @@ func (d *client) cascadedFrom(run *gateRun, v core.JobView) (int, bool) {
 // the log copied to logPath first, then the job's end, then the vacuous
 // check for a job that exited 0. A job that failed because another process
 // held a port it binds (portClash) is FAIL (infra), which offers a retry: no
-// fix to the code frees the port. So is a done one whose log is gone
-// (outputGone); any other keeps its verdict, says that in its why and names no
-// log.
+// fix to the code frees the port. The copy's one open of the log says whether
+// it was there: a done one without it is FAIL (infra) too, and any other whose
+// output is gone (outputGone) keeps its verdict, says so in its why and names
+// no log.
 func judgeStep(conf flowConf, logPath string, st *gateStep, v core.JobView) {
-	gone := outputGone(v)
-	if gone && v.State == sched.Done {
+	read, err := copyFile(v.LogPath, logPath)
+	if err != nil {
+		st.Verdict, st.Why = verdictInfra, fmt.Sprintf("job %d's output can't be copied: %v", v.ID, err)
+		return
+	}
+	if !read && v.State == sched.Done {
 		st.Verdict, st.Why = verdictInfra, fmt.Sprintf("job %d was done, but its output is gone, so the vacuous check can't run", v.ID)
 		return
 	}
 	line, code := jobOutcome(v)
-	if gone {
+	if outputGone(v, read) {
 		line += "; its output is gone"
 	} else {
-		if err := copyFile(v.LogPath, logPath); err != nil {
-			st.Verdict, st.Why = verdictInfra, fmt.Sprintf("job %d's output can't be copied: %v", v.ID, err)
-			return
-		}
 		st.Log = logPath
 	}
 	sig, _, ran := ranAs(v)
@@ -637,10 +638,10 @@ func portClash(st *gateStep, line string) (string, bool) {
 }
 
 // copyFile copies src to dst whole; a src that doesn't exist (a job that
-// never started) copies as empty.
-func copyFile(src, dst string) error {
+// never started) copies as empty, and read is then false.
+func copyFile(src, dst string) (read bool, err error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return err
+		return false, err
 	}
 	var in io.Reader = strings.NewReader("")
 	if src != "" {
@@ -648,20 +649,20 @@ func copyFile(src, dst string) error {
 		switch {
 		case err == nil:
 			defer f.Close()
-			in = f
+			in, read = f, true
 		case !errors.Is(err, fs.ErrNotExist):
-			return err
+			return false, err
 		}
 	}
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err := io.Copy(out, in); err != nil {
 		_ = out.Close()
-		return err
+		return false, err
 	}
-	return out.Close()
+	return read, out.Close()
 }
 
 // printRun writes run's table: one line per step, its verdict or where its

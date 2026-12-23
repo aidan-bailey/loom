@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"slices"
 
 	"github.com/aidan-bailey/loom/core"
@@ -55,34 +54,18 @@ func lookupJob(q core.QueueView, id sched.JobID) (core.JobView, error) {
 	return core.JobView{}, &noJobError{sched.NoJobText(id)}
 }
 
-// outputGone reports whether job v ran to an end and its output.log isn't
-// there any more, as a removal of its result that was cut short leaves it:
-// read as it is, that is a job that printed nothing. A job that hasn't ended,
-// or never ran, has no output to miss. A cancelled one counts as run only by
-// its exit, since the Started of one a worker held is when it was picked. A
-// log that can't be looked at isn't gone: reading it says why.
-func outputGone(v core.JobView) bool {
-	ran := false
-	switch v.State {
-	case sched.Done:
-		ran = true
-	case sched.Failed:
-		_, _, ran = ranAs(v)
-	case sched.Cancelled:
-		ran = v.Exit != nil && v.Exit.Error == ""
-	case sched.Lost:
-		ran = !v.Started.IsZero()
-	}
-	if !ran {
-		return false
-	}
-	_, err := os.Stat(v.LogPath)
-	return errors.Is(err, fs.ErrNotExist)
+// outputGone reports whether job v's output is gone: v ran, and read says
+// that no output.log was there when a command opened it to read it. A removal
+// of its result that was cut short leaves it so, and unsaid it reads as a job
+// that printed nothing. Only the exit record proves that a job ran: Started is
+// set before there is a process or a log.
+func outputGone(v core.JobView, read bool) bool {
+	return !read && v.Exit != nil && v.Exit.Error == ""
 }
 
 // sayOutputGone says on stderr that job v's output is gone, if it is.
-func (d *client) sayOutputGone(v core.JobView) {
-	if outputGone(v) {
+func (d *client) sayOutputGone(v core.JobView, read bool) {
+	if outputGone(v, read) {
 		d.say("job %d's output is gone", v.ID)
 	}
 }

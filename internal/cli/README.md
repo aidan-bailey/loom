@@ -17,7 +17,7 @@ The `loom workspace`, `loom account`, `loom session`, `loom web`, `loom sweep`, 
 | `worker.go` | `WorkerCmd` (built by `newWorkerCmd`) with `enroll` (prints the daemon's single-use token and the worker's command line) and the worker's own run (`serveWorker`: the refusals in order, then `worker.Run` with `cli.Build`; `workerRun`, `workerOS` and `workerEUID` are the seams tests replace) |
 | `job_pipe.go` | `withReaders`: how `run` and `wait` end when their output's reader is gone, with and without an interrupt |
 | `job_follow.go` | `run`, `wait`, `logs`; `jobFollower` (the follower of `run`, `wait` and `logs -f`), `jobOutcome` (a job's last line and exit code), `interruptible` and `notifySignals` (the interrupt) |
-| `job_lookup.go` | `client.findJob` (a job from the daemon's list, else the result kept in its folder), which `wait`, `logs`, `flow wait`, the gates and the flow agents read a job through; `noJobError`, whose text tells a job never issued from one no longer kept; `outputGone` (a job that ran and whose log isn't there any more) |
+| `job_lookup.go` | `client.findJob` (a job from the daemon's list, else the result kept in its folder), which `wait`, `logs`, `flow wait`, the gates and the flow agents read a job through; `noJobError`, whose text tells a job never issued from one no longer kept; `outputGone` (a job that ran and whose log wasn't there to read) |
 | `job_rejoin.go` | the follower over a lost daemon: `runAcrossOutages`, `reach` (dials until the daemon answers), `outage.lost`, `lostDaemonError` |
 | `job_output.go` | `jobOutput` (a job's log, held open with its place in it, over a requeue too), `tailOffset` |
 | `job_list.go` | `list` and `writeJobList` |

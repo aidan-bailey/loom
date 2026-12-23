@@ -48,6 +48,10 @@ func (o *jobOutput) nextAttempt() error {
 	return o.rest()
 }
 
+// opened reports whether the log of the latest attempt seen is open: it was
+// there, and what it held has been written to out, wherever it is now.
+func (o *jobOutput) opened() bool { return o.file != nil && !o.next }
+
 // close closes the open log.
 func (o *jobOutput) close() {
 	if o.file != nil {

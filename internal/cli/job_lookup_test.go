@@ -146,12 +146,9 @@ func TestLookupJob(t *testing.T) {
 	})
 }
 
-// Only a job that ran has an output to miss, and only a file that isn't there
-// is gone.
+// Only a job whose exit record says that it ran has an output to miss, and
+// only when no log was there to read.
 func TestOutputGone(t *testing.T) {
-	dir := t.TempDir()
-	there, gone := filepath.Join(dir, "output.log"), filepath.Join(dir, "none", "output.log")
-	require.NoError(t, os.WriteFile(there, nil, 0o600)) // of a job that printed nothing
 	began := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name string
@@ -162,23 +159,15 @@ func TestOutputGone(t *testing.T) {
 		{"failed", core.JobView{State: sched.Failed, Started: began, Exit: &sched.Exit{Code: 3}}, true},
 		{"killed", core.JobView{State: sched.Failed, Started: began, Exit: &sched.Exit{Code: -1, Signal: "SIGKILL"}}, true},
 		{"cancelled while it ran", core.JobView{State: sched.Cancelled, Started: began, Exit: &sched.Exit{Code: -1, Signal: "SIGTERM"}}, true},
-		{"lost while it ran", core.JobView{State: sched.Lost, Started: began}, true},
 		{"cancelled while it waited", core.JobView{State: sched.Cancelled}, false},
-		{"cancelled before a worker had started it", core.JobView{State: sched.Cancelled, Started: began}, false},
-		{"cancelled, and its start failed", core.JobView{State: sched.Cancelled, Started: began, Exit: &sched.Exit{Code: 127, Error: "exec: no such file"}}, false},
+		{"cancelled before its worker had started it", core.JobView{State: sched.Cancelled, Started: began}, false},
 		{"could not start", core.JobView{State: sched.Failed, Started: began, Exit: &sched.Exit{Code: 127, Error: "exec: no such file"}}, false},
-		{"lost before it began", core.JobView{State: sched.Lost}, false},
+		{"lost", core.JobView{State: sched.Lost, Started: began}, false},
 		{"running", core.JobView{State: sched.Running, Started: began}, false},
-		{"queued", core.JobView{State: sched.Queued}, false},
-		{"held", core.JobView{State: sched.Held}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.job.LogPath = gone
-			assert.Equal(t, tc.ran, outputGone(tc.job), "without its log")
-			tc.job.LogPath = there
-			assert.False(t, outputGone(tc.job), "with its log")
-			tc.job.LogPath = filepath.Join(there, "output.log")
-			assert.False(t, outputGone(tc.job), "with a log that can't be looked at")
+			assert.Equal(t, tc.ran, outputGone(tc.job, false), "without its log")
+			assert.False(t, outputGone(tc.job, true), "with its log")
 		})
 	}
 }

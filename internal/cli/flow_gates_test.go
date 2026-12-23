@@ -562,7 +562,8 @@ func TestJudgeStep_AGateWhoseOutputIsGone(t *testing.T) {
 	}{
 		{"failed", verdictFail, "job 1 failed in 3s (exit 3)", core.JobView{State: sched.Failed, Started: began, Exit: &sched.Exit{Code: 3}}, true},
 		{"killed", verdictKilled, "job 1 was killed by SIGKILL after 3s", core.JobView{State: sched.Failed, Started: began, Exit: &sched.Exit{Code: -1, Signal: "SIGKILL"}}, true},
-		{"lost", verdictInfra, "job 1 was lost: its runner is gone", core.JobView{State: sched.Lost, Started: began, Failure: "its runner is gone"}, true},
+		{"cancelled while it ran", verdictInfra, "job 1 was cancelled by hand", core.JobView{State: sched.Cancelled, Started: began, CancelReason: "by hand", Exit: &sched.Exit{Code: -1, Signal: "SIGTERM"}}, true},
+		{"lost", verdictInfra, "job 1 was lost: its runner is gone", core.JobView{State: sched.Lost, Started: began, Failure: "its runner is gone"}, false},
 		{"cancelled while it waited", verdictInfra, "job 1 was cancelled by hand", core.JobView{State: sched.Cancelled, CancelReason: "by hand"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -578,12 +579,28 @@ func TestJudgeStep_AGateWhoseOutputIsGone(t *testing.T) {
 				without = gateStep{Verdict: tc.verdict, Why: tc.why, Log: filepath.Join(dir, "without.log")}
 			}
 			assert.Equal(t, without, judge("without.log"))
-			if tc.ran {
-				assert.NoFileExists(t, filepath.Join(dir, "without.log"))
-			}
 
 			require.NoError(t, os.WriteFile(tc.job.LogPath, nil, 0o600)) // of a gate that printed nothing
 			assert.Equal(t, gateStep{Verdict: tc.verdict, Why: tc.why, Log: filepath.Join(dir, "with.log")}, judge("with.log"))
 		})
+	}
+}
+
+// The one open of a job's log says whether it was there, so that nothing
+// looks twice and takes a log removed in between for an empty one.
+func TestCopies_SayWhetherTheLogWasThere(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "output.log")
+	for name, copied := range map[string]func(src, dst string) (bool, error){"a gate's": copyFile, "a step's": appendNew} {
+		dst := filepath.Join(dir, name)
+		read, err := copied(src, dst)
+		require.NoError(t, err, name)
+		assert.False(t, read, name)
+	}
+	require.NoError(t, os.WriteFile(src, nil, 0o600)) // of a job that printed nothing
+	for name, copied := range map[string]func(src, dst string) (bool, error){"a gate's": copyFile, "a step's": appendNew} {
+		read, err := copied(src, filepath.Join(dir, name))
+		require.NoError(t, err, name)
+		assert.True(t, read, name)
 	}
 }

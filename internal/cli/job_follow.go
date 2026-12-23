@@ -383,14 +383,6 @@ func (f *jobFollower) report(v core.JobView) {
 	}
 }
 
-// sayOutputGone is the client's, but for a log the follower had open when it
-// went: that was printed whole.
-func (f *jobFollower) sayOutputGone(v core.JobView) {
-	if f.log.file == nil || f.log.next {
-		f.d.sayOutputGone(v)
-	}
-}
-
 // follow follows job id to its end, with its output on out, then writes the
 // outcome and returns the exit code it asks for (an *ExitError, or nil for
 // exit 0). A daemon lost on the way is waited for (runAcrossOutages). A job
@@ -429,7 +421,7 @@ func (d *client) followRead(out io.Writer, id sched.JobID, signalled func() os.S
 		d.say("%v", lost)
 		return &ExitError{Code: exitNotRun}
 	case err == nil:
-		f.sayOutputGone(v)
+		d.sayOutputGone(v, f.log.opened())
 		line, code := jobOutcome(v)
 		d.say("%s", line)
 		if code == 0 {
@@ -745,6 +737,6 @@ func (d *client) logs(out io.Writer, id sched.JobID, tail *int, follow bool) err
 	if err != nil {
 		return err
 	}
-	f.sayOutputGone(v)
+	d.sayOutputGone(v, f.log.opened())
 	return nil
 }
