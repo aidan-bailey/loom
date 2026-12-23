@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -389,6 +390,27 @@ func TestJobQueue_ABootFinishesATrim(t *testing.T) {
 	assert.Equal(t, wqResultOnly, wqTree(t, dir, 2))
 	assert.EqualError(t, m.queue.missing(1), sched.GoneJobText(1))
 	assert.EqualError(t, m.queue.missing(2), "job 2 has finished")
+}
+
+// The limit on the count, as the daemon applies it. The results hold a record
+// and no log, which is also what a removal cut short leaves: the next boot
+// still counts one, and removes it once it is past the limit.
+func TestJobQueue_ABootKeepsTheNewest500Results(t *testing.T) {
+	global, dir := wqStopped(t, 502)
+	for id := sched.JobID(1); id <= 501; id++ {
+		// Not sched.WriteResult, whose fsync is slow 501 times over on a disk.
+		data, err := json.Marshal(map[string]any{"version": 1, "record": wqEndedAt(id, int(id))})
+		require.NoError(t, err)
+		require.NoError(t, os.Mkdir(sched.JobDir(dir, id), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(sched.JobDir(dir, id), sched.ResultFile), data, 0o600))
+	}
+
+	m := wqRestart(t, global)
+	wqPump(t, m)
+
+	assert.Len(t, m.queue.kept, 500)
+	assert.NoDirExists(t, sched.JobDir(dir, 1), "the oldest is one too many")
+	assert.Equal(t, []string{sched.ResultFile}, wqTree(t, dir, 2), "the next is within the limit")
 }
 
 // The trim removes a whole folder, so it proves the folder a result's again
