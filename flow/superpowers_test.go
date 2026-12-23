@@ -249,7 +249,7 @@ var agentPins = map[string]agentPin{
 	"task-reviewer":  {"sonnet", "high", "Bash, Read, SendMessage", "", ""},
 	"re-reviewer":    {"sonnet", "high", "Bash, Read, SendMessage", "", ""},
 	"code-reviewer":  {"opus", "high", "Bash, Read, SendMessage", "", ""},
-	"builder-check":  {"sonnet", "high", "Bash, Read, SendMessage", "", "5m"}, // the owner, 2026-12-02: flow's builder check's pin
+	"builder-check":  {"opus", "medium", "Bash, Read, SendMessage", "", "5m"}, // the owner: the cache from flow's builder check (2026-12-02), opus at medium after the 5.6 replay (2026-12-23)
 	"sdd-controller": {"sonnet", "high", "", "", ""},
 }
 

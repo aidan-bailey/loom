@@ -1,8 +1,8 @@
 ---
 name: builder-check
 description: Reads a finished design document as the builder who must plan from it, with no way to ask its author, and lists the questions where a wrong guess would matter, ranked. Brainstorming's builder check; dispatched with the domain and the document's path. Read-only.
-model: sonnet
-effort: high
+model: opus
+effort: medium
 tools: Bash, Read, SendMessage
 experimental:
   cacheTtl: 5m
