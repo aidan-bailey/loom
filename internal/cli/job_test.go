@@ -1688,7 +1688,13 @@ func TestOwnerText_NamesTheSubagent(t *testing.T) {
 // The daemon counts a shell's age back from the moment the submission reaches
 // it, so what the join took is added to the age that was read before it.
 func TestSentNow_TheShellsAgeIsThatOfTheSend(t *testing.T) {
-	f := &claimFlags{callerRead: time.Now().Add(-time.Minute)}
+	f, c, args := parsedSubmit(t, "--", "true")
+	_, err := f.submission(c, args, true, 20)
+	require.NoError(t, err)
+	assert.WithinDuration(t, time.Now(), f.callerRead, 10*time.Second)
+	assert.NotContains(t, f.callerRead.String(), " m=", "a monotonic reading would leave out a time asleep")
+
+	f.callerRead = f.callerRead.Add(-time.Minute)
 	read := sched.Submit{Launch: "L", Caller: &sched.Caller{Command: "c", AgeMS: 40}}
 
 	sent := f.sentNow(read)
@@ -1698,6 +1704,9 @@ func TestSentNow_TheShellsAgeIsThatOfTheSend(t *testing.T) {
 	assert.Equal(t, "L", sent.Launch)
 	assert.EqualValues(t, 40, read.Caller.AgeMS, "what was read stays as it is")
 	assert.Nil(t, f.sentNow(sched.Submit{}).Caller, "a submission with no caller gets none")
+
+	f.callerRead = time.Now().Add(time.Hour)
+	assert.EqualValues(t, 40, f.sentNow(read).Caller.AgeMS, "a clock set back never lowers the age: the daemon refuses a negative one")
 }
 
 // Inside a flow, a job asks for no message at any time: neither its submitter
@@ -1798,6 +1807,7 @@ func TestJobSubmit_ItsLastLineSaysWhoWillHear(t *testing.T) {
 	const (
 		toAgent  = "job %d's result comes back to this subagent (ab91bd4)"
 		toMain   = "job %d's result comes to this session"
+		unknown  = "job %[1]d's result comes to this session's main conversation: loom can't tell which agent submitted it, so a subagent follows it with loom job wait %[1]d --for 170"
 		noAgent  = "no message comes to this agent: follow job %[1]d before you finish, with loom job wait %[1]d --for 170"
 		noMod    = "no message can come now: this session's loom mod isn't connected; follow job %[1]d with loom job wait %[1]d --for 170"
 		noOwner  = "no session to notify: follow it with loom job wait %d"
@@ -1822,8 +1832,9 @@ func TestJobSubmit_ItsLastLineSaysWhoWillHear(t *testing.T) {
 		{"a subagent's", core.RouteAgent, agent, launched, nil, "",
 			toAgent + ": stay in your turn until then, with loom job wait %[1]d --for 170"},
 		{"the main conversation's", core.RouteMain, "", launched, nil, "", toMain},
-		{"nobody's that loom can tell", core.RouteUnknown, "", launched, nil, "",
-			"job %[1]d's result comes to this session's main conversation: loom can't tell which agent submitted it, so a subagent follows it with loom job wait %[1]d --for 170"},
+		{"the main conversation's, whatever the view says", core.RouteMain, agent, launched, nil, "", toMain},
+		{"nobody's that loom can tell", core.RouteUnknown, "", launched, nil, "", unknown},
+		{"a subagent's that the mod can't send to", core.RouteUnknown, agent, launched, nil, "", unknown},
 		{"one that takes no messages", core.RouteNone, agent, launched, nil, "", noAgent},
 		{"one whose mod is away", core.RouteNoMod, agent, launched, nil, "", noMod},
 		{"a daemon that doesn't say, a subagent's", "", agent, launched, nil, "", toAgent},

@@ -79,7 +79,7 @@ type claimFlags struct {
 	local, remote bool
 	env           []string
 
-	callerRead time.Time // when submission read the Bash command it runs in
+	callerRead time.Time // when submission read the Bash command it runs in, on the wall clock
 }
 
 // add registers the flags on c.
@@ -169,7 +169,7 @@ func (f *claimFlags) submission(c *cobra.Command, args []string, notify bool, ta
 	if !c.Flags().Changed("desc") {
 		desc = defaultDescription(args)
 	}
-	f.callerRead = time.Now()
+	f.callerRead = time.Now().Round(0)
 	return sched.Submit{
 		Argv: slices.Clone(args), Cwd: cwd, Env: os.Environ(), Description: desc, Claim: claim,
 		Notify: notify && !inFlow(), Tail: tail, Launch: os.Getenv(claudemod.EnvLaunch), After: sched.JobID(f.after),
@@ -181,11 +181,13 @@ func (f *claimFlags) submission(c *cobra.Command, args []string, notify bool, ta
 
 // sentNow is sub, which submission made, with its caller's age as it is now.
 // The Bash command is read before the join, while its shell surely runs, and a
-// join can take longer than the daemon lets a shell's start be off.
+// join can take longer than the daemon lets a shell's start be off. The wait is
+// the wall clock's, as the host's uptime counts it: Go's monotonic clock stands
+// still while the host sleeps.
 func (f *claimFlags) sentNow(sub sched.Submit) sched.Submit {
 	if sub.Caller != nil {
 		aged := *sub.Caller
-		aged.AgeMS += time.Since(f.callerRead).Milliseconds()
+		aged.AgeMS += max(0, time.Since(f.callerRead).Milliseconds()) // a clock can be set back
 		sub.Caller = &aged
 	}
 	return sub
@@ -395,8 +397,9 @@ func (d *client) printPlacement(out io.Writer, v core.JobView) {
 // resultRoute is the last line of `submit`: who will hear of the job, by its
 // ID, so that several submissions' lines can be told apart, and how to follow
 // it when nobody is sure to. An agent often keeps only that line, so all it has
-// to do stands in it. route is the daemon's answer; one from before routes gives
-// "", and the view's agent says whose the result is then. asked is false with
+// to do stands in it. route is the daemon's answer, and decides alone: the view
+// can name an agent that the session's mod can't send to. A daemon from before
+// routes gives "", and only then the view's agent says whose the result is. asked is false with
 // --no-notify, which gets no line, and so does a launch the daemon doesn't
 // serve: its warning says that no message comes.
 func resultRoute(sub sched.Submit, v core.JobView, route core.JobRoute, asked bool) string {
@@ -414,7 +417,7 @@ func resultRoute(sub sched.Submit, v core.JobView, route core.JobRoute, asked bo
 	case route == core.RouteUnknown:
 		return fmt.Sprintf("job %d's result comes to this session's main conversation: loom can't tell which agent submitted it, "+
 			"so a subagent follows it with %s", v.ID, waitInTurn(v.ID))
-	case v.Agent == "":
+	case route == core.RouteMain || v.Agent == "":
 		return fmt.Sprintf("job %d's result comes to this session", v.ID)
 	}
 	line := fmt.Sprintf("job %d's result comes back to this subagent (%s)", v.ID, core.ShortAgent(v.Agent))
