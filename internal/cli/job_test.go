@@ -1296,6 +1296,29 @@ func TestJobRun_AnInterruptStopsTheCopyBeforeItAsks(t *testing.T) {
 	assert.True(t, strings.HasSuffix(errOut.String(), "loom: job 1 continues; a message will bring its result (loom job wait 1 follows it again)\n"), "%s", errOut)
 }
 
+// An interrupt stops `logs` in the middle of a log, an ended job's too: it has
+// no outcome to give.
+func TestJobLogs_AnInterruptStopsThePrinting(t *testing.T) {
+	d, dir := rejoinFixture(t)
+	submitted(t, d, dir, "echo one", "one\n")
+	d.waitFinished(t, 1)
+	for _, follow := range []bool{false, true} {
+		c, _ := editedClient(t, d, asItIs)
+		_, err := c.awaitJob(1)
+		require.NoError(t, err)
+		var out bytes.Buffer
+		require.NoError(t, c.logs(&out, 1, nil, follow))
+		assert.Equal(t, "one\n", out.String())
+
+		ctx, interrupt := context.WithCancel(context.Background())
+		interrupt()
+		c.ctx = ctx
+		out.Reset()
+		assert.ErrorIs(t, c.logs(&out, 1, nil, follow), context.Canceled, "follow %v", follow)
+		assert.Empty(t, out.String())
+	}
+}
+
 // The helps say what a last line can't tell an agent that stopped its
 // follower's background task.
 func TestJobHelp_SaysWhatAnInterruptLeaves(t *testing.T) {

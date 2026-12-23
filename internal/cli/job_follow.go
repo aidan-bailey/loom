@@ -299,7 +299,7 @@ func (f *jobFollower) run() (core.JobView, error) {
 			return v, err
 		}
 		f.log.until = f.d.ctx
-		if v.State.Finished() {
+		if v.State.Finished() && !f.quiet { // logs has no outcome that would stand
 			f.log.until = nil // its output goes out whole
 		}
 		if line := f.noteAttempt(v); line != "" {
@@ -699,7 +699,7 @@ func newJobLogsCmd() *cobra.Command {
 // and, with follow, goes on printing until the job ends, over a lost daemon
 // too (runAcrossOutages).
 func (d *client) logs(out io.Writer, id sched.JobID, tail *int, follow bool) error {
-	f := &jobFollower{d: d, id: id, log: jobOutput{out: out, tail: tail}, quiet: true}
+	f := &jobFollower{d: d, id: id, log: jobOutput{out: out, tail: tail, until: d.ctx}, quiet: true}
 	defer f.log.close()
 	if follow {
 		_, err := f.runAcrossOutages()
