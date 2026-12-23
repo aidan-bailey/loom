@@ -236,6 +236,23 @@ func (r *restartable) waitRefused(t *testing.T) {
 	}
 }
 
+// restart stops the daemon until it has refused the follower, then starts it
+// and waits until the follower is back.
+func (r *restartable) restart(t *testing.T) {
+	t.Helper()
+	for len(r.refused) > 0 { // what an earlier stop refused
+		<-r.refused
+	}
+	r.stop()
+	r.waitRefused(t)
+	r.start()
+	require.Eventually(t, func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return len(r.conns) == 1
+	}, 30*time.Second, 5*time.Millisecond, "the follower never came back")
+}
+
 // A restart of the daemon is a pause in a follower's output: each line comes
 // once, the job is started once and its own exit code ends the command. The
 // follower joins once and dials after that, and leaves no client open.
@@ -278,9 +295,11 @@ func TestJobFollow_CarriesOnWithAJobThatWaits(t *testing.T) {
 	const script = `echo run >> runs; echo out; exit 7`
 	for _, state := range []struct {
 		name, flag, says string
+		state            sched.State
+		losses           int
 	}{
-		{"queued", "--cpus=1", "loom: job 2 queued (1st in line, 1 running)\n"},
-		{"held", "--after=1", "loom: job 2 held: runs after job 1 (running)\n"},
+		{"queued", "--cpus=1", "loom: job 2 queued (1st in line, 1 running)\n", sched.Queued, 1},
+		{"held", "--after=1", "loom: job 2 held: runs after job 1 (running)\n", sched.Held, 2},
 	} {
 		for _, command := range []string{"run", "wait"} {
 			t.Run(command+" of a "+state.name+" job", func(t *testing.T) {
@@ -299,15 +318,17 @@ func TestJobFollow_CarriesOnWithAJobThatWaits(t *testing.T) {
 				f := newFollower(t).start(args...)
 				f.waitFor(state.says)
 
-				r.stop()
-				r.waitRefused(t)
-				r.start()
-				f.waitFor("loom: reached the loom daemon again")
+				for range state.losses {
+					r.restart(t)
+					f.waitFor("loom: reached the loom daemon again")
+				}
+				require.Equal(t, state.state, d.job(2).State, "it waited all the while")
 				open(t, dir, "hog")
 
 				f.endsWith(7)
 				assert.Equal(t, "out\n", f.out.String())
 				f.saidOnce()
+				assert.Equal(t, 1, strings.Count(f.errOut.String(), state.says), "%s", f.errOut)
 				assert.Regexp(t, `(?s)reached the loom daemon again.*loom: job 2 started \S+ after job 1 ended|(?s)reached the loom daemon again.*loom: job 2 started after `, f.errOut.String())
 				runs, err := os.ReadFile(filepath.Join(dir, "runs"))
 				require.NoError(t, err)
@@ -563,7 +584,8 @@ func TestJobFollow_ADaemonThatDropsEveryConnectionIsNotFollowedForEver(t *testin
 }
 
 // A connection lost again soon after it came back goes on with the same
-// outage; one lost later begins another, which is said again.
+// outage; one lost later begins another, which is said again. Either way the
+// job is submitted once and each of its lines printed once.
 func TestJobFollow_ALossSoonAfterARejoinIsTheSameOutage(t *testing.T) {
 	for _, tc := range []struct {
 		same time.Duration
@@ -572,7 +594,7 @@ func TestJobFollow_ALossSoonAfterARejoinIsTheSameOutage(t *testing.T) {
 		t.Run(tc.same.String(), func(t *testing.T) {
 			defer func(old time.Duration) { sameOutage = old }(sameOutage)
 			d, dir := rejoinFixture(t)
-			r, f := startFollow(t, d, []string{"wait", "1"}, dir, "echo up; await end; exit 7", "up\n")
+			r, f := startFollow(t, d, nil, dir, "echo up; await end; echo down; exit 7", "up\n")
 			sameOutage = tc.same
 			r.mu.Lock()
 			r.drops = 3
@@ -582,6 +604,8 @@ func TestJobFollow_ALossSoonAfterARejoinIsTheSameOutage(t *testing.T) {
 			open(t, dir, "end")
 
 			f.endsWith(7)
+			assert.Equal(t, "up\ndown\n", f.out.String())
+			assert.Len(t, d.jobs(), 1)
 			assert.Len(t, lostLine.FindAllString(f.errOut.String(), -1), tc.said, "%s", f.errOut)
 			assert.Len(t, reachedLine.FindAllString(f.errOut.String(), -1), tc.said, "%s", f.errOut)
 		})
