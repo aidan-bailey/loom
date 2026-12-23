@@ -42,6 +42,10 @@ type QueueView struct {
 	// BorrowedKB is the running borrowers' predicted peaks, summed (memory
 	// borrowing spec §8).
 	BorrowedKB int64
+	// NextID is the ID the next job gets, so every ID below it was given to
+	// a job, in the list or not; 0 while jobs.json isn't loaded, and from a
+	// daemon that doesn't say.
+	NextID sched.JobID
 }
 
 // AgentView is the work queue's advisor as a client sees it (smart
@@ -348,6 +352,7 @@ func (m *Model) queueView() QueueView {
 		Learning: q.learningOff(),
 		Agent:    m.agentView(time.Now()),
 		Dir:      q.dir,
+		NextID:   q.store.NextID,
 	}
 	if queueGOOS == "linux" && q.policy.Contain {
 		v.Uncontained = q.containWhy(q.policy)

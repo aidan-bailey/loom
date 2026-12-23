@@ -17,9 +17,10 @@ import (
 // job's output through Core.ReadJobLog, which reads only the session's own
 // jobs.
 
-// maxFinishedJobs is how many finished jobs a session carries; the queue
-// itself keeps the newest keep_finished (50 by default) across the host, and
-// those a chain or a message still needs.
+// maxFinishedJobs is how many finished jobs a session carries. The queue
+// itself lists the newest keep_finished (50 by default) across the host and
+// those a chain or a message still needs, and leaves the results of older
+// ones on disk, which no session carries.
 const maxFinishedJobs = 10
 
 // exitJSON is a finished job's exit: its code (-1 for a signal) and the

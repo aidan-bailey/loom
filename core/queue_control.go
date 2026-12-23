@@ -46,7 +46,7 @@ func (m *Model) controlJob(c JobControl) error {
 	}
 	i := q.index(c.Job)
 	if i < 0 {
-		return fmt.Errorf("there is no job %d", c.Job)
+		return q.missing(c.Job)
 	}
 	rec := &q.store.Jobs[i]
 	if c.Owner != 0 && InstanceID(rec.Owner) != c.Owner {

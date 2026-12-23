@@ -120,9 +120,14 @@ type queueState struct {
 	// told of it (noteNoRoom). In memory only: a restart tells an owner
 	// again, a minute after it.
 	noRoom map[sched.JobID]noRoomState
-	// doomed holds the IDs retention dropped from the store, whose
-	// directories go once a write of the shorter jobs.json succeeds.
-	doomed []sched.JobID
+	// kept is the results on disk of the jobs that have left the store
+	// (queue_kept.go), read once at boot; writing holds the jobs whose
+	// result is being written, still in the store; keptMoved is set while
+	// kept holds a change tidyKept has yet to act on, once jobs.json is
+	// saved.
+	kept      map[sched.JobID]sched.Kept
+	writing   map[sched.JobID]bool
+	keptMoved bool
 	// lastPass is when the last admission pass ran, to throttle the tick's.
 	lastPass time.Time
 	// lastPolicy is when the scheduler block was last read (refreshPolicy),
@@ -218,6 +223,8 @@ func newQueueState() *queueState {
 		unprobed:   map[sched.JobID]error{},
 		lockLogged: map[sched.JobID]string{},
 		noLend:     map[sched.JobID]bool{},
+		kept:       map[sched.JobID]sched.Kept{},
+		writing:    map[sched.JobID]bool{},
 
 		cgroupRoot:   sched.CgroupRoot,
 		cgroupLogged: map[sched.JobID]string{},
@@ -316,6 +323,7 @@ func (m *Model) loadQueue(cfgDir string, host sched.Host) {
 	}
 	q.store = store
 	q.moved()
+	m.loadKept()
 	m.loadBeliefs()
 	m.loadAdvisorCalls()
 	m.markPendingNotices()
@@ -386,11 +394,9 @@ func (m *Model) saveQueue() error {
 		return fmt.Errorf("write jobs.json: %w", err)
 	}
 	q.saveFailed = false
-	if len(q.doomed) > 0 {
-		// jobs.json no longer lists these jobs: now their directories may go.
-		m.spawnBackground(removeJobDirsJob(q.dir, q.doomed))
-		q.doomed = nil
-	}
+	// jobs.json no longer lists the jobs that left: now their directories may
+	// be stripped, and the oldest results may go.
+	m.tidyKept()
 	return nil
 }
 
@@ -422,42 +428,22 @@ func (m *Model) saveQueueQuiet(after string) bool {
 	return false
 }
 
-// retainFinished drops the finished jobs beyond keep_finished that nothing
-// still needs from the store (droppable), oldest end first (spec §5.9). Their
-// directories are queued in doomed and removed once a write of the shorter
-// jobs.json succeeds (saveQueue). While admission is paused the limit is
-// unknown (the policy is zero) and nothing is dropped. The counter never goes
-// back.
+// retainFinished lets go the finished jobs droppable names (spec §5.9): it has
+// their results written, and they leave the store when that is done
+// (deliverResults). While admission is paused the limit is unknown (the policy
+// is zero) and nothing goes.
 func (m *Model) retainFinished() {
 	q := m.queue
-	keep := q.policy.KeepFinished
-	if keep <= 0 {
-		return
-	}
-	drop := map[sched.JobID]bool{}
-	for _, id := range droppable(q.store.Jobs, keep) {
-		drop[id] = true
-		q.doomed = append(q.doomed, id)
-	}
-	if len(drop) == 0 {
-		return
-	}
-	q.store.Jobs = slices.DeleteFunc(q.store.Jobs, func(r sched.Record) bool { return drop[r.ID] })
-	q.moved()
-}
-
-// removeJobDirsJob removes the directories of dropped jobs off the loop, each
-// through sched.RemoveJobDir, the one removal: it builds the path from the
-// job's ID, never from a path read from a file.
-func removeJobDirsJob(dir string, ids []sched.JobID) Job {
-	ids = slices.Clone(ids)
-	return func() any {
-		for _, id := range ids {
-			if err := sched.RemoveJobDir(dir, id); err != nil {
-				log.For("core").Warn("queue.remove_job_dir_failed", "job", int64(id), "err", err)
-			}
+	var recs []sched.Record
+	for _, id := range droppable(q.store.Jobs, q.policy.KeepFinished) {
+		if q.writing[id] {
+			continue // its write is on its way
 		}
-		return nil
+		q.writing[id] = true
+		recs = append(recs, q.store.Jobs[q.index(id)])
+	}
+	if len(recs) > 0 {
+		m.spawnBackground(writeResultsJob(q.dir, recs))
 	}
 }
 

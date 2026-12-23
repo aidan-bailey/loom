@@ -661,7 +661,7 @@ func TestJobQueue_TheTickWatchesRunningJobs(t *testing.T) {
 	assert.True(t, m.gate(gateQueue).inFlight, "the health tick dispatches the watch")
 }
 
-func TestJobQueue_RetentionDropsTheOldestFinishedJobsAndTheirDirectories(t *testing.T) {
+func TestJobQueue_RetentionDropsTheOldestFinishedJobsAndStripsTheirDirectories(t *testing.T) {
 	m := wqModel(t)
 	wqConfig(t, m, `{"keep_finished": 2}`)
 	base := time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)
@@ -684,10 +684,11 @@ func TestJobQueue_RetentionDropsTheOldestFinishedJobsAndTheirDirectories(t *test
 		ids = append(ids, rec.ID)
 	}
 	assert.Equal(t, []sched.JobID{3, 4, 5}, ids, "the two newest finished jobs stay, and the running one is no finished job")
-	assert.NoDirExists(t, m.queue.jobDir(1))
-	assert.NoDirExists(t, m.queue.jobDir(2))
+	for id := sched.JobID(1); id <= 2; id++ {
+		assert.Equal(t, []string{sched.ResultFile}, wqTree(t, m.queue.dir, id), "job %d's result stays", id)
+	}
 	for id := sched.JobID(3); id <= 5; id++ {
-		assert.DirExists(t, m.queue.jobDir(id))
+		assert.Equal(t, []string{sched.SpecFile}, wqTree(t, m.queue.dir, id), "job %d is listed", id)
 	}
 	saved, err := sched.LoadStore(m.queue.dir)
 	require.NoError(t, err)
@@ -695,8 +696,8 @@ func TestJobQueue_RetentionDropsTheOldestFinishedJobsAndTheirDirectories(t *test
 	assert.Equal(t, sched.JobID(9), saved.NextID, "the counter never goes back")
 }
 
-// A directory goes only once the shorter jobs.json that no longer lists its
-// job is on disk.
+// A directory is stripped only once the shorter jobs.json that no longer lists
+// its job is on disk.
 func TestJobQueue_RetentionKeepsTheDirectoriesUntilTheShorterJobsFileIsWritten(t *testing.T) {
 	m := wqModel(t)
 	wqConfig(t, m, `{"keep_finished": 1}`)
@@ -710,16 +711,17 @@ func TestJobQueue_RetentionKeepsTheDirectoriesUntilTheShorterJobsFileIsWritten(t
 	wqPump(t, m)
 
 	assert.Len(t, m.queue.store.Jobs, 1)
-	assert.DirExists(t, m.queue.jobDir(1), "jobs.json still lists job 1")
-	assert.DirExists(t, m.queue.jobDir(2))
+	whole := []string{sched.ResultFile, sched.SpecFile}
+	assert.Equal(t, whole, wqTree(t, m.queue.dir, 1), "jobs.json still lists job 1")
+	assert.Equal(t, whole, wqTree(t, m.queue.dir, 2))
 
 	unblock()
 	require.True(t, m.saveQueueQuiet("the next save"))
 	wqPump(t, m)
 
-	assert.NoDirExists(t, m.queue.jobDir(1))
-	assert.NoDirExists(t, m.queue.jobDir(2))
-	assert.DirExists(t, m.queue.jobDir(3))
+	assert.Equal(t, []string{sched.ResultFile}, wqTree(t, m.queue.dir, 1))
+	assert.Equal(t, []string{sched.ResultFile}, wqTree(t, m.queue.dir, 2))
+	assert.Equal(t, []string{sched.SpecFile}, wqTree(t, m.queue.dir, 3))
 }
 
 func TestJobQueue_RetentionDropsNothingWhileAdmissionIsPaused(t *testing.T) {
@@ -735,6 +737,7 @@ func TestJobQueue_RetentionDropsNothingWhileAdmissionIsPaused(t *testing.T) {
 	wqPump(t, m)
 
 	assert.Len(t, m.queue.store.Jobs, 3, "the limit is unknown while the block is invalid")
+	assert.NoFileExists(t, filepath.Join(m.queue.jobDir(1), sched.ResultFile), "and no result is written")
 }
 
 // A chain's first job is done, and its result is in no message yet: it stays

@@ -221,7 +221,7 @@ func (m *Model) cancelJob(id sched.JobID, reason string) error {
 	i := q.index(id)
 	switch {
 	case i < 0:
-		return fmt.Errorf("there is no job %d", id)
+		return q.missing(id)
 	case q.store.Jobs[i].State.Finished():
 		return fmt.Errorf("job %d has finished", id)
 	}
@@ -269,7 +269,7 @@ func (m *Model) moveJobToFront(id sched.JobID) error {
 	i := q.index(id)
 	switch {
 	case i < 0:
-		return fmt.Errorf("there is no job %d", id)
+		return q.missing(id)
 	case !q.store.Jobs[i].State.Waiting():
 		return fmt.Errorf("job %d isn't waiting", id)
 	}
@@ -307,7 +307,7 @@ func (m *Model) notifyJob(id sched.JobID) error {
 	i := q.index(id)
 	switch {
 	case i < 0:
-		return fmt.Errorf("there is no job %d", id)
+		return q.missing(id)
 	case q.store.Jobs[i].State.Finished():
 		return fmt.Errorf("job %d has finished", id)
 	case q.store.Jobs[i].Owner == 0:
