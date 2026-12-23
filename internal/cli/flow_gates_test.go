@@ -467,7 +467,7 @@ func TestFlowGates_ARecordItCantReadIsLeftAsItIs(t *testing.T) {
 	assert.Equal(t, "{not json", string(b))
 }
 
-func TestFlowGates_AJobTheQueueNoLongerKnowsIsAnInfraFail(t *testing.T) {
+func TestFlowGates_AJobThatNeverWasIsAnInfraFail(t *testing.T) {
 	_, conf := flowJobsDaemon(t)
 	dir := filepath.Join(conf.state, "gates")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
@@ -476,7 +476,7 @@ func TestFlowGates_AJobTheQueueNoLongerKnowsIsAnInfraFail(t *testing.T) {
 
 	out, _, err := runFlow(t, "gates", "wait", "final")
 	assert.Equal(t, 1, flowExit(err))
-	assert.Contains(t, out, "1 FAIL (infra): echo x (the queue no longer knows job 99)\n")
+	assert.Contains(t, out, "1 FAIL (infra): echo x (there is no job 99)\n")
 }
 
 func TestFlowGates_StartRefusesAnExpansionItCantRead(t *testing.T) {

@@ -224,23 +224,24 @@ func (d *client) waitAgent(out io.Writer, dir, id string, deadline time.Time) er
 		return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow agent: %v; the record is left as it is", err)}
 	}
 	if !run.Ended() {
-		v, known, err := d.jobWithin(run.Current().ID, time.Until(deadline))
+		v, missing, err := d.jobWithin(run.Current().ID, time.Until(deadline))
 		if err != nil {
 			return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow agent: job %d goes on, but %v (loom flow agent wait %s follows it again)", run.Current().ID, err, id)}
 		}
-		if known && !v.State.Finished() {
+		if missing == nil && !v.State.Finished() {
 			fmt.Fprintf(out, "running %s: job %d %s\n", id, v.ID, standing(d.Queue(), v))
 			return &ExitError{Code: exitStillRunning}
 		}
-		if run, err = d.settleAgent(dir, id, v, known); err != nil {
+		if run, err = d.settleAgent(dir, id, v, missing); err != nil {
 			return err
 		}
 	}
 	return printAgentEnd(out, dir, run)
 }
 
-// settleAgent records the end of run id's current job, under the lock.
-func (d *client) settleAgent(dir, id string, v core.JobView, known bool) (*agentRun, error) {
+// settleAgent records the end of run id's current job, under the lock: v, or,
+// with missing set (findJob's error), that there is no such job to read.
+func (d *client) settleAgent(dir, id string, v core.JobView, missing error) (*agentRun, error) {
 	unlock, err := lockAgents(dir)
 	if err != nil {
 		return nil, err
@@ -256,8 +257,8 @@ func (d *client) settleAgent(dir, id string, v core.JobView, known bool) (*agent
 	job := run.Current()
 	job.Read = true
 	switch {
-	case !known:
-		run.Status, run.Why = agentFailed, fmt.Sprintf("the queue no longer knows job %d", job.ID)
+	case missing != nil:
+		run.Status, run.Why = agentFailed, missing.Error()
 	case v.State == sched.Cancelled:
 		run.Status, run.Why = agentCancelled, strings.TrimSpace("job was cancelled "+v.CancelReason)
 	default:

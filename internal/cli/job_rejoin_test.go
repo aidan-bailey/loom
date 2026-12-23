@@ -648,8 +648,8 @@ func TestJobFollow_AnInterruptWhileAwayEndsItAtOnce(t *testing.T) {
 	})
 }
 
-// A job the daemon no longer lists when the follower is back has no outcome
-// to give.
+// A job the daemon no longer lists when the follower is back, and whose folder
+// holds no result, has no outcome to give.
 func TestJobFollow_AJobGoneAfterARejoin(t *testing.T) {
 	for _, tc := range follows {
 		t.Run(tc.name, func(t *testing.T) {
@@ -658,7 +658,7 @@ func TestJobFollow_AJobGoneAfterARejoin(t *testing.T) {
 			r.dialThrough = editQueue(t, func(q *core.QueueView) { q.Jobs = nil })
 			r.mu.Unlock()
 			r.drop()
-			f.lostWith(tc.lost, "there is no job 1")
+			f.lostWith(tc.lost, goneText)
 		})
 	}
 }

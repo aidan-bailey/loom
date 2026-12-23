@@ -392,7 +392,7 @@ func (d *client) submitChain(run *gateRun, steps []int) ([]sched.JobID, error) {
 	if cut := steps[len(ids):]; len(cut) > 0 && run.Kind == "story" {
 		// Judged as though each had been queued and cancelled by the
 		// cascade, as cascadedFrom judges those.
-		gate, _ := cascadedFrom(d.Queue(), run, core.JobView{State: sched.Cancelled, After: after})
+		gate, _ := d.cascadedFrom(run, core.JobView{State: sched.Cancelled, After: after})
 		for _, i := range cut {
 			run.Steps[i].Verdict, run.Steps[i].Why = verdictSkipped, fmt.Sprintf("not run: gate %d failed", gate)
 		}
@@ -469,7 +469,7 @@ func (d *client) waitRun(out io.Writer, conf flowConf, dir, name string, deadlin
 		}
 		if run.Ended() || !time.Now().Before(deadline) {
 			d.events()
-			printRun(out, d.Queue(), run)
+			d.printRun(out, run)
 			return runExit(run)
 		}
 		open := openJobs(run)
@@ -505,7 +505,6 @@ func (d *client) advance(conf flowConf, dir, name string) (*gateRun, error) {
 		return run, nil
 	}
 	d.events()
-	q := d.Queue()
 	changed := false
 	var again []int
 	for i := range run.Steps {
@@ -513,19 +512,20 @@ func (d *client) advance(conf flowConf, dir, name string) (*gateRun, error) {
 		if !st.Run || st.Verdict != "" {
 			continue
 		}
-		v, ok := jobOf(q, st.Job())
-		switch {
-		case st.Job() == 0 && run.Kind == "final":
+		if st.Job() == 0 && run.Kind == "final" {
 			// Never queued: its chain was cut short (submitChain), so
 			// it is queued again with the gates the cascade cancelled.
 			again = append(again, i)
 			continue
-		case !ok:
-			st.Verdict, st.Why = verdictInfra, fmt.Sprintf("the queue no longer knows job %d", st.Job())
+		}
+		v, missing := d.findJob(st.Job())
+		switch {
+		case missing != nil:
+			st.Verdict, st.Why = verdictInfra, missing.Error()
 		case !v.State.Finished():
 			continue
 		default:
-			gate, cascaded := cascadedFrom(q, run, v)
+			gate, cascaded := d.cascadedFrom(run, v)
 			switch {
 			case cascaded && run.Kind == "final":
 				again = append(again, i)
@@ -560,11 +560,11 @@ func (d *client) advance(conf flowConf, dir, name string) (*gateRun, error) {
 // cascadedFrom reports whether job v was cancelled because the job it ran
 // after ended other than done, and the table number of the gate whose job
 // began that: the first of the chain to end so.
-func cascadedFrom(q core.QueueView, run *gateRun, v core.JobView) (int, bool) {
+func (d *client) cascadedFrom(run *gateRun, v core.JobView) (int, bool) {
 	root, cascaded := v, false
 	for root.State == sched.Cancelled && root.After != 0 {
-		prev, ok := jobOf(q, root.After)
-		if !ok || !prev.State.Finished() || prev.State == sched.Done {
+		prev, missing := d.findJob(root.After)
+		if missing != nil || !prev.State.Finished() || prev.State == sched.Done {
 			break
 		}
 		root, cascaded = prev, true
@@ -576,8 +576,13 @@ func cascadedFrom(q core.QueueView, run *gateRun, v core.JobView) (int, bool) {
 // the log copied to logPath first, then the job's end, then the vacuous
 // check for a job that exited 0. A job that failed because another process
 // held a port it binds (portClash) is FAIL (infra), which offers a retry: no
-// fix to the code frees the port.
+// fix to the code frees the port. So is a done one whose log is gone, as a
+// removal of its result that was cut short leaves it.
 func judgeStep(conf flowConf, logPath string, st *gateStep, v core.JobView) {
+	if _, err := os.Stat(v.LogPath); v.State == sched.Done && errors.Is(err, fs.ErrNotExist) {
+		st.Verdict, st.Why = verdictInfra, fmt.Sprintf("job %d was done, but its output is gone, so the vacuous check can't run", v.ID)
+		return
+	}
 	if err := copyFile(v.LogPath, logPath); err != nil {
 		st.Verdict, st.Why = verdictInfra, fmt.Sprintf("job %d's output can't be copied: %v", v.ID, err)
 		return
@@ -655,12 +660,12 @@ func copyFile(src, dst string) error {
 
 // printRun writes run's table: one line per step, its verdict or where its
 // job stands, then how the run stands.
-func printRun(out io.Writer, q core.QueueView, run *gateRun) {
+func (d *client) printRun(out io.Writer, run *gateRun) {
 	fmt.Fprintf(out, "%s: %d steps\n", run.Name, len(run.Steps))
 	for i, st := range run.Steps {
 		status := st.Verdict
 		if status == "" {
-			status = pendingStatus(q, run, st)
+			status = d.pendingStatus(run, st)
 		}
 		fmt.Fprintf(out, "%d %s: %s%s\n", i+1, status, st.Text(), detail(st))
 	}
@@ -676,20 +681,20 @@ func printRun(out io.Writer, q core.QueueView, run *gateRun) {
 
 // pendingStatus is where an unjudged step stands: its job's standing, a
 // held job by the gate it runs after.
-func pendingStatus(q core.QueueView, run *gateRun, st gateStep) string {
+func (d *client) pendingStatus(run *gateRun, st gateStep) string {
 	if run.Cancelled {
 		return "cancelled"
 	}
-	v, ok := jobOf(q, st.Job())
+	v, missing := d.findJob(st.Job())
 	switch {
-	case !ok:
+	case missing != nil:
 		return "waiting"
 	case v.State == sched.Held:
 		if k := run.GateOf(v.After); k > 0 {
 			return fmt.Sprintf("held after gate %d", k)
 		}
 	}
-	return standing(q, v)
+	return standing(d.Queue(), v)
 }
 
 // detail is what follows a judged step's line: why, and where the log of a

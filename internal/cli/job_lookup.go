@@ -1,0 +1,48 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"slices"
+
+	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/sched"
+)
+
+// noJobError is the error for a job the daemon doesn't list and whose folder
+// holds no result. why says which kind of missing it is.
+type noJobError struct{ why string }
+
+func (e *noJobError) Error() string { return e.why }
+
+// findJob is job id from the daemon's list, else from the result kept in its
+// folder (lookupJob). A job just submitted may not be in the list yet: awaitJob
+// waits for that.
+func (d *client) findJob(id sched.JobID) (core.JobView, error) { return lookupJob(d.Queue(), id) }
+
+// lookupJob is job id in q's list, else the result kept in its folder: a
+// folder can hold one while its job is still listed. Its error is a *noJobError,
+// whose text says which kind of missing the job is. A list that didn't load
+// says nothing of any job, so the error is then why it didn't. A daemon from
+// before NextID gives none; the ID was given to a job if a later one was.
+func lookupJob(q core.QueueView, id sched.JobID) (core.JobView, error) {
+	if v, ok := jobOf(q, id); ok {
+		return v, nil
+	}
+	if q.NextID == 0 && q.Paused != "" && len(q.Jobs) == 0 {
+		return core.JobView{}, &noJobError{fmt.Sprintf("loom can't tell what became of job %d: %s", id, q.Paused)}
+	}
+	r, err := sched.ReadResult(q.Dir, id)
+	switch {
+	case err == nil:
+		return core.JobViewOf(q.Dir, r), nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return core.JobView{}, &noJobError{fmt.Sprintf("job %d's result can't be read: %v", id, err)}
+	}
+	later := func(j core.JobView) bool { return j.ID > id }
+	if id < q.NextID || slices.ContainsFunc(q.Jobs, later) {
+		return core.JobView{}, &noJobError{sched.GoneJobText(id)}
+	}
+	return core.JobView{}, &noJobError{sched.NoJobText(id)}
+}

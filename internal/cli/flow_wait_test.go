@@ -83,7 +83,7 @@ func TestFlowWait_RefusesANameWhoseJobHasntEnded(t *testing.T) {
 	assert.Contains(t, out, "started slow: job 2;")
 }
 
-func TestFlowWait_FollowsAJobByIDAndSaysWhenTheQueueDoesntKnowIt(t *testing.T) {
+func TestFlowWait_FollowsAJobByIDAndSaysWhenThereIsNone(t *testing.T) {
 	_, conf := flowJobsDaemon(t)
 	_, _, err := runJob(t, "submit", "--no-notify", "--", "sh", "-c", "echo x")
 	require.NoError(t, err)
@@ -97,7 +97,7 @@ func TestFlowWait_FollowsAJobByIDAndSaysWhenTheQueueDoesntKnowIt(t *testing.T) {
 
 	out, _, err = runFlow(t, "wait", "wait", "--job", "99")
 	assert.Equal(t, exitLost, flowExit(err))
-	assert.Equal(t, "lost job-99: the queue no longer knows job 99\n", out)
+	assert.Equal(t, "lost job-99: there is no job 99\n", out)
 }
 
 func TestFlowWait_RefusesPollsAndLoomCommands(t *testing.T) {

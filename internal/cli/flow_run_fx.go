@@ -136,7 +136,7 @@ func (fx *runFX) startAndFollow(name string, run *agentRun, argv []string, brief
 // follow waits for agent run name's current job to end, records it, and
 // is the run's report. Its path is report.md when the job left a report,
 // else the job's output.log, which is all there is to read (feedback
-// thread 12), or "" when the queue no longer knows the job.
+// thread 12), or "" when that isn't kept either.
 func (fx *runFX) follow(name string) (flowrun.Report, error) {
 	var run *agentRun
 	var read string
@@ -149,33 +149,31 @@ func (fx *runFX) follow(name string) (flowrun.Report, error) {
 			if run.Ended() {
 				read = filepath.Join(fx.agents, name, "report.md")
 				if run.Report == "" {
-					v, known := jobOf(d.Queue(), run.Current().ID)
 					read = ""
-					if known {
+					if v, missing := d.findJob(run.Current().ID); missing == nil {
 						read = v.LogPath
 					}
 				}
 				return nil
 			}
 			id := run.Current().ID
-			v, known := jobOf(d.Queue(), id)
-			if !known {
+			v, missing := d.findJob(id)
+			if missing != nil {
 				// The view of a job just queued can come after its Reply.
-				if v, err = d.awaitJob(id); err == nil {
-					known = true
-				} else if !errors.Is(err, errNotReported) {
+				if _, err = d.awaitJob(id); err != nil && !errors.Is(err, errNotReported) {
 					return err
 				}
+				v, missing = d.findJob(id)
 			}
-			if known && !v.State.Finished() {
-				if v, known, err = d.jobWithin(id, 170*time.Second); err != nil {
+			if missing == nil && !v.State.Finished() {
+				if v, missing, err = d.jobWithin(id, 170*time.Second); err != nil {
 					return err
 				}
-				if known && !v.State.Finished() {
+				if missing == nil && !v.State.Finished() {
 					continue
 				}
 			}
-			if _, err := d.settleAgent(fx.agents, name, v, known); err != nil {
+			if _, err := d.settleAgent(fx.agents, name, v, missing); err != nil {
 				return err
 			}
 		}
@@ -281,7 +279,7 @@ func (fx *runFX) Gates(name string, commits []string) (flowrun.GateResult, error
 				return err
 			}
 			if run.Ended() {
-				res = gateResult(d.Queue(), run)
+				res = d.gateResult(run)
 				return nil
 			}
 			open := openJobs(run)
@@ -304,9 +302,9 @@ func (fx *runFX) Gates(name string, commits []string) (flowrun.GateResult, error
 }
 
 // gateResult is an ended gate run as the engine reads it.
-func gateResult(q core.QueueView, run *gateRun) flowrun.GateResult {
+func (d *client) gateResult(run *gateRun) flowrun.GateResult {
 	var table bytes.Buffer
-	printRun(&table, q, run)
+	d.printRun(&table, run)
 	res := flowrun.GateResult{Ended: "passed", Table: table.String()}
 	for _, st := range run.Steps {
 		if !slices.Contains(failing, st.Verdict) {

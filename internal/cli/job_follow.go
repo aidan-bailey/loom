@@ -245,17 +245,6 @@ func (f *jobFollower) placeLine(v core.JobView, q core.QueueView) string {
 	return line
 }
 
-// noJobError is the error of a follower whose job the daemon does not hold.
-type noJobError struct{ id sched.JobID }
-
-func (e *noJobError) Error() string { return fmt.Sprintf("there is no job %d", e.id) }
-
-// notListed is what a follower makes of a job the daemon doesn't list,
-// whichever command follows it.
-func (f *jobFollower) notListed() (core.JobView, error) {
-	return core.JobView{}, &noJobError{id: f.id}
-}
-
 // firstView waits for the first view of the job `run` submitted, and refuses
 // a daemon that ignored its locks (refuseIgnoredLocks, as an *ExitError). The
 // Reply to a submission can come before the view, but a daemon reached again
@@ -280,8 +269,9 @@ func (f *jobFollower) firstView() error {
 
 // run follows the job on one connection until it has ended (its last view,
 // with the log copied whole) or the command's context ends (that context's
-// error, with the last view). A job the daemon does not list is notListed's,
-// and a lost daemon a *lostDaemonError: the job goes on without it.
+// error, with the last view). A job that has left the list ends with the
+// result kept of it (findJob), and one with none is a *noJobError. A lost
+// daemon is a *lostDaemonError: the job goes on without it.
 func (f *jobFollower) run() (core.JobView, error) {
 	if f.sub != nil {
 		if err := f.firstView(); err != nil {
@@ -292,12 +282,12 @@ func (f *jobFollower) run() (core.JobView, error) {
 	defer tick.Stop()
 	for {
 		f.d.events()
-		v, ok := jobOf(f.d.Queue(), f.id)
-		if !ok {
+		v, missing := f.d.findJob(f.id)
+		if missing != nil {
 			if err := f.d.Err(); err != nil {
 				return v, &lostDaemonError{id: f.id, err: err}
 			}
-			return f.notListed()
+			return v, missing
 		}
 		// An interrupt is answered before more output goes out: a closed pipe
 		// would end the command first. A job seen ended has its own end.
@@ -381,10 +371,10 @@ func (f *jobFollower) report(v core.JobView) {
 // follow follows job id to its end, with its output on out, then writes the
 // outcome and returns the exit code it asks for (an *ExitError, or nil for
 // exit 0). A daemon lost on the way is waited for (runAcrossOutages). A job
-// the daemon does not know, a daemon that stays away or an output.log that
-// can't be read ends the command with exitNotRun and a line on stderr that
-// says which: with how to follow the job again while it may still run
-// (mayStillRun), and with how it ended once it was seen ended. An interrupt
+// of which there is nothing to read (findJob), a daemon that stays away or an
+// output.log that can't be read ends the command with exitNotRun and a line on
+// stderr that says which: with how to follow the job again while it may still
+// run (mayStillRun), and with how it ended once it was seen ended. An interrupt
 // (signalled names it) leaves the job running and ends the command
 // (interrupted). sub is the submission of a job this command queued, so its
 // start is reported even when it never waited; nil for any other.
@@ -652,9 +642,8 @@ func (d *client) logs(out io.Writer, id sched.JobID, tail *int, follow bool) err
 		_, err := f.runAcrossOutages()
 		return err
 	}
-	v, ok := jobOf(d.Queue(), id)
-	if !ok {
-		_, err := f.notListed()
+	v, err := d.findJob(id)
+	if err != nil {
 		return err
 	}
 	return f.log.copy(v.LogPath)

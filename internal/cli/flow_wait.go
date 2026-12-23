@@ -98,7 +98,7 @@ func newFlowWaitWaitCmd() *cobra.Command {
 		Short: "Wait up to SECONDS (170, at most) for a step's job to end, then say how it stands",
 		Long: "Prints `done NAME exit S` and exits with the job's exit code (128 + N for a job killed by signal N); " +
 			"`running NAME: job N …` and exits 75 while it hasn't ended; `lost NAME: …` and exits 70 for a job " +
-			"lost, cancelled, never started or no longer known to the queue; exits 125 when it can't follow the " +
+			"lost, cancelled, never started or no longer kept; exits 125 when it can't follow the " +
 			"job. Each call copies what the job's output gained to the step's log. A daemon lost mid-wait (a " +
 			"restart) is joined again within SECONDS, saying so on stderr; still away then, it exits 75.",
 		Args: cobra.RangeArgs(0, 2),
@@ -212,12 +212,12 @@ func readStepJob(path string) (sched.JobID, error) {
 // safe to run again on a daemon joined again (rejoin): the copy adds only
 // what the step's log lacks.
 func (d *client) waitStep(out io.Writer, label string, id sched.JobID, logPath string, deadline time.Time) error {
-	v, known, err := d.jobWithin(id, time.Until(deadline))
+	v, missing, err := d.jobWithin(id, time.Until(deadline))
 	if err != nil {
 		return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow wait: job %d goes on, but %v (loom flow wait wait %s follows it again)", id, err, label)}
 	}
-	if !known {
-		fmt.Fprintf(out, "lost %s: the queue no longer knows job %d\n", label, id)
+	if missing != nil {
+		fmt.Fprintf(out, "lost %s: %v\n", label, missing)
 		return &ExitError{Code: exitLost}
 	}
 	// The view came first, so a job seen ended has a complete log.
@@ -241,14 +241,14 @@ func (d *client) waitStep(out io.Writer, label string, id sched.JobID, logPath s
 }
 
 // jobWithin waits up to bound for job id to end, and returns its last view;
-// known is false when the daemon doesn't hold the job. An error is a lost
-// daemon or an ended context.
-func (d *client) jobWithin(id sched.JobID, bound time.Duration) (v core.JobView, known bool, err error) {
+// missing is findJob's error when there is no such job to read, else nil. err
+// is a lost daemon or an ended context.
+func (d *client) jobWithin(id sched.JobID, bound time.Duration) (v core.JobView, missing, err error) {
 	_, err = d.await(max(bound, time.Millisecond), func([]core.Event) bool {
-		v, known = jobOf(d.Queue(), id)
-		return !known || v.State.Finished()
+		v, missing = d.findJob(id)
+		return missing != nil || v.State.Finished()
 	})
-	return v, known, err
+	return v, missing, err
 }
 
 // standing is where job v stands: "queued (3rd in line)", "held: runs after

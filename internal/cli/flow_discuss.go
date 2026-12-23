@@ -232,11 +232,11 @@ func (d *client) settleLastTurn(pre, agents string, turns []flowcore.Turn, refus
 		return nil
 	}
 	d.events()
-	v, known := jobOf(d.Queue(), rec.Current().ID)
-	if known && !v.State.Finished() {
+	v, missing := d.findJob(rec.Current().ID)
+	if missing == nil && !v.State.Finished() {
 		return refuse("the manager is still replying to %s; ask again once it has", last)
 	}
-	_, err = d.settleAgent(agents, last, v, known)
+	_, err = d.settleAgent(agents, last, v, missing)
 	return err
 }
 
