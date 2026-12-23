@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -478,10 +479,11 @@ func TestJobQueue_AQuietRootsBranchMessageNamesTheRootsChain(t *testing.T) {
 
 	msgs, _, err := m.ModInbox("L1", "")
 	require.NoError(t, err)
-	require.Len(t, msgs, 1, "job 3's")
+	require.Len(t, msgs, 2, "job 1's own, which job 2 couldn't carry, and job 3's")
+	assert.True(t, strings.HasPrefix(msgs[0].Text, `[loom] job 1 "build tests" finished: exit 0 after 3m10s `), msgs[0].Text)
 	assert.Equal(t, `[loom] job 3 "bench" was cancelled because job 2 "run tests" failed (exit 1).`+"\n"+
 		`Job 1 "build tests" was done in 3m10s. Log: `+wqLogPath(m, 1)+"\n"+
-		"Log: "+wqLogPath(m, 2)+" (1 line). Last 1 line:\n\n2 failed", msgs[0].Text)
+		"Log: "+wqLogPath(m, 2)+" (1 line). Last 1 line:\n\n2 failed", msgs[1].Text)
 }
 
 func TestJobQueue_AFailedJobsMessageNamesTheChainItCancelled(t *testing.T) {
@@ -540,6 +542,162 @@ func TestJobQueue_AQuietJobsCascadeIsReportedOncePerBranch(t *testing.T) {
 	assert.Equal(t, "its result goes with job 2's", wqRecord(t, m, 3).NoticeWhy)
 	assert.Equal(t, sched.NoticeNone, wqRecord(t, m, 1).Notice, "it asked for no message")
 	assert.Equal(t, sched.NoticeNone, wqRecord(t, m, 4).Notice, "nor did it")
+}
+
+// wqAgents is a paused queue whose session's mod can send to subagents. seed
+// adds a record that agent submitted ("" for the main conversation).
+func wqAgents(t *testing.T) (m *Model, seed func(r sched.Record, agent, desc string, notify bool)) {
+	t.Helper()
+	withMod(t)
+	m = wqModel(t)
+	wqPaused(t, m)
+	owned := wqChainOwner(t, m)
+	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Agents: true}))
+	return m, func(r sched.Record, agent, desc string, notify bool) {
+		r.Agent = agent
+		owned(r, desc, notify)
+	}
+}
+
+// A job that ends well leaves its result to a job it released only when that
+// one's message goes to the same agent; otherwise it sends its own, at its
+// end, or its submitter would never hear (ADEVT-1924).
+func TestJobQueue_AResultIsCarriedOnlyToItsOwnAgent(t *testing.T) {
+	type next struct {
+		agent  string
+		notify bool
+	}
+	cases := []struct {
+		name  string
+		first string // job 1's agent
+		next  []next // jobs 2, 3, …, held after it
+		why   string // the notice's why when it is carried; "" when job 1 sends its own
+	}{
+		{"the same agent's", "aa", []next{{"aa", true}}, "its result goes with job 2's"},
+		{"another agent's", "aa", []next{{"bb", true}}, ""},
+		{"the main conversation's", "aa", []next{{"", true}}, ""},
+		{"the main conversation's own", "", []next{{"aa", true}}, ""},
+		{"the same agent's, which sends none", "aa", []next{{"aa", false}}, ""},
+		{"one of each", "aa", []next{{"aa", true}, {"bb", true}}, "its result goes with job 2's"},
+		{"one of each, the other first", "aa", []next{{"bb", true}, {"aa", false}, {"aa", true}}, "its result goes with job 4's"},
+		{"two of its own", "aa", []next{{"aa", true}, {"aa", true}}, "its result goes with jobs 2 and 3's"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m, seed := wqAgents(t)
+			seed(wqRunning(t, 1), c.first, "build", true)
+			for i, n := range c.next {
+				seed(wqHeld(t, sched.JobID(i+2), 1, 1), n.agent, "tests", n.notify)
+			}
+
+			wqEnd(t, m, 1, sched.Done, &sched.Exit{Code: 0})
+			wqPump(t, m)
+
+			for i := range c.next {
+				assert.Equal(t, sched.Queued, wqRecord(t, m, sched.JobID(i+2)).State, "released all the same")
+			}
+			msgs := wqInbox(t, m)
+			rec := wqRecord(t, m, 1)
+			if c.why != "" {
+				assert.Empty(t, msgs)
+				assert.Equal(t, sched.NoticeCarried, rec.Notice)
+				assert.Equal(t, c.why, rec.NoticeWhy)
+				return
+			}
+			require.Len(t, msgs, 1)
+			assert.Equal(t, c.first, msgs[0].Agent)
+			assert.True(t, strings.HasPrefix(msgs[0].Text, `[loom] job 1 "build" finished: exit 0 `), msgs[0].Text)
+			assert.Equal(t, sched.NoticeSent, rec.Notice)
+		})
+	}
+}
+
+// The next job's message names the jobs before it in its chain whoever
+// submitted them, so its agent may read of a job that another heard of.
+func TestJobQueue_AChainsMessageNamesAnotherAgentsJob(t *testing.T) {
+	m, seed := wqAgents(t)
+	seed(wqRunning(t, 1), "aa", "build", true)
+	seed(wqHeld(t, 2, 1, 1), "bb", "tests", true)
+	wqEnd(t, m, 1, sched.Done, &sched.Exit{Code: 0})
+	wqPump(t, m)
+	require.Len(t, wqInbox(t, m), 1, "job 1's own")
+	m.queue.store.Jobs[m.queue.index(2)].Ready = time.Now().Add(time.Second) // later than its submit, whatever the clock's step
+	wqStart(t, m, 2)
+
+	wqEnd(t, m, 2, sched.Done, &sched.Exit{Code: 0})
+	wqPump(t, m)
+
+	msgs := wqInbox(t, m)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "bb", msgs[0].Agent)
+	assert.Contains(t, msgs[0].Text, "\nJob 1 \"build\" was done in ")
+}
+
+// noticeTimes is the times in a message's first line, which vary by the run.
+var noticeTimes = regexp.MustCompile(`after \S+ \(\S+ in the queue\)`)
+
+// A failure that cancels a chain of several agents' jobs is told once to each
+// agent that asked for a message: by the topmost of its jobs, which carries
+// its others further down.
+func TestJobQueue_AFailedChainTellsEachAgentOnce(t *testing.T) {
+	type told struct{ agent, text string }
+	type job struct {
+		after  sched.JobID
+		agent  string
+		notify bool
+	}
+	const failed = `was cancelled because job 1 "j1" failed (exit 101).`
+	cases := []struct {
+		name  string
+		jobs  []job // from job 1, which fails
+		msgs  []told
+		carry map[sched.JobID]string
+	}{
+		{"down one chain", []job{{0, "aa", true}, {1, "bb", true}, {2, "aa", true}, {3, "bb", true}},
+			[]told{
+				{"aa", `[loom] job 1 "j1" finished: exit 101 after 0s (0s in the queue).` + "\n" + `Jobs 2 "j2", 3 "j3" and 4 "j4", which waited on it, were cancelled.`},
+				{"bb", `[loom] job 2 "j2" ` + failed + "\n" + `Jobs 3 "j3" and 4 "j4", which waited on it, were cancelled.`},
+			}, map[sched.JobID]string{3: "its result goes with job 1's", 4: "its result goes with job 2's"}},
+		{"past a job that sends none", []job{{0, "aa", true}, {1, "bb", false}, {2, "bb", true}},
+			[]told{
+				{"aa", `[loom] job 1 "j1" finished: exit 101 after 0s (0s in the queue).` + "\n" + `Jobs 2 "j2" and 3 "j3", which waited on it, were cancelled.`},
+				{"bb", `[loom] job 3 "j3" ` + failed},
+			}, nil},
+		{"on two branches, after a job that sends none", []job{{0, "aa", false}, {1, "aa", true}, {1, "bb", true}, {2, "bb", true}, {2, "aa", true}},
+			[]told{
+				{"aa", `[loom] job 2 "j2" ` + failed + "\n" + `Jobs 4 "j4" and 5 "j5", which waited on it, were cancelled.`},
+				{"bb", `[loom] job 4 "j4" ` + failed},
+				{"bb", `[loom] job 3 "j3" ` + failed},
+			}, map[sched.JobID]string{5: "its result goes with job 2's"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m, seed := wqAgents(t)
+			for i, j := range c.jobs {
+				id := sched.JobID(i + 1)
+				r := wqRunning(t, id)
+				if j.after != 0 {
+					r = wqHeld(t, id, j.after, 1)
+				}
+				seed(r, j.agent, fmt.Sprintf("j%d", id), j.notify)
+			}
+
+			wqEnd(t, m, 1, sched.Failed, &sched.Exit{Code: 101})
+			wqPump(t, m)
+
+			var got []told
+			for _, msg := range wqInbox(t, m) {
+				got = append(got, told{msg.Agent, noticeTimes.ReplaceAllString(msg.Text, "after 0s (0s in the queue)")})
+			}
+			assert.Equal(t, c.msgs, got)
+			for i := range c.jobs {
+				rec := wqRecord(t, m, sched.JobID(i+1))
+				why, carried := c.carry[rec.ID]
+				assert.Equal(t, carried, rec.Notice == sched.NoticeCarried, "job %d", rec.ID)
+				assert.Equal(t, why, rec.NoticeWhy, "job %d", rec.ID)
+			}
+		})
+	}
 }
 
 func TestJobQueue_ABootResolvesTheHeldJobsAnOlderDaemonLeft(t *testing.T) {

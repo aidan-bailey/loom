@@ -41,8 +41,8 @@ func (m *Model) sendJobNotice(rec sched.Record) {
 	m.sendNotice(rec, m.jobHead(rec), rec.ID)
 }
 
-// sendNotice sends head, then a line for each job whose result was folded into
-// job logOf's (chainLines), then the tail of logOf's log at rec's --tail, to
+// sendNotice sends head, then a line for each job that ran before job logOf in
+// its chain (chainLines), then the tail of logOf's log at rec's --tail, to
 // rec's owner (or the subagent that submitted rec, rec.Agent), and records
 // the notice's fate on rec. Nothing is sent for a job that asked for no
 // notice, has no owner, or already has a fate (wantsNotice). When the owner
