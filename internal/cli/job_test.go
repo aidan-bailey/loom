@@ -1441,6 +1441,45 @@ func TestJobLogs_AnInterruptStopsThePrinting(t *testing.T) {
 	}
 }
 
+// A follower interrupted in a write that a slow reader held up may have missed
+// its job's end, and the job may have left the list by then: the last line is
+// how it ended, as its kept result says, not that it continues.
+func TestJobRun_AnInterruptAfterTheJobLeftTheListGivesItsOutcome(t *testing.T) {
+	d, dir := rejoinFixture(t)
+	submitted(t, d, dir, "echo one; await end; exit 7", "one\n")
+	c, errOut := editedClient(t, d, asItIs)
+	var interrupt context.CancelFunc
+	c.ctx, interrupt = context.WithCancel(context.Background())
+	defer interrupt()
+	_, err := c.awaitJob(1)
+	require.NoError(t, err)
+	out := &liveBuffer{hold: make(chan struct{}), held: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(out.hold) })
+	defer release()
+	ended := make(chan error, 1)
+
+	go func() { ended <- c.follow(out, 1, func() os.Signal { return syscall.SIGINT }, &sched.Submit{}) }()
+	select {
+	case <-out.held:
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "the follower copied nothing")
+	}
+	open(t, dir, "end")
+	d.waitFinished(t, 1)
+	d.leaves(t, 1)
+	require.NoError(t, c.FlushForTest()) // the follower's client knows it too
+	interrupt()
+	release()
+
+	select {
+	case err = <-ended:
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "the follower never ended")
+	}
+	assert.Equal(t, 130, exitCode(t, err))
+	assert.Regexp(t, `^loom: job 1 failed in \S+ \(exit 7\)\n$`, errOut.String())
+}
+
 // The helps say what a last line can't tell an agent that stopped its
 // follower's background task.
 func TestJobHelp_SaysWhatAnInterruptLeaves(t *testing.T) {

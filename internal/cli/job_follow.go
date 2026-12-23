@@ -499,11 +499,11 @@ func (d *client) interrupted(id sched.JobID, sig os.Signal, sub *sched.Submit) e
 	return exit
 }
 
-// latest is the daemon's latest view of the job v shows, or v when it lists
-// no such job.
+// latest is the latest there is of the job v shows (findJob: it may have ended
+// and left the list since), or v when there is nothing of it.
 func (d *client) latest(v core.JobView) core.JobView {
 	d.events()
-	if now, ok := jobOf(d.Queue(), v.ID); ok {
+	if now, err := d.findJob(v.ID); err == nil {
 		return now
 	}
 	return v
