@@ -1,13 +1,21 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/sched"
+	"github.com/aidan-bailey/loom/session/claudemod"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -203,4 +211,160 @@ func TestCallerOf_LeavesOutACommandTheDaemonWouldRefuse(t *testing.T) {
 		require.NotNil(t, caller)
 		assert.Equal(t, command, caller.Command)
 	}
+}
+
+// claudeShells starts shells as Claude starts one for a Bash call: this
+// process is their parent and CLAUDE_PID, today's recorded preamble comes
+// before the command, and `loom` is a program that reaches d (runLoomOn).
+type claudeShells struct {
+	preamble string
+	dir      string
+	env      []string
+}
+
+func newClaudeShells(t *testing.T, d *testDaemon, launch string) *claudeShells {
+	t.Helper()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	dir := t.TempDir()
+	// A POSIX shell ends when it sources a file that isn't there.
+	snapshot, bin := filepath.Join(dir, "snapshot.sh"), filepath.Join(dir, "bin")
+	require.NoError(t, os.WriteFile(snapshot, nil, 0o600))
+	require.NoError(t, os.Mkdir(bin, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "loom"), []byte("#!/bin/sh\nexec "+shellWord(exe)+` "$@"`+"\n"), 0o700))
+	const recorded = "/home/user/.claude/shell-snapshots/snapshot-zsh-0a1b2c3d4e5f.sh"
+	preamble := recordedPreamble(t, "tricky")
+	require.Contains(t, preamble, recorded)
+	return &claudeShells{
+		dir: dir, preamble: strings.ReplaceAll(preamble, recorded, shellWord(snapshot)),
+		env: append(os.Environ(), envLoomOn+"="+d.onSocket(t), envClaudePID+"="+strconv.Itoa(os.Getpid()),
+			claudemod.EnvLaunch+"="+launch, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH")),
+	}
+}
+
+// start starts a shell on command. wait waits for its end and returns what it
+// printed before the working directory, which Claude's own `pwd -P` adds.
+func (s *claudeShells) start(t *testing.T, command string) (wait func() string) {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", s.preamble+" && eval "+claudeQuoted(command)+" && pwd -P")
+	cmd.Dir, cmd.Env = s.dir, s.env
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	require.NoError(t, cmd.Start())
+	return func() string {
+		t.Helper()
+		require.NoError(t, cmd.Wait(), "%s%s", &out, &errOut)
+		lines := strings.SplitAfter(strings.TrimSuffix(out.String(), "\n"), "\n")
+		return strings.Join(lines[:len(lines)-1], "")
+	}
+}
+
+// onSocket serves d on a Unix socket too, until the test ends, and returns its
+// path.
+func (d *testDaemon) onSocket(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "lt") // a test's TempDir can be too long for a socket
+	require.NoError(t, err)
+	path := filepath.Join(dir, "s")
+	l, err := net.Listen("unix", path)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		l.Close()
+		_ = os.RemoveAll(dir)
+	})
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			d.srv.Serve(c)
+		}
+	}()
+	return path
+}
+
+// submittedJob is the job a submit's output starts with.
+var submittedJob = regexp.MustCompile(`(?m)^job (\d+) (?:started|queued|done)`)
+
+// The daemon learns which agent submitted a job from the Bash command itself:
+// the real command, in a shell started as Claude starts one, against a daemon
+// that was told of two agents' calls. Without this test the command could stop
+// finding its shell and every other test would pass.
+func TestJobSubmit_TheResultGoesToTheAgentWhoseBashCommandItWas(t *testing.T) {
+	d, launch := modSessionWith(t, core.ModHello{Mod: 1, Agents: true})
+	shells := newClaudeShells(t, d, launch)
+	const (
+		a, b   = "a1a1a1a1a1a1a1a1a", "b2b2b2b2b2b2b2b2b"
+		submit = "loom job submit -d gate --cpus 1 --mem 1 -- "
+	)
+	calls := 0
+	reported := func(t *testing.T, agent, command string) (ended func()) {
+		t.Helper()
+		_, _, err := d.loop.ModInbox(launch, "") // the daemon takes a mod that doesn't poll for gone
+		require.NoError(t, err)
+		calls++
+		call := core.ModCall{ID: fmt.Sprintf("toolu_%d", calls), Agent: agent, Command: command}
+		require.NoError(t, d.loop.ModCall(launch, "", call, false))
+		return func() { require.NoError(t, d.loop.ModCall(launch, "", call, true)) }
+	}
+	// submittedBy asserts whose the jobs are that a shell's output names, want
+	// of them, and that its last line says so.
+	submittedBy := func(t *testing.T, agent, out string, want int) {
+		t.Helper()
+		ids := submittedJob.FindAllStringSubmatch(out, -1)
+		require.Len(t, ids, want, "%s", out)
+		id := sched.JobID(0)
+		for _, m := range ids {
+			n, err := parseJobID(m[1])
+			require.NoError(t, err)
+			id = n
+			assert.Equal(t, agent, d.job(id).Agent, "%s", out)
+		}
+		last := fmt.Sprintf("job %d's result comes to this session's main conversation: loom can't tell which agent submitted it, "+
+			"so a subagent follows it with loom job wait %d --for 170\n", id, id)
+		if agent != "" {
+			last = fmt.Sprintf("job %d's result comes back to this subagent (%s): stay in your turn until then, with loom job wait %d --for 170\n",
+				id, agent[:7], id)
+		}
+		assert.True(t, strings.HasSuffix(out, last), "%s", out)
+	}
+
+	// The other agent's call holds what the shell makes of each command, which
+	// is all that a comparison of the arguments could go by.
+	for _, tc := range []struct {
+		name, command, others string
+		jobs                  int
+	}{
+		{"a variable in the arguments", "D=/tmp/x; " + submit + `echo "$D/gate"`, submit + "echo /tmp/x/gate", 1},
+		{"a function that submits twice", `s() { ` + submit + `"$@"; }; s echo one; s echo two`, submit + "echo one; " + submit + "echo two", 2},
+		{"a here document", "cat > notes <<'EOF'\nit's the \"$plan\"\nEOF\n" + submit + "cat notes\n\n", submit + "cat notes", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endA, endB := reported(t, a, tc.command), reported(t, b, tc.others)
+			submittedBy(t, a, shells.start(t, tc.command)(), tc.jobs)
+			submittedBy(t, b, shells.start(t, tc.others)(), tc.jobs)
+			endA()
+			endB()
+		})
+	}
+	t.Run("a command that nobody reported", func(t *testing.T) {
+		end := reported(t, a, submit+"echo three")
+		submittedBy(t, "", shells.start(t, "true; "+submit+"echo three")(), 1)
+		end()
+	})
+	t.Run("a call in the background, whose report ended as it began", func(t *testing.T) {
+		command := "until [ -e go ]; do sleep 0.05; done; " + submit + "echo four"
+		end := reported(t, a, command)
+		wait := shells.start(t, command)
+		end()
+		// Another agent runs the same command later: only the shell's age says
+		// whose this one is, which core takes to within 2 s.
+		time.Sleep(3 * time.Second)
+		end = reported(t, b, command)
+		require.NoError(t, os.WriteFile(filepath.Join(shells.dir, "go"), nil, 0o600))
+		submittedBy(t, a, wait(), 1)
+		submittedBy(t, b, shells.start(t, command)(), 1)
+		end()
+	})
 }
