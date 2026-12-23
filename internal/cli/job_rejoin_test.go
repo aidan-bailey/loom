@@ -412,20 +412,20 @@ func editQueue(t *testing.T, edit func(*core.QueueView)) func(io.ReadWriteCloser
 // The check that the daemon took the job's locks waits for the first view,
 // on whichever connection it comes.
 func TestJobRun_ChecksTheLocksOnTheFirstViewAfterARejoin(t *testing.T) {
-	run := func(t *testing.T, r *restartable) (string, error) {
+	run := func(t *testing.T, r *restartable, dir string) (string, error) {
 		r.joinThrough = func(nc io.ReadWriteCloser) io.ReadWriteCloser { return queueBlind(nc, true) }
-		out, _, err := runJob(t, "run", "-d", "job", "--lock", "port:4300", "--", "sh", "-c", "sleep 2; echo out; exit 7")
+		out, _, err := runJob(t, "run", "-d", "job", "--lock", "port:4300", "--", "sh", "-c", jobScript("await end; echo out; exit 7"), "sh", dir)
 		return out, err
 	}
-	t.Run("a daemon that ignores them", func(t *testing.T) {
-		d, _ := rejoinFixture(t)
+	t.Run("a daemon that ignores them", func(t *testing.T) { // the job runs until it is cancelled
+		d, dir := rejoinFixture(t)
 		r := restartableDaemon(t, d)
 		r.dialThrough = editQueue(t, func(q *core.QueueView) {
 			for i := range q.Jobs {
 				q.Jobs[i].Locks = nil
 			}
 		})
-		out, err := run(t, r)
+		out, err := run(t, r, dir)
 		exit := exitOf(t, err)
 		assert.Equal(t, 125, exit.Code)
 		assert.Contains(t, exit.Msg, "ignores --lock, so job 1 was cancelled")
@@ -433,8 +433,9 @@ func TestJobRun_ChecksTheLocksOnTheFirstViewAfterARejoin(t *testing.T) {
 		assert.Equal(t, sched.Cancelled, d.waitFinished(t, 1).State)
 	})
 	t.Run("a daemon that took them", func(t *testing.T) {
-		d, _ := rejoinFixture(t)
-		out, err := run(t, restartableDaemon(t, d))
+		d, dir := rejoinFixture(t)
+		open(t, dir, "end")
+		out, err := run(t, restartableDaemon(t, d), dir)
 		assert.Equal(t, 7, exitCode(t, err))
 		assert.Equal(t, "out\n", out)
 	})
