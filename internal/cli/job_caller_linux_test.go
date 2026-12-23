@@ -63,6 +63,7 @@ func TestCallerIn(t *testing.T) {
 		{"recorded, with quotes, a here document, blanks at both ends and no < /dev/null", tricky, trickyCommand},
 		{"no blanks around the operators", `true&&eval 'ls -l'&&pwd`, "ls -l"},
 		{"a case pattern and a subshell before it", `{ case x in 'a'|'b') :;; esac; } && (cd /; ls) && eval 'ls'`, "ls"},
+		{"an eval of the group's own after a case pattern", `{ case x in y) :;; esac; true && eval 'no'; } && eval 'ls'`, "ls"},
 		{"a new line after the operator", "true &&\n eval 'ls'", "ls"},
 		{"no quotes", `true && eval ls && pwd`, "ls"},
 		{"double quotes", `true && eval "a \"b\" \$c \d 'e'" && pwd`, `a "b" $c \d 'e'`},
