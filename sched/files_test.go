@@ -217,10 +217,11 @@ func TestRemoveAllCallers_Detection(t *testing.T) {
 	}
 }
 
-// TestSched_RemoveAllIsOnlyInRemoveJobDir: no non-test file of the package
-// uses os.RemoveAll but RemoveJobDir, which builds its path from a job ID.
-// The scan must find that one use, so a scan of nothing fails.
-func TestSched_RemoveAllIsOnlyInRemoveJobDir(t *testing.T) {
+// TestSched_RemoveAllIsOnlyInTheTwoRemovals: no non-test file of the package
+// uses os.RemoveAll but RemoveJobDir and StripJobDir, which build their paths
+// from a job ID behind one guard (checkJobPath). The scan must find those two
+// uses, so a scan of nothing fails.
+func TestSched_RemoveAllIsOnlyInTheTwoRemovals(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	require.NoError(t, err)
 	var found []string
@@ -234,7 +235,7 @@ func TestSched_RemoveAllIsOnlyInRemoveJobDir(t *testing.T) {
 			found = append(found, name+":"+fn)
 		}
 	}
-	assert.Equal(t, []string{"files.go:RemoveJobDir"}, found)
+	assert.Equal(t, []string{"files.go:RemoveJobDir", "kept.go:StripJobDir"}, found)
 }
 
 func TestSpec_RoundTrip(t *testing.T) {
