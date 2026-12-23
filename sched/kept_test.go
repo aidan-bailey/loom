@@ -216,6 +216,8 @@ func TestLoadResults_OnlyTheResultsOfJobsThatHaveLeftTheList(t *testing.T) {
 	keptFull(t, dir, 4) // no result: a running job's, or one from before results were kept
 	keptFull(t, dir, 5)
 	require.NoError(t, os.WriteFile(filepath.Join(JobDir(dir, 5), ResultFile), []byte("{"), 0o600)) // broken
+	keptFull(t, dir, 8)
+	require.NoError(t, os.WriteFile(filepath.Join(JobDir(dir, 8), ResultFile), []byte(`{"version": 2, "record": [1]}`), 0o600)) // a newer loom's
 	writeFixtureFile(t, filepath.Join(dir, StoreFile))
 	for _, name := range []string{"notes", "007", "-1", "0"} { // no job's folder
 		writeFixtureFile(t, filepath.Join(dir, name, LogFile))
@@ -226,7 +228,13 @@ func TestLoadResults_OnlyTheResultsOfJobsThatHaveLeftTheList(t *testing.T) {
 	}
 
 	kept, err := LoadResults(dir, func(id JobID) bool { return id == 3 })
-	require.NoError(t, err)
+
+	var each interface{ Unwrap() []error }
+	require.ErrorAs(t, err, &each, "a record that can't be read is said, beside the good results")
+	require.Len(t, each.Unwrap(), 2, "a folder with no record is a live job's, and no error")
+	assert.ErrorContains(t, each.Unwrap()[0], "job 5's result: ")
+	assert.ErrorContains(t, each.Unwrap()[1], "job 8's result: ")
+	assert.ErrorContains(t, each.Unwrap()[1], "has version 2")
 
 	require.Len(t, kept, 2)
 	assert.Equal(t, keptEnded(1), kept[0].Record)
@@ -236,6 +244,9 @@ func TestLoadResults_OnlyTheResultsOfJobsThatHaveLeftTheList(t *testing.T) {
 	assert.Equal(t, kept[0].Bytes, kept[1].Bytes, "both count their log and record alone")
 	assert.Positive(t, kept[1].Bytes)
 	assert.FileExists(t, filepath.Join(JobDir(dir, 1), SpecFile), "a load removes nothing")
+	for _, id := range []JobID{5, 8} {
+		assert.FileExists(t, filepath.Join(JobDir(dir, id), SpecFile), "job %d's folder is left alone", id)
+	}
 
 	none, err := LoadResults(filepath.Join(dir, "absent"), func(JobID) bool { return false })
 	require.NoError(t, err, "no jobs directory yet")

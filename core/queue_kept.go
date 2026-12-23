@@ -82,14 +82,19 @@ func (m *Model) deliverResults(r resultsWritten) {
 }
 
 // loadKept reads the kept results into queueState.kept, once jobs.json has
-// loaded, and finishes what a stop left undone: a strip, or a trim. It runs in
-// Boot, before the loop.
+// loaded, and finishes what a stop left undone: a strip, or a trim. Results
+// that can't be read are left alone and uncounted, and one warning says how
+// many and why the first. It runs in Boot, before the loop.
 func (m *Model) loadKept() {
 	q := m.queue
 	kept, err := sched.LoadResults(q.dir, func(id sched.JobID) bool { return q.index(id) >= 0 })
 	if err != nil {
-		log.For("core").Warn("queue.results_load_failed", "dir", q.dir, "err", err)
-		return
+		failed := []error{err}
+		var each interface{ Unwrap() []error }
+		if errors.As(err, &each) {
+			failed = each.Unwrap()
+		}
+		log.For("core").Warn("queue.results_load_failed", "dir", q.dir, "failed", len(failed), "first_err", failed[0])
 	}
 	for _, k := range kept {
 		q.kept[k.Record.ID] = k

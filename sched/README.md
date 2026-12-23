@@ -122,7 +122,7 @@ Everything is under `<globalDir>/jobs/`, in directories of mode 0700 and files o
 | `<id>/attempt-<n>/` | a requeued attempt's `output.log`, `started.json` and `exit.json` (`ArchiveAttempt`) |
 | `<id>/source/<attempt>/` | a remote job's snapshot: `head.bundle` and `changes.patch`, written by the model; nothing here removes it except `StripJobDir` and `RemoveJobDir` |
 | `<id>/exit.json` | `Exit`: the exit code or signal, the end time, the command's max RSS, its CPU seconds, on Linux the bytes it read and wrote (from `/proc/self/io` after the shim reaps it), and the start error if the exec failed |
-| `<id>/record.json` | a finished job's result: `{"version": 1, "record": {…}}`, its `Record` as it left the list (`WriteResult`). `ReadResult` refuses a newer version, another job's record and one of a job that hadn't ended |
+| `<id>/record.json` | a finished job's result: `{"version": 1, "record": {…}}`, its `Record` as it left the list (`WriteResult`). `ReadResult` refuses a newer version, another job's record and one of a job that hadn't ended; `LoadResults` leaves such a folder alone and names its job in the error it returns beside the good results |
 
 `JobDir(dir, id)` is `<dir>/<id>`, `CreateJobDir` makes it only if it does not exist (a submit never writes into a directory it did not create), `StripJobDir` leaves only `output.log` and `record.json` once the job has left `jobs.json`, and `RemoveJobDir` removes the whole of it, the log first: a result past the limits (`KeepResults` results, `KeepResultsBytes` in all), or a submit's take-back of a directory it just created. A folder with no `record.json` is stripped by nothing.
 

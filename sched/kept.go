@@ -89,8 +89,10 @@ func ReadResult(dir string, id JobID) (Record, error) {
 }
 
 // LoadResults reads every result under dir whose job isn't listed. A folder
-// with no ResultFile, or with one ReadResult refuses, is left alone and isn't
-// counted; a dir that doesn't exist holds none.
+// with no ResultFile, or with one that can't be read, is left alone and isn't
+// counted; a dir that doesn't exist holds none. The results come back beside
+// an error too: one that joins (errors.Join) an error for each job whose
+// ResultFile is there and can't be read.
 func LoadResults(dir string, listed func(JobID) bool) ([]Kept, error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -100,22 +102,25 @@ func LoadResults(dir string, listed func(JobID) bool) ([]Kept, error) {
 		return nil, fmt.Errorf("list %s: %w", dir, err)
 	}
 	var out []Kept
+	var errs []error
 	for _, e := range entries {
 		id, ok := jobDirID(e)
 		if !ok || listed(id) {
 			continue
 		}
+		var k Kept
 		r, err := ReadResult(dir, id)
-		if err != nil {
-			continue
+		if err == nil {
+			k, err = keptIn(JobDir(dir, id), r)
 		}
-		k, err := keptIn(JobDir(dir, id), r)
-		if err != nil {
-			continue
+		switch {
+		case err == nil:
+			out = append(out, k)
+		case !errors.Is(err, fs.ErrNotExist):
+			errs = append(errs, fmt.Errorf("job %d's result: %w", id, err))
 		}
-		out = append(out, k)
 	}
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // StripJobDir removes everything in job id's folder but its log and

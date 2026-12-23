@@ -425,6 +425,33 @@ func TestJobQueue_ABootWithNoJobsFileTouchesNoFolderWithoutARecord(t *testing.T)
 	assert.Equal(t, running, wqTree(t, dir, 1))
 	assert.Equal(t, finished, wqTree(t, dir, 2))
 	assert.Equal(t, wqResultOnly, wqTree(t, dir, 3), "the ordinary case still goes on")
+	assert.Zero(t, wqLoggedFor(t, "queue.results_load_failed", dir), "a live job's folder is no failure")
+}
+
+// A record.json this build can't read is left alone, said in the log, and
+// keeps no other result from being read.
+func TestJobQueue_ABootSaysOnceWhichResultsItCantRead(t *testing.T) {
+	global, dir := wqStopped(t, 4)
+	for id := sched.JobID(1); id <= 3; id++ {
+		wqFolder(t, dir, id, 5)
+	}
+	for id, body := range map[sched.JobID]string{1: `{"version": 1, "rec`, 2: `{"version": 2, "record": [1]}`} {
+		require.NoError(t, os.WriteFile(filepath.Join(sched.JobDir(dir, id), sched.ResultFile), []byte(body), 0o600))
+	}
+	_, err := sched.WriteResult(dir, wqEndedAt(3, 3))
+	require.NoError(t, err)
+	torn, newer := wqTree(t, dir, 1), wqTree(t, dir, 2)
+
+	m := wqRestart(t, global)
+	wqPump(t, m)
+
+	assert.Equal(t, 1, wqLoggedFor(t, "queue.results_load_failed", dir), "one warning, not one a folder")
+	assert.Equal(t, 1, wqLoggedFor(t, `failed=2 first_err="job 1's result: `, dir), "how many, and the first")
+	assert.Equal(t, torn, wqTree(t, dir, 1))
+	assert.Equal(t, newer, wqTree(t, dir, 2))
+	assert.EqualError(t, m.queue.missing(1), sched.GoneJobText(1))
+	assert.EqualError(t, m.queue.missing(3), "job 3 has finished", "the good result is used")
+	assert.Equal(t, wqResultOnly, wqTree(t, dir, 3))
 }
 
 func TestJobQueue_ABootThatCantReadJobsFileTouchesNoFolder(t *testing.T) {
