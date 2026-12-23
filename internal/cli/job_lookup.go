@@ -31,7 +31,8 @@ func (d *client) lookedUp(id sched.JobID) (core.JobView, bool) {
 // folder can hold one while its job is still listed. Its error is a *noJobError,
 // whose text says which kind of missing the job is. A list that didn't load
 // says nothing of any job, so the error is then why it didn't. A daemon from
-// before NextID gives none; the ID was given to a job if a later one was.
+// before NextID gives none; the ID was given to a job if a later one was. No
+// job is given one below 1.
 func lookupJob(q core.QueueView, id sched.JobID) (core.JobView, error) {
 	if v, ok := jobOf(q, id); ok {
 		return v, nil
@@ -47,7 +48,7 @@ func lookupJob(q core.QueueView, id sched.JobID) (core.JobView, error) {
 		return core.JobView{}, &noJobError{fmt.Sprintf("job %d's result can't be read: %v", id, err)}
 	}
 	later := func(j core.JobView) bool { return j.ID > id }
-	if id < q.NextID || slices.ContainsFunc(q.Jobs, later) {
+	if id >= 1 && (id < q.NextID || slices.ContainsFunc(q.Jobs, later)) {
 		return core.JobView{}, &noJobError{sched.GoneJobText(id)}
 	}
 	return core.JobView{}, &noJobError{sched.NoJobText(id)}
