@@ -347,8 +347,9 @@ func (d *client) printPlacement(out io.Writer, v core.JobView) {
 }
 
 // resultRoute says where a submitted job's result will go (subagent job
-// results spec §5.5): to the subagent that submitted it, to the session, or,
-// from a plain shell, nowhere. "" when the submit asked for no message, or
+// results spec §5.5), by its ID, so that several submissions' lines can be told
+// apart: to the subagent that submitted it, to the session, or, from a plain
+// shell, nowhere. "" when the submit asked for no message, or
 // its launch is unknown (the daemon's warning says so).
 func resultRoute(sub sched.Submit, v core.JobView) string {
 	switch {
@@ -357,9 +358,9 @@ func resultRoute(sub sched.Submit, v core.JobView) string {
 	case !sub.Notify || v.Owner == 0:
 		return ""
 	case v.Agent != "":
-		return fmt.Sprintf("its result comes back to this subagent (%s)", core.ShortAgent(v.Agent))
+		return fmt.Sprintf("job %d's result comes back to this subagent (%s)", v.ID, core.ShortAgent(v.Agent))
 	}
-	return "its result comes to this session"
+	return fmt.Sprintf("job %d's result comes to this session", v.ID)
 }
 
 // jobOf is job id among q's jobs.

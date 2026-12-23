@@ -1103,11 +1103,12 @@ func TestOwnerText_NamesTheSubagent(t *testing.T) {
 }
 
 // submit says where a job's result will go, so a subagent knows whether it
-// may end its turn (subagent job results spec §5.5).
+// may end its turn (subagent job results spec §5.5), and names the job, so two
+// submissions can be told apart.
 func TestResultRoute(t *testing.T) {
 	served := sched.Submit{Launch: "L1", Notify: true}
-	assert.Equal(t, "its result comes back to this subagent (ab91bd4)", resultRoute(served, core.JobView{ID: 1, Owner: 3, Agent: "ab91bd4b710780552"}))
-	assert.Equal(t, "its result comes to this session", resultRoute(served, core.JobView{ID: 1, Owner: 3}))
+	assert.Equal(t, "job 16's result comes back to this subagent (ab91bd4)", resultRoute(served, core.JobView{ID: 16, Owner: 3, Agent: "ab91bd4b710780552"}))
+	assert.Equal(t, "job 16's result comes to this session", resultRoute(served, core.JobView{ID: 16, Owner: 3}))
 	assert.Equal(t, "", resultRoute(served, core.JobView{ID: 1}), "an unknown launch: the daemon's warning says so")
 	assert.Equal(t, "", resultRoute(sched.Submit{Launch: "L1"}, core.JobView{ID: 1, Owner: 3}), "--no-notify")
 	assert.Equal(t, "no session to notify: follow it with loom job wait 1", resultRoute(sched.Submit{Notify: true}, core.JobView{ID: 1}))
