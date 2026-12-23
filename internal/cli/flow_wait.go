@@ -210,7 +210,7 @@ func readStepJob(path string) (sched.JobID, error) {
 // waitStep waits until deadline for job id to end, copies what its output
 // gained to logPath, and says how it stands as label (spec §5.6). It is
 // safe to run again on a daemon joined again (rejoin): the copy adds only
-// what the step's log lacks.
+// what the step's log lacks. Output that is gone is said on stderr.
 func (d *client) waitStep(out io.Writer, label string, id sched.JobID, logPath string, deadline time.Time) error {
 	v, missing, err := d.jobWithin(id, time.Until(deadline))
 	if err != nil {
@@ -228,6 +228,7 @@ func (d *client) waitStep(out io.Writer, label string, id sched.JobID, logPath s
 		fmt.Fprintf(out, "running %s: job %d %s\n", label, id, standing(d.Queue(), v))
 		return &ExitError{Code: exitStillRunning}
 	}
+	d.sayOutputGone(v)
 	line, code := jobOutcome(v)
 	if !ranToAnEnd(v) {
 		fmt.Fprintf(out, "lost %s: %s\n", label, line)

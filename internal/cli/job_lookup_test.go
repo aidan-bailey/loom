@@ -146,6 +146,43 @@ func TestLookupJob(t *testing.T) {
 	})
 }
 
+// Only a job that ran has an output to miss, and only a file that isn't there
+// is gone.
+func TestOutputGone(t *testing.T) {
+	dir := t.TempDir()
+	there, gone := filepath.Join(dir, "output.log"), filepath.Join(dir, "none", "output.log")
+	require.NoError(t, os.WriteFile(there, nil, 0o600)) // of a job that printed nothing
+	began := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		job  core.JobView
+		ran  bool
+	}{
+		{"done", core.JobView{State: sched.Done, Started: began, Exit: &sched.Exit{}}, true},
+		{"failed", core.JobView{State: sched.Failed, Started: began, Exit: &sched.Exit{Code: 3}}, true},
+		{"killed", core.JobView{State: sched.Failed, Started: began, Exit: &sched.Exit{Code: -1, Signal: "SIGKILL"}}, true},
+		{"cancelled while it ran", core.JobView{State: sched.Cancelled, Started: began, Exit: &sched.Exit{Code: -1, Signal: "SIGTERM"}}, true},
+		{"lost while it ran", core.JobView{State: sched.Lost, Started: began}, true},
+		{"cancelled while it waited", core.JobView{State: sched.Cancelled}, false},
+		{"cancelled before a worker had started it", core.JobView{State: sched.Cancelled, Started: began}, false},
+		{"cancelled, and its start failed", core.JobView{State: sched.Cancelled, Started: began, Exit: &sched.Exit{Code: 127, Error: "exec: no such file"}}, false},
+		{"could not start", core.JobView{State: sched.Failed, Started: began, Exit: &sched.Exit{Code: 127, Error: "exec: no such file"}}, false},
+		{"lost before it began", core.JobView{State: sched.Lost}, false},
+		{"running", core.JobView{State: sched.Running, Started: began}, false},
+		{"queued", core.JobView{State: sched.Queued}, false},
+		{"held", core.JobView{State: sched.Held}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.job.LogPath = gone
+			assert.Equal(t, tc.ran, outputGone(tc.job), "without its log")
+			tc.job.LogPath = there
+			assert.False(t, outputGone(tc.job), "with its log")
+			tc.job.LogPath = filepath.Join(there, "output.log")
+			assert.False(t, outputGone(tc.job), "with a log that can't be looked at")
+		})
+	}
+}
+
 // A daemon whose jobs.json can't be loaded lists nothing, which says nothing
 // of any job.
 func TestJobCmds_AListThatDidNotLoadSaysNothingOfAJob(t *testing.T) {
@@ -216,11 +253,13 @@ func TestJobCmds_ReadAKeptResult(t *testing.T) {
 		out, errOut, err := runJob(t, "wait", "2")
 		assert.Equal(t, 7, exitCode(t, err))
 		assert.Empty(t, out)
-		assert.Regexp(t, ends[1].line, errOut)
+		const goneLine = "loom: job 2's output is gone\n"
+		assert.Regexp(t, "^"+goneLine+ends[1].line[1:], errOut)
 		for _, args := range [][]string{{"logs", "2"}, {"logs", "-f", "2"}} {
-			out, _, err := runJob(t, args...)
+			out, errOut, err := runJob(t, args...)
 			require.NoError(t, err, args)
 			assert.Empty(t, out, args)
+			assert.Equal(t, goneLine, errOut, args)
 		}
 	})
 	t.Run("gone, and never issued", func(t *testing.T) {
@@ -276,6 +315,57 @@ func TestJobFollow_AJobThatLeftTheListWhileAway(t *testing.T) {
 	})
 }
 
+// A follower that comes to its job's log only when that has gone says so, and
+// one that had it open has printed it.
+func TestJobFollow_ALogThatGoes(t *testing.T) {
+	const goneLine = "loom: job 1's output is gone\n"
+	ended := func(want string) string { return want + `loom: job 1 failed in \S+ \(exit 7\)\n$` }
+	remove := func(t *testing.T, d *testDaemon, id sched.JobID) {
+		t.Helper()
+		require.NoError(t, os.Remove(filepath.Join(d.jobDir(id), sched.LogFile)))
+	}
+	t.Run("before run opened it", func(t *testing.T) {
+		d, dir := chainFixture(t)
+		f, release := heldFollower(t, runAfter(dir, "echo out; exit 7"))
+		_, errOut, err := runJob(t, "logs", "2")
+		require.NoError(t, err)
+		assert.Empty(t, errOut, "a job still held has no log yet")
+		open(t, dir, "built")
+		d.waitFinished(t, 2)
+		remove(t, d, 2)
+		release()
+		f.endsWith(7)
+		assert.Empty(t, f.out.String())
+		assert.Regexp(t, `\nloom: job 2's output is gone\nloom: job 2 failed in \S+ \(exit 7\)\n$`, f.errOut.String())
+	})
+	t.Run("while it is open", func(t *testing.T) {
+		d, dir := rejoinFixture(t)
+		_, f := startFollow(t, d, []string{"wait", "1"}, dir, "echo up; await end; echo down; exit 7", "up\n")
+		remove(t, d, 1)
+		open(t, dir, "end")
+		f.endsWith(7)
+		assert.Equal(t, "up\ndown\n", f.out.String())
+		assert.Regexp(t, ended(""), f.errOut.String())
+		assert.NotContains(t, f.errOut.String(), goneLine)
+	})
+	t.Run("of the attempt after the open one", func(t *testing.T) {
+		d, dir := rejoinFixture(t)
+		r, f := startFollow(t, d, nil, dir, requeuedScript, "first 1\n")
+		r.stop()
+		r.waitRefused(t)
+		open(t, dir, "more")
+		d.waitLog(t, 1, "first 2\n")
+		requeue(t, d)
+		open(t, dir, "end")
+		d.waitFinished(t, 1)
+		remove(t, d, 1)
+		r.start()
+		f.endsWith(7)
+		assert.Equal(t, "first 1\nfirst 2\n", f.out.String())
+		assert.Regexp(t, ended(goneLine), f.errOut.String())
+	})
+}
+
 func TestFlowWait_ReadsAKeptResult(t *testing.T) {
 	d, conf := flowJobsDaemon(t)
 	_, _, err := runFlow(t, "wait", "start", "build", "--", "sh", "-c", "echo out; exit 7")
@@ -283,12 +373,19 @@ func TestFlowWait_ReadsAKeptResult(t *testing.T) {
 	d.waitFinished(t, 1)
 	d.leaves(t, 1)
 
-	out, _, err := runFlow(t, "wait", "wait", "build", "60")
+	out, errOut, err := runFlow(t, "wait", "wait", "build", "60")
 	assert.Equal(t, 7, flowExit(err))
 	assert.Equal(t, "done build exit 7\n", out)
+	assert.Empty(t, errOut)
 	b, err := os.ReadFile(filepath.Join(conf.state, "agent-wait", "build.log"))
 	require.NoError(t, err)
 	assert.Equal(t, "out\n", string(b))
+
+	require.NoError(t, os.Remove(filepath.Join(d.jobDir(1), sched.LogFile)))
+	out, errOut, err = runFlow(t, "wait", "wait", "build", "60")
+	assert.Equal(t, 7, flowExit(err))
+	assert.Equal(t, "done build exit 7\n", out)
+	assert.Equal(t, "loom: job 1's output is gone\n", errOut)
 
 	d.forget(t, 1)
 	out, _, err = runFlow(t, "wait", "wait", "build", "60")
@@ -341,7 +438,7 @@ func TestFlowGates_JudgesKeptResults(t *testing.T) {
 
 // A gate is judged by its output too: one that was done and whose log is gone
 // passes nothing, and one of which nothing is left says so. One that failed
-// needs none: its exit code says it.
+// needs none, since its exit code says it, and names no log.
 func TestFlowGates_NothingPassesWithoutItsLog(t *testing.T) {
 	d, _ := keptGates(t, "echo one", "echo two", "echo three; exit 3")
 	for _, id := range []sched.JobID{2, 3} {
@@ -353,7 +450,7 @@ func TestFlowGates_NothingPassesWithoutItsLog(t *testing.T) {
 	assert.Equal(t, 1, flowExit(err))
 	assert.Regexp(t, `\n1 FAIL \(infra\): .*; echo one \(`+goneText+`\)\n`, out)
 	assert.Contains(t, out, "\n2 FAIL (infra): echo two (job 2 was done, but its output is gone, so the vacuous check can't run)\n")
-	assert.Regexp(t, `\n3 FAIL: echo three; exit 3 \(job 3 failed in \S+ \(exit 3\); `, out)
+	assert.Regexp(t, `\n3 FAIL: echo three; exit 3 \(job 3 failed in \S+ \(exit 3\); its output is gone\)\n`, out)
 }
 
 func TestFlowAgent_ReadsAKeptReport(t *testing.T) {

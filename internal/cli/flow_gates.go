@@ -576,19 +576,25 @@ func (d *client) cascadedFrom(run *gateRun, v core.JobView) (int, bool) {
 // the log copied to logPath first, then the job's end, then the vacuous
 // check for a job that exited 0. A job that failed because another process
 // held a port it binds (portClash) is FAIL (infra), which offers a retry: no
-// fix to the code frees the port. So is a done one whose log is gone, as a
-// removal of its result that was cut short leaves it.
+// fix to the code frees the port. So is a done one whose log is gone
+// (outputGone); any other keeps its verdict, says that in its why and names no
+// log.
 func judgeStep(conf flowConf, logPath string, st *gateStep, v core.JobView) {
-	if _, err := os.Stat(v.LogPath); v.State == sched.Done && errors.Is(err, fs.ErrNotExist) {
+	gone := outputGone(v)
+	if gone && v.State == sched.Done {
 		st.Verdict, st.Why = verdictInfra, fmt.Sprintf("job %d was done, but its output is gone, so the vacuous check can't run", v.ID)
 		return
 	}
-	if err := copyFile(v.LogPath, logPath); err != nil {
-		st.Verdict, st.Why = verdictInfra, fmt.Sprintf("job %d's output can't be copied: %v", v.ID, err)
-		return
-	}
-	st.Log = logPath
 	line, code := jobOutcome(v)
+	if gone {
+		line += "; its output is gone"
+	} else {
+		if err := copyFile(v.LogPath, logPath); err != nil {
+			st.Verdict, st.Why = verdictInfra, fmt.Sprintf("job %d's output can't be copied: %v", v.ID, err)
+			return
+		}
+		st.Log = logPath
+	}
 	sig, _, ran := ranAs(v)
 	switch {
 	case v.State == sched.Done:

@@ -83,7 +83,11 @@ func FixGatesBrief(st *State, s *Story, base, head string, res GateResult, decis
 	fmt.Fprintf(&b, "Fix the gates %s fails. The story's commits are %s..%s; its section is plan lines %d-%d of %s.\n\n", storyName(s), base, head, s.Line, s.End, st.Plan)
 	b.WriteString("Failing steps:\n")
 	for _, f := range res.Failing {
-		fmt.Fprintf(&b, "- %s: %s (log: %s)\n", f.Verdict, f.Line, f.Log)
+		where := "no log" // its output is gone
+		if f.Log != "" {
+			where = "log: " + f.Log
+		}
+		fmt.Fprintf(&b, "- %s: %s (%s)\n", f.Verdict, f.Line, where)
 	}
 	if decision != "" {
 		fmt.Fprintf(&b, "\nThe manager's decision:\n%s\n", decision)

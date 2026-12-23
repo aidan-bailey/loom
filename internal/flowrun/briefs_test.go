@@ -118,3 +118,12 @@ func TestBriefs_ReadTheHeaderBlocks(t *testing.T) {
 	assert.NotContains(t, ReviewBrief(st, s, "h1", "h4", "c", "r"), "Review Focus")
 	assert.NotContains(t, AntiSeamBrief(st, "h9"), "Review Focus")
 }
+
+// A failing gate whose output is gone has no log to send a developer to.
+func TestFixGatesBrief_AStepWithNoLogNamesNone(t *testing.T) {
+	st, s := briefState()
+	brief := FixGatesBrief(st, s, "h1", "h4", GateResult{Ended: "failed", Failing: []GateStep{
+		{Line: "go vet ./...", Verdict: "FAIL"}, {Line: "go test ./...", Verdict: "FAIL", Log: "/logs/2"},
+	}}, "")
+	assert.Contains(t, brief, "\n- FAIL: go vet ./... (no log)\n- FAIL: go test ./... (log: /logs/2)\n")
+}

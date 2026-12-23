@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/internal/flowrun"
@@ -548,4 +549,41 @@ func TestJudgeStep_ACrashedVacuousCheckIsInfraOnOneLine(t *testing.T) {
 	assert.Equal(t, verdictInfra, st.Verdict)
 	assert.Contains(t, st.Why, "ValueError: bad byte")
 	assert.NotContains(t, st.Why, "\n")
+}
+
+// A gate that ran and whose output is gone names no log, and one that has a
+// log, or never ran, is judged as ever.
+func TestJudgeStep_AGateWhoseOutputIsGone(t *testing.T) {
+	began := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, verdict, why string
+		job                core.JobView
+		ran                bool
+	}{
+		{"failed", verdictFail, "job 1 failed in 3s (exit 3)", core.JobView{State: sched.Failed, Started: began, Exit: &sched.Exit{Code: 3}}, true},
+		{"killed", verdictKilled, "job 1 was killed by SIGKILL after 3s", core.JobView{State: sched.Failed, Started: began, Exit: &sched.Exit{Code: -1, Signal: "SIGKILL"}}, true},
+		{"lost", verdictInfra, "job 1 was lost: its runner is gone", core.JobView{State: sched.Lost, Started: began, Failure: "its runner is gone"}, true},
+		{"cancelled while it waited", verdictInfra, "job 1 was cancelled by hand", core.JobView{State: sched.Cancelled, CancelReason: "by hand"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			tc.job.ID, tc.job.Ended, tc.job.LogPath = 1, began.Add(3*time.Second), filepath.Join(dir, "output.log")
+			judge := func(name string) gateStep {
+				var st gateStep
+				judgeStep(&fakeConf{}, filepath.Join(dir, name), &st, tc.job)
+				return st
+			}
+			without := gateStep{Verdict: tc.verdict, Why: tc.why + "; its output is gone"}
+			if !tc.ran {
+				without = gateStep{Verdict: tc.verdict, Why: tc.why, Log: filepath.Join(dir, "without.log")}
+			}
+			assert.Equal(t, without, judge("without.log"))
+			if tc.ran {
+				assert.NoFileExists(t, filepath.Join(dir, "without.log"))
+			}
+
+			require.NoError(t, os.WriteFile(tc.job.LogPath, nil, 0o600)) // of a gate that printed nothing
+			assert.Equal(t, gateStep{Verdict: tc.verdict, Why: tc.why, Log: filepath.Join(dir, "with.log")}, judge("with.log"))
+		})
+	}
 }

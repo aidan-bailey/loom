@@ -383,6 +383,14 @@ func (f *jobFollower) report(v core.JobView) {
 	}
 }
 
+// sayOutputGone is the client's, but for a log the follower had open when it
+// went: that was printed whole.
+func (f *jobFollower) sayOutputGone(v core.JobView) {
+	if f.log.file == nil || f.log.next {
+		f.d.sayOutputGone(v)
+	}
+}
+
 // follow follows job id to its end, with its output on out, then writes the
 // outcome and returns the exit code it asks for (an *ExitError, or nil for
 // exit 0). A daemon lost on the way is waited for (runAcrossOutages). A job
@@ -421,6 +429,7 @@ func (d *client) followRead(out io.Writer, id sched.JobID, signalled func() os.S
 		d.say("%v", lost)
 		return &ExitError{Code: exitNotRun}
 	case err == nil:
+		f.sayOutputGone(v)
 		line, code := jobOutcome(v)
 		d.say("%s", line)
 		if code == 0 {
@@ -720,17 +729,22 @@ func newJobLogsCmd() *cobra.Command {
 
 // logs prints job id's output (the last tail lines of it, or all with nil)
 // and, with follow, goes on printing until the job ends, over a lost daemon
-// too (runAcrossOutages).
+// too (runAcrossOutages). Output that is gone is said on stderr.
 func (d *client) logs(out io.Writer, id sched.JobID, tail *int, follow bool) error {
 	f := &jobFollower{d: d, id: id, log: jobOutput{out: out, tail: tail, until: d.ctx}, quiet: true}
 	defer f.log.close()
+	var (
+		v   core.JobView
+		err error
+	)
 	if follow {
-		_, err := f.runAcrossOutages()
-		return err
+		v, err = f.runAcrossOutages()
+	} else if v, err = d.findJob(id); err == nil {
+		err = f.log.copy(v.LogPath)
 	}
-	v, err := d.findJob(id)
 	if err != nil {
 		return err
 	}
-	return f.log.copy(v.LogPath)
+	f.sayOutputGone(v)
+	return nil
 }
