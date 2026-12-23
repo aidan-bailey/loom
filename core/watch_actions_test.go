@@ -112,7 +112,7 @@ func wactModel(t *testing.T, o Options) (*Model, *Workspace, *watchState) {
 	st := m.watchFor(ws)
 	st.tmpl, st.cfg = tmpl, watch.Config{Label: "drift", EscalateLabel: "needs-human", Title: "heal {issue}", Cap: 2, NudgeLimit: 3, LogTail: 50}
 	st.mem, st.memLoaded, st.memPath = watch.Memory{Version: 1}, true, filepath.Join(dir, watch.MemoryFile)
-	st.repo, st.base, st.baseSHA, st.startOK, st.checkout = "o/r", "main", "abc123", true, t.TempDir()
+	st.repo, st.base, st.baseSHA, st.startOK, st.checkout = "github.com/o/r", "main", "abc123", true, t.TempDir()
 	st.snap = &watch.Snapshot{Now: time.Now(), Viewer: "bot"}
 	st.inFlight = map[string]bool{}
 	return m, ws, st
@@ -913,4 +913,51 @@ func TestWatchNudgeText_AnUnfetchedLogIsNamedAndNoRoomLeftDropsTheRest(t *testin
 	got = watchNudgeText(huge, []watchLog{{name: "b", tail: "late"}}, "!")
 	assert.NotContains(t, got, "Log of b", "no room is left for it")
 	assert.True(t, strings.HasSuffix(got, "!"))
+}
+
+// Each write names the repository the watcher had read when the action was
+// dispatched, whatever it reads by the time the job runs.
+func TestWatchWrites_NameTheRepositoryOfTheirDispatch(t *testing.T) {
+	gh := &wactGH{out: map[string]string{"run view": "log\n"}}
+	m, ws, st := wactModel(t, Options{GHExec: gh})
+	pr := wactPR(7, 5, "OPEN")
+	pr.Failing = []github.FailedCheck{{Name: "build", JobID: 11}}
+	st.snap.PRs = []github.WatchPR{pr, wactPR(8, 6, "OPEN")}
+	inst := wactReady(t, m, "heal 7", 7)
+	m.dispatchWatchActions(ws, st, []watch.Action{
+		{Kind: watch.ActClosePR, Issue: 8, PR: 6, Reason: "close"},
+		{Kind: watch.ActEscalate, Issue: 7, Reason: "stuck"},
+		wactNudge(m, inst, "ci", "sha1", "CI failed"),
+	})
+	out := m.Drain()
+	require.Len(t, out.Jobs, 3)
+	st.repo, st.cfg.EscalateLabel = "github.com/moved/away", "another-label"
+
+	wactRunAll(m, out)
+
+	calls := gh.seen()
+	for _, want := range []string{"pr close", "issue comment", "run view", "label list", "label create", "issue edit"} {
+		assert.Equal(t, 1, wactCount(calls, want), "%s in %v", want, calls)
+	}
+	for _, c := range calls {
+		assert.True(t, strings.HasSuffix(c, " -R github.com/o/r"), "the label follows its comment too: %s", c)
+	}
+	assert.Equal(t, 1, wactCount(calls, "issue edit 7 --add-label needs-human"), "and is the one the comment named: %v", calls)
+}
+
+// A retry after a failed label posts no comment, so its label goes to the
+// repository the watcher reads now.
+func TestWatchEscalate_ARetriedLabelNamesTheRepositoryReadNow(t *testing.T) {
+	gh := &wactGH{}
+	m, ws, st := wactModel(t, Options{GHExec: gh})
+	st.mem.RecordCommented(7, "stuck")
+	st.repo = "github.com/o/renamed"
+
+	m.dispatchWatchActions(ws, st, []watch.Action{{Kind: watch.ActEscalate, Issue: 7, Reason: "stuck"}})
+	wactRunAll(m, m.Drain())
+
+	require.Len(t, gh.seen(), 3)
+	for _, c := range gh.seen() {
+		assert.True(t, strings.HasSuffix(c, " -R github.com/o/renamed"), c)
+	}
 }

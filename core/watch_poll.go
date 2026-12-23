@@ -19,9 +19,6 @@ import (
 	"github.com/aidan-bailey/loom/watch"
 )
 
-// watchGitTimeout bounds the poll's one plain git read (origin's URL).
-const watchGitTimeout = 10 * time.Second
-
 // watchReadBudget bounds a poll job's gh reads together, as ghPollBudget
 // bounds the GitHub poll: under watchInterval, so a poll cannot outlive its
 // own cadence. The hook calls run after it, each under its own timeout.
@@ -65,10 +62,15 @@ type watchPollRequest struct {
 	// repository's default; prefix its branch prefix.
 	configured string
 	prefix     string
-	// viewer and slug are the cached gh login and owner/name, "" before the
-	// first read.
+	// viewer is the cached gh login, "" before the first read.
 	viewer string
-	slug   string
+	// recorded is the repository memory names, "" for none, and memEmpty
+	// whether memory holds nothing else; both stand in for the file the job
+	// loads itself while loadMem is set.
+	recorded string
+	memEmpty bool
+	// confirm is the repository the owner confirmed (watchState.confirm).
+	confirm string
 	// loadMem asks the job to read the memory file: it is not loaded yet.
 	loadMem bool
 	// sessions are the workspace's sessions as of dispatch.
@@ -89,8 +91,12 @@ type watchResult struct {
 
 	err string
 
-	viewer   string
-	slug     string
+	viewer string
+	// repo is gh's default repository, as gh names it (HOST/OWNER/NAME), ""
+	// when the poll ended before gh said. check is whether it is the one to
+	// act on: every gh command of the poll then names it with -R.
+	repo     string
+	check    repoCheck
 	memPath  string
 	checkout string
 	// mem is the memory file's contents, nil when this poll did not load it.
@@ -160,7 +166,9 @@ func (m *Model) watchRequest(ws *Workspace, dry bool, req ReqID) watchPollReques
 		repo:      ws.ctx.RepoPath,
 		configDir: ws.ctx.ConfigDir,
 		viewer:    st.viewer,
-		slug:      st.repo,
+		recorded:  st.mem.Repo,
+		memEmpty:  st.mem.Empty(),
+		confirm:   st.confirm,
 		loadMem:   !st.memLoaded,
 		sessions:  m.watchSessions(ws),
 	}
@@ -198,6 +206,10 @@ type watchPoll struct {
 	// rev is what the config and prompts are read at: the fetched commit,
 	// or origin/<base> as it stands when the fetch failed.
 	rev string
+	// originHost and originSlug are what origin's URL names (parseOrigin, ghHost).
+	// originSSH is the host as an ssh URL writes it, for ssh to resolve (sshHost),
+	// "" for any other URL.
+	originHost, originSlug, originSSH string
 }
 
 func (p *watchPoll) run() watchResult {
@@ -206,7 +218,6 @@ func (p *watchPoll) run() watchResult {
 		dry:      p.rq.dry,
 		req:      p.rq.req,
 		viewer:   p.rq.viewer,
-		slug:     p.rq.slug,
 		memPath:  filepath.Join(p.rq.configDir, watch.MemoryFile),
 		checkout: filepath.Join(p.rq.configDir, watch.CheckoutDir),
 	}
@@ -218,7 +229,9 @@ func (p *watchPoll) run() watchResult {
 	if err := p.readGitHub(ctx); err != nil {
 		return p.fail(err)
 	}
-	p.runHooks()
+	if p.res.check.verdict == repoOK {
+		p.runHooks()
+	}
 	return p.res
 }
 
@@ -229,7 +242,7 @@ func (p *watchPoll) fail(err error) watchResult {
 }
 
 // readGit is the poll's git half, in order: the base and its checkout, the
-// config and prompts, the memory, origin's slug. The first fault ends it.
+// config and prompts, the memory, origin's name. The first fault ends it.
 func (p *watchPoll) readGit() error {
 	if err := p.syncBase(); err != nil {
 		return err
@@ -240,7 +253,7 @@ func (p *watchPoll) readGit() error {
 	if err := p.loadMemory(); err != nil {
 		return err
 	}
-	return p.loadSlug()
+	return p.readOrigin()
 }
 
 // syncBase resolves the base branch, fetches it and refreshes the watcher
@@ -347,62 +360,36 @@ func hasHook(cfg watch.Config) bool {
 	return cfg.Hook != nil && len(cfg.Hook.Command) > 0
 }
 
-// loadSlug reads origin's owner/name, which only a hook needs (its
-// LOOM_WATCH_REPO), once.
-func (p *watchPoll) loadSlug() error {
-	if p.res.slug != "" || !hasHook(p.res.cfg) {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), watchGitTimeout)
-	defer cancel()
-	out, err := p.r.Output(internalexec.GitCommand(ctx, p.rq.repo, "remote", "get-url", "origin"))
-	if err != nil {
-		return fmt.Errorf("origin remote: %w", err)
-	}
-	url := strings.TrimSpace(string(out))
-	slug := repoSlug(url)
-	if slug == "" {
-		return fmt.Errorf("origin remote %q does not name owner/name", url)
-	}
-	p.res.slug = slug
-	return nil
-}
-
-// repoSlug returns the last two path parts of a remote URL, without a
-// trailing ".git": owner/name for "git@github.com:owner/name.git" and
-// "https://github.com/owner/name". "" when the URL has fewer than two.
-func repoSlug(remote string) string {
-	remote = strings.TrimSuffix(strings.TrimSuffix(remote, "/"), ".git")
-	parts := strings.FieldsFunc(remote, func(r rune) bool { return r == '/' || r == ':' })
-	if len(parts) < 2 {
-		return ""
-	}
-	return parts[len(parts)-2] + "/" + parts[len(parts)-1]
-}
-
 // ownPR reports whether pr is the watcher's PR for issue n (spec §2: all
 // four terms, decided by watch.OwnPR).
 func (p *watchPoll) ownPR(pr github.WatchPR, n int) bool {
 	return watch.OwnPR(pr, n, p.res.viewer, p.res.tmpl.BranchPattern(p.rq.prefix, n))
 }
 
-// readGitHub is the poll's gh half: the viewer (once), the PRs, the
-// labelled issues, and the views of the issues the watcher's sessions and
-// live PRs name (viewNamed). The first failed read ends the poll: ownership or
-// the issue set is unknown, so nothing is decided.
+// readGitHub is the poll's gh half: the repository (checkRepo), which every
+// later call names, the viewer (once), the PRs, the labelled issues, and the
+// views of the issues the watcher's sessions and live PRs name (viewNamed).
+// The first failed read ends the poll: ownership or the issue set is unknown,
+// so nothing is decided. A repository that isn't the one to act on ends it
+// before anything of it is read; the loop then says why (judgeWatchRepo).
 func (p *watchPoll) readGitHub(ctx context.Context) error {
+	if err := p.checkRepo(ctx); err != nil || p.res.check.verdict != repoOK {
+		return err
+	}
+	repo := p.res.repo
 	if p.res.viewer == "" {
-		viewer, err := github.Viewer(ctx, p.rq.repo, p.r)
+		host, _, _ := strings.Cut(repo, "/")
+		viewer, err := github.Viewer(ctx, p.rq.repo, host, p.r)
 		if err != nil {
 			return fmt.Errorf("gh viewer: %w", err)
 		}
 		p.res.viewer = strings.TrimSpace(viewer)
 	}
-	prs, err := github.WatchPRs(ctx, p.rq.repo, p.r)
+	prs, err := github.WatchPRs(ctx, p.rq.repo, repo, p.r)
 	if err != nil {
 		return fmt.Errorf("gh pr list: %w", err)
 	}
-	issues, err := github.WatchIssues(ctx, p.rq.repo, p.res.cfg.Label, p.r)
+	issues, err := github.WatchIssues(ctx, p.rq.repo, repo, p.res.cfg.Label, p.r)
 	if err != nil {
 		return fmt.Errorf("gh issue list: %w", err)
 	}
@@ -480,7 +467,7 @@ func (p *watchPoll) viewNamed(ctx context.Context, prs []github.WatchPR, have []
 			break
 		}
 		views++
-		is, err := github.ViewWatchIssue(ctx, p.rq.repo, n, p.r)
+		is, err := github.ViewWatchIssue(ctx, p.rq.repo, p.res.repo, n, p.r)
 		if err != nil {
 			log.For("watch").Debug("issue_view_failed", "workspace", p.rq.name, "issue", n, "err", err.Error())
 			continue
@@ -546,7 +533,7 @@ func (p *watchPoll) runHooks() {
 		}
 		in := watch.HookInput{
 			Workspace: p.rq.name,
-			Repo:      p.res.slug,
+			Repo:      hookRepo(p.res.repo),
 			Base:      p.res.base,
 			BaseSHA:   p.res.baseSHA,
 			Issue:     is,

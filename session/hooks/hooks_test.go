@@ -73,8 +73,8 @@ func TestSettingsJSON_AllowsLoomsOwnCommandsOnly(t *testing.T) {
 	}
 	for _, r := range allow {
 		assert.True(t, strings.HasPrefix(r, "Bash(loom "), "%s: only loom's own commands", r)
-		for _, c := range []string{"job submit", "job run", "session new", "session kill", "Bash(loom *)"} {
-			assert.NotContains(t, r, c, "%s runs what it is handed, costs a session or matches too much", r)
+		for _, c := range []string{"job submit", "job run", "session new", "session kill", "session land", "Bash(loom *)"} {
+			assert.NotContains(t, r, c, "%s runs what it is handed, costs a session, moves the base branch or matches too much", r)
 		}
 	}
 }

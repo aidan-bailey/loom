@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,6 +145,34 @@ func TestWriteWatchStatus_NamesTheFaultAndAnOffWatcher(t *testing.T) {
 	assert.Equal(t, "Watch off for ws-a\nError: no loom-watch.json on origin/main\nNo issues.\n", out.String())
 }
 
+func TestWriteWatch_NamesTheRepositoryOnceItIsKnown(t *testing.T) {
+	var out bytes.Buffer
+	v := core.WatchView{On: true, Repo: "github.com/me/fork", Viewer: "octocat"}
+
+	require.NoError(t, writeWatchStatus(&out, "ws-a", v))
+	assert.Equal(t, "Watch on for ws-a\nRepository: github.com/me/fork\nViewer: octocat\nNo issues.\n", out.String())
+
+	out.Reset()
+	require.NoError(t, writeWatchDryRun(&out, "ws-a", v))
+	assert.Equal(t, "Dry run for ws-a: nothing was done.\nRepository: github.com/me/fork\nThe next tick would take no action.\n", out.String())
+
+	for _, write := range []func(io.Writer, string, core.WatchView) error{writeWatchStatus, writeWatchDryRun} {
+		out.Reset()
+		require.NoError(t, write(&out, "ws-a", core.WatchView{On: true}))
+		assert.NotContains(t, out.String(), "Repository", "nothing is printed while it is unknown")
+	}
+}
+
+func TestWatchOn_ItsHelpSaysThatItConfirmsOrigin(t *testing.T) {
+	out, _, err := runWatch(t, "on", "--help")
+	require.NoError(t, err)
+	assert.Contains(t, out, "It also confirms origin.")
+
+	out, _, err = runWatch(t, "off", "--help")
+	require.NoError(t, err)
+	assert.NotContains(t, out, "confirms")
+}
+
 func TestWriteWatchStatus_SaysWhenAnOnWatcherHasNoIssues(t *testing.T) {
 	var out bytes.Buffer
 
@@ -265,7 +294,7 @@ func TestWriteWatchJSON_CarriesAFailedActionsText(t *testing.T) {
 
 // watchableRepo registers a repository as name whose origin holds a
 // loom-watch.json and its prompt on main, and puts a fake gh first on PATH
-// that finds no PRs and no issues: a poll of it, dry run or not, succeeds
+// that names origin's repository and finds no PRs and no issues: a poll of it, dry run or not, succeeds
 // without a network. It returns the path of the file the fake gh appends a
 // line to on every call, so a test can tell a command that polls from one
 // that does not. (A bare `git init` repository has no commit, and the daemon
@@ -293,7 +322,13 @@ func watchableRepo(t *testing.T, name string) (ghLog string) {
 
 	bin := t.TempDir()
 	ghLog = filepath.Join(t.TempDir(), "gh.log")
-	script := "#!/bin/sh\necho \"$*\" >> '" + ghLog + "'\nif [ \"$1\" = api ]; then echo octocat; else echo '[]'; fi\n"
+	script := "#!/bin/sh\necho \"$*\" >> '" + ghLog + `'
+case "$1 $2" in
+  "api user") echo octocat ;;
+  "repo view") git remote get-url origin | sed -E 's#(\.git)?/?$##; s#^.*/([^/]+/[^/]+)$#https://github.com/\1#' ;;
+  *) echo '[]' ;;
+esac
+`
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	registeredAt(t, name, repo, "")
@@ -336,7 +371,7 @@ func TestWatchDryRun_TakesNoActionAndPrintsThePlan(t *testing.T) {
 		return lastErr == nil || !strings.Contains(lastErr.Error(), "a watcher poll is already running")
 	}, 10*time.Second, 20*time.Millisecond)
 	require.NoError(t, lastErr)
-	assert.True(t, strings.HasPrefix(out, "Dry run for ws-a: nothing was done.\n"), out)
+	assert.True(t, strings.HasPrefix(out, "Dry run for ws-a: nothing was done.\nRepository: github.com/"), out)
 
 	// A dry run polls (it asks gh); status reads the daemon's view and does not.
 	afterDry := ghCalls(t, ghLog)

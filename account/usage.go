@@ -114,7 +114,7 @@ func ProbeUsage(program string, env []string, cwd string, r internalexec.Executo
 	u, derr := decodeUsage(out)
 	if derr != nil {
 		if err != nil {
-			return Usage{}, fmt.Errorf("claude usage probe: %w: %w", exitErrorWithStderr(err), derr)
+			return Usage{}, fmt.Errorf("claude usage probe: %w: %w", internalexec.WithStderr(err), derr)
 		}
 		return Usage{}, fmt.Errorf("claude usage probe: %w", derr)
 	}

@@ -51,6 +51,23 @@ func TestFetchBranch_AMissingBranchIsAnError(t *testing.T) {
 	assert.ErrorContains(t, err, "fetch")
 }
 
+// deniedFetch fails every fetch in git's words for a login it could not make.
+type deniedFetch struct{ CommandRunner }
+
+func (d deniedFetch) CombinedOutput(c *exec.Cmd) ([]byte, error) {
+	return []byte("fatal: could not read Password for 'https://s3cret@github.com': terminal prompts disabled\n"), errors.New("exit status 128")
+}
+
+func TestFetchBranch_AFailureQuotesNoURLsUser(t *testing.T) {
+	clone := newClone(t, "main")
+
+	_, err := FetchBranch(clone, "main", deniedFetch{defaultRunner(nil)})
+
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "could not read Password for 'https://github.com': terminal prompts disabled (exit status 128)")
+	assert.NotContains(t, err.Error(), "s3cret")
+}
+
 func TestFetchBranch_RefusesWhatIsNoBranchName(t *testing.T) {
 	clone := newClone(t, "main")
 	for _, name := range []string{"", "a..b", "has space", "x:refs/heads/main"} {

@@ -153,12 +153,12 @@ func TestLand_RefusesUncommittedWorkInTheSessionAndChangesNothing(t *testing.T) 
 
 	_, err := g.Land("")
 	require.Error(t, err)
-	assert.ErrorContains(t, err, "the worktree has 1 uncommitted file: commit or push them first")
+	assert.ErrorContains(t, err, "the worktree has 1 uncommitted file: commit them first")
 
 	require.NoError(t, os.WriteFile(filepath.Join(tree, "a.txt"), []byte("a2"), 0644))
 	_, err = g.Land("")
 	require.Error(t, err)
-	assert.ErrorContains(t, err, "the worktree has 2 uncommitted files: commit or push them first")
+	assert.ErrorContains(t, err, "the worktree has 2 uncommitted files: commit them first")
 
 	unchanged(t, repo, before)
 	assert.Equal(t, "b", readFile(t, filepath.Join(tree, "b.txt")))
@@ -173,7 +173,7 @@ func TestLand_CountsUntrackedFilesWhateverTheUsersStatusConfigSays(t *testing.T)
 
 	_, err := g.Land("")
 	require.Error(t, err)
-	assert.ErrorContains(t, err, "the worktree has 1 uncommitted file: commit or push them first")
+	assert.ErrorContains(t, err, "the worktree has 1 uncommitted file: commit them first")
 	unchanged(t, repo, before)
 }
 
@@ -248,6 +248,53 @@ func TestLand_UntrackedFilesInTheBaseCheckout(t *testing.T) {
 	assert.ErrorContains(t, err, "fast-forward main at ")
 	unchanged(t, repo, before)
 	assert.Equal(t, "mine", readFile(t, filepath.Join(repo, "a.txt")))
+}
+
+// ownersSecret puts an ignored secret.env holding the owner's text into the
+// repo's checkout and, with tracked, commits a file of that name on the branch
+// checked out at tree, as `git add -f` does. It returns the owner's path.
+func ownersSecret(t *testing.T, repo, tree string, tracked bool) string {
+	t.Helper()
+	exclude := filepath.Join(repo, ".git", "info", "exclude")
+	require.NoError(t, os.MkdirAll(filepath.Dir(exclude), 0755))
+	require.NoError(t, os.WriteFile(exclude, []byte("secret.env\n"), 0644))
+	mine := filepath.Join(repo, "secret.env")
+	require.NoError(t, os.WriteFile(mine, []byte("the owner's"), 0600))
+	require.Empty(t, gitOut(t, repo, "status", "--porcelain"), "the owner's file is ignored")
+	if tracked {
+		require.NoError(t, os.WriteFile(filepath.Join(tree, "secret.env"), []byte("the branch's"), 0644))
+		runGit(t, tree, "add", "-f", "secret.env")
+		runGit(t, tree, "commit", "-qm", "track secret.env")
+	}
+	return mine
+}
+
+// TestLand_RefusesToOverwriteAnIgnoredFileOfTheOwners: git merge overwrites
+// an ignored file by default, and neither tree's status shows one.
+func TestLand_RefusesToOverwriteAnIgnoredFileOfTheOwners(t *testing.T) {
+	g, repo, tree := landFixture(t)
+	mine := ownersSecret(t, repo, tree, true)
+	before := revParse(t, repo, "refs/heads/main")
+
+	_, err := g.Land("")
+
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "fast-forward main at ")
+	assert.ErrorContains(t, err, "secret.env")
+	unchanged(t, repo, before)
+	assert.Equal(t, "the owner's", readFile(t, mine))
+	assert.NoFileExists(t, filepath.Join(repo, "a.txt"))
+}
+
+func TestLand_AnIgnoredFileTheBranchDoesNotTrackDoesNotBlock(t *testing.T) {
+	g, repo, tree := landFixture(t)
+	mine := ownersSecret(t, repo, tree, false)
+
+	got, err := g.Land("")
+
+	require.NoError(t, err)
+	assert.Equal(t, got.Head, revParse(t, repo, "refs/heads/main"))
+	assert.Equal(t, "the owner's", readFile(t, mine))
 }
 
 func TestLand_AlreadyLandedAnswersWithoutChange(t *testing.T) {

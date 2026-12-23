@@ -724,6 +724,27 @@ func TestDial_TheServersHello(t *testing.T) {
 		t.Cleanup(c.Close)
 		assert.Equal(t, "/run/user/1000/tmux-1000/default", c.Peer().Tmux)
 		assert.Equal(t, SameBuild, CompareBuilds(Self(), c.Peer()), "one process, one build")
+		assert.True(t, c.Peer().KeepsWork, "a client may rely on what this server's kill and landing keep")
+	})
+
+	t.Run("a server from before it said what it keeps", func(t *testing.T) {
+		a, b := net.Pipe()
+		t.Cleanup(func() { a.Close() })
+		go func() {
+			dec, enc := json.NewDecoder(a), json.NewEncoder(a)
+			var hello, ping Frame
+			if dec.Decode(&hello) != nil {
+				return
+			}
+			_, _ = fmt.Fprintf(a, `{"hello":{"protocol":%d,"build":"b"}}`+"\n", Protocol)
+			if dec.Decode(&ping) == nil {
+				_ = enc.Encode(Frame{ID: ping.ID, Result: json.RawMessage("{}")})
+			}
+		}()
+		c, err := Dial(b)
+		require.NoError(t, err)
+		t.Cleanup(c.Close)
+		assert.False(t, c.Peer().KeepsWork)
 	})
 
 	t.Run("another protocol", func(t *testing.T) {

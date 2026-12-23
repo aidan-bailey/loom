@@ -37,13 +37,16 @@ func newSessionCmd() *cobra.Command {
 	}
 	cmd.PersistentFlags().StringVarP(&workspace, "workspace", "w", "",
 		"Registered workspace (default: the one whose repository holds the current directory)")
+	kill := newSessionOpCmd(&workspace, "kill", "Kill a session: its agent, tmux session and worktree", "Killed", true,
+		func(d *client, id core.InstanceID, req core.ReqID) { d.Kill(id, req) })
+	kill.Long = killHelp
 	cmd.AddCommand(
 		newSessionListCmd(&workspace),
 		newSessionNewCmd(&workspace),
 		newSessionSendCmd(&workspace),
 		newSessionInterruptCmd(&workspace),
-		newSessionOpCmd(&workspace, "kill", "Kill a session: its agent, tmux session and worktree", "Killed", true,
-			func(d *client, id core.InstanceID, req core.ReqID) { d.Kill(id, req) }),
+		kill,
+		newSessionLandCmd(&workspace),
 		newSessionOpCmd(&workspace, "pause", "Pause a session: its agent stops; its worktree and branch are kept", "Paused", false,
 			func(d *client, id core.InstanceID, req core.ReqID) { d.Pause(id, req) }),
 		newSessionOpCmd(&workspace, "resume", "Resume a paused session", "Resumed", false,
@@ -51,6 +54,13 @@ func newSessionCmd() *cobra.Command {
 	)
 	return cmd
 }
+
+// killHelp is what `loom session kill --help` says a kill removes and keeps.
+const killHelp = `Kill a session: its agent, its tmux session, its worktree and the branch loom made for it.
+
+Uncommitted work, and commits that nothing else holds, are kept under refs/loom/killed/ for 30 days: the command prints each ref and the git command that brings its work back. Ignored files are not kept. A worktree whose work can't be kept is left in place, and the command says why.
+
+This takes a loom daemon of this version or newer. An older one deletes the work and keeps nothing: the command says so before it asks, and refuses -y.`
 
 // loomErrors marks c's errors from here on as loom's, not usage mistakes:
 // main prints them once, with no usage text after them, as it does the
@@ -133,6 +143,7 @@ type sessionJSON struct {
 	WaitReason  string          `json:"wait_reason"`
 	StatusSince time.Time       `json:"status_since"`
 	Branch      string          `json:"branch"`
+	Head        string          `json:"head"`
 	Worktree    string          `json:"worktree"`
 	Repo        string          `json:"repo"`
 	Program     string          `json:"program"`
@@ -150,7 +161,7 @@ func writeSessionsJSON(w io.Writer, rows []core.InstanceView) error {
 		}
 		out = append(out, sessionJSON{
 			ID: v.ID, Title: v.Title, Status: v.Status.String(), WaitReason: v.WaitReason,
-			StatusSince: v.StatusSince, Branch: v.Branch, Worktree: v.WorktreePath, Repo: v.RepoPath,
+			StatusSince: v.StatusSince, Branch: v.Branch, Head: v.Head, Worktree: v.WorktreePath, Repo: v.RepoPath,
 			Program: v.Program, Account: v.Account, Issue: v.Issue, PR: pr,
 		})
 	}
@@ -555,7 +566,9 @@ func warnIfModeIgnored(w io.Writer, mode core.SendMode, messageID string) {
 
 // newSessionOpCmd is `kill`, `pause` or `resume`: op's request on the
 // session named by title (and --id), waiting for its Reply, then done.
-// With confirm it asks first, as `account remove` does; -y skips that.
+// With confirm (kill) it asks first, as `account remove` does; -y skips that.
+// A daemon whose kill keeps nothing (losesWork) is named before the question,
+// and refused with -y, where nobody would read it.
 func newSessionOpCmd(workspace *string, verb, short, done string, confirm bool, op func(d *client, id core.InstanceID, req core.ReqID)) *cobra.Command {
 	var (
 		id  uint64
@@ -575,6 +588,13 @@ func newSessionOpCmd(workspace *string, verb, short, done string, confirm bool, 
 				s, err := findSession(d.Views(v.ID), args[0], core.InstanceID(id))
 				if err != nil {
 					return fmt.Errorf("%s: %w", v.Label, err)
+				}
+				if older := d.losesWork(); confirm && older != "" {
+					if yes {
+						return fmt.Errorf("%s: its kill deletes uncommitted work and unmerged commits, and keeps nothing. "+
+							"Nothing was killed: restart the daemon from outside loom, or run this without -y to be asked", older)
+					}
+					fmt.Fprintf(c.OutOrStdout(), "%s: its kill deletes uncommitted work and unmerged commits, and keeps nothing. To keep them, restart the daemon from outside loom first.\n", older)
 				}
 				if confirm && !yes {
 					fmt.Fprintf(c.OutOrStdout(), "Kill session '%s' in %s? [y/N] ", s.Title, v.Label)

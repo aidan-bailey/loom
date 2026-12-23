@@ -183,11 +183,12 @@ func (s *Server) SetTmux(path string) {
 	s.tmux = path
 }
 
-// hello is the hello the server sends: its build, its executable's path
-// and its tmux server.
+// hello is the hello the server sends: its build, its executable's path,
+// its tmux server, and that its kills and landings keep the owner's work.
 func (s *Server) hello() *Hello {
 	h := Self()
 	h.ExePath = exePath()
+	h.KeepsWork = true
 	s.mu.Lock()
 	h.Tmux = s.tmux
 	s.mu.Unlock()

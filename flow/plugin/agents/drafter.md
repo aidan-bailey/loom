@@ -263,8 +263,9 @@ later request.
 - Write or edit anything outside D. Your hook refuses a Write or Edit
   outside the drafts root (the directory that holds D); never route around it
   with a Bash redirect.
-- Stage, commit, or run any git command that changes state. Your hook lets
-  only read-only git through.
+- Stage, commit, or run any git command that changes state, or land a session
+  (`loom session land`). Your hook lets only read-only git through, and no
+  landing.
 - Build, test or install, or run the repo's own tools: your output is text,
   and the plan checks and the plan review read it.
 - Dispatch agents, or draft a story you weren't given. When you need

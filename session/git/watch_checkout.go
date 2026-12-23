@@ -22,13 +22,14 @@ const watchFetchTimeout = 60 * time.Second
 var ErrNoSuchPath = errors.New("no such file at that revision")
 
 // runGitCombined runs one git command in dir under timeout, returning its
-// combined output in the error when it fails.
+// combined output in the error when it fails, without the user part of a
+// remote's URL: a token there would reach the watcher's status.
 func runGitCombined(dir string, r CommandRunner, timeout time.Duration, args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	c := internalexec.GitCommand(ctx, dir, args...)
 	if out, err := r.CombinedOutput(c); err != nil {
-		return fmt.Errorf("git %s: %s (%w)", strings.Join(args, " "), strings.TrimSpace(string(out)), err)
+		return fmt.Errorf("git %s: %s (%w)", strings.Join(args, " "), internalexec.WithoutURLUsers(strings.TrimSpace(string(out))), err)
 	}
 	return nil
 }
@@ -147,7 +148,7 @@ func ShowFile(repoPath string, rev string, path string, runner CommandRunner) ([
 // git run in a gutted one would walk up to the user's own checkout. Any
 // other directory there is left as it is, with an error. Nothing is deleted.
 func SyncDetachedWorktree(repoPath string, path string, sha string, runner CommandRunner) error {
-	if !isFullSHA(sha) {
+	if !IsFullSHA(sha) {
 		return fmt.Errorf("watcher checkout: %q is not a full commit SHA", sha)
 	}
 	r := defaultRunner(runner)
@@ -197,20 +198,10 @@ func isDetachedLinkedWorktree(repoPath, path string, r CommandRunner) (bool, err
 		return false, err
 	}
 	want := resolvedPath(path)
-	for n, block := range strings.Split(strings.TrimSpace(out), "\n\n") {
-		if n == 0 {
-			continue
+	for n, e := range parseWorktreeList(out) {
+		if n > 0 && resolvedPath(e.path) == want {
+			return e.detached, nil
 		}
-		lines := strings.Split(block, "\n")
-		if !strings.HasPrefix(lines[0], "worktree ") || resolvedPath(strings.TrimPrefix(lines[0], "worktree ")) != want {
-			continue
-		}
-		for _, l := range lines[1:] {
-			if l == "detached" {
-				return true, nil
-			}
-		}
-		return false, nil
 	}
 	return false, nil
 }

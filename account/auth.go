@@ -77,20 +77,6 @@ func checkAccountDir(env []string) error {
 	return nil
 }
 
-// exitErrorWithStderr enriches err with any stderr an *exec.ExitError
-// captured — Output() fills ExitError.Stderr (up to 32KB) whenever the
-// command's own Stderr field was left nil, exactly the case here — trimmed
-// and appended, so a failure reads as more than a bare "exit status 1".
-func exitErrorWithStderr(err error) error {
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		if stderr := strings.TrimSpace(string(exitErr.Stderr)); stderr != "" {
-			return fmt.Errorf("%w: %s", err, stderr)
-		}
-	}
-	return err
-}
-
 // Binary is the executable of a program string: its first field. The
 // account commands run the same CLI the sessions launch, so an absolute or
 // Nix store path resolves the same way. Binary itself runs whatever
@@ -140,7 +126,7 @@ func AuthStatus(program string, env []string, r internalexec.Executor) (Identity
 			return Identity{}, fmt.Errorf("claude auth status: timed out after %s", authTimeout)
 		}
 		if len(out) == 0 {
-			return Identity{}, fmt.Errorf("claude auth status: %w", exitErrorWithStderr(err))
+			return Identity{}, fmt.Errorf("claude auth status: %w", internalexec.WithStderr(err))
 		}
 	}
 	var id Identity

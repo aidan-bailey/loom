@@ -207,6 +207,14 @@ type Instance struct {
 	tmuxSession *tmux.Session
 	// gitWorktree is the git worktree for the instance.
 	gitWorktree *git.GitWorktree
+	// killKept is the work that kills of this session which then failed put
+	// under refs, for the kill that succeeds to name as well: a retry can no
+	// longer find all of it (the tree is gone, the stash is off the list). A
+	// ref that is gone by then is dropped from it (git.KeptRefStands).
+	// Only the running Kill uses it, and there is one at a time (started).
+	// It is not saved: after a daemon restart the retry names what it finds,
+	// and the log has the rest (kill.kept).
+	killKept []killKept
 	// restartFailureCount counts consecutive metadata ticks that observed
 	// this workspace terminal's tmux dead right after a Restart — i.e.
 	// Restart "succeeded" (no error) but the session died again before the
@@ -1082,16 +1090,22 @@ func (i *Instance) failedStartCleanup(ts *tmux.Session, gw *git.GitWorktree, sta
 	return fmt.Errorf("failed to start new session: %w", startErr)
 }
 
-// Kill terminates the instance and cleans up all resources. A stash entry
-// it cannot drop does not fail the kill (everything else is gone): Kill
-// then returns a Notice carrying DropStash's error, which says what is
-// left on the stash list. A worktree locked with `git worktree lock`
-// refuses the kill before anything is closed, dropped or removed
-// (git.ErrWorktreeLocked), and the instance stays as it was. A tmux session
-// under its name that is not its own (HeldElsewhere: another workspace's)
-// is left running, with its terminal-pane shell, while the rest is cleaned
-// up; when tmux does not answer whose it is, the kill is refused the same
-// way.
+// Kill terminates the instance and cleans up all resources, after keeping
+// the work nothing else holds under a killed ref (removeWorktree). What the
+// user must know of a kill that succeeded comes back as a Notice: where that
+// work is, a worktree or a branch left in place because its work could not
+// be kept, a stash entry that could not be dropped. A left worktree keeps
+// everything a recovered session needs: its title, its instructions, its MCP
+// config and Claude's files.
+//
+// A worktree locked with `git worktree lock` refuses the kill before
+// anything is closed, dropped or removed (git.ErrWorktreeLocked), and the
+// instance stays as it was. A tmux session under its name that is not its
+// own (HeldElsewhere: another workspace's) is left running, with its
+// terminal-pane shell, while the rest is cleaned up; when tmux does not
+// answer whose it is, the kill is refused the same way. When the agent's
+// session can't be closed, and tmux doesn't say it is gone, the kill fails
+// with nothing deleted, and a second Kill tries again.
 func (i *Instance) Kill() (err error) {
 	lg := i.getLogger()
 	t0 := time.Now()
@@ -1184,7 +1198,6 @@ func (i *Instance) Kill() (err error) {
 	var errs []error
 	var notices []error
 
-	// Always try to cleanup both resources, even if one fails
 	// Clean up tmux session first since it's using the git worktree
 	if closeSessions {
 		if err := tmuxSess.Close(); err != nil {
@@ -1199,6 +1212,12 @@ func (i *Instance) Kill() (err error) {
 				errs = append(errs, fmt.Errorf("failed to close tmux session: %w", err))
 			}
 		}
+	}
+	// The agent may still be writing in the tree: a snapshot would miss what
+	// it writes next, and the cleanup would delete it. Nothing is deleted.
+	if err := i.combineErrors(errs); err != nil {
+		restore()
+		return err
 	}
 	// See the matching comment in Pause: the terminal pane's tmux session
 	// is untracked by Instance and must be killed alongside the agent
@@ -1217,28 +1236,13 @@ func (i *Instance) Kill() (err error) {
 		i.removeSubagentHooks()
 	}
 
-	// Then clean up git worktree (workspace terminals don't have one)
+	// Then keep its work and clean up the git worktree (workspace terminals
+	// don't have one)
+	left := false
 	if gitWT != nil && !isWorkspaceTerm {
-		// A Paused-then-killed instance may still have an unapplied
-		// stash (never resumed). Drop it so it doesn't leak on the
-		// shared refs/stash stack forever, referencing a branch that
-		// Cleanup is about to delete.
-		if sha := gitWT.GetStashRef(); sha != "" {
-			if err := gitWT.DropStash(sha); err != nil {
-				log.For("session").Warn("kill.stash_drop_failed", "err", err.Error())
-				notices = append(notices, fmt.Errorf("killed %s, but could not drop its paused stash %s from `git stash list`: %w", i.Title, sha, err))
-			}
-		}
-		if err := gitWT.Cleanup(); err != nil {
-			// A directory git no longer tracks as a worktree is left on
-			// disk, the rest cleaned up: report it rather than fail, or the
-			// kill would be refused the same way on every retry.
-			var left *git.LeftoverDirError
-			if errors.As(err, &left) {
-				notices = append(notices, fmt.Errorf("killed %s, but %s: check what is in it, then delete it", i.Title, left.Error()))
-			} else {
-				errs = append(errs, fmt.Errorf("failed to cleanup git worktree: %w", err))
-			}
+		var err error
+		if left, notices, err = i.removeWorktree(gitWT); err != nil {
+			errs = append(errs, err)
 		}
 	}
 
@@ -1249,10 +1253,13 @@ func (i *Instance) Kill() (err error) {
 		restore()
 		return errors.Join(err, NewNotice(notices...))
 	}
+	// The left tree comes back as a recoverable session, which reads its
+	// instructions, its MCP config and Claude's files.
+	if left {
+		return NewNotice(notices...)
+	}
 	// Only once everything else is gone: a kill that failed restored the
-	// instance above, which still claims its dir, and an agent whose tmux
-	// session could not be confirmed gone (its close failed and tmux did not
-	// answer "no such session") may still be writing to it.
+	// instance above, which still claims its dir.
 	if gitWT != nil && !isWorkspaceTerm {
 		archiveClaudeTempFn(i.ConfigDir, gitWT.GetWorktreePath(), "kill")
 		i.archiveChat(gitWT.GetWorktreePath(), "kill")

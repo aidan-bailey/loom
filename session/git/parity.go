@@ -52,7 +52,7 @@ func FetchRef(repoPath, ref string, runner CommandRunner) error {
 	defer cancel()
 	c := internalexec.GitCommand(ctx, repoPath, "fetch", "--quiet", remote, branch)
 	if out, err := r.CombinedOutput(c); err != nil {
-		return fmt.Errorf("fetch %s %s: %s (%w)", remote, branch, strings.TrimSpace(string(out)), err)
+		return fmt.Errorf("fetch %s %s: %s (%w)", remote, branch, redactURLs(strings.TrimSpace(string(out))), err)
 	}
 	return nil
 }

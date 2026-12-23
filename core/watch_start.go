@@ -62,7 +62,7 @@ func watchIssueOf(snap *watch.Snapshot, n int) (github.WatchIssue, bool) {
 // PR being resumed.
 func watchStartInput(ws *Workspace, st *watchState, a watch.Action, is github.WatchIssue, pr github.WatchPR) watch.HookInput {
 	snap := st.snap
-	in := watch.HookInput{Workspace: ws.Name(), Repo: st.repo, Base: st.base, BaseSHA: st.baseSHA, Issue: is}
+	in := watch.HookInput{Workspace: ws.Name(), Repo: hookRepo(st.repo), Base: st.base, BaseSHA: st.baseSHA, Issue: is}
 	for _, s := range snap.Sessions {
 		if !watch.OwnSession(s, st.tmpl) {
 			continue
@@ -124,11 +124,11 @@ func (m *Model) watchStart(ws *Workspace, st *watchState, a watch.Action) {
 	if a.Resume {
 		p.prompt = st.resumePrompt
 	}
-	seen := watch.IssueSeen(is)
+	seen, repo := watch.IssueSeen(is), st.repo
 	m.spawnBackground(func() any {
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
-		res := watchActionResult{ws: ws, st: st, key: key, act: a}
+		res := watchActionResult{ws: ws, st: st, key: key, act: a, repo: repo}
 		res.start, res.refused = watchPrepareStart(ctx, p)
 		res.start.seen = seen
 		return res

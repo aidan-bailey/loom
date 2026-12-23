@@ -145,7 +145,7 @@ defineCommand({
   },
 });
 
-// killBody is Kill's sheet: what it ends, removes and deletes, as the classic app words it.
+// killBody is Kill's sheet: what it ends, removes, keeps and deletes.
 function killBody(session: Session): string {
   const tmux = session.tmux
     ? `It ends tmux session ${session.tmux}.`
@@ -155,11 +155,11 @@ function killBody(session: Session): string {
     : "It force-removes the session's worktree";
   const paragraphs = [
     tmux,
-    `${tree}, discarding its uncommitted changes. Commit first to keep them.`,
+    `${tree}. Uncommitted changes, and commits on no other branch, are kept under a git ref for 30 days; ignored files are not.`,
   ];
   if (session.status === "Paused") {
     paragraphs.push(
-      "If an older loom paused it, its worktree is gone and its changes may be in a stash, which Kill drops.",
+      "If an older loom paused it, its worktree is gone and its changes may be in a stash, which is kept the same way.",
     );
   }
   paragraphs.push(

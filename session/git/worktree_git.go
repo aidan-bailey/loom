@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -179,13 +180,37 @@ var ErrTimeout = errors.New("git did not answer in time")
 // IsTimeout reports whether err comes from a git command that timed out.
 func IsTimeout(err error) bool { return errors.Is(err, ErrTimeout) }
 
-// runGitCore is the single implementation behind every git runner here:
-// env overlay, explicit deadline, and combined or stdout-only output.
+// runGitCore runs git with an env overlay, an explicit deadline, and
+// combined or stdout-only output.
 func (g *GitWorktree) runGitCore(extraEnv []string, timeout time.Duration, stdoutOnly bool, path string, args ...string) (string, error) {
+	return g.runGitCall(gitCall{env: extraEnv, timeout: timeout, stdoutOnly: stdoutOnly}, path, args...)
+}
+
+// gitCall is how runGitCall runs a command.
+type gitCall struct {
+	env        []string // added to the command's environment
+	timeout    time.Duration
+	stdoutOnly bool // else stdout and stderr together
+	// stderr, with stdoutOnly, takes what git prints there, which is
+	// otherwise seen only when git fails.
+	stderr *bytes.Buffer
+	// waitDelay is how long to wait for the output once git has ended: a
+	// child of git's, such as a filter, can hold the pipe open past the
+	// deadline. 0 waits for as long as the child runs.
+	waitDelay time.Duration
+}
+
+// runGitCall is the single implementation behind every git runner here.
+func (g *GitWorktree) runGitCall(call gitCall, path string, args ...string) (string, error) {
+	timeout, stdoutOnly := call.timeout, call.stdoutOnly
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	c := internalexec.GitCommand(ctx, path, args...)
-	c.Env = append(c.Env, extraEnv...)
+	c.Env = append(c.Env, call.env...)
+	c.WaitDelay = call.waitDelay
+	if call.stderr != nil {
+		c.Stderr = call.stderr
+	}
 
 	t0 := time.Now()
 	var output []byte
@@ -202,14 +227,16 @@ func (g *GitWorktree) runGitCore(extraEnv []string, timeout time.Duration, stdou
 	if err != nil {
 		if stdoutOnly {
 			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) {
+			if call.stderr != nil {
+				output = call.stderr.Bytes()
+			} else if errors.As(err, &exitErr) {
 				output = exitErr.Stderr
 			}
 		}
 		// Debug because many callers intentionally ignore "branch not found" /
 		// "worktree doesn't exist" errors. Elevating to Warn would spam. Callers
 		// that want Warn/Error semantics do so at their layer.
-		out := boundOutput(strings.TrimSpace(string(output)))
+		out := boundOutput(redactURLs(strings.TrimSpace(string(output))))
 		log.For("git").Debug("git.cmd.failed", "cmd", strings.Join(args, " "), "path", path, "duration_ms", time.Since(t0).Milliseconds(), "err", err.Error(), "output", out)
 		return "", fmt.Errorf("git command failed: %s (%w)", out, err)
 	}
@@ -285,7 +312,7 @@ func (g *GitWorktree) PushChanges(commitMessage string, open bool) error {
 		defer fallbackCancel()
 		gitPushCmd := internalexec.GitCommand(fallbackCtx, g.worktreePath, "push", "-u", "origin", g.branchName)
 		if pushOutput, pushErr := g.runner.CombinedOutput(gitPushCmd); pushErr != nil {
-			return fmt.Errorf("failed to push branch: %s (%w)", pushOutput, pushErr)
+			return fmt.Errorf("failed to push branch: %s (%w)", redactURLs(string(pushOutput)), pushErr)
 		}
 	}
 
@@ -295,7 +322,7 @@ func (g *GitWorktree) PushChanges(commitMessage string, open bool) error {
 	syncCmd := internalexec.GhCommand(syncCtx, "repo", "sync", "-b", g.branchName)
 	syncCmd.Dir = g.worktreePath
 	if output, err := g.runner.CombinedOutput(syncCmd); err != nil {
-		return fmt.Errorf("failed to sync changes: %s (%w)", output, err)
+		return fmt.Errorf("failed to sync changes: %s (%w)", redactURLs(string(output)), err)
 	}
 
 	// Open the branch in the browser
@@ -663,6 +690,18 @@ func (g *GitWorktree) IsDirty() (bool, error) {
 		return false, fmt.Errorf("failed to check worktree status: %w", err)
 	}
 	return len(output) > 0, nil
+}
+
+// MergeAutostash is the commit that holds the edits a stopped merge set aside
+// in this worktree (merge.autoStash), "" when there is none or git can't say.
+// Only an intact worktree answers for itself: in a directory without a .git,
+// git answers for the repository around it.
+func (g *GitWorktree) MergeAutostash() string {
+	out, err := g.runGitStdout(g.worktreePath, "rev-parse", "--verify", "--quiet", "MERGE_AUTOSTASH")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
 }
 
 // IsBranchCheckedOut checks if the instance branch is currently checked out

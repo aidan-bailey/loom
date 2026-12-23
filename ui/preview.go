@@ -211,13 +211,15 @@ func (p *PreviewPane) UpdateContent(instance *core.InstanceView) error {
 	case instance.Status == session.Recoverable:
 		p.setFallbackState(lipgloss.JoinVertical(lipgloss.Center,
 			"Recoverable session (found on disk).",
-			"Its worktree may hold a live agent or uncommitted work.",
+			"Its worktree may hold a live agent, uncommitted work,",
+			"or work a kill couldn't keep.",
 			"",
 			lipgloss.NewStyle().
 				Foreground(Highlight).
 				Render(fmt.Sprintf("Branch: %s", instance.Branch)),
 			"",
 			"Press 'r' to recover it, or 'D' to discard the worktree (branch is kept).",
+			"A worktree whose work can't be kept is left.",
 		))
 		return nil
 	}

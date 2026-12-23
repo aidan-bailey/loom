@@ -54,7 +54,7 @@ func readFixture(t *testing.T, name string) string {
 
 func TestWatchPRs_ParsesTheFixture(t *testing.T) {
 	ex := &watchExec{fn: answer(readFixture(t, "watch_prs.json"))}
-	prs, err := WatchPRs(context.Background(), "/repo", ex)
+	prs, err := WatchPRs(context.Background(), "/repo", "github.com/o/r", ex)
 	require.NoError(t, err)
 	require.Len(t, prs, 3)
 
@@ -107,7 +107,7 @@ func TestWatchPRs_ClosesHoldsOnlyThisReposIssues(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			js := `[{"number": 1, "state": "OPEN", "url": "https://github.com/o/r/pull/1", "closingIssuesReferences": [` + refs + `]}]`
-			prs, err := WatchPRs(context.Background(), "/repo", &watchExec{fn: answer(js)})
+			prs, err := WatchPRs(context.Background(), "/repo", "github.com/o/r", &watchExec{fn: answer(js)})
 			require.NoError(t, err)
 			require.Len(t, prs, 1)
 			assert.Equal(t, []int{8}, prs[0].Closes, "#7 is another repo's issue, not this PR's")
@@ -120,24 +120,24 @@ func TestWatchPRs_ClosesHoldsOnlyThisReposIssues(t *testing.T) {
 // PRs visible, and the field list is what fills every WatchPR field.
 func TestWatchPRs_PassesLoadBearingFlagsInTheRepoDir(t *testing.T) {
 	ex := &watchExec{fn: answer(`[]`)}
-	prs, err := WatchPRs(context.Background(), "/repo", ex)
+	prs, err := WatchPRs(context.Background(), "/repo", "github.com/o/r", ex)
 	require.NoError(t, err)
 	assert.Empty(t, prs)
 	require.Len(t, ex.calls, 1)
 	assert.Equal(t, "gh pr list --author @me --state all --limit 100 --json "+
 		"number,state,headRefName,baseRefName,headRefOid,baseRefOid,mergeable,author,"+
-		"isCrossRepository,closingIssuesReferences,statusCheckRollup,body,url", ex.calls[0])
+		"isCrossRepository,closingIssuesReferences,statusCheckRollup,body,url -R github.com/o/r", ex.calls[0])
 	assert.Equal(t, "/repo", ex.dirs[0])
 }
 
 func TestWatchPRs_FailsClosed(t *testing.T) {
-	_, err := WatchPRs(context.Background(), "/repo", &watchExec{fn: func(string) (string, error) {
+	_, err := WatchPRs(context.Background(), "/repo", "github.com/o/r", &watchExec{fn: func(string) (string, error) {
 		return "", assert.AnError
 	}})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, assert.AnError, "a gh failure is returned, never an empty list")
 
-	_, err = WatchPRs(context.Background(), "/repo", &watchExec{fn: answer(`{"not":"a list"}`)})
+	_, err = WatchPRs(context.Background(), "/repo", "github.com/o/r", &watchExec{fn: answer(`{"not":"a list"}`)})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "parsing gh pr list")
 }
@@ -165,7 +165,7 @@ func TestJobIDFromURL(t *testing.T) {
 
 func TestWatchIssues_ParsesSortsAndKeepsTheComments(t *testing.T) {
 	ex := &watchExec{fn: answer(readFixture(t, "watch_issues.json"))}
-	issues, err := WatchIssues(context.Background(), "/repo", "loom", ex)
+	issues, err := WatchIssues(context.Background(), "/repo", "github.com/o/r", "loom", ex)
 	require.NoError(t, err)
 	require.Len(t, issues, 3)
 	assert.Equal(t, []int{9, 12, 14}, []int{issues[0].Number, issues[1].Number, issues[2].Number},
@@ -194,11 +194,11 @@ func TestWatchIssues_ParsesSortsAndKeepsTheComments(t *testing.T) {
 
 func TestWatchIssues_PassesLoadBearingFlagsInTheRepoDir(t *testing.T) {
 	ex := &watchExec{fn: answer(`[]`)}
-	_, err := WatchIssues(context.Background(), "/repo", "loom", ex)
+	_, err := WatchIssues(context.Background(), "/repo", "github.com/o/r", "loom", ex)
 	require.NoError(t, err)
 	require.Len(t, ex.calls, 1)
 	assert.Equal(t, "gh issue list --label loom --state open --search sort:created-asc --limit 51 "+
-		"--json number,title,body,url,labels,comments", ex.calls[0])
+		"--json number,title,body,url,labels,comments -R github.com/o/r", ex.calls[0])
 	assert.Equal(t, "/repo", ex.dirs[0])
 }
 
@@ -217,7 +217,7 @@ func TestWatchIssues_ReturnsAtMostOneMoreThanTheLimitOldestFirst(t *testing.T) {
 	b, err := json.Marshal(raw)
 	require.NoError(t, err)
 
-	issues, err := WatchIssues(context.Background(), "/repo", "loom", &watchExec{fn: answer(string(b))})
+	issues, err := WatchIssues(context.Background(), "/repo", "github.com/o/r", "loom", &watchExec{fn: answer(string(b))})
 	require.NoError(t, err)
 	require.Len(t, issues, WatchIssueLimit+1)
 	assert.Equal(t, 1, issues[0].Number)
@@ -225,22 +225,22 @@ func TestWatchIssues_ReturnsAtMostOneMoreThanTheLimitOldestFirst(t *testing.T) {
 }
 
 func TestWatchIssues_FailsClosed(t *testing.T) {
-	_, err := WatchIssues(context.Background(), "/repo", "", &watchExec{fn: answer(`[]`)})
+	_, err := WatchIssues(context.Background(), "/repo", "github.com/o/r", "", &watchExec{fn: answer(`[]`)})
 	require.Error(t, err, "an empty label would list every open issue")
 
-	_, err = WatchIssues(context.Background(), "/repo", "loom", &watchExec{fn: func(string) (string, error) {
+	_, err = WatchIssues(context.Background(), "/repo", "github.com/o/r", "loom", &watchExec{fn: func(string) (string, error) {
 		return "", assert.AnError
 	}})
 	assert.ErrorIs(t, err, assert.AnError)
 
-	_, err = WatchIssues(context.Background(), "/repo", "loom", &watchExec{fn: answer(`nope`)})
+	_, err = WatchIssues(context.Background(), "/repo", "github.com/o/r", "loom", &watchExec{fn: answer(`nope`)})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "parsing gh issue list")
 }
 
 func TestViewWatchIssue_ParsesAClosedIssueWithItsComments(t *testing.T) {
 	ex := &watchExec{fn: answer(readFixture(t, "watch_issue_view.json"))}
-	is, err := ViewWatchIssue(context.Background(), "/repo", 7, ex)
+	is, err := ViewWatchIssue(context.Background(), "/repo", "github.com/o/r", 7, ex)
 	require.NoError(t, err)
 	assert.Equal(t, 7, is.Number)
 	assert.Equal(t, "Fix the parser", is.Title)
@@ -251,36 +251,41 @@ func TestViewWatchIssue_ParsesAClosedIssueWithItsComments(t *testing.T) {
 	assert.Equal(t, "Fixed by #101.", is.Comments[0].Body)
 
 	require.Len(t, ex.calls, 1)
-	assert.Equal(t, "gh issue view 7 --json number,title,body,state,url,labels,comments", ex.calls[0])
+	assert.Equal(t, "gh issue view 7 --json number,title,body,state,url,labels,comments -R github.com/o/r", ex.calls[0])
 	assert.Equal(t, "/repo", ex.dirs[0])
 }
 
 func TestViewWatchIssue_FailsClosed(t *testing.T) {
-	_, err := ViewWatchIssue(context.Background(), "/repo", 7, &watchExec{fn: func(string) (string, error) {
+	_, err := ViewWatchIssue(context.Background(), "/repo", "github.com/o/r", 7, &watchExec{fn: func(string) (string, error) {
 		return "", assert.AnError
 	}})
 	assert.ErrorIs(t, err, assert.AnError)
 
-	_, err = ViewWatchIssue(context.Background(), "/repo", 7, &watchExec{fn: answer(`[]`)})
+	_, err = ViewWatchIssue(context.Background(), "/repo", "github.com/o/r", 7, &watchExec{fn: answer(`[]`)})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "parsing gh issue view")
 }
 
 func TestViewer_ReturnsTheTrimmedLogin(t *testing.T) {
 	ex := &watchExec{fn: answer("loom-bot\n")}
-	login, err := Viewer(context.Background(), "/repo", ex)
+	login, err := Viewer(context.Background(), "/repo", "github.com", ex)
 	require.NoError(t, err)
 	assert.Equal(t, "loom-bot", login)
 	require.Len(t, ex.calls, 1)
-	assert.Equal(t, "gh api user --jq .login", ex.calls[0])
+	assert.Equal(t, "gh api user --jq .login --hostname github.com", ex.calls[0])
 	assert.Equal(t, "/repo", ex.dirs[0])
+
+	ex = &watchExec{fn: answer("loom-bot\n")}
+	_, err = Viewer(context.Background(), "/repo", "", ex)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gh api user --jq .login"}, ex.calls, "no host is gh's own default, not an empty --hostname")
 }
 
 func TestViewer_FailsClosed(t *testing.T) {
-	_, err := Viewer(context.Background(), "/repo", &watchExec{fn: answer("  \n")})
+	_, err := Viewer(context.Background(), "/repo", "github.com", &watchExec{fn: answer("  \n")})
 	require.Error(t, err, "an empty login would match no PR as the watcher's own, and must not pass for an answer")
 
-	_, err = Viewer(context.Background(), "/repo", &watchExec{fn: func(string) (string, error) {
+	_, err = Viewer(context.Background(), "/repo", "github.com", &watchExec{fn: func(string) (string, error) {
 		return "", assert.AnError
 	}})
 	assert.ErrorIs(t, err, assert.AnError)
@@ -290,27 +295,27 @@ func TestFailedJobLogs_ReturnsTheLastLines(t *testing.T) {
 	log := "a\nb\nc\nd\ne\nf\n"
 	ex := &watchExec{fn: answer(log)}
 
-	tail, err := FailedJobLogs(context.Background(), "/repo", 7001, 3, ex)
+	tail, err := FailedJobLogs(context.Background(), "/repo", "github.com/o/r", 7001, 3, ex)
 	require.NoError(t, err)
 	assert.Equal(t, "d\ne\nf", tail)
 	require.Len(t, ex.calls, 1)
-	assert.Equal(t, "gh run view --job 7001 --log-failed", ex.calls[0])
+	assert.Equal(t, "gh run view --job 7001 --log-failed -R github.com/o/r", ex.calls[0])
 	assert.Equal(t, "/repo", ex.dirs[0])
 
-	whole, err := FailedJobLogs(context.Background(), "/repo", 7001, 100, &watchExec{fn: answer(log)})
+	whole, err := FailedJobLogs(context.Background(), "/repo", "github.com/o/r", 7001, 100, &watchExec{fn: answer(log)})
 	require.NoError(t, err)
 	assert.Equal(t, "a\nb\nc\nd\ne\nf", whole, "a log shorter than lines comes back whole, without its trailing newline")
 }
 
 func TestFailedJobLogs_RefusesWhatItCannotFetch(t *testing.T) {
 	ex := &watchExec{fn: answer("x\n")}
-	_, err := FailedJobLogs(context.Background(), "/repo", 0, 5, ex)
+	_, err := FailedJobLogs(context.Background(), "/repo", "github.com/o/r", 0, 5, ex)
 	require.Error(t, err, "a check with no Actions job has no log to fetch")
-	_, err = FailedJobLogs(context.Background(), "/repo", 7001, 0, ex)
+	_, err = FailedJobLogs(context.Background(), "/repo", "github.com/o/r", 7001, 0, ex)
 	require.Error(t, err)
 	assert.Empty(t, ex.calls, "neither refusal reaches gh")
 
-	_, err = FailedJobLogs(context.Background(), "/repo", 7001, 5, &watchExec{fn: func(string) (string, error) {
+	_, err = FailedJobLogs(context.Background(), "/repo", "github.com/o/r", 7001, 5, &watchExec{fn: func(string) (string, error) {
 		return "", assert.AnError
 	}})
 	assert.ErrorIs(t, err, assert.AnError)
@@ -359,7 +364,7 @@ func TestFailedJobLogs_EndsTheChildAtItsOwnDeadline(t *testing.T) {
 	failedLogsTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { failedLogsTimeout = old })
 	start := time.Now()
-	_, err := FailedJobLogs(context.Background(), t.TempDir(), 7001, 10, sleepExec{})
+	_, err := FailedJobLogs(context.Background(), t.TempDir(), "github.com/o/r", 7001, 10, sleepExec{})
 	require.Error(t, err)
 	assert.Less(t, time.Since(start), 3*time.Second, "FailedJobLogs ends its child at failedLogsTimeout, not at gh's 20 s")
 }
@@ -374,20 +379,20 @@ func TestTailLines(t *testing.T) {
 
 func TestClosePR_PassesTheNumberAndTheComment(t *testing.T) {
 	ex := &watchExec{fn: answer("")}
-	require.NoError(t, ClosePR(context.Background(), "/repo", 101, "Closing: the issue is closed.", ex))
+	require.NoError(t, ClosePR(context.Background(), "/repo", "github.com/o/r", 101, "Closing: the issue is closed.", ex))
 	require.Len(t, ex.calls, 1)
-	assert.Equal(t, "gh pr close 101 --comment Closing: the issue is closed.", ex.calls[0])
+	assert.Equal(t, "gh pr close 101 --comment Closing: the issue is closed. -R github.com/o/r", ex.calls[0])
 	assert.Equal(t, "/repo", ex.dirs[0])
 }
 
 func TestClosePR_WithoutAComment(t *testing.T) {
 	ex := &watchExec{fn: answer("")}
-	require.NoError(t, ClosePR(context.Background(), "/repo", 101, "", ex))
-	assert.Equal(t, []string{"gh pr close 101"}, ex.calls, "an empty comment is no --comment flag")
+	require.NoError(t, ClosePR(context.Background(), "/repo", "github.com/o/r", 101, "", ex))
+	assert.Equal(t, []string{"gh pr close 101 -R github.com/o/r"}, ex.calls, "an empty comment is no --comment flag")
 }
 
 func TestClosePR_ReturnsTheFailure(t *testing.T) {
-	err := ClosePR(context.Background(), "/repo", 101, "c", &watchExec{fn: func(string) (string, error) {
+	err := ClosePR(context.Background(), "/repo", "github.com/o/r", 101, "c", &watchExec{fn: func(string) (string, error) {
 		return "", assert.AnError
 	}})
 	assert.ErrorIs(t, err, assert.AnError)
@@ -395,12 +400,12 @@ func TestClosePR_ReturnsTheFailure(t *testing.T) {
 
 func TestCommentIssue_PassesTheBody(t *testing.T) {
 	ex := &watchExec{fn: answer("")}
-	require.NoError(t, CommentIssue(context.Background(), "/repo", 7, "stuck: out of nudges", ex))
+	require.NoError(t, CommentIssue(context.Background(), "/repo", "github.com/o/r", 7, "stuck: out of nudges", ex))
 	require.Len(t, ex.calls, 1)
-	assert.Equal(t, "gh issue comment 7 --body stuck: out of nudges", ex.calls[0])
+	assert.Equal(t, "gh issue comment 7 --body stuck: out of nudges -R github.com/o/r", ex.calls[0])
 	assert.Equal(t, "/repo", ex.dirs[0])
 
-	err := CommentIssue(context.Background(), "/repo", 7, "b", &watchExec{fn: func(string) (string, error) {
+	err := CommentIssue(context.Background(), "/repo", "github.com/o/r", 7, "b", &watchExec{fn: func(string) (string, error) {
 		return "", assert.AnError
 	}})
 	assert.ErrorIs(t, err, assert.AnError)
@@ -438,10 +443,10 @@ func labelExec(list string, listErr, createErr, editErr error) *watchExec {
 
 func TestAddLabel_AddsAnExistingLabelWithoutCreatingIt(t *testing.T) {
 	ex := labelExec(labelListWithStuck, nil, nil, nil)
-	require.NoError(t, AddLabel(context.Background(), "/repo", 7, "stuck", ex))
+	require.NoError(t, AddLabel(context.Background(), "/repo", "github.com/o/r", 7, "stuck", ex))
 	assert.Equal(t, []string{
-		"gh label list --json name --limit 1000",
-		"gh issue edit 7 --add-label stuck",
+		"gh label list --json name --limit 1000 -R github.com/o/r",
+		"gh issue edit 7 --add-label stuck -R github.com/o/r",
 	}, ex.calls)
 	for _, d := range ex.dirs {
 		assert.Equal(t, "/repo", d)
@@ -450,11 +455,11 @@ func TestAddLabel_AddsAnExistingLabelWithoutCreatingIt(t *testing.T) {
 
 func TestAddLabel_CreatesAMissingLabelThenAddsIt(t *testing.T) {
 	ex := labelExec(labelListWithoutStuck, nil, nil, nil)
-	require.NoError(t, AddLabel(context.Background(), "/repo", 7, "stuck", ex))
+	require.NoError(t, AddLabel(context.Background(), "/repo", "github.com/o/r", 7, "stuck", ex))
 	assert.Equal(t, []string{
-		"gh label list --json name --limit 1000",
-		"gh label create stuck",
-		"gh issue edit 7 --add-label stuck",
+		"gh label list --json name --limit 1000 -R github.com/o/r",
+		"gh label create stuck -R github.com/o/r",
+		"gh issue edit 7 --add-label stuck -R github.com/o/r",
 	}, ex.calls, "no --force: a label made in the meantime keeps its colour")
 	for _, d := range ex.dirs {
 		assert.Equal(t, "/repo", d)
@@ -463,39 +468,135 @@ func TestAddLabel_CreatesAMissingLabelThenAddsIt(t *testing.T) {
 
 func TestAddLabel_AnEmptyRepositoryHasNoLabelToMatch(t *testing.T) {
 	ex := labelExec(`[]`, nil, nil, nil)
-	require.NoError(t, AddLabel(context.Background(), "/repo", 7, "stuck", ex))
+	require.NoError(t, AddLabel(context.Background(), "/repo", "github.com/o/r", 7, "stuck", ex))
 	assert.Equal(t, []string{
-		"gh label list --json name --limit 1000",
-		"gh label create stuck",
-		"gh issue edit 7 --add-label stuck",
+		"gh label list --json name --limit 1000 -R github.com/o/r",
+		"gh label create stuck -R github.com/o/r",
+		"gh issue edit 7 --add-label stuck -R github.com/o/r",
 	}, ex.calls)
 }
 
 func TestAddLabel_AFailedListChangesNothing(t *testing.T) {
 	ex := labelExec("", assert.AnError, nil, nil)
-	err := AddLabel(context.Background(), "/repo", 7, "stuck", ex)
+	err := AddLabel(context.Background(), "/repo", "github.com/o/r", 7, "stuck", ex)
 	require.ErrorIs(t, err, assert.AnError)
-	assert.Equal(t, []string{"gh label list --json name --limit 1000"}, ex.calls,
+	assert.Equal(t, []string{"gh label list --json name --limit 1000 -R github.com/o/r"}, ex.calls,
 		"no create and no add after a failed list")
 
 	ex = labelExec("not json", nil, nil, nil)
-	require.Error(t, AddLabel(context.Background(), "/repo", 7, "stuck", ex))
+	require.Error(t, AddLabel(context.Background(), "/repo", "github.com/o/r", 7, "stuck", ex))
 	assert.Len(t, ex.calls, 1, "an unparsable list is no list: no create and no add")
 }
 
 func TestAddLabel_AFailedCreateIsNotAdded(t *testing.T) {
 	ex := labelExec(labelListWithoutStuck, nil, assert.AnError, nil)
-	err := AddLabel(context.Background(), "/repo", 7, "stuck", ex)
+	err := AddLabel(context.Background(), "/repo", "github.com/o/r", 7, "stuck", ex)
 	require.ErrorIs(t, err, assert.AnError)
 	assert.Equal(t, []string{
-		"gh label list --json name --limit 1000",
-		"gh label create stuck",
+		"gh label list --json name --limit 1000 -R github.com/o/r",
+		"gh label create stuck -R github.com/o/r",
 	}, ex.calls, "no add after a failed create")
 }
 
 func TestAddLabel_AFailedAddIsAnError(t *testing.T) {
 	ex := labelExec(labelListWithStuck, nil, nil, assert.AnError)
-	err := AddLabel(context.Background(), "/repo", 7, "stuck", ex)
+	err := AddLabel(context.Background(), "/repo", "github.com/o/r", 7, "stuck", ex)
 	require.ErrorIs(t, err, assert.AnError)
 	assert.Len(t, ex.calls, 2, "one list, one add, no retry")
+}
+
+// watchRepoCalls runs each of the watcher's calls about a repository once,
+// the label missing so that AddLabel makes all three of its own.
+func watchRepoCalls(repo string) map[string]func(ex *watchExec) error {
+	ctx := context.Background()
+	return map[string]func(ex *watchExec) error{
+		"WatchPRs":       func(ex *watchExec) error { _, err := WatchPRs(ctx, "/repo", repo, ex); return err },
+		"WatchIssues":    func(ex *watchExec) error { _, err := WatchIssues(ctx, "/repo", repo, "loom", ex); return err },
+		"ViewWatchIssue": func(ex *watchExec) error { _, err := ViewWatchIssue(ctx, "/repo", repo, 7, ex); return err },
+		"FailedJobLogs":  func(ex *watchExec) error { _, err := FailedJobLogs(ctx, "/repo", repo, 7001, 5, ex); return err },
+		"ClosePR":        func(ex *watchExec) error { return ClosePR(ctx, "/repo", repo, 101, "closing", ex) },
+		"CommentIssue":   func(ex *watchExec) error { return CommentIssue(ctx, "/repo", repo, 7, "body", ex) },
+		"AddLabel":       func(ex *watchExec) error { return AddLabel(ctx, "/repo", repo, 7, "stuck", ex) },
+	}
+}
+
+// Without -R gh acts on its own default, which in a fork is the upstream
+// project: every call about a repository must name it.
+func TestWatchCalls_NameTheRepositoryLast(t *testing.T) {
+	for name, call := range watchRepoCalls("github.com/o/r") {
+		t.Run(name, func(t *testing.T) {
+			var argvs [][]string
+			ex := &watchExec{fn: func(argv string) (string, error) {
+				argvs = append(argvs, strings.Fields(argv))
+				if strings.HasPrefix(argv, "gh issue view") {
+					return "{}", nil
+				}
+				return "[]", nil
+			}}
+			require.NoError(t, call(ex))
+			want := 1
+			if name == "AddLabel" {
+				want = 3
+			}
+			require.Len(t, argvs, want, "%v", ex.calls)
+			for _, argv := range argvs {
+				assert.Equal(t, []string{"-R", "github.com/o/r"}, argv[len(argv)-2:], "%v", argv)
+			}
+		})
+	}
+}
+
+func TestWatchCalls_RefuseAnUnnamedRepository(t *testing.T) {
+	for _, repo := range []string{"", "-o/r", "noslash", "o/r", "-h/o/r", "github.com//r", "tok@github.com/o/r"} {
+		for name, call := range watchRepoCalls(repo) {
+			t.Run(name+" "+repo, func(t *testing.T) {
+				ex := &watchExec{fn: answer("[]")}
+				assert.Error(t, call(ex))
+				assert.Empty(t, ex.calls, "gh would fall back on its own default")
+			})
+		}
+	}
+}
+
+func TestDefaultRepo(t *testing.T) {
+	ask := func(name, out string, err error) (string, []string, error) {
+		ex := &watchExec{fn: func(string) (string, error) { return out, err }}
+		repo, got := DefaultRepo(context.Background(), "/repo", name, ex)
+		for _, d := range ex.dirs {
+			assert.Equal(t, "/repo", d)
+		}
+		return repo, ex.calls, got
+	}
+
+	repo, calls, err := ask("", "https://github.com/Me/Fork\n", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "github.com/Me/Fork", repo)
+	assert.Equal(t, []string{"gh repo view --json url --jq .url"}, calls)
+
+	repo, calls, err = ask("github.com/o/r", "https://ghe.example.com/o/r", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "ghe.example.com/o/r", repo)
+	assert.Equal(t, []string{"gh repo view github.com/o/r --json url --jq .url"}, calls)
+
+	for _, out := range []string{"", "\n", "https://github.com/o", "https://github.com/o/r/x", "git@github.com:o/r", "github.com/o/r"} {
+		_, _, err = ask("", out, nil)
+		assert.Error(t, err, "%q is no repository's URL", out)
+	}
+
+	_, calls, err = ask("-o/r", "https://github.com/o/r", nil)
+	assert.Error(t, err)
+	assert.Empty(t, calls, "a name gh would read as a flag never reaches it")
+}
+
+func TestDefaultRepo_AFailureCarriesGhsWords(t *testing.T) {
+	_, exit := exec.Command("sh", "-c", "echo 'no git remotes found' >&2; exit 1").Output()
+	require.Error(t, exit)
+
+	_, err := DefaultRepo(context.Background(), "/repo", "", &watchExec{fn: func(string) (string, error) { return "", exit }})
+
+	require.ErrorIs(t, err, exit)
+	assert.True(t, strings.HasSuffix(err.Error(), ": no git remotes found"), err.Error())
+
+	_, err = DefaultRepo(context.Background(), "/repo", "", &watchExec{fn: func(string) (string, error) { return "", assert.AnError }})
+	assert.ErrorIs(t, err, assert.AnError, "a failure without an exit code is returned too")
 }

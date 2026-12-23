@@ -40,13 +40,19 @@ func newWatchCmd() *cobra.Command {
 // which the daemon stores in the workspace's local config. Switching off
 // stops the watcher; the sessions it started keep running untouched.
 func newWatchSwitchCmd(workspace *string, on bool) *cobra.Command {
-	use, short := "off", "Switch the workspace's issue watcher off; its sessions keep running"
+	use, short, long := "off", "Switch the workspace's issue watcher off; its sessions keep running", ""
 	if on {
-		use, short = "on", "Switch the workspace's issue watcher on"
+		use, short = "on", "Switch the workspace's issue watcher on, or confirm origin when it asks"
+		long = `Switch the workspace's issue watcher on.
+
+It also confirms origin. When the watcher can't tell whether what it remembers
+belongs to origin's repository, it stops, and "loom watch status" asks for this
+command: running it says that origin is the repository to go on with.`
 	}
 	return &cobra.Command{
 		Use:   use,
 		Short: short,
+		Long:  long,
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			loomErrors(c)
@@ -116,7 +122,7 @@ func writeWatchJSON(w io.Writer, v core.WatchView) error {
 }
 
 // writeWatchStatus prints the watcher's state for label: its switch, fault,
-// viewer and counts, then one row per issue (its state, session, PR, nudge
+// repository, viewer and counts, then one row per issue (its state, session, PR, nudge
 // counts, whether it is escalated, why it waits, the text of its failed or
 // refused action, and the actions the last tick decided for it) and the
 // escalations. A wait (ActWait) is the WAITING
@@ -129,6 +135,9 @@ func writeWatchStatus(w io.Writer, label string, v core.WatchView) error {
 	fmt.Fprintf(w, "Watch %s for %s\n", state, label)
 	if v.Err != "" {
 		fmt.Fprintf(w, "Error: %s\n", v.Err)
+	}
+	if v.Repo != "" {
+		fmt.Fprintf(w, "Repository: %s\n", v.Repo)
 	}
 	if v.Viewer != "" {
 		fmt.Fprintf(w, "Viewer: %s\n", v.Viewer)
@@ -176,7 +185,8 @@ func writeWatchStatus(w io.Writer, label string, v core.WatchView) error {
 	return nil
 }
 
-// writeWatchDryRun prints what the next tick would do for label: its actions
+// writeWatchDryRun prints what the next tick would do for label: the
+// repository it read, its actions
 // (the ones that act), then the issues that would wait, with why, then the
 // issues whose last action failed, with its text. The view is a dry run's,
 // so nothing was done; a switched-off watcher's says so first, then what its
@@ -188,6 +198,9 @@ func writeWatchDryRun(w io.Writer, label string, v core.WatchView) error {
 	}
 	if v.Err != "" {
 		fmt.Fprintf(w, "Error: %s\n", v.Err)
+	}
+	if v.Repo != "" {
+		fmt.Fprintf(w, "Repository: %s\n", v.Repo)
 	}
 	var acts, waits []watch.Action
 	for _, a := range v.Actions {

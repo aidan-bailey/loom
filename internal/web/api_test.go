@@ -2176,7 +2176,63 @@ func TestAPI_ALandTheModelRefusesIs409WithItsText(t *testing.T) {
 	got := env.answer(ch)
 
 	require.Equal(t, http.StatusConflict, got.status, "body: %s", got.body)
-	assert.Equal(t, "land live: the worktree has 1 uncommitted file: commit or push them first", apiErrorOf(t, got.body))
+	assert.Equal(t, "land live: the worktree has 1 uncommitted file: commit them first", apiErrorOf(t, got.body))
+}
+
+// TestAPI_ALandKeepsAnIgnoredFileOfTheOwners: a file the owner's checkout
+// ignores is in no status, and a merge overwrites it unless told not to. One
+// the branch tracks refuses the land and is named; one it doesn't is no matter.
+func TestAPI_ALandKeepsAnIgnoredFileOfTheOwners(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		tracked bool
+		status  int
+	}{
+		{"the branch tracks it", true, http.StatusConflict},
+		{"the branch does not track it", false, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst, repo, _ := apiOnBranch(t, "live")
+			tree := inst.GetWorktreePath()
+			git := func(dir string, args ...string) string {
+				t.Helper()
+				c := exec.Command("git", append([]string{"-C", dir}, args...)...)
+				c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+				out, err := c.CombinedOutput()
+				require.NoError(t, err, "git %v: %s", args, out)
+				return strings.TrimSpace(string(out))
+			}
+			exclude := filepath.Join(repo, ".git", "info", "exclude")
+			require.NoError(t, os.MkdirAll(filepath.Dir(exclude), 0o755))
+			require.NoError(t, os.WriteFile(exclude, []byte("secret.env\n"), 0o644))
+			mine := filepath.Join(repo, "secret.env")
+			require.NoError(t, os.WriteFile(mine, []byte("the owner's"), 0o600))
+			if tc.tracked {
+				require.NoError(t, os.WriteFile(filepath.Join(tree, "secret.env"), []byte("the branch's"), 0o644))
+				git(tree, "add", "-f", "secret.env")
+				git(tree, "commit", "-qm", "track secret.env")
+			}
+			want := git(tree, "rev-parse", "HEAD")
+			if tc.tracked {
+				want = git(repo, "rev-parse", "refs/heads/main")
+			}
+			env := newAPIEnv(t, apiFixture{insts: []*session.Instance{inst}})
+
+			ch := env.async(http.MethodPost, fmt.Sprintf("/api/v1/sessions/%d/land", env.ids["live"]), nil)
+			job := env.heldJob()
+			env.finish(job())
+			got := env.answer(ch)
+
+			require.Equal(t, tc.status, got.status, "body: %s", got.body)
+			if tc.tracked {
+				assert.Contains(t, apiErrorOf(t, got.body), "secret.env")
+			}
+			assert.Equal(t, want, git(repo, "rev-parse", "refs/heads/main"))
+			kept, err := os.ReadFile(mine)
+			require.NoError(t, err)
+			assert.Equal(t, "the owner's", string(kept))
+		})
+	}
 }
 
 // instructionsSentinel is part of every instructions text the tests send:

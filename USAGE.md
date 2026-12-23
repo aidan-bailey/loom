@@ -271,12 +271,13 @@ A session an older loom paused (it removed the worktree on pause) is resumed by 
 
 **Running/Paused → Killed** (on kill, `D`):
 1. Tmux session destroyed
-2. Worktree removed (moved into `worktree-trash/` beside `worktrees/` and deleted in the background, so the kill does not wait on a large tree)
-3. Branch deleted (unless it existed before the session: one you selected at creation, or one an earlier session of the same title left behind)
-4. Instance removed from storage
-5. Claude's temp dir is archived (a paused session's archive simply stays)
+2. Uncommitted work, and commits nothing else holds, put under a git ref for 30 days ([Get back what a kill kept](#get-back-what-a-kill-kept))
+3. Worktree removed (moved into `worktree-trash/` beside `worktrees/` and deleted in the background, so the kill does not wait on a large tree)
+4. Branch deleted (unless it existed before the session: one you selected at creation, or one an earlier session of the same title left behind)
+5. Instance removed from storage
+6. Claude's temp dir is archived (a paused session's archive simply stays)
 
-A directory git no longer tracks as a worktree, or one whose repository is gone, is left on disk and named in a notice, since it may hold the only copy of the work.
+A worktree whose work can't be kept stays, with its branch, and comes back as a recoverable entry the next time the loom daemon starts. If the tmux session can't be ended, the kill fails and nothing is deleted. A directory git no longer tracks as a worktree, or one whose repository is gone, is left on disk and named in a notice, since it may hold the only copy of the work. If its repository is gone or has moved, it comes back as a recoverable entry too.
 
 There is one more state that appears only after a crash or lost state
 file: **Recoverable** (`⟲`) — a worktree found on disk that Loom isn't
@@ -323,7 +324,7 @@ Use the workspace terminal for work that needs unrestricted access to the root c
 | `r` | Resume a paused session / recover an orphaned (`⟲`) session |
 | `R` | Resume a paused session with different launch options |
 | `p` | Push the branch's commits to origin (with confirmation) |
-| `D` | Kill selected session (with confirmation); on an orphaned (`⟲`) session: discard its worktree, keeping the branch |
+| `D` | Kill selected session (with confirmation); on an orphaned (`⟲`) session: discard its worktree, keeping the branch. Work nothing else holds is [kept](#get-back-what-a-kill-kept) |
 | `d` | Toggle diff overlay |
 | `f` | File explorer: fuzzy-find a file in the selected session's worktree and open it in `$VISUAL`/`$EDITOR` (else `vi`) |
 | `PgUp` / `PgDn` (or `Ctrl+U` / `Ctrl+D`), `Home` / `End` | Scroll the active pane (the diff when shown, else the agent pane or the inline-attached terminal) by a page / to the top or bottom |
@@ -562,7 +563,33 @@ Turning it off stops new automatic pushes; a push already running finishes, and 
 Select session → D → y (confirm)
 ```
 
-Destroys the tmux session, removes the worktree, and deletes the branch (unless it was pre-existing). This is irreversible.
+Destroys the tmux session, removes the worktree, and deletes the branch (unless it was pre-existing). Uncommitted work and commits that nothing else holds are kept for 30 days, as the next section says; ignored files (`.env`, build output) are gone for good.
+
+### Get Back What a Kill Kept
+
+A kill puts the work that only the session held under a private git ref in the repository, `refs/loom/killed/<branch>-<UTC time>`, and says so in a notice. That is its uncommitted changes (staged, unstaged and untracked files), its commits when no other branch, remote branch or tag holds them, the edits a stopped rebase or merge had set aside, and the stash an older loom's pause left. The TUI cuts the notice to one line; `loom session kill` and the web app show all of it, and the daemon's log (`~/.loom/logs/serve.log`) records each ref as `kill.kept`. Run these in the repository:
+
+```bash
+# List what kills kept
+git for-each-ref refs/loom/killed/
+
+# Uncommitted work, and stashes: into a new worktree, on the commit it was made on
+git worktree add --detach <path> '<ref>^1' && git -C <path> stash apply --index <ref>
+
+# Commits: as a new branch
+git branch <new name> <ref>
+
+# Delete one you don't need
+git update-ref -d <ref>
+```
+
+- **For 30 days.** A kill that keeps something deletes the refs of kills over 30 days old.
+- **Not kept:** ignored files, and edits git was told to hide (`git update-index --assume-unchanged` or `--skip-worktree`).
+- **A worktree can be left instead.** When the work can't be kept whole, the worktree and its branch stay, and the notice says why: more than 1 GiB of changed files; a nested repository, submodule or worktree with work of its own; a submodule cloned without its history (`shallow = true`), unless it is at the newest commit of its remote branch; a file or directory git can't read; a filter (`filter.<name>.clean`) that fails or doesn't end; files on a branch with no commit yet; a ref that git won't make; or a git that fails or doesn't answer. A kill cut short, by the daemon's end for instance, leaves its worktree the same way. It comes back as a `⟲` entry the next time the loom daemon starts, and discarding that entry leaves it again for as long as the reason holds. To delete it for good, with what is in it: `git worktree remove --force <path>`. If git refuses because it can't read the worktree, delete the directory yourself and run `git worktree prune`.
+- **What comes back staged.** `stash apply --index` restores the content, with the line endings your git settings give it, and staged changes as staged. When nothing was staged before the kill, new files come back staged; `git -C <path> reset` unstages them.
+- **A commit that may be another session's.** When git can't read which worktree one of its entries is of, a kill of a session whose worktree is gone keeps that entry's commit too, because git is about to drop it. The notice says so.
+- **A commit that couldn't be kept.** When the worktree was already gone and no ref could be made, the branch stays, and the notice names each commit the branch doesn't hold. Save each one soon with `git branch <new name> <commit>`: only git's entry for the worktree still names them, the next kill in the repository can drop it, and git may then delete the commits. If git says that the branch is still used by the worktree, run `git worktree prune` once they are saved.
+- **`git push --mirror` sends these refs** to the remote. An ordinary push, `--all` included, doesn't.
 
 ### The Loom Daemon
 
@@ -852,14 +879,15 @@ and answers only phones you have paired.
   otherwise the card says Remote Control is off for it.
 - **Actions.** Kill, push and merge ask first, and the sheet names what
   happens (kill ends the tmux session, force-removes the worktree and
-  discards its uncommitted changes, so commit first to keep them, and deletes
-  the branch unless the session checked out an existing one; for a session
-  an older loom paused, which has no worktree, the stash it holds is dropped
-  too; push pushes the branch's commits and commits nothing; merge asks which
+  deletes the branch unless the session checked out an existing one;
+  uncommitted changes, commits on no other branch, and the stash of a session
+  an older loom paused are
+  [kept under a git ref](#get-back-what-a-kill-kept) for 30 days, ignored
+  files are not; push pushes the branch's commits and commits nothing; merge asks which
   session's branch to merge in).
   Push and merge work on a paused session as well.
   Pause and resume do not ask. An action the daemon refuses shows the
-  daemon's reason. A stash that kill or resume reports is always shown: it
+  daemon's reason. Work that kill or resume reports is always shown: it
   can be the only record of your work.
 - **Notifications.** Turn them on from the app's settings with a tap (iOS
   requires the tap, iOS 16.4 or later, and only for an app installed to the
@@ -1109,7 +1137,7 @@ It serves the routes whose `Auth` line in [`docs/specs/web-api.md`](docs/specs/w
 - **Weaver.** `PUT /api/v1/weaver` takes `{"url": "<Weaver's origin>", "api_key": "wvk_…"}`, which the daemon stores in `weaver.json` (mode 0600) and uses for memory sync: 204, or 400 with a text that quotes neither value. `DELETE /api/v1/weaver` forgets both and memory sync stops (204). The token that calls them needs no session of its own.
 - **Review and push.** A session's jobs (with their IDs) and its flows (with their `plan` paths) are on `GET /api/v1/sessions/{id}`; read a job's log, a flow's board or one of its documents with those. `POST /api/v1/sessions/{id}/push` pushes the session branch's committed tip to `origin` now, as the phone's push and `p` do: no commit, no force, no browser, and never the workspace's base branch. It answers `{branch, head, notices}`, `head` the full SHA pushed; a refusal or a failed push is a 409 with the model's words. The session object's `push` is `{auto, head, at, error, error_at}`: whether its workspace [pushes on commit](#push-on-commit), the last SHA pushed since the daemon started and when (`""` for none), and the latest attempt's failure and when (`""` once a push succeeds).
 - **Diff.** `GET /api/v1/sessions/{id}/diff` answers `{base, head, against, files}`: the worktree's diff against the session's starting commit (`base`), and `head`, the full SHA of the session branch's tip, read just before the diff. The diff is of the worktree, so it can also show uncommitted changes beside the head's commits. `?against=head` diffs the worktree against `head` instead: only what is not committed yet, untracked files included, for a caller that shows the committed part from elsewhere. `against` in the answer says which it is (`base` or `head`); an older loom ignores the parameter and leaves the field out.
-- **Land.** `POST /api/v1/sessions/{id}/land` fast-forwards the workspace's base branch (the one sessions are cut from) to the session's branch in the local repository, where it is checked out or, if nowhere, by moving the ref. Nothing is pushed, but where the base is checked out the repository's `post-merge` hook runs in that checkout, as after any merge there. To land only what you reviewed, send the diff's `head` back as `{"head": "<full sha>"}`: if the agent committed since, the land is refused with a 409 (`the branch moved since it was reviewed`) and nothing changes; read the diff again. The commit compared is the one landed, so a commit made while the land runs stays off the base. A session cut from `origin/<base>` while it was ahead of the local base lands the same way: the fast-forward takes the local base past origin's commits to the session's tip. No body, `{}` or an empty `head` lands whatever the tip is, and a `head` that is not 40 or 64 lowercase hex characters is a 400. It answers `{base, head, already, notices}`, and a repeat answers `already: true`; `head` is where the base is after the landing. It refuses, changing nothing: a session that is paused, not started or busy, uncommitted or untracked files in the session's worktree, a branch with no commits, a session not cut from the base (its starting commit is on neither the local base nor `origin/<base>`), a base that moved since the session branched (merge it into the session first), a base checked out with uncommitted changes, a base being rebased or bisected in a checkout, and a base that exists only on origin. A retry while the first land is still running fails safe, with a dirty-checkout or lock message.
+- **Land.** `POST /api/v1/sessions/{id}/land` (from a shell, [`loom session land`](#session-subcommands)) fast-forwards the workspace's base branch (the one sessions are cut from) to the session's branch in the local repository, where it is checked out or, if nowhere, by moving the ref. Nothing is pushed, but where the base is checked out the repository's `post-merge` hook runs in that checkout, as after any merge there. To land only what you reviewed, send the diff's `head` back as `{"head": "<full sha>"}`: if the agent committed since, the land is refused with a 409 (`the branch moved since it was reviewed`) and nothing changes; read the diff again. The commit compared is the one landed, so a commit made while the land runs stays off the base. A session cut from `origin/<base>` while it was ahead of the local base lands the same way: the fast-forward takes the local base past origin's commits to the session's tip. No body, `{}` or an empty `head` lands whatever the tip is, and a `head` that is not 40 or 64 lowercase hex characters is a 400. It answers `{base, head, already, notices}`, and a repeat answers `already: true`; `head` is where the base is after the landing. It refuses, changing nothing: a session that is paused, not started or busy, uncommitted or untracked files in the session's worktree, a branch with no commits, a session not cut from the base (its starting commit is on neither the local base nor `origin/<base>`), a base that moved since the session branched (merge it into the session first), a base checked out with uncommitted changes, a base being rebased or bisected in a checkout, a base that exists only on origin, and a file in the base's checkout, untracked or ignored (a local `.env`), at a path the branch tracks, which the refusal names. A retry while the first land is still running fails safe, with a dirty-checkout or lock message.
 - **Interrupt.** `POST /api/v1/sessions/{id}/interrupt` ends the session's running main turn as Esc does: its work is kept, the session stays alive, and messages waiting for it are delivered next. It answers `{interrupted, notices}`, with `interrupted: false` when no turn ran. It is refused with a 409 while the session has an ask or dialog open, and the session object's `interrupted_at` records when loom last cut a turn.
 - **Ownership.** A token reaches only the sessions it created; any other is a 404 `no such session`. Revoking a token and adding one under the same name reaches them again.
 - **Statuses.** 401 `this token is not valid`; 400 `an integration route takes no cookie`; 503 `the request did not finish in time`, where the phone gets a 202.
@@ -1212,11 +1240,12 @@ loom watch status -w myrepo     # what it sees and why it waits
 ```
 
 - **What counts as its own.** A session whose title fits the template, and a PR whose branch fits the template's branch name, whose body closes the issue (`Closes #N`), that comes from the same repository and that the `gh` login you are signed in as opened. A PR you opened by hand is never adopted, and a session you started yourself for the same issue makes the watcher wait rather than start a second one.
+- **Which repository.** Origin's, or none. In a fork `gh` prefers a remote named `upstream`, for the watcher and for its sessions, so when `gh`'s default isn't origin the watcher does nothing and `status` says so: run `gh repo set-default origin` in the repository (which also moves the PR badges, the issue picker and your own `gh pr create` to it). When the remotes are on more than one host that command can fail, and `status` names two that work: `gh repo set-default --unset`, then `git config remote.origin.gh-resolved base`. The host counts, so a mirror of the same name on another host is not origin; `gh` must be logged in to origin's host, and an ssh alias in origin's URL counts as the host it stands for. After a move to another repository the watcher waits for its open sessions to end, sets its old memory aside as a file of its own and starts afresh. When it can't tell whether what it remembers is origin's, it asks, and `loom watch on` confirms origin.
 - **Where the config is read.** Always from `origin/<base>` (after a `git fetch`), never from a working tree, so a branch or a PR cannot change what the watcher does before it merges. A missing or invalid file stops the watcher for that workspace, and `status` says why.
 - **New sessions** are cut from `origin/<base>`, so commits you have not pushed never reach a watcher PR. At most `cap` sessions (default 2) run at once.
 - **Escalation.** When a session is stuck for `stuck` (default 2 hours), every resume of an open PR has failed for that long, or one kind of nudge on a PR has reached `nudge_limit` (default 3), the watcher escalates instead of sending the `nudge_limit`-th nudge (so `nudge_limit` - 1 are sent): it comments on the issue, adds the escalation label, raises a loom alert (and a push on a paired phone), and leaves the issue alone until you remove the label. It never kills a session for escalating.
 - **A hook** (`hook.command` in the config) lets the repository decide whether and how to start a session (the title's variables, a refusal) and add nudges of its own. A failing hook changes nothing.
-- **Files.** The watcher's memory is `<repo>/.loom/watch.json` (nudge counts and escalations); its checkout, where the hook runs, is `<repo>/.loom/watch-checkout`.
+- **Files.** The watcher's memory is `<repo>/.loom/watch.json` (its repository, nudge counts and escalations), with a `watch-<owner>-<name>-<time>.json` beside it for each repository it moved away from; its checkout, where the hook runs, is `<repo>/.loom/watch-checkout`.
 
 Every key, the rules each tick applies, the nudges and the hook's JSON are in [`docs/specs/watch.md`](docs/specs/watch.md).
 
@@ -1249,7 +1278,7 @@ loom land-queue status -w myrepo            # what it is doing and why it waits
 - **Checks run on the merge, in parallel,** each as a job in the host's work queue, in a detached checkout of its own under `<repo>/.loom/land-checks/<name>`. A check that fails is run once more; a pass on the retry is recorded, with the tests that failed first when its `failure_pattern` names them. A check that fails twice stops the entry as `failed`; a merge that conflicts stops it as `conflict`. A stopped entry waits until `loom land-queue retry <id>` (it goes to the front) or `cancel <id>`.
 - **Nothing lands red.** The merge is pushed only when every selected check passed on that exact merge commit, as a plain push (never forced), so the base never holds an untested tree. If origin's base moves while the checks run, they are cancelled and the land starts again on the new base, up to 5 times.
 - **Where the file is read.** Always from `origin/<base>`, never from a working tree or the branch, so a branch cannot change its own checks. A missing or invalid file makes the queue wait, and `status` says why; a land whose merge leaves the file invalid fails.
-- **Your checkout** of the base branch is fast-forwarded when it is clean and on the base. When it has uncommitted changes the queue leaves it alone and reports how many lands behind it is; when it holds commits origin lacks it reports how far it diverged and never pushes them. Loom raises a notice when an entry stops or lands.
+- **Your checkout** of the base branch is fast-forwarded when it is clean and on the base. When it has uncommitted changes the queue leaves it alone and reports how many lands behind it is; when it holds commits origin lacks it reports how far it diverged and never pushes them. A file of yours there, untracked or ignored, is never overwritten. Loom raises a notice when an entry stops or lands.
 - **Off by default.** `loom land-queue off` stops the queue; entries stay queued.
 - **Files.** The queue is `<repo>/.loom/land-queue.json`; the merge is made in `<repo>/.loom/land-checkout`.
 
@@ -1326,9 +1355,11 @@ tracking:
 
 - **Stale leftovers** (no live agent, no uncommitted changes) are removed
   automatically. A summary line reports the count — the branch itself is
-  never deleted by this cleanup.
+  never deleted by this cleanup. A worktree a kill left because it couldn't
+  keep its work is never removed this way, however clean it looks.
 - **Locked worktrees** are left alone: a worktree you locked with `git worktree lock` is never auto-cleaned (or removed by kill, which tells you to run `git worktree unlock`; pause leaves the tree and its lock alone). A worktree left locked "initializing" by an interrupted `git worktree add` is unlocked and cleaned once the lock is older than six minutes.
-- **Worktrees with a live agent or uncommitted work** appear in the
+- **Worktrees with a live agent or uncommitted work**, and those a kill
+  [left in place](#get-back-what-a-kill-kept), appear in the
   session list as recoverable entries, marked with an orange `⟲` icon.
 
 For a `⟲` entry you have two choices:
@@ -1337,8 +1368,11 @@ For a `⟲` entry you have two choices:
   the live agent if one is still running. If the session and worktree
   turn out to be gone, it is recovered as *paused* (branch preserved);
   press `r` again to resume it.
-- `D` — **discard**: remove the worktree. Uncommitted changes are lost,
-  but the branch is kept, so committed work survives.
+- `D` — **discard**: remove the worktree. The branch is kept, so committed
+  work survives, and uncommitted changes are
+  [kept under a git ref](#get-back-what-a-kill-kept). Ignored files are lost.
+  A worktree whose work can't be kept that way is left, and its entry comes
+  back the next time the daemon starts.
 
 Unactioned `⟲` entries are re-derived from disk and will reappear the
 next time the daemon starts until you recover or discard them.
@@ -1355,6 +1389,7 @@ stashed uncommitted work on pause (`[loom] stash from '<title>' …` in
 `git stash list`); resuming such a session re-applies it. If re-apply
 conflicts, the session returns to paused, the stash is preserved, and the
 error names the stash SHA so you can resolve it manually in the worktree.
+Killing one moves its stash [under a git ref](#get-back-what-a-kill-kept).
 
 ### Run Sessions on Several Claude Accounts
 
@@ -1509,8 +1544,9 @@ Each acts on a registered workspace: `-w <name>`, else the one whose repository 
 | `session new <title> [flags]` | Create and start a session with the workspace's default program and the launch options the Session Launch Options screen would pre-fill, and return once it runs. Flags: `--prompt <text>` or `--prompt-file <file>` (sent once the agent is up: through the loom mod, as `session send` delivers, or typed into the pane when the session runs without the mod), `--branch <existing>`, `--issue <n>` (links it), `--account`, `--model`, `--permission-mode` (`default` passes no flag and leaves the mode to Claude, whose own default is auto; `manual` is its ask-before-acting mode), `--effort`, and `--no-remote-control`, which a session needs when remote control is on and its account's login can't use it. Refuses a title the workspace already has. Ctrl-C stops waiting; the daemon still starts the session |
 | `session send <title> [--text <t> \| --file <f>] [--from <name>] [--mode <m>] [--wait] [--id <n>]` | Hand a message to the session's Claude through the loom mod, never typed into the pane: it waits in Claude's prompt queue behind any running turn or open dialog, and messages that wait through the same turn are answered together, as one turn. The text comes from `--text`, `--file` or stdin, after a line naming the sender: sent from a session loom launched, the daemon signs it with that session's title and workspace (`From <title> (workspace <name>):`, `main` for a workspace's main session) and ignores `--from`; elsewhere `--from` names the sender. `--mode` says when Claude reads it while its turn runs (the modes are listed under the table). Returns once Claude has queued it; with `--wait`, once the turn that carries it ends, printing Claude's reply (for merged messages, the one answer they share) alone on stdout, and failing when the turn ended without an answer. A message whose first word is `/name` runs that slash command instead of being sent as text: `/compact [instructions]`, `/clear`, `/model <name>` (a bare `/model` opens a menu), `/reload-skills` (which takes no arguments), or any skill, plugin or user command the session's Claude lists (the loom mod reports the list when it starts and again when it changes); with `--wait` it returns once the command ran, printing its output or `Ran /name.` (a skill's run ends as its turn begins). Every other built-in (it may open a menu or end the session), an alias, a name the session doesn't list, `--from`, and a session whose mod predates commands (pause and resume it) are refused; a first word holding a second `/` (a path) is plain text. Refuses an empty message, a session that is busy (starting, resuming or pausing), another agent than Claude, and a session with no live mod, saying why: the daemon serves none (on Windows), the session was launched before this daemon started and its mod has not said hello (common right after an upgrade: `session pause` then `session resume` relaunches it with the mod), its launch has no hooks, or its Claude never loaded the mod. Ctrl-C stops waiting; a queued message stays queued |
 | `session interrupt <title> [--id <n>]` | End the session's running turn through the loom mod, as Esc would: its work stays, the session stays up, and messages already waiting run next. Prints whether a turn was cut; with none running nothing changes. Only the main turn stops: shell commands it was running finish in the background and subagents carry on, each reporting in a later turn (a notice says so when only subagents are working). Refused while the session asks something (answer it instead), for another agent than Claude, and for a session without a live loom mod or with one too old to interrupt (pause and resume it). Ctrl-C stops waiting; the interrupt may still land |
-| `session list [--json]` | The workspace's sessions: title, status, branch, account and time in that status. `--json` prints `id`, `title`, `status`, `wait_reason`, `status_since`, `branch`, `worktree`, `repo`, `program`, `account`, `issue` and `pr` |
-| `session kill <title> [-y] [--id <n>]` | Kill a session (its agent, tmux session and worktree) after asking; `-y` skips the question |
+| `session land <title> [--head <sha>] [--id <n>]` | Fast-forward this machine's copy of the workspace's base branch to the session's branch and print the commit it is at now; when the branch was on the base already nothing changes. Nothing is pushed. `--head` takes a full SHA and lands only while the branch's tip is that commit; inside loom it is required, so an agent lands the commit it tested. It refuses what the integration API's [land](#integration-api) refuses, with the same reasons, and sends nothing to a daemon from before this command, whose landing overwrites ignored files and may ignore `--head` (restart it from outside loom), exiting 1; a missing or malformed `--head`, and a flow agent, a flow run or a command the daemon runs, where nobody asked for a landing, exit 2 with nothing sent. The base's checkout runs its `post-merge` hook, so an error from the fast-forward itself, after a slow hook, may come after the base moved. Ctrl-C stops waiting; the landing goes on. In a workspace with a [land queue](#land-reviewed-commits-the-land-queue) it notes that your base branch now holds commits origin lacks. Each landing that moves the base is logged in the daemon's `serve.log` (`session.landed`) |
+| `session list [--json]` | The workspace's sessions: title, status, branch, account and time in that status. `--json` prints `id`, `title`, `status`, `wait_reason`, `status_since`, `branch`, `head` (the full SHA of the branch's tip, empty until the daemon has read it), `worktree`, `repo`, `program`, `account`, `issue` and `pr` |
+| `session kill <title> [-y] [--id <n>]` | Kill a session (its agent, tmux session and worktree) after asking; `-y` skips the question. Uncommitted work, and commits nothing else holds, are kept under `refs/loom/killed/` for 30 days, and the command prints how to [get them back](#get-back-what-a-kill-kept). A daemon from before kills kept anything deletes them: the command says so before it asks, and refuses `-y` (restart the daemon from outside loom) |
 | `session pause <title> [--id <n>]` | Pause a running session: its agent stops; its worktree and branch stay as they are |
 | `session resume <title> [--id <n>]` | Resume a paused session |
 
@@ -1551,10 +1587,10 @@ A job's command follows `--`. The claim flags are `--cpus <n>`, `--mem <gb>`, `-
 
 | Command | Description |
 |---------|-------------|
-| `watch on [-w <workspace>]` | Switch the issue watcher on for the workspace (default: the current repository's); prints `watch on: <workspace>`. The next tick, within a minute, is its first |
+| `watch on [-w <workspace>]` | Switch the issue watcher on for the workspace (default: the current repository's); prints `watch on: <workspace>`. It polls at once. It also confirms origin when the watcher asks whether its memory is origin's ([Watch Labelled Issues](#watch-labelled-issues-the-issue-watcher)) |
 | `watch off [-w <workspace>]` | Switch it off; prints `watch off: <workspace>`. The sessions it started keep running |
-| `watch status [-w <workspace>] [--json]` | Each issue the watcher knows: its state, session, open PR, the nudges sent, whether it is escalated, why it waits, what the last tick decided for it, an action that failed or was refused, and any config, memory or hook error. `--json` prints the same view as JSON |
-| `watch dry-run [-w <workspace>] [--json]` | The actions the next tick would take, then the issues that wait and why and the actions that failed or were refused; none taken. Works with the watcher off, to check a workspace before `watch on` |
+| `watch status [-w <workspace>] [--json]` | The repository the watcher works on and each issue the watcher knows: its state, session, open PR, the nudges sent, whether it is escalated, why it waits, what the last tick decided for it, an action that failed or was refused, and any config, repository, memory or hook error. `--json` prints the same view as JSON |
+| `watch dry-run [-w <workspace>] [--json]` | The repository and the actions the next tick would take, then the issues that wait and why and the actions that failed or were refused; none taken. Works with the watcher off, to check a workspace before `watch on` |
 
 ### Land-queue Subcommands
 

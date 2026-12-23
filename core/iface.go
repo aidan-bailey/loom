@@ -84,8 +84,11 @@ type Core interface {
 	Push(id InstanceID, req ReqID)
 	// Land fast-forwards the session's local base branch to its branch's
 	// tip; a non-empty head (the diff's Head) refuses a tip that moved since.
-	// An older server ignores head and lands unchecked, so only a client of
-	// the same build (the daemon's own web layer) sends it.
+	// An older server may ignore head, and its landing overwrites ignored
+	// files in the base's checkout: its callers are the daemon's own web
+	// layer, of the same build, and `loom session land`, which sends nothing
+	// to a server whose hello doesn't say that it keeps them
+	// (rpc.Hello.KeepsWork).
 	Land(id InstanceID, head string, req ReqID)
 	SendPrompt(id InstanceID, text string, req ReqID)
 	Send(id InstanceID, msg Message, req ReqID)

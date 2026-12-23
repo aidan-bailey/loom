@@ -19,6 +19,15 @@ case "$1 $2" in
   "api user")
     echo watcher-bot
     ;;
+  "repo view")
+    # The watcher asks which repository gh works on: the one origin names,
+    # as gh answers with one remote. It never needs to ask about a name.
+    if [ "$3" != --json ]; then
+      echo "gh-watch-stub: unhandled: $*" >&2
+      exit 1
+    fi
+    git remote get-url origin | sed -E 's#(\.git)?/?$##; s#^.*/([^/]+/[^/]+)$#https://github.com/\1#'
+    ;;
   "pr list")
     case " $* " in
       *" --author "*) cat "$dir/prs.json" ;;

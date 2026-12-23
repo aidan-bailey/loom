@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -30,8 +31,9 @@ type OrphanCandidate struct {
 	BranchName string
 	// RepoPath is the main repository's working tree (resolved via
 	// `git -C <worktreePath> rev-parse --git-common-dir`). Discovery
-	// drops candidates where this lookup fails — there's no way to
-	// reconstruct a usable Instance without it.
+	// drops candidates where this lookup fails, unless a kill's marker
+	// names the repository — there's no way to reconstruct a usable
+	// Instance without it.
 	RepoPath string
 	// BaseCommitSHA is the worktree's current HEAD, captured as the
 	// recovered instance's diff-stats baseline. Without it, the diff
@@ -54,8 +56,13 @@ type OrphanCandidate struct {
 	// HasUncommittedChanges reports whether the worktree has uncommitted
 	// edits (git status --porcelain). True (conservatively, on probe
 	// error) keeps an orphan in the needs-review bucket so auto-clean
-	// never discards unsaved work.
+	// never discards unsaved work. False for a Left tree, which isn't
+	// asked: the user decides about it whatever the answer.
 	HasUncommittedChanges bool
+	// Left reports that a kill left this tree on disk because it held work
+	// it couldn't keep (git.MarkLeftTree). The tree may read clean, so only
+	// the user deletes it.
+	Left bool
 }
 
 // OrphanDisposition tells reconcileOrphans how to handle a candidate.
@@ -65,15 +72,17 @@ const (
 	// DisposeClean means dead tmux and no uncommitted changes — a stale
 	// leftover. Auto-remove the worktree (branch preserved).
 	DisposeClean OrphanDisposition = iota
-	// DisposeReview means live tmux or uncommitted changes — surface
-	// inline as a Recoverable entry for the user to recover or discard.
+	// DisposeReview means live tmux, uncommitted changes, or a tree a kill
+	// left — surface inline as a Recoverable entry for the user to recover
+	// or discard.
 	DisposeReview
 )
 
 // Disposition buckets a candidate. Any signal of life (a running agent or
-// unsaved edits) routes to review; everything else is safe to auto-clean.
+// unsaved edits), or a kill's word that the tree holds work, routes to
+// review; everything else is safe to auto-clean.
 func (c OrphanCandidate) Disposition() OrphanDisposition {
-	if c.HasLiveTmux || c.HasUncommittedChanges {
+	if c.HasLiveTmux || c.HasUncommittedChanges || c.Left {
 		return DisposeReview
 	}
 	return DisposeClean
@@ -81,8 +90,14 @@ func (c OrphanCandidate) Disposition() OrphanDisposition {
 
 // orphanProbeTimeout caps each git/tmux subprocess invocation during
 // discovery. Discovery runs once at startup and shouldn't add
-// noticeable latency even with many worktrees.
-const orphanProbeTimeout = 3 * time.Second
+// noticeable latency even with many worktrees. A var, not a const, so
+// tests can shorten it.
+var orphanProbeTimeout = 3 * time.Second
+
+// orphanProbeWaitDelay is how much longer a probe that reads a tree's files
+// waits for a filter that outlives the git that ran it: the deadline ends
+// git, not the filter, which can hold git's output open for ever.
+const orphanProbeWaitDelay = time.Second
 
 // probeWorktreeRepo resolves a worktree's main-repo working tree and
 // HEAD commit sha. Defined as a package-level variable so tests can
@@ -112,15 +127,26 @@ var probeWorktreeRepo = func(worktreePath string) (repoPath, headSHA string, err
 }
 
 // probeWorktreeDirty reports whether the worktree has uncommitted changes.
+// The answer decides whether the tree is deleted, so git.DirtyStatusArgs pins
+// what would make a tree that holds work read clean: a user's
+// status.showUntrackedFiles=no, a submodule's ignore setting, git's caches.
 // Package-level var so tests stub it without a git fixture (mirrors
-// probeWorktreeRepo). On any git error it returns true — the safe default
-// that routes an unverifiable worktree to needs-review instead of auto-clean.
+// probeWorktreeRepo). On any git error, or a warning that git may not have
+// read all of the tree (git.UnreadWarning), it returns true — the safe
+// default that routes an unverifiable worktree to needs-review instead of
+// auto-clean.
 var probeWorktreeDirty = func(worktreePath string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), orphanProbeTimeout)
 	defer cancel()
-	cmd := internalexec.GitCommand(ctx, worktreePath, "status", "--porcelain")
+	cmd := internalexec.GitCommand(ctx, worktreePath, git.DirtyStatusArgs()...)
+	// Only a look: a status otherwise takes index.lock and writes the index
+	// back, here without the untracked cache its arguments turn off.
+	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0")
+	cmd.WaitDelay = orphanProbeWaitDelay
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil {
+	if err != nil || git.UnreadWarning(stderr.String()) != "" {
 		return true
 	}
 	return len(strings.TrimSpace(string(out))) > 0
@@ -238,7 +264,10 @@ const maxOrphanScanDepth = 4
 // worktree. Returns ok=false when the worktree is unrecoverable — its
 // repo can't be located or its HEAD can't be read — so the caller
 // drops it instead of surfacing a candidate the user can't actually
-// recover.
+// recover. For a tree a kill left (git.ReadLeftMark) the marker names the
+// repository, unless that one is gone and git names another, and the branch,
+// whatever the directory's name says, and the HEAD when git can't answer. Only a marker without a repository then
+// drops it, with a warning.
 func buildOrphanCandidate(worktreePath, userPrefix, leafDirName string, cmdExec internalexec.Executor) (OrphanCandidate, bool) {
 	branchLeaf, suffixOK := stripTimestampSuffix(leafDirName)
 	if !suffixOK {
@@ -253,10 +282,28 @@ func buildOrphanCandidate(worktreePath, userPrefix, leafDirName string, cmdExec 
 		branchName = filepath.Join(userPrefix, branchLeaf)
 	}
 
+	mark, left := git.ReadLeftMark(worktreePath)
 	repoPath, headSHA, err := probeWorktreeRepo(worktreePath)
-	if err != nil {
+	switch {
+	case err == nil:
+	case left && mark.Repo != "":
+		log.For("session").Debug("orphan_scan.probe_failed_left", "worktree", worktreePath, "err", err)
+		headSHA = mark.Head
+	case left:
+		log.For("session").Warn("orphan_scan.left_tree_unreadable", "worktree", worktreePath, "why", mark.Why, "err", err)
+		return OrphanCandidate{}, false
+	default:
 		log.For("session").Debug("orphan_scan.probe_failed", "worktree", worktreePath, "err", err)
 		return OrphanCandidate{}, false
+	}
+	// The kill knew both. The directory's name has the branch in lower case,
+	// and a bare repository's worktree resolves to the directory around it.
+	// But a repository moved since then is where git says.
+	if _, statErr := os.Stat(mark.Repo); mark.Repo != "" && (err != nil || !os.IsNotExist(statErr)) {
+		repoPath = mark.Repo
+	}
+	if mark.Branch != "" {
+		branchName = mark.Branch
 	}
 
 	// Prefer the exact title recorded at creation (sidecar) over the
@@ -281,7 +328,8 @@ func buildOrphanCandidate(worktreePath, userPrefix, leafDirName string, cmdExec 
 		Title:                 title,
 		HasLiveTmux:           live,
 		Account:               acct,
-		HasUncommittedChanges: probeWorktreeDirty(worktreePath),
+		HasUncommittedChanges: !left && probeWorktreeDirty(worktreePath),
+		Left:                  left,
 	}, true
 }
 

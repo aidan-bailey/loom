@@ -13,7 +13,7 @@ The issue watcher's logic, with no model state of its own: `core` imports this p
 
 | File | Holds |
 |---|---|
-| `memory.go` | `Memory`, `PRMemory`, `NudgeRecord`, `ResumeFailure`, `IssueMemory`, `Escalation`, `LoadMemory`, `SaveMemory`, `MemoryFile` (`watch.json` under the workspace's config dir) and the record methods `RecordNudge`, `RecordEscalation`, `RecordCommented`, `Settle`, `SetSeen`, `RecordResumeFailure`, `ClearResumeFailure`, and `Clone`, a deep copy |
+| `memory.go` | `Memory`, `PRMemory`, `NudgeRecord`, `ResumeFailure`, `IssueMemory`, `Escalation`, `LoadMemory`, `SaveMemory`, `MemoryFile` (`watch.json` under the workspace's config dir), `SetAsideMemory` (renames it to a file of its own when the watcher moves to another repository), `Empty` and the record methods `RecordNudge`, `RecordEscalation`, `RecordCommented`, `Settle`, `SetSeen`, `RecordResumeFailure`, `ClearResumeFailure`, and `Clone`, a deep copy |
 | `types.go` | `Session`, `Nudge`, `ActionKind` and its constants (`ActStart`, `ActKill`, `ActClosePR`, `ActSend`, `ActEscalate`, `ActWait`), `Action`, `Snapshot` |
 | `nudge.go` | `NudgeFor` (rule 8 with the repeat guard) and `IssueSeen` |
 | `decide.go` | `Decide`, the rule table, with `OwnPR` and `OwnSession` |

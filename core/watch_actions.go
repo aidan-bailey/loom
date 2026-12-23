@@ -46,6 +46,11 @@ type watchActionResult struct {
 	refused string
 	text    string
 	start   watchStartPlan
+	// repo is the repository the action was dispatched for (watchState.repo
+	// then), which every gh command of its job names. label is the escalate
+	// label an escalation's comment promised, for the label's job.
+	repo  string
+	label string
 }
 
 // watchActKey is the in-flight key of action a: its kind and the PR, session
@@ -168,12 +173,21 @@ func (m *Model) watchKill(ws *Workspace, st *watchState, a watch.Action) {
 
 // deliverWatchAction settles a watcher job's result on the loop: releases its
 // key, and records a failure or a refusal in the issue's status. A result for
-// a state that is no longer the live one records nothing.
+// a state that is no longer the live one records nothing. A start whose
+// repository is no longer the one to act on is refused whatever it returned,
+// and is no resume's failure.
 func (m *Model) deliverWatchAction(r watchActionResult) {
 	delete(r.st.inFlight, r.key)
 	if m.watchOf(r.ws) != r.st {
 		log.For("core").Info("watch.result_dropped", "kind", string(r.act.Kind), "issue", r.act.Issue)
 		return
+	}
+	if r.act.Kind == watch.ActStart {
+		if why := watchStartStale(r.st, r.repo); why != "" {
+			log.For("core").Info("watch.start_stale", "issue", r.act.Issue, "why", why)
+			setWatchActErr(r.st, r.act, "nothing was started: "+why)
+			return
+		}
 	}
 	switch {
 	case r.err != nil:
@@ -260,15 +274,15 @@ func (m *Model) watchClosePR(ws *Workspace, st *watchState, a watch.Action) {
 	}
 	key := watchActKey(a)
 	st.inFlight[key] = true
-	repoDir, r, comment := ws.ctx.RepoPath, m.watchActGH(), a.Reason
+	repoDir, repo, r, comment := ws.ctx.RepoPath, st.repo, m.watchActGH(), a.Reason
 	if strings.TrimSpace(comment) == "" {
 		comment = fmt.Sprintf("loom watcher: closing this PR, since issue #%d is settled.", a.Issue)
 	}
 	m.spawnBackground(func() any {
 		ctx, cancel := context.WithTimeout(context.Background(), watchWriteBudget)
 		defer cancel()
-		res := watchActionResult{ws: ws, st: st, key: key, act: a}
-		if err := github.ClosePR(ctx, repoDir, a.PR, comment, r); err != nil {
+		res := watchActionResult{ws: ws, st: st, key: key, act: a, repo: repo}
+		if err := github.ClosePR(ctx, repoDir, repo, a.PR, comment, r); err != nil {
 			res.err = fmt.Errorf("close PR #%d: %w", a.PR, err)
 		}
 		return res
@@ -322,7 +336,7 @@ func watchEscalationComment(st *watchState, a watch.Action, title string) string
 // escalation and the next tick decides again.
 func (m *Model) watchEscalate(ws *Workspace, st *watchState, a watch.Action) {
 	if c := st.mem.Issues[a.Issue].Commented; c != "" && c == a.Reason {
-		m.watchEscalateLabel(ws, st, a)
+		m.watchEscalateLabel(ws, st, a, st.repo, st.cfg.EscalateLabel)
 		return
 	}
 	title := ""
@@ -332,12 +346,12 @@ func (m *Model) watchEscalate(ws *Workspace, st *watchState, a watch.Action) {
 	comment := watchEscalationComment(st, a, title)
 	key := watchActKey(a)
 	st.inFlight[key] = true
-	repoDir, r := ws.ctx.RepoPath, m.watchActGH()
+	repoDir, repo, label, r := ws.ctx.RepoPath, st.repo, st.cfg.EscalateLabel, m.watchActGH()
 	m.spawnBackground(func() any {
 		ctx, cancel := context.WithTimeout(context.Background(), watchWriteBudget)
 		defer cancel()
-		res := watchActionResult{ws: ws, st: st, key: key, act: a}
-		if err := github.CommentIssue(ctx, repoDir, a.Issue, comment, r); err != nil {
+		res := watchActionResult{ws: ws, st: st, key: key, act: a, repo: repo, label: label}
+		if err := github.CommentIssue(ctx, repoDir, repo, a.Issue, comment, r); err != nil {
 			res.err = fmt.Errorf("comment on #%d: %w", a.Issue, err)
 			return res
 		}
@@ -346,19 +360,19 @@ func (m *Model) watchEscalate(ws *Workspace, st *watchState, a watch.Action) {
 	})
 }
 
-// watchEscalateLabel adds the escalate label to issue a.Issue in a job (gh
-// creates the label when it is absent), holding the action's key again: the
-// result of the comment's job released it on the loop, and this runs in that
-// same turn.
-func (m *Model) watchEscalateLabel(ws *Workspace, st *watchState, a watch.Action) {
+// watchEscalateLabel adds label to issue a.Issue of repo in a job (gh creates
+// the label when it is absent). Both are the comment's, whatever a poll has
+// read since. It holds the action's key again: the result of the comment's job
+// released it on the loop, and this runs in that same turn.
+func (m *Model) watchEscalateLabel(ws *Workspace, st *watchState, a watch.Action, repo, label string) {
 	key := watchActKey(a)
 	st.inFlight[key] = true
-	repoDir, r, label := ws.ctx.RepoPath, m.watchActGH(), st.cfg.EscalateLabel
+	repoDir, r := ws.ctx.RepoPath, m.watchActGH()
 	m.spawnBackground(func() any {
 		ctx, cancel := context.WithTimeout(context.Background(), watchWriteBudget)
 		defer cancel()
-		res := watchActionResult{ws: ws, st: st, key: key, act: a}
-		if err := github.AddLabel(ctx, repoDir, a.Issue, label, r); err != nil {
+		res := watchActionResult{ws: ws, st: st, key: key, act: a, repo: repo}
+		if err := github.AddLabel(ctx, repoDir, repo, a.Issue, label, r); err != nil {
 			res.err = fmt.Errorf("label #%d %q: %w", a.Issue, label, err)
 		}
 		return res
@@ -383,7 +397,7 @@ func (m *Model) finishWatchEscalate(r watchActionResult) error {
 			m.notifyErr(err)
 			return err
 		}
-		m.watchEscalateLabel(r.ws, st, a)
+		m.watchEscalateLabel(r.ws, st, a, r.repo, r.label)
 		return nil
 	}
 	m.emit(Notice{Info: fmt.Sprintf("watcher (%s): issue #%d escalated to the owner: %s", r.ws.Label(), a.Issue, a.Reason)})
@@ -508,16 +522,16 @@ func (m *Model) watchSend(ws *Workspace, st *watchState, a watch.Action) {
 	}
 	key := watchActKey(a)
 	st.inFlight[key] = true
-	repoDir, r, lines, head := ws.ctx.RepoPath, m.watchActGH(), st.cfg.LogTail, a.Nudge.Text
+	repoDir, repo, r, lines, head := ws.ctx.RepoPath, st.repo, m.watchActGH(), st.cfg.LogTail, a.Nudge.Text
 	m.spawnBackground(func() any {
 		ctx, cancel := context.WithTimeout(context.Background(), watchWriteBudget)
 		defer cancel()
 		logs := make([]watchLog, 0, len(failed))
 		for _, f := range failed {
-			tail, err := github.FailedJobLogs(ctx, repoDir, f.JobID, lines, r)
+			tail, err := github.FailedJobLogs(ctx, repoDir, repo, f.JobID, lines, r)
 			logs = append(logs, watchLog{name: f.Name, tail: tail, err: err})
 		}
-		return watchActionResult{ws: ws, st: st, key: key, act: a, text: watchNudgeText(head, logs, suffix)}
+		return watchActionResult{ws: ws, st: st, key: key, act: a, repo: repo, text: watchNudgeText(head, logs, suffix)}
 	})
 }
 

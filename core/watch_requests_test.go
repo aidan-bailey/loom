@@ -23,7 +23,7 @@ import (
 func TestReply_TheWatchViewCrossesTheWire(t *testing.T) {
 	at := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
 	in := Reply{Req: 3, Watch: WatchView{
-		On: true, Err: "no loom-watch.json on origin/main", Viewer: "bot", Considered: 4, Unconsidered: 1,
+		On: true, Err: "no loom-watch.json on origin/main", Repo: "github.com/me/fork", Viewer: "bot", Considered: 4, Unconsidered: 1,
 		Issues: []WatchIssueView{{
 			Number: 12, State: "open", Session: "heal 12", PR: 30,
 			Waiting: "a foreign session holds it", Failed: "start: the hook said no", Nudges: map[string]int{"ci": 2}, Escalated: true,
@@ -34,7 +34,7 @@ func TestReply_TheWatchViewCrossesTheWire(t *testing.T) {
 
 	data, err := json.Marshal(in)
 	require.NoError(t, err)
-	for _, key := range []string{`"on":true`, `"considered":4`, `"unconsidered":1`, `"escalations"`, `"waiting"`, `"failed":"start: the hook said no"`, `"escalated":true`, `"issue":12`,
+	for _, key := range []string{`"on":true`, `"repo":"github.com/me/fork"`, `"considered":4`, `"unconsidered":1`, `"escalations"`, `"waiting"`, `"failed":"start: the hook said no"`, `"escalated":true`, `"issue":12`,
 		`"number":12`, `"state":"open"`, `"session":"heal 12"`, `"at":`} {
 		assert.Contains(t, string(data), key, "the views' keys are snake_case")
 	}
@@ -204,6 +204,20 @@ func TestWatchViewOf_TheErrAndTheEscalationsAreTheStates(t *testing.T) {
 	assert.Equal(t, st.mem.Issues[25].Escalated.At, v.Escalations[0].At)
 }
 
+// TestWatchViewOf_TheRepositoryIsTheTicksThenTheMemorys: the view names the
+// repository the last tick read, and before one what memory is of.
+func TestWatchViewOf_TheRepositoryIsTheTicksThenTheMemorys(t *testing.T) {
+	m, ws, _ := watchWS(t, true)
+	st := m.watchFor(ws)
+	assert.Empty(t, m.watchViewOf(ws, nil).Repo)
+
+	st.mem.Repo = "github.com/me/old"
+	assert.Equal(t, "github.com/me/old", m.watchViewOf(ws, nil).Repo)
+
+	st.repo = "github.com/me/fork"
+	assert.Equal(t, "github.com/me/fork", m.watchViewOf(ws, nil).Repo)
+}
+
 // TestWatchViewOf_AFailedActionShowsOnItsIssue: an issue's last failed or
 // refused action (watchState.actErrs) is its Failed text, apart from its
 // wait reason, and an issue only an error names is listed.
@@ -356,7 +370,7 @@ func TestDeliverWatch_ADryResultAnswersItsRequester(t *testing.T) {
 		tmpl, err := watch.ParseTitleTemplate("heal {issue}")
 		require.NoError(t, err)
 
-		m.Deliver(watchResult{ws: ws, dry: true, req: 4, startOK: true, tmpl: tmpl})
+		m.Deliver(watchResult{ws: ws, dry: true, req: 4, check: repoCheck{verdict: repoOK}, startOK: true, tmpl: tmpl})
 
 		r := requestReply(t, m, 4)
 		require.NoError(t, r.Err)
@@ -368,7 +382,7 @@ func TestDeliverWatch_ADryResultAnswersItsRequester(t *testing.T) {
 		m.watchFor(ws).polling = true
 		m.SetWorkspacesForTest()
 
-		m.Deliver(watchResult{ws: ws, dry: true, req: 4, startOK: true})
+		m.Deliver(watchResult{ws: ws, dry: true, req: 4, check: repoCheck{verdict: repoOK}, startOK: true})
 
 		r := requestReply(t, m, 4)
 		assert.ErrorIs(t, r.Err, ErrRefused)
@@ -391,7 +405,7 @@ func TestDeliverWatch_ADryViewComesWhollyFromItsPoll(t *testing.T) {
 		st.snap = oldSnap
 
 		m.Deliver(watchResult{
-			ws: ws, dry: true, req: 4, startOK: true, tmpl: tmpl, viewer: "bot",
+			ws: ws, dry: true, req: 4, check: repoCheck{verdict: repoOK}, startOK: true, tmpl: tmpl, viewer: "bot",
 			snap: watch.Snapshot{Viewer: "bot", Considered: 3, Unconsidered: 1, Issues: []github.WatchIssue{{Number: 5}}},
 		})
 
@@ -411,7 +425,7 @@ func TestDeliverWatch_ADryViewComesWhollyFromItsPoll(t *testing.T) {
 		st.polling = true
 
 		m.Deliver(watchResult{
-			ws: ws, dry: true, req: 4, startOK: true, tmpl: tmpl, viewer: "bot",
+			ws: ws, dry: true, req: 4, check: repoCheck{verdict: repoOK}, startOK: true, tmpl: tmpl, viewer: "bot",
 			snap: watch.Snapshot{Viewer: "bot", Considered: 2, Unconsidered: 1, Issues: []github.WatchIssue{{Number: 5}}},
 		})
 

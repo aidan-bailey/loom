@@ -71,7 +71,7 @@ Pushes the session branch's committed tip to `origin` with a plain push of that 
 
 ### `POST /api/v1/sessions/{id}/land`
 
-Fast-forwards the workspace's local base branch to the session branch's tip, pushing nothing; a checked-out base runs its post-merge hook. An optional `{head}` (the diff's `head`) lands only that commit, 400 unless 40 or 64 lowercase hex; no body or an empty `head` lands any tip. `{base, head, already, notices}`, `already` if the branch was on it before. Refused with the model's 409 and its words, changing nothing: a tip other than `head`, a paused, unstarted or busy session, uncommitted files in either tree, a branch with no commits or not cut from the base, a base that moved, being rebased or bisected, or none local. Past 30 s it is 202 `{"pending": true}` for a phone and 503 for a token.
+Fast-forwards the local base branch to the session branch's tip, pushing nothing; a checked-out base runs its post-merge hook. An optional `{head}` (the diff's) lands only that commit (400 unless 40 or 64 lowercase hex), none or `""` any tip. `{base, head, already, notices}`, `already` if it was there. 409 with the model's words, nothing changed, for a tip not `head`, a paused, unstarted or busy session, uncommitted files in either tree, an ignored or untracked one in the base's that the branch tracks, a branch with no commits or not cut from the base, or a base that moved, is mid-rebase or bisect, or isn't local. Past 30 s it is 202 `{"pending": true}` for a phone and 503 for a token.
 
 - Auth: the device cookie; on the integration listener, an integration token (`Authorization: Bearer`), which reaches only the sessions it created (404 for another's)
 - Success: 200

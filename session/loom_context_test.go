@@ -54,6 +54,14 @@ func TestWriteLoomContextFiles(t *testing.T) {
 	assert.NoError(t, WriteLoomContextFiles("", false))
 }
 
+// The main session works in the checkout a raw merge would change, so its own
+// head sends it to the command, which checks before it moves the base.
+func TestLoomContext_TheMainSessionLandsRatherThanMerges(t *testing.T) {
+	assert.Contains(t, string(loomContextMainHead),
+		"When the user asks to merge a session's branch into the base, use `loom session land` (below) rather than merging in this checkout.")
+	assert.NotContains(t, string(loomContextMainHead), "Merge a session's branch into this checkout")
+}
+
 func TestLoomContextProgram(t *testing.T) {
 	dir := t.TempDir()
 	assert.NoError(t, WriteLoomContextFiles(dir, false))
@@ -187,4 +195,18 @@ func TestLoomContext_TheFlowFragmentKeepsOnlyWhatIsGeneralToFlow(t *testing.T) {
 	for _, gone := range []string{"**Supervised**", "Subagent-driven", "builder-check", "skeleton", "spike", "loom flow estimate", "## Delivery"} {
 		assert.NotContains(t, flow, gone)
 	}
+}
+
+// An agent told that a kill deletes everything, or nothing, acts on it: both
+// texts that name a kill say what it keeps and what it doesn't.
+func TestLoomContext_SaysWhatAKillKeeps(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, WriteLoomContextFiles(dir, false))
+	b, err := os.ReadFile(filepath.Join(dir, "claude-loom-context.md"))
+	require.NoError(t, err)
+	text := string(b)
+
+	assert.Contains(t, text, "ignored files are lost, and work never committed or merged stays for 30 days under a git ref.")
+	assert.Contains(t, text, "removes that session's worktree, ignored files included, and the branch loom made for it, and keeps uncommitted and unmerged work under a git ref for 30 days;")
+	assert.NotContains(t, text, "whatever was never merged or pushed")
 }

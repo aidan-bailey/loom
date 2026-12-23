@@ -147,6 +147,13 @@ type Hello struct {
 	// Tmux is the tmux server the server's sessions run on (its socket's
 	// path), which its clients use too (Server.SetTmux). Servers only.
 	Tmux string `json:"tmux,omitempty"`
+	// KeepsWork says that the server's Kill keeps a session's uncommitted
+	// work and the commits nothing else holds, and that its Land never
+	// overwrites an ignored file in the base's checkout and compares the head
+	// it is sent. A server from before the field deletes and overwrites them,
+	// at the same Protocol, so `loom session kill` and `land` ask this first.
+	// Servers only.
+	KeepsWork bool `json:"keeps_work,omitempty"`
 	// Role is what a client is for: RoleWeb names the daemon's web layer,
 	// RoleCLI a loom subcommand. A client that names none (a TUI), or a role
 	// this build does not know, is an ordinary client. Clients only.

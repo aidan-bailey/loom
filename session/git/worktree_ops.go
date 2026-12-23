@@ -88,19 +88,29 @@ func writeTitleSidecar(worktreePath, title string) {
 	}
 }
 
-// removeTitleSidecar deletes the title sidecar if present. Best-effort.
+// removeTitleSidecar deletes the title sidecar and the marker of a tree a kill
+// left (MarkLeftTree), if present. A marked tree that is still on disk keeps
+// both: the marker alone keeps the startup sweep from deleting it when it
+// reads clean, and the row it comes back as needs its title. Best-effort.
 func removeTitleSidecar(worktreePath string) {
-	path := WorktreeTitleSidecarPath(worktreePath)
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		log.For("git").Debug("worktree.title_sidecar_remove_failed", "path", path, "err", err.Error())
+	if _, err := os.Lstat(worktreePath); !os.IsNotExist(err) {
+		if _, left := ReadLeftMark(worktreePath); left {
+			return
+		}
+	}
+	for _, path := range []string{WorktreeTitleSidecarPath(worktreePath), worktreePath + leftMarkSuffix} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			log.For("git").Debug("worktree.title_sidecar_remove_failed", "path", path, "err", err.Error())
+		}
 	}
 }
 
-// RemoveTitleSidecar deletes the title sidecar if present. Exported for
-// callers outside this package that remove a worktree without going
-// through GitWorktree.Cleanup — e.g. session.RemoveOrphanWorktree, which
-// force-removes an orphaned worktree directly via `git worktree remove`.
-// Best-effort, mirroring removeTitleSidecar.
+// RemoveTitleSidecar deletes the title sidecar if present, and the marker of
+// a tree a kill left, unless that tree is still there. Exported for callers outside this package that remove
+// a worktree without going through GitWorktree.Cleanup — e.g.
+// session.RemoveOrphanWorktree, which force-removes an orphaned worktree
+// directly via `git worktree remove`. Best-effort, mirroring
+// removeTitleSidecar.
 func RemoveTitleSidecar(worktreePath string) {
 	removeTitleSidecar(worktreePath)
 }
@@ -555,7 +565,7 @@ func (g *GitWorktree) resolveNewBase() (sha, name string, err error) {
 		}
 		return b.SHA, b.Name, nil
 	}
-	if !isFullSHA(g.baseRef) {
+	if !IsFullSHA(g.baseRef) {
 		return "", "", fmt.Errorf("base ref %q is not a full commit SHA", g.baseRef)
 	}
 	sha, ok := resolveRef(g.repoPath, g.baseRef, g.runner)
@@ -585,10 +595,10 @@ func commitCount(n int) string {
 	return fmt.Sprintf("%d commits", n)
 }
 
-// isFullSHA reports whether s is a full object name in lower-case hex: 40
+// IsFullSHA reports whether s is a full object name in lower-case hex: 40
 // digits (SHA-1) or 64 (SHA-256). A branch name, an abbreviation and
 // anything starting with "-" are not.
-func isFullSHA(s string) bool {
+func IsFullSHA(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false
 	}
@@ -604,7 +614,17 @@ func isFullSHA(s string) bool {
 // for is moved into the trash rather than deleted (Trashed names where),
 // for its caller to have deleted in the background (RemoveTrash).
 func (g *GitWorktree) Cleanup() error {
-	return g.cleanup(!g.IsExistingBranch(), true)
+	return g.cleanup(!g.IsExistingBranch(), true, false)
+}
+
+// CleanupKeepingBranch is Cleanup without the branch delete, for a kill that
+// could not put the branch's commits under a ref (Kept.BranchStays). keepEntry
+// also leaves git's entry for a tree that was already gone, when that may be
+// all that names a commit (Kept.Unkept, Kept.EntryUnread). The entry isn't
+// locked: git would list it as a live worktree, and checkoutWith would fail
+// on it for every landing in the repository. So a later prune drops it.
+func (g *GitWorktree) CleanupKeepingBranch(keepEntry bool) error {
+	return g.cleanup(false, true, keepEntry)
 }
 
 // CleanupFailedStart undoes a Setup whose session then failed to start: it
@@ -613,13 +633,14 @@ func (g *GitWorktree) Cleanup() error {
 // existed — one left behind by an earlier session with the same title,
 // whose commits may be unmerged — and that one is kept.
 func (g *GitWorktree) CleanupFailedStart() error {
-	return g.cleanup(!g.IsExistingBranch() && g.createdBranch(), false)
+	return g.cleanup(!g.IsExistingBranch() && g.createdBranch(), false, false)
 }
 
 // cleanup removes the worktree (moving it into the trash when toTrash and
-// moveToTrash vouches for it), prunes, deletes the branch when deleteBranch
-// is set, and drops the title sidecar.
-func (g *GitWorktree) cleanup(deleteBranch, toTrash bool) (err error) {
+// moveToTrash vouches for it), prunes unless keepEntry is set and the tree
+// was gone before, deletes the branch when deleteBranch is set, and drops the
+// title sidecar.
+func (g *GitWorktree) cleanup(deleteBranch, toTrash, keepEntry bool) (err error) {
 	t0 := time.Now()
 	log.For("git").Debug("worktree.cleanup.begin", "branch", g.branchName, "path", g.worktreePath, "delete_branch", deleteBranch)
 	defer func() {
@@ -632,12 +653,13 @@ func (g *GitWorktree) cleanup(deleteBranch, toTrash bool) (err error) {
 
 	// The repository is gone: there is no registration to prune and no
 	// branch to delete, and the tree, if still on disk, may hold the only
-	// copy of the work. Leave it and say so, so the kill can finish.
+	// copy of the work. Leave it and say so, so the kill can finish; its
+	// title stays beside it for the row it comes back as.
 	if g.RepoGone() {
-		removeTitleSidecar(g.worktreePath)
 		if _, err := os.Lstat(g.worktreePath); err == nil {
 			return &LeftoverDirError{Path: g.worktreePath, Err: fmt.Errorf("its repository %s is gone", g.repoPath)}
 		}
+		removeTitleSidecar(g.worktreePath)
 		return nil
 	}
 
@@ -670,6 +692,8 @@ func (g *GitWorktree) cleanup(deleteBranch, toTrash bool) (err error) {
 			} else {
 				removed = true
 			}
+		} else {
+			keepEntry = false // the entry goes with the tree
 		}
 	} else if !os.IsNotExist(err) {
 		// Only append error if it's not a "not exists" error
@@ -680,7 +704,7 @@ func (g *GitWorktree) cleanup(deleteBranch, toTrash bool) (err error) {
 	// hand, or half-removed) stays registered until a prune, and git refuses
 	// `branch -D` for a branch "used by worktree" while it is. A remove that
 	// succeeded dropped the registration itself.
-	if !removed {
+	if !removed && !keepEntry {
 		if err := g.Prune(); err != nil {
 			errs = append(errs, err)
 		}
@@ -697,7 +721,8 @@ func (g *GitWorktree) cleanup(deleteBranch, toTrash bool) (err error) {
 	}
 
 	// Drop the title sidecar so it doesn't linger beside a now-removed
-	// worktree (best-effort; never blocks cleanup).
+	// worktree (best-effort; never blocks cleanup). A marked tree that is
+	// still there keeps it.
 	removeTitleSidecar(g.worktreePath)
 
 	if len(errs) > 0 {
@@ -780,6 +805,7 @@ func CleanupWorktrees(configDir string, runner CommandRunner) error {
 		if err != nil {
 			// Can't determine repo (e.g. .git file missing) — just remove the directory
 			_ = os.RemoveAll(worktreePath)
+			removeTitleSidecar(worktreePath)
 			continue
 		}
 		repoWorktrees[repoRoot] = append(repoWorktrees[repoRoot], worktreePath)
@@ -805,16 +831,9 @@ func CleanupWorktrees(configDir string, runner CommandRunner) error {
 		// through another spelling than ours (a symlinked temp or home
 		// dir), and the paths only exist to be resolved until removed.
 		worktreeBranches := make(map[string]string)
-		var currentWorktree string
-		for _, line := range strings.Split(string(output), "\n") {
-			if strings.HasPrefix(line, "worktree ") {
-				currentWorktree = resolvedPath(strings.TrimPrefix(line, "worktree "))
-			} else if strings.HasPrefix(line, "branch ") {
-				branchPath := strings.TrimPrefix(line, "branch ")
-				branchName := strings.TrimPrefix(branchPath, "refs/heads/")
-				if currentWorktree != "" {
-					worktreeBranches[currentWorktree] = branchName
-				}
+		for _, e := range parseWorktreeList(string(output)) {
+			if e.branch != "" {
+				worktreeBranches[resolvedPath(e.path)] = strings.TrimPrefix(e.branch, "refs/heads/")
 			}
 		}
 
@@ -826,7 +845,7 @@ func CleanupWorktrees(configDir string, runner CommandRunner) error {
 			if err := os.RemoveAll(wtPath); err != nil {
 				errs = append(errs, fmt.Errorf("failed to remove worktree %s: %w", wtPath, err))
 			}
-			_ = os.Remove(WorktreeTitleSidecarPath(wtPath))
+			removeTitleSidecar(wtPath)
 		}
 
 		pruneCtx, pruneCancel := context.WithTimeout(context.Background(), gitTimeout)

@@ -254,5 +254,5 @@ func TestE2E_Watch_StartsAndKillsByIssue(t *testing.T) {
 	assert.Empty(t, view.Escalations)
 	calls, err := os.ReadFile(filepath.Join(stubDir, "calls.log"))
 	require.NoError(t, err)
-	assert.Contains(t, string(calls), "pr list --author @me", "the watcher's PR read went to the stub")
+	assert.Regexp(t, `(?m)^pr list --author @me .* -R github\.com/[^/ ]+/origin$`, string(calls), "the watcher's PR read went to the stub, and named origin's repository")
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -140,7 +141,7 @@ func TestSessionList_JSONFieldNames(t *testing.T) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	assert.Equal(t, []string{"account", "branch", "id", "issue", "pr", "program", "repo", "status", "status_since",
+	assert.Equal(t, []string{"account", "branch", "head", "id", "issue", "pr", "program", "repo", "status", "status_since",
 		"title", "wait_reason", "worktree"}, keys)
 	assert.Equal(t, "alpha", rows[0]["title"])
 	assert.Equal(t, "Paused", rows[0]["status"])
@@ -403,6 +404,55 @@ func TestSessionKill_YesSkipsTheQuestion(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, out, "[y/N]")
 	assert.False(t, tmuxHas("alpha"))
+}
+
+// A daemon from before a kill kept anything deletes the session's work: it is
+// said before the question, and -y, which asks nobody, is refused.
+func TestSessionKill_ADaemonThatKeepsNothing(t *testing.T) {
+	isolateWorkspaces(t)
+	agent := fakeAgent(t, "claude.ai")
+	liveWorkspace(t, "ws-a", agent, nil)
+	d := serveDaemonLive(t, agent)
+	for _, title := range []string{"alpha", "beta"} {
+		_, _, err := runSession(t, "", "new", title, "-w", "ws-a")
+		require.NoError(t, err)
+	}
+	keeps := Join
+	d.saysNothingOfWork(t)
+	const loses = ": its kill deletes uncommitted work and unmerged commits, and keeps nothing. "
+	const question = "Kill session 'alpha' in ws-a? [y/N] "
+
+	for _, older := range []struct{ describes, name string }{
+		{olderText, olderText},
+		{"", "the loom daemon is older than this loom"},
+	} {
+		daemonIsOlder(t, older.describes)
+		out, _, err := runSession(t, "", "kill", "alpha", "-w", "ws-a", "-y")
+		require.EqualError(t, err, older.name+loses+"Nothing was killed: restart the daemon from outside loom, or run this without -y to be asked")
+		var exit *ExitError
+		assert.False(t, errors.As(err, &exit), "exit 1")
+		assert.Empty(t, out)
+		assert.True(t, tmuxHas("alpha"))
+
+		out, _, err = runSession(t, "n\n", "kill", "alpha", "-w", "ws-a")
+		require.EqualError(t, err, "aborted: nothing was killed")
+		assert.Equal(t, older.name+loses+"To keep them, restart the daemon from outside loom first.\n"+question, out)
+		assert.True(t, tmuxHas("alpha"))
+	}
+
+	_, _, err := runSession(t, "y\n", "kill", "alpha", "-w", "ws-a")
+	require.NoError(t, err)
+	assert.False(t, tmuxHas("alpha"), "asked and answered, it is killed")
+	out, _, err := runSession(t, "", "pause", "beta", "-w", "ws-a")
+	require.NoError(t, err, "a pause loses nothing there")
+	assert.NotContains(t, out, "keeps nothing")
+
+	// The other side: an older build whose hello says that it keeps work.
+	Join = keeps
+	daemonIsOlder(t, olderText)
+	out, _, err = runSession(t, "", "kill", "beta", "-w", "ws-a", "-y")
+	require.NoError(t, err)
+	assert.Equal(t, "Killed \"beta\" in ws-a\n", out)
 }
 
 func TestSessionPauseResume_RoundTrip(t *testing.T) {
@@ -879,4 +929,18 @@ func TestSessionNew_SaysWhenTheFirstPromptWasNotSent(t *testing.T) {
 	errOut.Reset()
 	w.see([]core.Event{core.Started{Req: 8, Title: "beta", PromptNotSent: "other"}})
 	assert.Empty(t, errOut.String(), "another request's start is not this command's")
+}
+
+// The help says what a kill keeps, and for how long; pause, which deletes
+// nothing, has no such text.
+func TestSessionKill_HelpSaysWhatItKeeps(t *testing.T) {
+	out, _, err := runSession(t, "", "kill", "--help")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Uncommitted work, and commits that nothing else holds, are kept under refs/loom/killed/ for 30 days")
+	assert.Contains(t, out, "Ignored files are not kept.")
+	assert.Contains(t, out, "This takes a loom daemon of this version or newer.")
+
+	out, _, err = runSession(t, "", "pause", "--help")
+	require.NoError(t, err)
+	assert.NotContains(t, out, "refs/loom/killed/")
 }

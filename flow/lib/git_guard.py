@@ -12,7 +12,9 @@ one of them:
 - `git reset`, `rebase`, `stash`, `clean`, `checkout`, `switch`, `restore`,
   `push`;
 - `git commit --amend`, `git commit -a`, or a commit with no `-- <paths>`;
-- `git add -A`/`--all`/`-u`/`.`/`:/`, or `git add` of a directory.
+- `git add -A`/`--all`/`-u`/`.`/`:/`, or `git add` of a directory;
+- `loom session land`, which moves the owner's local base branch: a landing is
+  the owner's call, as a push is. The drafter and the manager get the same.
 
 A command behind a wrapper is checked too: `env` and `VAR=value`, `rtk` and the
 rtk subcommands that run a command (`proxy`, `err`, `test`, `summary`, and
@@ -65,6 +67,9 @@ DRAFTER_GIT = {
     "merge-base", "name-rev", "rev-list", "rev-parse", "shortlog", "show", "show-ref",
     "status", "version",
 }
+LAND_WHY = "landing on the base branch is the owner's call"
+# loom's flags that take no value; cobra reads the word after any other as the flag's value.
+LOOM_BARE_FLAGS = {"--no-scripts", "--help", "-h"}
 PATHSPEC = 'commit by pathspec: `git commit -m "…" -- <your files>`'
 WRAPPERS = {"env", "command", "rtk", "nice", "time"}
 # rtk subcommands that run the rest of the line as a command, raw or filtered (`rtk run` takes one sh -c string).
@@ -79,6 +84,7 @@ SHORT_CLUSTER_RE = re.compile(r"-[A-Za-z]+")
 HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 OPERATORS = set("();<>|&\n")
 FALLBACK_RE = re.compile(r"\bgit\s+(?:-[Cc]\s+\S+\s+)*(" + "|".join(BLOCKED_SUBCOMMANDS) + r")\b")
+LAND_FALLBACK_RE = re.compile(r"\bloom\s+(?:-\S+\s+(?:(?!-)\S+\s+)??)*session\s+(?:-\S+\s+(?:(?!-)\S+\s+)??)*land\b")
 DRAFTER_FALLBACK_RE = re.compile(r"\bgit\s+(?:-[Cc]\s+\S+\s+|--?[a-z-]+\s+)*([a-z][a-z-]*)")
 
 
@@ -192,6 +198,24 @@ def git_violation(args: list[str], cwd: str, drafter: bool = False, role: str = 
     return None
 
 
+def land_reason(who: str) -> str:
+    return f"`loom session land` is blocked for {who}: {LAND_WHY}"
+
+
+def loom_violation(args: list[str], who: str) -> str | None:
+    """The reason to block `loom <args>`: only `session land` is, wherever its flags stand."""
+    words: list[str] = []
+    i = 0
+    while i < len(args) and len(words) < 2:
+        token = args[i]
+        if not token.startswith("-"):
+            words.append(token)
+        elif "=" not in token and token not in LOOM_BARE_FLAGS and (token.startswith("--") or len(token) == 2):
+            i += 1
+        i += 1
+    return land_reason(who) if words == ["session", "land"] else None
+
+
 def shell_string(args: list[str]) -> str | None:
     """The command string of `sh -c <string>` (bash, zsh and dash too; `-c` alone or in a flag group such as
     `-lc`, after options such as `-o pipefail`), else None."""
@@ -216,9 +240,12 @@ def violation(command: str, cwd: str, drafter: bool = False, depth: int = 0, rol
     of its own, up to MAX_NESTING deep. `drafter` holds the command to read-only git, as a drafter's or a
     manager's is; `role` names which, in the reason."""
     text = strip_heredocs(command)
+    who = f"{role}s" if drafter else "developers"
     try:
         parsed = segments(text)
     except ValueError:
+        if LAND_FALLBACK_RE.search(text):
+            return land_reason(who)
         if drafter:
             for match in DRAFTER_FALLBACK_RE.finditer(text):
                 reason = drafter_git_violation(match.group(1), role)
@@ -239,6 +266,10 @@ def violation(command: str, cwd: str, drafter: bool = False, depth: int = 0, rol
             continue
         if args and os.path.basename(args[0]) == "git":
             reason = git_violation(args[1:], cwd, drafter, role)
+            if reason:
+                return reason
+        if args and os.path.basename(args[0]) == "loom":
+            reason = loom_violation(args[1:], who)
             if reason:
                 return reason
     return None

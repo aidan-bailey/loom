@@ -62,14 +62,17 @@ type RecoverResult struct {
 	Err         error
 }
 
-// KillResult is a finished kill (Kill): tmux, worktree and branch are
-// gone, or best-effort gone with the failure logged. Notice is what the
-// kill could not finish but the user must see (a stash entry it could
-// not drop).
+// KillResult is a finished kill (Kill): the tmux session is gone, and so
+// are the worktree and the branch unless Notice says they were left. Notice
+// is what the user must see of it: the refs their work was kept under, a
+// worktree or a branch whose work could not be, a stash entry that could not
+// be dropped.
 type KillResult struct {
 	Instance *session.Instance
 	Title    string
 	Notice   error
+	// Left says that the worktree stays, for the next load to offer again.
+	Left bool
 	// Trash is where the kill moved the worktree for deliverKill to have
 	// deleted in the background (git.RemoveTrash); "" when git removed it.
 	Trash string
@@ -269,7 +272,9 @@ func (m *Model) deliverRecover(r RecoverResult) {
 // pane's shell was already ended inside the kill's job (Instance.Kill closes
 // it by name), and the TUI's prune after ClientsStale releases its client.
 func (m *Model) deliverKill(r KillResult) {
-	ended := m.endCosts(r.Instance)
+	// A left tree's transcripts are priced again once it is recovered, or
+	// settled when it goes: settled here as well, its spend would count twice.
+	ended := !r.Left && m.endCosts(r.Instance)
 	m.removeEverywhere(r.Instance)
 	if ended {
 		// After the removal, so the pass prices the survivors alone.

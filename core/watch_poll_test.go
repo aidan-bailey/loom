@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -83,11 +84,15 @@ func watchFiles(cfg string) map[string]string {
 	return map[string]string{"loom-watch.json": cfg, ".loom-watch/start.md": watchTestPrompt}
 }
 
-// watchGH answers every gh command from a script and hands every other
-// command (git) to the real executor, so a poll's git half runs against
-// real repositories.
+// watchGH answers every gh command from a script, and ssh's, which would read
+// the user's config, and hands every other command (git) to the real executor,
+// so a poll's git half runs against real repositories. git, when it takes a
+// command (ok), answers it instead; for CombinedOutput, out is what the command
+// printed on both streams.
 type watchGH struct {
 	answer func(argv string) (string, error)
+	ssh    func(c *exec.Cmd) (string, error)
+	git    func(argv string) (out string, ok bool, err error)
 	calls  []string
 }
 
@@ -104,12 +109,26 @@ func (w *watchGH) Output(c *exec.Cmd) ([]byte, error) {
 	if isGHCmd(c) {
 		return w.ask(c)
 	}
+	if c.Args[0] == "ssh" {
+		out, err := w.ssh(c)
+		return []byte(out), err
+	}
+	if w.git != nil {
+		if out, ok, err := w.git(strings.Join(c.Args[1:], " ")); ok {
+			return []byte(out), err
+		}
+	}
 	return internalexec.Default{}.Output(c)
 }
 
 func (w *watchGH) CombinedOutput(c *exec.Cmd) ([]byte, error) {
 	if isGHCmd(c) {
 		return w.ask(c)
+	}
+	if w.git != nil {
+		if out, ok, err := w.git(strings.Join(c.Args[1:], " ")); ok {
+			return []byte(out), err
+		}
 	}
 	return internalexec.Default{}.CombinedOutput(c)
 }
@@ -151,12 +170,112 @@ type watchRig struct {
 	prsErr    error
 	issues    []string
 	views     map[int]string
+
+	// originURL and originErr, when set, are what git answers about origin's
+	// URL. Origin itself always stays a local path: every poll fetches it.
+	// remotesErr fails the read of the other remotes, and fetchWords, when set,
+	// is what a failed fetch prints.
+	originURL  string
+	originErr  error
+	remotesErr error
+	fetchWords string
+	// repos is what gh calls a repository, by the name it is asked about ("" for
+	// its default), and repoErrs the failures. By default gh's default is
+	// origin's repository on github.com and a name is its own answer.
+	repos    map[string]string
+	repoErrs map[string]error
+	// ghHosts, when set, are the hosts gh is logged in to, and its answers are
+	// then worked out as the real one's (ghModelView).
+	ghHosts []string
+	// sshOut is what ssh -G prints about a host, by default the host itself as
+	// its hostname; sshErr fails it, and sshAsked are the hosts it was asked.
+	sshOut   map[string]string
+	sshErr   error
+	sshAsked []string
 }
 
 var watchViewRE = regexp.MustCompile(`issue view (\d+)`)
 
+// failedCmd is the error of a command that printed words on stderr and
+// exited 1, as Output returns it.
+func failedCmd(t *testing.T, words string) error {
+	t.Helper()
+	_, err := exec.Command("sh", "-c", `printf '%s\n' "$1" >&2; exit 1`, "sh", words).Output()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.NotEmpty(t, exit.Stderr)
+	return err
+}
+
+// sshAnswer is ssh's only use: the config it would use for one host.
+func (r *watchRig) sshAnswer(c *exec.Cmd) (string, error) {
+	require.Len(r.t, c.Args, 3)
+	require.Equal(r.t, "-G", c.Args[1])
+	assert.NotNil(r.t, c.Cancel, "ssh is given a time limit")
+	r.sshAsked = append(r.sshAsked, c.Args[2])
+	return r.sshSays(c.Args[2]), r.sshErr
+}
+
+func (r *watchRig) sshSays(host string) string {
+	if out, ok := r.sshOut[host]; ok {
+		return out
+	}
+	return "host " + host + "\nuser me\nhostname " + strings.ToLower(host) + "\nport 22\n"
+}
+
+// gitAnswer stands in for the reads of the remotes the test overrides.
+func (r *watchRig) gitAnswer(argv string) (string, bool, error) {
+	switch {
+	case strings.HasSuffix(argv, " remote get-url origin") && (r.originURL != "" || r.originErr != nil):
+		return r.originURL + "\n", true, r.originErr
+	case strings.HasSuffix(argv, " remote -v") && r.remotesErr != nil:
+		return "", true, r.remotesErr
+	case strings.Contains(argv, " fetch ") && r.fetchWords != "":
+		return r.fetchWords + "\n", true, failedCmd(r.t, r.fetchWords)
+	}
+	return "", false, nil
+}
+
+var lastTwoPartsRE = regexp.MustCompile(`([^/:]+/[^/:]+?)(\.git)?/?$`)
+
+// originSlug is the owner/name in origin's URL as it is at this moment (tests
+// repoint it): what a gh with one remote works on.
+func (r *watchRig) originSlug() string {
+	r.t.Helper()
+	url := r.originURL
+	if url == "" {
+		url = gitOut(r.t, r.repo, "remote", "get-url", "origin")
+	}
+	m := lastTwoPartsRE.FindStringSubmatch(url)
+	require.NotNil(r.t, m, "no owner/name in %q", url)
+	return m[1]
+}
+
+// repoView answers gh repo view for name, "" for gh's default.
+func (r *watchRig) repoView(name string) (string, error) {
+	if err := r.repoErrs[name]; err != nil {
+		return "", err
+	}
+	if r.ghHosts != nil {
+		return r.ghModelView(name)
+	}
+	repo, ok := r.repos[name]
+	switch {
+	case ok:
+	case name == "":
+		repo = "github.com/" + r.originSlug()
+	default:
+		repo = name
+	}
+	return "https://" + repo + "\n", nil
+}
+
 func (r *watchRig) answer(argv string) (string, error) {
 	switch {
+	case strings.HasPrefix(argv, "repo view --json"):
+		return r.repoView("")
+	case strings.HasPrefix(argv, "repo view "):
+		return r.repoView(strings.Fields(argv)[2])
 	case strings.Contains(argv, "api user"):
 		return r.viewer + "\n", r.viewerErr
 	case strings.Contains(argv, "pr list"):
@@ -195,9 +314,14 @@ func newWatchRig(t *testing.T, files map[string]string) *watchRig {
 	repo := filepath.Join(t.TempDir(), "repo")
 	runGit(t, t.TempDir(), "clone", "-q", origin, repo)
 
-	rig := &watchRig{t: t, origin: origin, repo: repo, viewer: "bot", views: map[int]string{}}
-	rig.gh = &watchGH{answer: rig.answer}
+	rig := &watchRig{t: t, origin: origin, repo: repo, viewer: "bot", views: map[int]string{}, repos: map[string]string{}, repoErrs: map[string]error{}, sshOut: map[string]string{}}
+	rig.gh = &watchGH{answer: rig.answer, ssh: rig.sshAnswer, git: rig.gitAnswer}
 	rig.ws = watchWorkspace(t, repo, true)
+	dir := rig.ws.ctx.ConfigDir
+	state := config.LoadStateFrom(dir)
+	storage, err := session.NewStorage(state, dir)
+	require.NoError(t, err)
+	rig.ws.state, rig.ws.storage = state, storage // so that a start can create its session
 	rig.m = NewForTest(Options{GHExec: rig.gh})
 	rig.m.SetWorkspacesForTest(rig.ws)
 	return rig
@@ -327,6 +451,23 @@ func TestWatchPoll_AFailedFetchStartsNothingButStillReadsTheConfig(t *testing.T)
 	assert.NoDirExists(t, res.checkout, "no refresh without a fetch")
 }
 
+// The failed fetch's words become every start's wait reason in the view, and
+// git quotes the remote's URL there, whose user can be a token.
+func TestWatchPoll_AFailedFetchQuotesNoURLsUser(t *testing.T) {
+	rig := newWatchRig(t, watchFiles(watchTestConfig))
+	rig.issues = []string{ghIssueJSON(7, "OPEN")}
+	rig.fetchWords = "fatal: could not read Password for 'https://s3cret@github.com': terminal prompts disabled"
+
+	res := rig.tick()
+
+	const words = "could not read Password for 'https://github.com': terminal prompts disabled"
+	assert.Contains(t, res.startWhy, words)
+	view, err := json.Marshal(rig.m.watchViewOf(rig.ws, rig.ws.watch.actions))
+	require.NoError(t, err)
+	assert.Contains(t, string(view), words, "the issue's wait reason")
+	assert.NotContains(t, string(view), "s3cret")
+}
+
 func TestWatchPoll_TheMemoryIsLoadedOnceAndABadFileStopsTheWatcher(t *testing.T) {
 	rig := newWatchRig(t, watchFiles(watchTestConfig))
 	path := filepath.Join(rig.ws.ctx.ConfigDir, "watch.json")
@@ -352,29 +493,48 @@ func TestWatchPoll_TheMemoryIsLoadedOnceAndABadFileStopsTheWatcher(t *testing.T)
 	assert.Nil(t, res.mem, "once loaded, the memory belongs to the loop: the job does not reread it")
 }
 
-func TestWatchPoll_OriginsSlugIsReadOnlyForAHook(t *testing.T) {
-	files := watchFiles(watchHookTestConfig)
-	files[".loom-watch/hook.sh"] = "exit 0\n"
-	res := newWatchRig(t, files).job()
-	require.Empty(t, res.err)
-	assert.True(t, strings.HasSuffix(res.slug, "/origin"), "the last two parts of origin's URL: %q", res.slug)
+// Origin may be repointed at any time, so its URL is read on every poll, with
+// a hook and without one, and only gh's own answer reaches the hook.
+func TestWatchPoll_OriginsNameIsReadOnEveryPoll(t *testing.T) {
+	for name, cfg := range map[string]string{"with a hook": watchHookTestConfig, "without one": watchTestConfig} {
+		t.Run(name, func(t *testing.T) {
+			rig := newWatchRig(t, watchFiles(cfg))
+			reads := 0
+			rig.gh.git = func(argv string) (string, bool, error) {
+				if strings.HasSuffix(argv, " remote get-url origin") {
+					reads++
+				}
+				return "", false, nil
+			}
 
-	res = newWatchRig(t, watchFiles(watchTestConfig)).job()
-	require.Empty(t, res.err)
-	assert.Empty(t, res.slug, "nothing reads the remote when no hook needs it")
+			rig.tick()
+			require.Empty(t, rig.ws.watch.err)
+			rig.tick()
+
+			assert.Equal(t, 2, reads)
+			assert.Equal(t, "github.com/"+rig.originSlug(), rig.ws.watch.repo)
+		})
+	}
 }
 
-func TestRepoSlug(t *testing.T) {
-	for remote, want := range map[string]string{
-		"git@github.com:aidan-bailey/loom.git":       "aidan-bailey/loom",
-		"https://github.com/aidan-bailey/loom":       "aidan-bailey/loom",
-		"https://github.com/aidan-bailey/loom.git/":  "aidan-bailey/loom",
-		"ssh://git@github.com/aidan-bailey/loom.git": "aidan-bailey/loom",
-		"/srv/git/origin.git":                        "git/origin",
-		"loom":                                       "",
-		"":                                           "",
-	} {
-		assert.Equal(t, want, repoSlug(remote), remote)
+// Every gh command of a poll is about the repository gh named first, and says
+// so: a default that moves mid-poll changes none of them.
+func TestWatchPoll_EveryCallNamesTheRepositoryGhAnswered(t *testing.T) {
+	rig := newWatchRig(t, watchFiles(watchTestConfig))
+	rig.addSession("heal 8", 8, session.Paused)
+	rig.views[8] = ghIssueJSON(8, "OPEN")
+
+	res := rig.job()
+
+	require.Empty(t, res.err)
+	repo := "github.com/" + rig.originSlug()
+	assert.Equal(t, repo, res.repo)
+	calls := rig.gh.calls
+	require.Len(t, calls, 5, "the repository, the viewer, the PRs, the issues and one view: %v", calls)
+	assert.Equal(t, "repo view --json url --jq .url", calls[0])
+	assert.Equal(t, "api user --jq .login --hostname github.com", calls[1])
+	for _, c := range calls[2:] {
+		assert.True(t, strings.HasSuffix(c, " -R "+repo), c)
 	}
 }
 
@@ -382,7 +542,7 @@ func TestWatchRequest_CopiesWhatTheJobNeedsOffTheLoop(t *testing.T) {
 	rig := newWatchRig(t, watchFiles(watchTestConfig))
 	rig.addSession("heal 7", 7, session.Paused)
 	st := rig.m.watchFor(rig.ws)
-	st.viewer, st.repo = "cached", "o/r"
+	st.viewer = "cached"
 
 	rq := rig.m.watchRequest(rig.ws, true, 9)
 
@@ -394,7 +554,6 @@ func TestWatchRequest_CopiesWhatTheJobNeedsOffTheLoop(t *testing.T) {
 	assert.Equal(t, rig.ws.ctx.ConfigDir, rq.configDir)
 	assert.Equal(t, "loom/", rq.prefix)
 	assert.Equal(t, "cached", rq.viewer)
-	assert.Equal(t, "o/r", rq.slug)
 	assert.True(t, rq.loadMem, "the memory is not loaded yet")
 	require.Len(t, rq.sessions, 1)
 	assert.Equal(t, "heal 7", rq.sessions[0].Title)
@@ -683,7 +842,7 @@ func TestWatchPoll_TheHookNudgesAReadySessionWithAnOpenPR(t *testing.T) {
 	assert.Equal(t, "polyoxide\n", string(workspace), "the hook's environment names the workspace")
 	repo, err := os.ReadFile(filepath.Join(cfgDir, "hook-repo.txt"))
 	require.NoError(t, err)
-	assert.Equal(t, res.slug+"\n", string(repo), "and the repository's owner/name")
+	assert.Equal(t, rig.originSlug()+"\n", string(repo), "and the repository's owner/name, without the host")
 }
 
 func TestWatchPoll_AFailedHookCostsOnlyThatIssuesNudges(t *testing.T) {

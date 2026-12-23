@@ -25,12 +25,15 @@ const memoryVersion = 1
 var errMemoryNewer = errors.New("watch.json is from a newer loom")
 
 // Memory is watch.json: the counts the watcher must not lose, or it would
-// re-nudge and re-escalate. Keys of PRs and Issues are GitHub numbers.
+// re-nudge and re-escalate. Keys of PRs and Issues are GitHub numbers, which
+// mean something in one repository only: Repo is that repository as gh names
+// it (HOST/OWNER/NAME), "" while none is recorded.
 // Unknown top-level keys of the file are kept and written back. A Memory
 // shares its maps with its copies: Clone before handing one to another
 // goroutine.
 type Memory struct {
 	Version int                 `json:"version"`
+	Repo    string              `json:"repo"`
 	PRs     map[int]PRMemory    `json:"prs"`
 	Issues  map[int]IssueMemory `json:"issues"`
 
@@ -77,6 +80,9 @@ type Escalation struct {
 	At     time.Time `json:"at"`
 	Reason string    `json:"reason"`
 }
+
+// Empty reports whether m remembers nothing of any PR or issue.
+func (m Memory) Empty() bool { return len(m.PRs) == 0 && len(m.Issues) == 0 }
 
 // newMemory is the empty memory a missing file stands for.
 func newMemory() Memory {
@@ -137,7 +143,7 @@ func LoadMemory(path string) (Memory, error) {
 // isMemoryKey reports whether k is one of the keys Memory decodes itself
 // (encoding/json matches keys without regard to case).
 func isMemoryKey(k string) bool {
-	for _, known := range []string{"version", "prs", "issues"} {
+	for _, known := range []string{"version", "repo", "prs", "issues"} {
 		if strings.EqualFold(k, known) {
 			return true
 		}
@@ -147,7 +153,7 @@ func isMemoryKey(k string) bool {
 
 // SaveMemory writes m to path atomically (mode 0600, the directory made with
 // mode 0700 when absent), through config.AtomicWriteFile. It stamps the
-// version, writes {} for a nil map, and writes the unknown top-level keys
+// version, writes {} for a nil map, leaves out an empty Repo, and writes the unknown top-level keys
 // LoadMemory found back unchanged.
 func SaveMemory(path string, m Memory) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -160,11 +166,15 @@ func SaveMemory(path string, m Memory) error {
 	if issues == nil {
 		issues = map[int]IssueMemory{}
 	}
-	top := make(map[string]json.RawMessage, len(m.extra)+3)
+	top := make(map[string]json.RawMessage, len(m.extra)+4)
 	for k, v := range m.extra {
 		top[k] = v
 	}
-	for k, v := range map[string]any{"version": memoryVersion, "prs": prs, "issues": issues} {
+	known := map[string]any{"version": memoryVersion, "prs": prs, "issues": issues}
+	if m.Repo != "" {
+		known["repo"] = m.Repo
+	}
+	for k, v := range known {
 		raw, err := json.Marshal(v)
 		if err != nil {
 			return fmt.Errorf("encode %s: %w", MemoryFile, err)
@@ -176,6 +186,39 @@ func SaveMemory(path string, m Memory) error {
 		return fmt.Errorf("encode %s: %w", MemoryFile, err)
 	}
 	return config.AtomicWriteFile(path, append(data, '\n'), 0o600)
+}
+
+// SetAsideMemory renames the memory at path to a file of its own beside it,
+// watch-<owner>-<name>-<UTC time>.json for repo (HOST/OWNER/NAME), and returns
+// the new path: the watcher moved to another repository, and what it knew of
+// repo is kept rather than deleted. A name already taken gets -2, -3, …, so
+// nothing is overwritten. With no file at path it does nothing and returns "".
+func SetAsideMemory(path, repo string, now time.Time) (string, error) {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	_, slug, _ := strings.Cut(repo, "/")
+	safe := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_':
+			return r
+		}
+		return '-'
+	}, slug)
+	base := strings.TrimSuffix(path, ".json") + "-" + safe + "-" + now.UTC().Format("20060102T150405Z")
+	aside := base + ".json"
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(aside); errors.Is(err, fs.ErrNotExist) {
+			break
+		} else if err != nil {
+			return "", fmt.Errorf("set aside %s: %w", path, err)
+		}
+		aside = fmt.Sprintf("%s-%d.json", base, n)
+	}
+	if err := os.Rename(path, aside); err != nil {
+		return "", fmt.Errorf("set aside %s: %w", path, err)
+	}
+	return aside, nil
 }
 
 // RecordNudge counts one more nudge of kind on pr and keeps its key and time
@@ -289,6 +332,7 @@ func (m *Memory) SetSeen(issue int, seen string) {
 func (m Memory) Clone() Memory {
 	c := Memory{
 		Version: m.Version,
+		Repo:    m.Repo,
 		PRs:     make(map[int]PRMemory, len(m.PRs)),
 		Issues:  make(map[int]IssueMemory, len(m.Issues)),
 	}

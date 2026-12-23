@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aidan-bailey/loom/session/git"
 	"github.com/aidan-bailey/loom/session/tmux"
 
 	"github.com/stretchr/testify/assert"
@@ -105,24 +106,44 @@ func TestKill_DeletesTheBranchItsStartCreated(t *testing.T) {
 }
 
 // TestKill_ADirectoryGitNoLongerTracksIsANotice: a session whose worktree
-// was gutted of its `.git` (or whose registration was pruned) leaves a
+// was gutted of its `.git`, or whose registration was pruned, leaves a
 // directory git refuses to remove. The kill finishes, keeps the directory,
 // and names it in a Notice: a failure would leave a row D could never
-// remove, and a silent success would hide what is left on disk.
+// remove, and a silent success would hide what is left on disk. It is not a
+// left tree: git disowns it, so the branch goes and no load would offer it.
+// The branch's commits are kept first.
 func TestKill_ADirectoryGitNoLongerTracksIsANotice(t *testing.T) {
-	inst, repoDir, branch := newStartFixtureOn(t, "gutted", &fakeTmuxServer{})
-	require.NoError(t, inst.Start(true))
-	wt := inst.getGitWorktree().GetWorktreePath()
-	require.NoError(t, os.Remove(filepath.Join(wt, ".git")))
+	for _, tc := range []struct {
+		name  string
+		letGo func(t *testing.T, repo, wt string)
+	}{
+		{"gutted", func(t *testing.T, _, wt string) {
+			require.NoError(t, os.Remove(filepath.Join(wt, ".git")))
+		}},
+		{"its registration pruned", func(t *testing.T, repo, _ string) {
+			require.NoError(t, os.RemoveAll(filepath.Join(repo, ".git", "worktrees")))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newKillFixture(t)
+			tip := f.commit(f.wt, "one.txt", "one\n")
+			tc.letGo(t, f.repo, f.wt)
 
-	err := inst.Kill()
+			lines := f.killNotice()
 
-	n, ok := OnlyNotice(err)
-	require.True(t, ok, "the kill finished, with something to report: %v", err)
-	assert.Contains(t, n.Error(), wt)
-	assert.DirExists(t, wt, "the directory is left")
-	assert.Empty(t, branchTip(t, repoDir, branch), "the branch is deleted")
-	assert.False(t, inst.Started(), "the instance is not put back for a retry")
+			ref, sha := onlyRef(t, f.repo)
+			assert.Equal(t, tip, sha)
+			require.Len(t, lines, 2)
+			assert.Contains(t, lines[0], "kept x's commits as "+ref)
+			assert.Contains(t, lines[1], "killed x, but "+f.wt+" is not a git worktree any more, so it was left on disk: ")
+			assert.DirExists(t, f.wt, "the directory is left")
+			_, marked := git.ReadLeftMark(f.wt)
+			assert.False(t, marked, "and not marked for the next load")
+			assert.NoFileExists(t, git.WorktreeTitleSidecarPath(f.wt), "nor is its title kept for a row")
+			assert.Empty(t, branchTip(t, f.repo, f.branch), "the branch is deleted")
+			assert.False(t, f.inst.Started(), "the instance is not put back for a retry")
+		})
+	}
 }
 
 // TestKill_KeepsTheHooksFolderOfASessionHoldingTheName: hooks folders are

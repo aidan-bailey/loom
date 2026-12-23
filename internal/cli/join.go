@@ -64,6 +64,22 @@ type client struct {
 	ctx context.Context
 }
 
+// losesWork names a daemon whose hello doesn't say that its kill keeps work
+// and its landing overwrites no ignored file (rpc.Hello.KeepsWork), one from
+// before both did; it is "" for any other. Inside loom such a daemon is used as
+// it is.
+func (d *client) losesWork() string {
+	if d.Peer().KeepsWork {
+		return ""
+	}
+	if OlderDaemon != nil {
+		if older := OlderDaemon(d.Client); older != "" {
+			return older
+		}
+	}
+	return "the loom daemon is older than this loom"
+}
+
 // joinError is withDaemon's error when it could not join the daemon, so
 // nothing was sent; it reads as its cause.
 type joinError struct{ err error }
@@ -346,21 +362,28 @@ func (c *client) awaitInterrupt(req core.ReqID) (core.Reply, error) {
 	return reply, nil
 }
 
-// request makes a command's one request (send, given sessionReq) and
-// waits for its Reply: its Err fails the command, and a notice riding a
+// request makes a command's one request and waits for its Reply, for a
+// command that prints nothing of it (requestReply).
+func (c *client) request(send func(core.ReqID)) error {
+	_, err := c.requestReply(send)
+	return err
+}
+
+// requestReply makes a command's one request (send, given sessionReq) and
+// returns its Reply: its Err fails the command, and a notice riding a
 // success (a kill's undroppable stash, a resume's recovery commands) goes
 // to errOut.
-func (c *client) request(send func(core.ReqID)) error {
+func (c *client) requestReply(send func(core.ReqID)) (core.Reply, error) {
 	send(sessionReq)
 	reply, err := c.awaitReply(sessionReq)
 	switch {
 	case err != nil:
-		return err
+		return core.Reply{}, err
 	case reply.Err != nil:
-		return reply.Err
+		return core.Reply{}, reply.Err
 	}
 	if reply.Notice != nil {
 		fmt.Fprintf(c.errOut, "loom: %v\n", reply.Notice)
 	}
-	return nil
+	return reply, nil
 }
