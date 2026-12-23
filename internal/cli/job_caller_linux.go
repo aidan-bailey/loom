@@ -112,9 +112,13 @@ func ageMS(proc string, started int64) int64 {
 // false for a script it can't read to the letter.
 //
 // Claude runs a Bash command as `<preamble> && eval '<command>' && pwd -P …`.
-// The preamble holds quoted evals of its own and groups with an `&&` inside,
-// so the eval is the first unquoted one that follows an `&&` outside any
-// group. A script wrapped in one more word (CLAUDE_CODE_SHELL_PREFIX) has none.
+// The preamble holds evals of its own, and any shell text a SessionStart hook
+// wrote to $CLAUDE_ENV_FILE. So the eval is the one that follows an `&&` outside
+// any group and has one word, quoted as Claude quotes it, and then Claude's tail
+// up to the end of the script (isTail); any other is walked past. A here
+// document or a `$'…'` on the way gives none, since the walk doesn't read those
+// as a shell does, and so does a script wrapped in one more word
+// (CLAUDE_CODE_SHELL_PREFIX).
 func callerIn(script string) (string, bool) {
 	var groups []byte // the '{' and '(' not yet closed
 	closes := func(open byte) {
@@ -128,6 +132,15 @@ func callerIn(script string) (string, bool) {
 		case isBlank(script[i]):
 			i++
 			continue
+		case script[i] == '#': // a comment, to the end of its line
+			n := strings.IndexByte(script[i:], '\n')
+			if n < 0 {
+				return "", false
+			}
+			i += n
+			continue
+		case strings.HasPrefix(script[i:], "<<"):
+			return "", false
 		case strings.HasPrefix(script[i:], "&&"):
 			afterAnd = true
 			i += 2
@@ -153,8 +166,12 @@ func callerIn(script string) (string, bool) {
 		case "}":
 			closes('{')
 		case "eval":
-			if afterAnd && len(groups) == 0 {
-				return wordAt(script, end)
+			if !afterAnd || len(groups) > 0 {
+				break
+			}
+			word, tail, ok := claudeWord(script[end:])
+			if ok && isTail(tail) {
+				return word, true
 			}
 		}
 		afterAnd = false
@@ -164,18 +181,22 @@ func callerIn(script string) (string, bool) {
 }
 
 // isBlank reports whether c separates words of a shell script. A newline is
-// counted as one: it doesn't end a list after an `&&`, and callerIn looks at
-// nothing else that one could end.
+// counted as one: it doesn't end a list after an `&&`, and of what else one
+// could end callerIn looks only at comments.
 func isBlank(c byte) bool { return c == ' ' || c == '\t' || c == '\n' }
 
 // isOperator reports whether c, unquoted, ends a word and is none itself.
 func isOperator(c byte) bool { return strings.IndexByte("&|;<>()", c) >= 0 }
 
 // wordEnd is the index past the shell word that starts at script[i], false
-// when a quote in it is never closed.
+// when a quote in it is never closed or is a `$'…'`.
 func wordEnd(script string, i int) (int, bool) {
 	for i < len(script) && !isBlank(script[i]) && !isOperator(script[i]) {
 		switch script[i] {
+		case '$':
+			if strings.HasPrefix(script[i+1:], "'") {
+				return 0, false
+			}
 		case '\'':
 			n := strings.IndexByte(script[i+1:], '\'')
 			if n < 0 {
@@ -196,46 +217,35 @@ func wordEnd(script string, i int) (int, bool) {
 	return i, i <= len(script)
 }
 
-// wordAt is the word after the blanks at script[i], as the shell passes it on.
-// It is false when there is none, and when the shell would expand anything in
-// it or joins two lines: outside quotes it takes only characters no shell
-// treats specially.
-func wordAt(script string, i int) (string, bool) {
-	for i < len(script) && isBlank(script[i]) {
-		i++
+// claudeWord is the word that script starts with, after a space, as the shell
+// passes it on, and what follows it. It takes only the two ways in which Claude
+// writes a command: all of it in single quotes, with each quote of its own as
+// '"'"', or as it is when no shell treats a character of it specially.
+func claudeWord(script string) (word, rest string, ok bool) {
+	const quote = `'"'"'`
+	script, ok = strings.CutPrefix(script, " ")
+	if !ok {
+		return "", "", false
 	}
-	end, ok := wordEnd(script, i)
-	if !ok || end == i {
-		return "", false
+	end, ok := wordEnd(script, 0)
+	if !ok {
+		return "", "", false
 	}
-	var word strings.Builder
-	for i < end {
-		c := script[i]
-		i++
-		switch {
-		case c == '\'':
-			n := strings.IndexByte(script[i:], '\'')
-			word.WriteString(script[i : i+n])
-			i += n + 1
-		case c == '"':
-			for ; script[i] != '"'; i++ {
-				switch {
-				case script[i] == '$' || script[i] == '`' || strings.HasPrefix(script[i:], "\\\n"):
-					return "", false
-				case script[i] == '\\' && strings.IndexByte("$`\"\\", script[i+1]) >= 0:
-					i++
-				}
-				word.WriteByte(script[i])
-			}
-			i++
-		case c == '\\' && script[i] != '\n':
-			word.WriteByte(script[i])
-			i++
-		case plainWordRune(rune(c)):
-			word.WriteByte(c)
-		default:
-			return "", false
-		}
+	word, rest = script[:end], script[end:]
+	if shellWord(word) == word {
+		return word, rest, true
 	}
-	return word.String(), true
+	text := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(word, "'"), "'"), quote, "'")
+	return text, rest, "'"+strings.ReplaceAll(text, "'", quote)+"'" == word
+}
+
+// isTail reports whether script is what Claude's own ends with after the
+// command: it keeps the directory the command ended in, in a file.
+func isTail(script string) bool {
+	file, ok := strings.CutPrefix(strings.TrimPrefix(script, " < /dev/null"), " && pwd -P >| ")
+	if !ok {
+		return false
+	}
+	end, ok := wordEnd(file, 0)
+	return ok && end > 0 && strings.TrimLeft(file[end:], " \t\n") == ""
 }

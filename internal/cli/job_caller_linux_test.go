@@ -53,21 +53,38 @@ func claudeQuoted(command string) string {
 	return "'" + strings.ReplaceAll(command, "'", `'"'"'`) + "'"
 }
 
+// claudeTail is what Claude's script runs after the command: it keeps the
+// directory the command ended in.
+const claudeTail = " && pwd -P >| /tmp/claude-0a1b-cwd"
+
+// hooked is a recorded preamble in a session with a SessionStart hook that wrote
+// text to $CLAUDE_ENV_FILE: Claude puts it in as it is, after the shell
+// snapshot.
+func hooked(t *testing.T, preamble, text string) string {
+	t.Helper()
+	snapshot, rest, ok := strings.Cut(preamble, " || true && ")
+	require.True(t, ok)
+	return snapshot + " || true && " + text + " && " + rest
+}
+
 // callerIn reads the command back to the letter, or not at all.
 func TestCallerIn(t *testing.T) {
 	plain, tricky := recordedScript(t, "plain"), recordedScript(t, "tricky")
 	require.Contains(t, plain, "' < /dev/null && pwd -P")
 	require.NotContains(t, tricky, "/dev/null && pwd -P")
+	const copied = "loom job submit -- x && eval 'ls' < /dev/null" + claudeTail
 	for _, tc := range []struct{ name, script, want string }{
 		{"recorded, with < /dev/null after the command", plain, plainCommand},
 		{"recorded, with quotes, a here document, blanks at both ends and no < /dev/null", tricky, trickyCommand},
-		{"no blanks around the operators", `true&&eval 'ls -l'&&pwd`, "ls -l"},
-		{"a case pattern and a subshell before it", `{ case x in 'a'|'b') :;; esac; } && (cd /; ls) && eval 'ls'`, "ls"},
-		{"an eval of the group's own after a case pattern", `{ case x in y) :;; esac; true && eval 'no'; } && eval 'ls'`, "ls"},
-		{"a new line after the operator", "true &&\n eval 'ls'", "ls"},
-		{"no quotes", `true && eval ls && pwd`, "ls"},
-		{"double quotes", `true && eval "a \"b\" \$c \d 'e'" && pwd`, `a "b" $c \d 'e'`},
-		{"backslashes", `true && eval a\ \$b'c d'"e" && pwd`, "a $bc de"},
+		{"no blanks around the operators before it", `true&&eval 'ls -l'` + claudeTail, "ls -l"},
+		{"a case pattern and a subshell before it", `{ case x in 'a'|'b') :;; esac; } && (cd /; ls) && eval 'ls'` + claudeTail, "ls"},
+		{"a new line after the operator", "true &&\n eval 'ls'" + claudeTail, "ls"},
+		{"a comment after the operator", "true && # it's\n eval 'ls'" + claudeTail, "ls"},
+		{"a # inside a word", `echo a#b ${#x} && eval 'ls'` + claudeTail, "ls"},
+		{"a word Claude leaves unquoted", `true && eval /tmp/gate.sh < /dev/null` + claudeTail, "/tmp/gate.sh"},
+		{"a new line at the end", `true && eval 'ls'` + claudeTail + " \n", "ls"},
+		{"a quoted file at the end", `true && eval 'ls' && pwd -P >| '/tmp/a b'`, "ls"},
+		{"a command that ends in a copy of the tail", "true && eval " + claudeQuoted(copied) + " < /dev/null" + claudeTail, copied},
 	} {
 		got, ok := callerIn(tc.script)
 		assert.True(t, ok, tc.name)
@@ -75,35 +92,87 @@ func TestCallerIn(t *testing.T) {
 	}
 
 	for name, script := range map[string]string{
-		"empty":                                "",
-		"the preamble alone":                   recordedPreamble(t, "tricky") + " && pwd -P",
-		"the whole script in one more word":    "/opt/audit " + claudeQuoted(plain),
-		"no eval":                              "true && ls && pwd",
-		"a quoted eval":                        `true && 'eval' 'ls' && pwd`,
-		"an eval after no &&":                  `eval 'ls' && pwd`,
-		"an eval after a word that follows &&": `true && builtin eval 'ls'`,
-		"an eval after a semicolon":            `true; eval 'ls' && pwd`,
-		"an eval in a group":                   `true && { true && eval 'ls'; } && pwd`,
-		"an eval in a subshell":                `true && ( true && eval 'ls' ) && pwd`,
-		"an eval with nothing after it":        `true && eval && pwd`,
-		"an eval at the end":                   `true && eval`,
-		"an unclosed single quote":             `true && eval 'ls && pwd`,
-		"an unclosed double quote":             `true && eval "ls && pwd`,
-		"an unclosed quote before it":          `echo "a && eval 'ls'`,
-		"a backslash at the end":               `true && eval ls\`,
-		"a variable":                           `true && eval $C`,
-		"a variable in double quotes":          `true && eval "ls $C"`,
-		"a command in double quotes":           "true && eval \"ls `x`\"",
-		"a command":                            "true && eval `x`",
-		"a line joined to the next":            "true && eval l\\\ns",
-		"one joined in double quotes":          "true && eval \"l\\\ns\"",
-		"a dollar quote":                       `true && eval $'ls'`,
-		"a pattern":                            `true && eval ls*`,
+		"empty":                                 "",
+		"the preamble alone":                    recordedPreamble(t, "tricky") + claudeTail,
+		"the whole script in one more word":     "/opt/audit " + claudeQuoted(plain),
+		"no eval":                               "true && ls" + claudeTail,
+		"a quoted eval":                         `true && 'eval' 'ls'` + claudeTail,
+		"an eval after no &&":                   `eval 'ls'` + claudeTail,
+		"an eval after a word that follows &&":  `true && builtin eval 'ls'` + claudeTail,
+		"an eval after a semicolon":             `true; eval 'ls'` + claudeTail,
+		"an eval in a group":                    `true && { true && eval 'ls'` + claudeTail,
+		"an eval in a subshell":                 `true && ( true && eval 'ls'` + claudeTail,
+		"one in a group after a case pattern":   `{ case x in y) :;; esac; true && eval 'ls'` + claudeTail,
+		"an eval with nothing after it":         `true && eval` + claudeTail,
+		"an eval at the end":                    `true && eval`,
+		"an unclosed single quote":              `true && eval 'ls` + claudeTail,
+		"an unclosed double quote":              `true && eval "ls` + claudeTail,
+		"an unclosed quote before it":           `echo "a && eval 'ls'` + claudeTail,
+		"a backslash at the end":                `true && eval ls\`,
+		"a variable":                            `true && eval $C` + claudeTail,
+		"a command":                             "true && eval `x`" + claudeTail,
+		"a pattern":                             `true && eval ls*` + claudeTail,
+		"a line joined to the next":             "true && eval l\\\ns" + claudeTail,
+		"a dollar quote":                        `true && eval $'ls'` + claudeTail,
+		"double quotes, which Claude never has": `true && eval "ls"` + claudeTail,
+		"a backslash, which it never has":       `true && eval a\ b` + claudeTail,
+		"quotes around a part of it":            `true && eval 'ls'-l` + claudeTail,
+		"a quote written another way":           `true && eval 'it'\''s'` + claudeTail,
+		"an option before it":                   `true && eval -- 'ls'` + claudeTail,
+		"two words":                             `true && eval 'ls' 'two'` + claudeTail,
+		"a comment to the end of the script":    `true # a && eval 'ls'` + claudeTail,
+		"a here document before it":             "cat <<EOF\nx\nEOF\ntrue && eval 'ls'" + claudeTail,
+		"a dollar quote before it":              `export A=$'a' && eval 'ls'` + claudeTail,
+
+		"no tail":                       `true && eval 'ls'`,
+		"no tail after < /dev/null":     `true && eval 'ls' < /dev/null`,
+		"another file read":             `true && eval 'ls' < /dev/zero` + claudeTail,
+		"a tail after another operator": `true && eval 'ls'; pwd -P >| /tmp/c`,
+		"a tail cut short":              `true && eval 'ls' && pwd -P`,
+		"a tail with no file":           `true && eval 'ls' && pwd -P >| `,
+		"a tail cut in a quoted file":   `true && eval 'ls' && pwd -P >| '/tmp`,
+		"one cut in double quotes":      `true && eval 'ls' && pwd -P >| "/tmp`,
+		"another word after the tail":   `true && eval 'ls'` + claudeTail + " x",
+		"a command after the tail":      `true && eval 'ls'` + claudeTail + "; ls",
+		"a line after the tail":         `true && eval 'ls'` + claudeTail + "\nls",
 	} {
 		got, ok := callerIn(script)
 		assert.False(t, ok, name)
 		assert.Empty(t, got, name)
 	}
+}
+
+// A hook's text is any shell text, with an eval, a comment or a quote of its
+// own. callerIn finds Claude's eval behind it, or none: a wrong text would hide
+// the call from the daemon, or be another agent's command.
+func TestCallerIn_BehindAHooksText(t *testing.T) {
+	const (
+		command  = "loom job submit -- ls"
+		withEval = `cd x && eval "ls"; loom job submit -- y`
+	)
+	for _, tc := range []struct{ name, text, command, want string }{
+		{"an eval", `eval 'export FOO=1'`, command, command},
+		{"an eval after a test", `[ -d /x ] && eval 'ulimit -n 4096'`, command, command},
+		{"an eval in a comment", "# was: true && eval 'old'\nexport A=1", command, command},
+		{"an apostrophe in a comment", "# don't touch\nexport A=1", withEval, withEval},
+		{"an apostrophe in a comment at a line's end", "export A=1 # don't touch\nexport B=1", withEval, withEval},
+		{"direnv", `eval "$(direnv export bash)"`, command, command},
+		{"nvm", `export NVM_DIR="$([ -z "${XDG-}" ] && printf %s "${HOME}/.nvm")" && [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"`, withEval, withEval},
+		{"a dollar quote", `export A=$'it\'s'; export B=1`, withEval, ""},
+		{"a here document", "cat > /tmp/x <<EOF\nit's\nEOF\nexport A=1", withEval, ""},
+		{"a comment that takes in the rest of the line", "# export A=1", command, ""},
+	} {
+		got, ok := callerIn(hooked(t, recordedPreamble(t, "plain"), tc.text) + " && eval " + claudeQuoted(tc.command) + " < /dev/null" + claudeTail)
+		assert.Equal(t, tc.want != "", ok, tc.name)
+		assert.Equal(t, tc.want, got, tc.name)
+	}
+
+	// The walk doesn't know a quote nested in "$(…)" and reads the rest inside
+	// out: Claude's quotes close where they open, and an eval of the command's
+	// own stands before Claude's tail. It isn't quoted as Claude quotes.
+	got, ok := callerIn(`true && export A="$(echo "it's")" && echo 'x' && eval ` + claudeQuoted(`cd x && eval it\'s`) + claudeTail)
+	assert.False(t, ok)
+	assert.Empty(t, got)
 }
 
 // fakeProc is a /proc of made-up processes, on a host that has been up for
@@ -141,7 +210,7 @@ func TestCallerOf(t *testing.T) {
 	const (
 		self, shell, claude = 100, 50, 40
 		command             = "D=/x; loom job submit -- $D/gate.sh"
-		script              = "true && eval '" + command + "' < /dev/null && pwd -P"
+		script              = "true && eval '" + command + "' < /dev/null" + claudeTail
 	)
 	// tree is a process of loom's, between ancestors below Claude's shell.
 	tree := func(t *testing.T, between int) fakeProc {
@@ -150,10 +219,10 @@ func TestCallerOf(t *testing.T) {
 		p.process(shell, claude, "zsh", 99816, "/bin/zsh", "-c", script)
 		up := shell
 		for pid := shell + 1; pid <= shell+between; pid++ {
-			p.process(pid, up, "sh", 99900, "sh", "-c", "true && eval 'not this' && pwd")
+			p.process(pid, up, "sh", 99900, "sh", "-c", "true && eval 'not this'"+claudeTail)
 			up = pid
 		}
-		p.process(self, up, "loom", 99950, "loom", "job", "submit", "--", "true && eval 'nor this'")
+		p.process(self, up, "loom", 99950, "loom", "job", "submit", "--", "true && eval 'nor this'"+claudeTail)
 		return p
 	}
 	found := &sched.Caller{Command: command, AgeMS: 2340} // up 1000.50 s, started at 998.16 s
@@ -172,7 +241,7 @@ func TestCallerOf(t *testing.T) {
 	}
 	for name, change := range map[string]func(p fakeProc){
 		"loom is Claude's own child": func(p fakeProc) {
-			p.process(self, claude, "loom", 99950, "loom", "job", "submit", "--", "true && eval 'nor this'")
+			p.process(self, claude, "loom", 99950, "loom", "job", "submit", "--", "true && eval 'nor this'"+claudeTail)
 		},
 		"an ancestor that has gone": func(p fakeProc) { require.NoError(p.t, os.RemoveAll(filepath.Join(p.dir, "51"))) },
 		"a loop":                    func(p fakeProc) { p.process(shell+1, self, "sh", 99900, "sh") },
@@ -198,7 +267,7 @@ func TestCallerOf_LeavesOutACommandTheDaemonWouldRefuse(t *testing.T) {
 	for _, over := range []int{0, 1} {
 		command := strings.Repeat("c", sched.MaxCallerBytes+over)
 		p := newFakeProc(t)
-		p.process(50, 40, "zsh", 100, "zsh", "-c", "true && eval '"+command+"'")
+		p.process(50, 40, "zsh", 100, "zsh", "-c", "true && eval '"+command+"'"+claudeTail)
 		p.process(100, 50, "loom", 200, "loom")
 
 		caller := callerOf(p.dir, 100, "40")
@@ -216,7 +285,8 @@ func TestCallerOf_LeavesOutACommandTheDaemonWouldRefuse(t *testing.T) {
 
 // claudeShells starts shells as Claude starts one for a Bash call: this
 // process is their parent and CLAUDE_PID, today's recorded preamble comes
-// before the command, and `loom` is a program that reaches d (runLoomOn).
+// before the command, with a hook's text in it, and `loom` is a program that
+// reaches d (runLoomOn).
 type claudeShells struct {
 	preamble string
 	dir      string
@@ -237,17 +307,18 @@ func newClaudeShells(t *testing.T, d *testDaemon, launch string) *claudeShells {
 	preamble := recordedPreamble(t, "tricky")
 	require.Contains(t, preamble, recorded)
 	return &claudeShells{
-		dir: dir, preamble: strings.ReplaceAll(preamble, recorded, shellWord(snapshot)),
+		dir: dir, preamble: hooked(t, strings.ReplaceAll(preamble, recorded, shellWord(snapshot)),
+			"# don't mind this hook\ntrue && eval 'export HOOKED=1'"),
 		env: append(os.Environ(), envLoomOn+"="+d.onSocket(t), envClaudePID+"="+strconv.Itoa(os.Getpid()),
 			claudemod.EnvLaunch+"="+launch, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH")),
 	}
 }
 
 // start starts a shell on command. wait waits for its end and returns what it
-// printed before the working directory, which Claude's own `pwd -P` adds.
+// printed.
 func (s *claudeShells) start(t *testing.T, command string) (wait func() string) {
 	t.Helper()
-	cmd := exec.Command("sh", "-c", s.preamble+" && eval "+claudeQuoted(command)+" && pwd -P")
+	cmd := exec.Command("sh", "-c", s.preamble+" && eval "+claudeQuoted(command)+" && pwd -P >| "+shellWord(filepath.Join(s.dir, "cwd")))
 	cmd.Dir, cmd.Env = s.dir, s.env
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
@@ -255,8 +326,7 @@ func (s *claudeShells) start(t *testing.T, command string) (wait func() string) 
 	return func() string {
 		t.Helper()
 		require.NoError(t, cmd.Wait(), "%s%s", &out, &errOut)
-		lines := strings.SplitAfter(strings.TrimSuffix(out.String(), "\n"), "\n")
-		return strings.Join(lines[:len(lines)-1], "")
+		return out.String()
 	}
 }
 
