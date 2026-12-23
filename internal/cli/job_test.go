@@ -946,14 +946,17 @@ func TestJobRun_AnInterruptWithNoOwnerSaysSo(t *testing.T) {
 	isolateWorkspaces(t)
 	t.Setenv(claudemod.EnvLaunch, "")
 	d := serveDaemon(t, "true")
+	dir := t.TempDir()
+	t.Cleanup(func() { open(t, dir, "end") })
 	interruptWhen(t, syscall.SIGTERM, func() bool { return d.job(1).State == sched.Running })
 
-	_, errOut, err := runJob(t, "run", "-d", "nap", "--", "sleep", "1")
+	_, errOut, err := runJob(t, "run", "-d", "nap", "--", "sh", "-c", jobScript("await end"), "sh", dir)
 
 	assert.Equal(t, 143, exitCode(t, err))
 	assert.Contains(t, errOut, "loom: job 1 continues (loom job wait 1 follows it again)\n")
 	assert.NotContains(t, errOut, "a message will bring")
 	assert.NotContains(t, errOut, "no message was asked for", "a job with no owner is not asked about")
+	open(t, dir, "end")
 	v := d.waitFinished(t, 1)
 	assert.Equal(t, sched.Done, v.State, "the job ran on and finished")
 }
