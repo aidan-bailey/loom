@@ -1617,8 +1617,8 @@ func TestJobHelp_SaysWhatAnInterruptLeaves(t *testing.T) {
 // it, so every flag the bullet names must exist on both `submit` and
 // `run`. Neither file promises that builds and tests run directly, which the
 // bullet contradicts (spec §8). The bullet also tells the agent that a
-// job's message goes back to the subagent that submitted it, even after it
-// has finished (subagent job results spec §9).
+// job's message goes back to the subagent that submitted it (subagent job
+// results spec §9).
 func TestJobContext_NamesOnlyFlagsTheCommandsHave(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, session.WriteLoomContextFiles(dir, false))
@@ -1636,7 +1636,7 @@ func TestJobContext_NamesOnlyFlagsTheCommandsHave(t *testing.T) {
 		assert.Contains(t, para, `loom job submit -d "<what>" -- <cmd>`, name)
 		assert.Contains(t, para, `loom job run -d "<what>" -- <cmd>`, name)
 		assert.Contains(t, para, "subagent", name)
-		assert.Contains(t, para, "even after it has finished", name)
+		assert.Contains(t, para, "the message goes back to whoever did, a subagent included.", name)
 		flags := flagName.FindAllString(para, -1)
 		assert.ElementsMatch(t, []string{"--cpus", "--mem", "--io", "--exclusive", "--lock", "--local", "--remote", "--env", "--after"}, flags, name)
 		for _, flag := range flags {

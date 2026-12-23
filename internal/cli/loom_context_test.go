@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -15,8 +16,12 @@ import (
 // loomContextFragments are the loom-context fragments that teach
 // `loom job` ("Loom itself"), `loom session` ("Other sessions") and
 // `loom flow` ("The agent flow") to every Claude session loom launches
-// (session package, WriteLoomContextFiles).
-var loomContextFragments = []string{"../../session/loom_context_shared.md", "../../session/loom_context_sessions.md", "../../session/loom_context_flow.md"}
+// (session package, WriteLoomContextFiles), and a subagent's own.
+var loomContextFragments = []string{"../../session/loom_context_shared.md", "../../session/loom_context_sessions.md", "../../session/loom_context_flow.md", loomContextSubagent}
+
+// loomContextSubagent is the fragment only subagents get, which teaches them to
+// wait for a job.
+const loomContextSubagent = "../../session/loom_context_subagent.md"
 
 // codeSpan is one inline code span: a run between single backticks.
 var codeSpan = regexp.MustCompile("`([^`]+)`")
@@ -148,7 +153,25 @@ func (f flagRef) onAny(root *cobra.Command) bool {
 func TestLoomContext_SaysWhatStoppingAFollowerLeaves(t *testing.T) {
 	b, err := os.ReadFile("../../session/loom_context_shared.md")
 	require.NoError(t, err)
-	assert.Contains(t, string(b), "A timeout, an interrupt or stopping its background task ends the follower, never the job: `loom job wait N` follows it again, `loom job cancel N` cancels it.")
+	assert.Contains(t, string(b), "An interrupt or stopping its background task ends the follower, never the job: `loom job wait N` follows it again, `loom job cancel N` cancels it. A Bash timeout can move the follower to the background, where it goes on.")
+}
+
+// The wait a subagent is told to make ends before the Bash timeout it is told to
+// give it, which is the longest Claude Code lets a subagent's call run in the
+// foreground, and is as long as a flow wait's (waitCap).
+func TestLoomContext_ASubagentsWaitFitsItsBashCall(t *testing.T) {
+	b, err := os.ReadFile(loomContextSubagent)
+	require.NoError(t, err)
+	m := regexp.MustCompile("`loom job wait N --for (\\d+)`, with Bash's `timeout` at (\\d+)").FindSubmatch(b)
+	require.NotNil(t, m)
+	wait, err := time.ParseDuration(string(m[1]) + "s")
+	require.NoError(t, err)
+	timeout, err := time.ParseDuration(string(m[2]) + "ms")
+	require.NoError(t, err)
+	assert.Less(t, wait, timeout)
+	assert.Equal(t, waitCap, wait)
+	assert.Equal(t, 3*time.Minute, timeout)
+	assert.Contains(t, newJobWaitCmd().Long, "--for 170 with Bash's timeout at 180000")
 }
 
 // The loom context names `fix`, `publish` and `close` as the user's, spelled

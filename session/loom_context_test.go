@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -122,6 +123,39 @@ func TestSubagentContext_IsTheParentsWithoutOtherSessions(t *testing.T) {
 		assert.NotContains(t, cut, "## Other sessions", name)
 		assert.NotContains(t, cut, "loom session send", name)
 	}
+}
+
+// A subagent that ends its turn to wait has reported: its cut alone says how to
+// wait inside the turn, before the shared fragment it takes that from.
+func TestSubagentContext_SaysHowToWaitForAJob(t *testing.T) {
+	section := string(loomContextSubagentHead)
+	at := strings.Index(section, "\n## Waiting for a job\n")
+	require.GreaterOrEqual(t, at, 0)
+	section = section[at:]
+	for _, want := range []string{
+		"**Stay in your turn until the job has ended:** `loom job wait N --for 170`, with Bash's `timeout` at 180000,",
+		"**Never end your turn to wait**, neither for a job nor for a command in the background,",
+		"**A `[loom] job N` message tells you nothing new** when a wait has shown you that job's end.",
+	} {
+		assert.Contains(t, section, want)
+	}
+	for _, withFlow := range []bool{false, true} {
+		for name, head := range map[string][]byte{"worktree": loomContextWorktreeHead, "workspace": loomContextMainHead} {
+			assert.Equal(t, 1, strings.Count(string(subagentContextFile(head, withFlow)), section), name)
+			assert.NotContains(t, string(loomContextFile(head, withFlow)), "Waiting for a job", name)
+		}
+	}
+}
+
+// The shared fragment sends a subagent to its own cut, promises no agent that
+// it may end its turn, and says what a Bash timeout does to a follower.
+func TestLoomContextShared_WhoFollowsAJobAndHow(t *testing.T) {
+	shared := string(loomContextShared)
+	assert.Contains(t, shared, "- **Or follow it:** in the main conversation, `loom job run -d \"<what>\" -- <cmd>` with Bash's `run_in_background`,")
+	assert.Contains(t, shared, "the message goes back to whoever did, a subagent included. A result loom can't place")
+	assert.Contains(t, shared, "A Bash timeout can move the follower to the background, where it goes on. A subagent waits as its own context says.\n")
+	assert.NotContains(t, shared, "end its turn")
+	assert.NotContains(t, shared, "A timeout, an interrupt")
 }
 
 // Claude passes a SubagentStart hook's additionalContext inline only up to
