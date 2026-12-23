@@ -1969,6 +1969,37 @@ func TestJobRun_AfterAJobSaysThatItWasDone(t *testing.T) {
 	})
 }
 
+// The jobs before `run --after`'s own are said nearest first, and a gap ends
+// them.
+func TestJobRun_AfterAChainOfTwoSaysBoth(t *testing.T) {
+	const link = `loom: Job 2 "link" was done in \S+\. Log: \S+/2/output\.log\n`
+	for _, tc := range []struct {
+		name, first string
+		gone        bool
+	}{
+		{"both still there", `loom: Job 1 "build" was done in \S+\. Log: \S+/1/output\.log\n`, false},
+		{"the first gone", `loom: Job 1, which came before it, is no longer listed\.\n`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, dir := chainFixture(t)
+			_, _, err := runJob(t, "submit", "-d", "link", "--after", "1", "--cpus", "1", "--mem", "1", "--no-notify", "--", "true")
+			require.NoError(t, err)
+			f, release := heldFollower(t, []string{"run", "-d", "tests", "--after", "2", "--cpus", "1", "--mem", "1", "--", "sh", "-c", "exit 7"})
+			open(t, dir, "built")
+			d.waitFinished(t, 3)
+			if tc.gone {
+				d.leaves(t, 1, 2, 3)
+				d.forget(t, 1)
+			}
+			release()
+
+			f.endsWith(7)
+			assert.Regexp(t, `(?m)^`+link+tc.first, f.errOut.String())
+			assert.Equal(t, 2, strings.Count(f.errOut.String(), "loom: Job "), "%s", f.errOut)
+		})
+	}
+}
+
 func TestJobFollower_NoteAttempt(t *testing.T) {
 	f := &jobFollower{started: true}
 	assert.Empty(t, f.noteAttempt(core.JobView{ID: 7}), "the first view sets the attempt")
