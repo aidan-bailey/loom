@@ -67,12 +67,15 @@ Each change loom made to upstream, with the spec section that asks for it.
    (until 2026-12-23 loom named its implementer `task-<N>-impl`). As upstream does, it records the
    implementer's agent identity from the dispatch result and resumes that agent: here its ID, ledgered as
    `Task <N>: implementer <ID>`, with SendMessage. `fix-loop.md` resumes the last ID the ledger records for the
-   task, and falls back to a fresh implementer, ledgered the same way, where that ID can't be resumed (the
-   ledger is from another session), where upstream's fallback is for a harness that can't message a live
-   subagent. `resuming.md` has a task whose last line is that ID checked before it is dispatched again, and
+   task, and falls back to a fresh implementer, ledgered with its round
+   (`Task <N>: implementer <ID> (round <R>)`), where that ID can't be resumed (the ledger is from another
+   session), where upstream's fallback is for a harness that can't message a live subagent. `resuming.md` has a task whose last line is that ID checked before it is dispatched again, and
    where that line ends in a round it goes on with the fix loop instead. `handling-reports.md` holds that an
-   implementer which only waits for a work-queue job has not reported, and SDD opens that file for a report
-   with no status too (`Any other status, or none`), since such a report gives none.
+   implementer which only waits for a work-queue job has not reported, and that a job's message which comes to
+   the controller, or an implementer silent after its job's end, has the controller send it the result. SDD
+   opens that file for a report with no status too (`Any other status, or none`), since such a report gives
+   none: the file has the controller ask for the status, but for a report that says only that nothing has
+   changed, after which the last report stands.
 7. **SDD and executing-plans fit the compaction cut with room (spec §4.1).** SDD's "When to Use" and "The
    Process" moved whole into `references/when-to-use.md` and `references/process.md`, and executing-plans'
    "The Process" into `references/process.md`, each with a pointer where it stood; both skills are under 16,000

@@ -607,7 +607,7 @@ func TestSuperpowers_FixLoopResumesTheLedgersAgent(t *testing.T) {
 	assert.Contains(t, skill, "Ledger the implementer's agent ID from the dispatch result (`"+form+"`) — fix-loop rounds 1-3 resume this agent.")
 	assert.Contains(t, fix, "to the last agent ID the ledger records for the task.")
 	assert.Contains(t, fix, "ledgered as `"+form+" (round <R>)`")
-	assert.Contains(t, fix, "If that ID can't be resumed (the ledger is from another session), dispatch a fresh implementer carrying the brief path, the report-file path, and the findings, and ledger its ID the same way (`"+form+"`).")
+	assert.Contains(t, fix, "If that ID can't be resumed (the ledger is from another session), dispatch a fresh implementer carrying the brief path, the report-file path, and the findings, and ledger its ID with its round (`"+form+" (round <R>)`).")
 	assert.Contains(t, resuming, "A task whose last line is its implementer's ID may not have reported: read its report file and `git log` before you dispatch it again.")
 	assert.Contains(t, resuming, "When that line ends in a round (`"+form+" (round <R>)`), the task is mid-loop at that round: go on with the loop there, instead of dispatching the task again.")
 
@@ -622,12 +622,15 @@ func TestSuperpowers_FixLoopResumesTheLedgersAgent(t *testing.T) {
 
 // An implementer whose report only says that it waits for a job reports again
 // once the job's message wakes it: reviewing it or replacing it then would be
-// work on half a task. Its report gives no status, so SKILL.md opens the file
-// that says so for that too.
+// work on half a task. The message can go to the controller instead, which then
+// passes the result on. A report without a status can also come after the real
+// one, from an agent the message woke. SKILL.md opens the file that says so for
+// a report with no status too.
 func TestSuperpowers_AWaitingImplementerHasNotReported(t *testing.T) {
 	handling := unwrapped(t, "superpowers/skills/subagent-driven-development/references/handling-reports.md")
-	const waiting = "**Only waiting for a job:** An implementer that reports only that it waits for a job has not reported. Don't review its work, and don't dispatch in its place: its job's message wakes it, and it reports again. If you are a subagent yourself, wait for that job in your own turn, with `loom job wait N --for 170`, again for as long as it says that the job hasn't ended."
-	assert.Contains(t, handling, waiting+" **NEEDS_CONTEXT:**")
+	const waiting = "**Only waiting for a job:** An implementer that reports only that it waits for a job has not reported. Don't review its work, and don't dispatch in its place: its job's message wakes it, and it reports again. If you are a subagent yourself, wait for that job in your own turn, with `loom job wait N --for 170`, again for as long as it says that the job hasn't ended. If the job's message comes to you instead, or the job has ended and the implementer stays silent, send it the result with SendMessage, to the last agent ID the ledger records for the task."
+	const noStatus = "**No status:** If the report says only that nothing has changed, a job's message woke the implementer after it had reported: its last report stands, so go on from that. Otherwise ask it for its status with SendMessage, to the last agent ID the ledger records for the task, and don't review its work before it answers."
+	assert.Contains(t, handling, waiting+" "+noStatus+" **NEEDS_CONTEXT:**")
 	skill := unwrapped(t, "superpowers/skills/subagent-driven-development/SKILL.md")
 	assert.Contains(t, skill, "**Any other status, or none** (DONE_WITH_CONCERNS, NEEDS_CONTEXT, BLOCKED): read [references/handling-reports.md](references/handling-reports.md) and follow it, every time you get one.")
 }
