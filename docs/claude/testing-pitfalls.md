@@ -82,6 +82,10 @@ A queued `go test ./...` compiles each package from the files on disk when it re
 
 `assert.Contains(t, string(env), "NAME=value")` over a child's logged environment prints the whole string when it fails, and the string is the developer's shell: on 2026-11-11 a mutation check failed such an assertion and wrote a GitHub token into the session's transcript and the job's log. Parse the dump into a map and compare the variables the test names (`jobEnv`, `internal/cli/flow_agent_test.go`). A mutation check queued through `loom job` also leaves the mutant in the tree for as long as the job waits: mutate and restore inside the job's own command.
 
+## A suite under a temp dir on disk
+
+A loom session's `TMPDIR` is a directory on disk ([`session-temp-dirs.md`](session-temp-dirs.md)), and `t.TempDir()` follows it. A sync that a `/tmp` held in RAM gave for free is then a disk write: `config.AtomicWriteFile` syncs the file and its directory, about 15 ms a save on a slow disk. `internal/flowdraft`'s restart tests save tens of thousands of times; the package took 16 s under `/tmp`, 620 s on one disk and ran into the 30-minute timeout on another, until its fake wrote the state unsynced (`fakeFX.Save`). A package that turns slow only inside a session is this: the timeout's stack ends in `syscall.Fsync`, and one run with `TMPDIR=/tmp` settles it. Fix the loop's writer, not the timeout.
+
 ## What the gates won't tell you
 
 No test checks a fake against the component it stands in for, or that a guard has a positive control. Review asks those questions, and only if someone asks them on purpose.
