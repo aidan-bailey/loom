@@ -1,0 +1,150 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/core/rpc"
+	"github.com/aidan-bailey/loom/sched"
+)
+
+// sameOutage is how soon after reaching the daemon again a loss goes on with
+// the outage before it. Otherwise a daemon that takes every connection and
+// drops it would be followed for ever.
+var sameOutage = 30 * time.Second
+
+// lost notes that the connection was lost, and reports whether an outage
+// begins with it: one lost again within sameOutage goes on with the last.
+func (o *outage) lost() bool {
+	now := time.Now()
+	if !o.since.IsZero() && now.Sub(o.back) < sameOutage {
+		return false
+	}
+	*o = outage{since: now, wait: rejoinFirst}
+	return true
+}
+
+// reach gets d a new client after it lost the daemon, and closes the lost
+// one. It only dials (Dial). Join could start an old build's daemon in the
+// middle of an update, and is refused by a newer one, where the flow
+// commands re-execute themselves: a re-executed `job run` would submit its
+// job again. It ends with an *outOfReachError at the bound (rejoinFor), a
+// *rpc.MismatchError, or the context's error. Dial ends by itself, so the
+// last try can outlast the bound by its own.
+func (d *client) reach(o *outage) error {
+	cause := d.Err()
+	for {
+		pause, err := o.next(rejoinFor, time.Time{}, cause)
+		if err != nil {
+			return err
+		}
+		if err := sleep(d.ctx, pause); err != nil {
+			return err
+		}
+		rc, err := dial(d.ctx)
+		var mismatch *rpc.MismatchError
+		switch {
+		case err == nil:
+			d.events() // the last notices of the lost connection
+			d.Close()
+			d.Client, o.back = rc, time.Now()
+			return nil
+		case d.ctx.Err() != nil:
+			return d.ctx.Err()
+		case errors.As(err, &mismatch):
+			return err
+		}
+		cause = err
+	}
+}
+
+// dial is Dial, given up when ctx ends (its error): it can take 20 s to
+// learn that a daemon doesn't answer. A client that comes after that is
+// closed.
+func dial(ctx context.Context) (*rpc.Client, error) {
+	type answer struct {
+		rc  *rpc.Client
+		err error
+	}
+	connect, got := Dial, make(chan answer)
+	go func() {
+		rc, err := connect()
+		select {
+		case got <- answer{rc, err}:
+		case <-ctx.Done():
+			if err == nil {
+				rc.Close()
+			}
+		}
+	}()
+	select {
+	case a := <-got:
+		return a.rc, a.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// lostDaemonError is the error of a follower that lost the daemon and stopped
+// trying to reach it: the job goes on without it. err is the loss itself, or
+// why reach gave up.
+type lostDaemonError struct {
+	id  sched.JobID
+	err error
+}
+
+func (e *lostDaemonError) Error() string {
+	var (
+		away     *outOfReachError
+		mismatch *rpc.MismatchError
+	)
+	switch {
+	case errors.As(e.err, &away):
+		return fmt.Sprintf("%v; %s", away, followAgain(e.id))
+	case errors.As(e.err, &mismatch):
+		return fmt.Sprintf("the loom daemon that runs now can't talk to this loom (%v); job %d may still be running: loom job wait %d, run again, follows it",
+			mismatch, e.id, e.id)
+	}
+	return fmt.Sprintf("lost the loom daemon: %v; %s", e.err, followAgain(e.id))
+}
+
+func (e *lostDaemonError) Unwrap() error { return e.err }
+
+// followAgain says of a job no longer followed that it goes on, and how to
+// follow it again.
+func followAgain(id sched.JobID) string {
+	return fmt.Sprintf("job %d may still be running (loom job wait %d follows it again)", id, id)
+}
+
+// runAcrossOutages is run, carried on over each daemon that comes back after
+// a loss: the follower keeps what it has seen and its place in the log, and
+// nothing in it submits. It says on stderr when an outage begins and when it
+// ends. Stopped before the job's end it returns a *lostDaemonError, or the
+// error of the command's context.
+func (f *jobFollower) runAcrossOutages() (core.JobView, error) {
+	var o outage
+	for {
+		v, err := f.run()
+		var lost *lostDaemonError
+		if !errors.As(err, &lost) || Dial == nil {
+			return v, err
+		}
+		began := o.lost()
+		if began {
+			f.d.say("lost the loom daemon (%v); trying for up to %v to follow job %d again", lost.err, rejoinFor, f.id)
+		}
+		if err := f.d.reach(&o); err != nil {
+			if f.d.ctx.Err() != nil {
+				return v, f.d.ctx.Err()
+			}
+			return v, &lostDaemonError{id: f.id, err: err}
+		}
+		f.rejoined = true
+		if began {
+			f.d.say("reached the loom daemon again after %s; following job %d", rounded(time.Since(o.since)), f.id)
+		}
+	}
+}

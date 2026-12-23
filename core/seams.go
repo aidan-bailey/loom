@@ -2,6 +2,7 @@ package core
 
 import (
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/aidan-bailey/loom/account"
@@ -444,6 +445,26 @@ func (l *Loop) IdleWorkersForTest() []string {
 	var ids []string
 	l.do(func(m *Model) { ids = m.idleWorkers(time.Now()) })
 	return ids
+}
+
+// RequeueJobForTest kills running job id for its next attempt, as the ladder
+// does where memory runs short (applyLadder), with a SIGKILL of its group in
+// place of its scope's cgroup.kill, which a test has not: the next pass
+// settles it and requeues it, with why as its reason. It reports false,
+// having done nothing, while id is not running or its process isn't known.
+func (l *Loop) RequeueJobForTest(id sched.JobID, why string) bool {
+	return get(l, func(m *Model) bool {
+		i := m.queue.index(id)
+		if i < 0 {
+			return false
+		}
+		rec := &m.queue.store.Jobs[i]
+		if rec.State != sched.Running || rec.PID == 0 {
+			return false
+		}
+		rec.Requeue = why
+		return sched.SignalGroup(rec.PID, syscall.SIGKILL) == nil
+	})
 }
 
 // SelectedForTest returns the instances the probe refreshes the full diff

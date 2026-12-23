@@ -489,7 +489,7 @@ type ExitError struct {
 func (e *ExitError) Error() string { return e.Msg }
 
 // exitNotRun is the exit code of a follower whose job was lost, could not
-// start or was cancelled, or that can't go on (it lost the daemon, found it did
-// not know the job or never heard of it, or could not read the output), and of
-// `run` when it submitted nothing: it saw no exit of the job's own.
+// start or was cancelled, or that can't go on (the daemon stayed away, did
+// not know the job or never reported it, or the output could not be read),
+// and of `run` when it submitted nothing: it saw no exit of the job's own.
 const exitNotRun = 125

@@ -429,13 +429,19 @@ func exitCode(t *testing.T, err error) int {
 // delivers sig once d serves a job, and restores it when the test ends.
 func interruptWhenAJobExists(t *testing.T, d *testDaemon, sig os.Signal) {
 	t.Helper()
+	interruptWhen(t, sig, func() bool { return len(d.jobs()) > 0 })
+}
+
+// interruptWhen is interruptWhenAJobExists for the moment ready holds.
+func interruptWhen(t *testing.T, sig os.Signal, ready func() bool) {
+	t.Helper()
 	sigs := make(chan os.Signal, 1)
 	orig := notifySignals
 	notifySignals = func() (<-chan os.Signal, func()) { return sigs, func() {} }
 	t.Cleanup(func() { notifySignals = orig })
 	go func() {
 		for {
-			if len(d.jobs()) > 0 {
+			if ready() {
 				sigs <- sig
 				return
 			}
@@ -786,20 +792,18 @@ func TestJobWait_AnUnreadableLogExits125(t *testing.T) {
 	})
 }
 
-// queueBlind is a connection to the daemon that drops the queue's views
-// (QueueChanged), so its client never sees a job, and passes every other frame
-// whole. With cutAtReply it delivers the frames up to the first Reply event,
-// then reads as closed: the daemon is lost the moment the submit's answer
-// lands, before the job's view has (the Reply can come first, as awaitJob
-// allows). The wire is one JSON frame per line.
-type queueBlind struct {
+// frameEdit is a connection to the daemon whose client reads each frame as
+// edit makes it, dropped where edit returns none, until edit says to cut: the
+// client reads that frame, then a closed connection. The wire is one JSON
+// frame per line.
+type frameEdit struct {
 	io.ReadWriteCloser
-	cutAtReply bool
-	in, out    []byte // what was read short of a whole frame; frames to deliver
-	cut        bool
+	edit    func(frame []byte) (edited []byte, cut bool)
+	in, out []byte // what was read short of a whole frame; frames to deliver
+	cut     bool
 }
 
-func (c *queueBlind) Read(p []byte) (int, error) {
+func (c *frameEdit) Read(p []byte) (int, error) {
 	for len(c.out) == 0 {
 		if c.cut {
 			c.ReadWriteCloser.Close()
@@ -813,13 +817,10 @@ func (c *queueBlind) Read(p []byte) (int, error) {
 			if end < 0 {
 				break
 			}
-			frame := c.in[:end+1]
+			var edited []byte
+			edited, c.cut = c.edit(c.in[:end+1])
+			c.out = append(c.out, edited...)
 			c.in = c.in[end+1:]
-			if bytes.Contains(frame, []byte(`"event":"QueueChanged"`)) {
-				continue
-			}
-			c.out = append(c.out, frame...)
-			c.cut = c.cutAtReply && bytes.Contains(frame, []byte(`"event":"Reply"`))
 		}
 		if err != nil && len(c.out) == 0 {
 			return 0, err
@@ -828,6 +829,24 @@ func (c *queueBlind) Read(p []byte) (int, error) {
 	n := copy(p, c.out)
 	c.out = c.out[n:]
 	return n, nil
+}
+
+// isEvent reports whether frame carries the event named name.
+func isEvent(frame []byte, name string) bool {
+	return bytes.Contains(frame, []byte(`"event":"`+name+`"`))
+}
+
+// queueBlind is a connection that drops the queue's views (QueueChanged), so
+// its client never sees a job. With cutAtReply the daemon is lost the moment
+// the submit's answer lands, before the job's view has (the Reply can come
+// first, as awaitJob allows).
+func queueBlind(nc io.ReadWriteCloser, cutAtReply bool) io.ReadWriteCloser {
+	return &frameEdit{ReadWriteCloser: nc, edit: func(frame []byte) ([]byte, bool) {
+		if isEvent(frame, "QueueChanged") {
+			return nil, false
+		}
+		return frame, cutAtReply && isEvent(frame, "Reply")
+	}}
 }
 
 // `run` whose job the daemon accepted but never reported (the queue's views
@@ -842,7 +861,7 @@ func TestJobRun_AJobTheDaemonNeverReportsExits125(t *testing.T) {
 	Join = func() (*rpc.Client, error) {
 		a, b := net.Pipe()
 		d.srv.Serve(a)
-		return rpc.Dial(&queueBlind{ReadWriteCloser: b})
+		return rpc.Dial(queueBlind(b, false))
 	}
 	defer func(w time.Duration) { jobWait = w }(jobWait)
 	jobWait = 50 * time.Millisecond
@@ -855,22 +874,22 @@ func TestJobRun_AJobTheDaemonNeverReportsExits125(t *testing.T) {
 }
 
 // `run` that loses the daemon after it accepted the job, before the job's
-// view arrives (awaitJob), says the job may still be running and exits 125.
+// view arrives (awaitJob), and never reaches it again, says the job may still
+// be running and exits 125.
 func TestJobRun_LosingTheDaemonBeforeTheJobsViewSaysTheJobContinues(t *testing.T) {
 	isolateWorkspaces(t)
 	t.Setenv(claudemod.EnvLaunch, "")
 	d := serveDaemon(t, "true")
-	t.Cleanup(func(j func() (*rpc.Client, error)) func() { return func() { Join = j } }(Join))
-	Join = func() (*rpc.Client, error) {
-		a, b := net.Pipe()
-		d.srv.Serve(a)
-		return rpc.Dial(&queueBlind{ReadWriteCloser: b, cutAtReply: true})
-	}
+	r := restartableDaemon(t, d)
+	r.joinThrough = func(nc io.ReadWriteCloser) io.ReadWriteCloser { return queueBlind(nc, true) }
+	r.dialErr = errors.New("dial: no loom daemon listens")
+	cutRejoinFor(t, 300*time.Millisecond)
 
 	_, errOut, err := runJob(t, "run", "-d", "quick", "--", "true")
 
 	assert.Equal(t, 125, exitCode(t, err))
-	assert.Equal(t, "loom: lost the daemon; job 1 may still be running (loom job wait 1 follows it again)\n", errOut)
+	assert.Regexp(t, `^loom: lost the loom daemon \(rpc: connection to the model lost: .+\); trying for up to 300ms to follow job 1 again\n`+
+		`loom: the loom daemon has been out of reach for 300ms: .+; job 1 may still be running \(loom job wait 1 follows it again\)\n$`, errOut)
 	d.waitFinished(t, 1) // the job went on without the follower
 }
 
@@ -893,9 +912,9 @@ func TestJobRun_AnInterruptWithNoOwnerSaysSo(t *testing.T) {
 	assert.Equal(t, sched.Done, v.State, "the job ran on and finished")
 }
 
-// Losing the daemon under a follower says the job may still be running and
-// how to follow it again, and ends it with 125: the job's own exit code is
-// not known.
+// Losing the daemon for good under a follower says the job may still be
+// running and how to follow it again, and ends it with 125: the job's own
+// exit code is not known.
 func TestJobWait_LosingTheDaemonSaysTheJobContinues(t *testing.T) {
 	isolateWorkspaces(t)
 	pinCaps(t)
@@ -904,27 +923,18 @@ func TestJobWait_LosingTheDaemonSaysTheJobContinues(t *testing.T) {
 	_, _, err := runJob(t, "submit", "-d", "nap", "--no-notify", "--", "sh", "-c", "echo up; sleep 2")
 	require.NoError(t, err)
 	d.waitLog(t, 1, "up")
-	// Close the server only once the follower has connected (and so holds the
+	// The daemon goes only once the follower has connected (and so holds the
 	// running job in its replica), not after a guessed delay.
-	dial := Join
-	connected := make(chan struct{})
-	Join = func() (*rpc.Client, error) {
-		c, err := dial()
-		if err == nil {
-			close(connected)
-		}
-		return c, err
-	}
-	t.Cleanup(func() { Join = dial })
-	go func() {
-		<-connected
-		d.srv.Close()
-	}()
+	r := restartableDaemon(t, d)
+	cutRejoinFor(t, 300*time.Millisecond)
+	stopped := r.stopOnJoin(t, nil)
 
 	_, errOut, err := runJob(t, "wait", "1")
+	<-stopped
 
 	assert.Equal(t, 125, exitCode(t, err))
-	assert.Equal(t, "loom: sized 4c/6G (default)\nloom: lost the daemon; job 1 may still be running (loom job wait 1 follows it again)\n", errOut)
+	assert.Regexp(t, `^loom: sized 4c/6G \(default\)\nloom: lost the loom daemon \(.+\); trying for up to 300ms to follow job 1 again\n`+
+		`loom: the loom daemon has been out of reach for 300ms: .+; job 1 may still be running \(loom job wait 1 follows it again\)\n$`, errOut)
 }
 
 // An interrupt that lands after the job ended reports its outcome, not that
@@ -983,7 +993,7 @@ func TestJobRun_AnInterruptAsksForAMessageWhenTheJobHasAnOwner(t *testing.T) {
 	require.NoError(t, d.loop.ModHello(launch, core.ModHello{Mod: 1}))
 	carried := playMod(t, d.loop, launch, "", "")
 	t.Setenv(claudemod.EnvLaunch, launch)
-	interruptWhenAJobExists(t, d, syscall.SIGTERM)
+	interruptWhen(t, syscall.SIGTERM, func() bool { return d.job(1).State == sched.Running })
 
 	_, errOut, err := runJob(t, "run", "-d", "nap", "--", "sleep", "2")
 

@@ -137,17 +137,25 @@ func (d *client) say(format string, a ...any) {
 
 // jobFollower follows one job: it copies the job's log as it grows and,
 // unless quiet, says on stderr where the job stands in the queue and when it
-// starts.
+// starts. It lives as long as its command: a daemon lost and reached again
+// (runAcrossOutages) changes only d's client.
 type jobFollower struct {
-	d       *client
-	id      sched.JobID
-	log     jobOutput // the job's output, with the place reached in it
-	quiet   bool
-	queued  bool
-	started bool
-	sized   bool
-	overdue bool
-	last    string
+	d  *client
+	id sched.JobID
+	// log is the job's output, with the place reached in it.
+	log   jobOutput
+	quiet bool
+	// sub is the submission of `run`, until the first view of its job has
+	// come and shown its locks (firstView); nil for a job the command did not
+	// submit.
+	sub *sched.Submit
+	// rejoined says that the daemon was lost and reached again.
+	rejoined bool
+	queued   bool
+	started  bool
+	sized    bool
+	overdue  bool
+	last     string
 	// The attempt it follows (cgroup spec §8.4) and the rung it last saw.
 	attempt     int
 	attemptSeen bool
@@ -242,31 +250,59 @@ type noJobError struct{ id sched.JobID }
 
 func (e *noJobError) Error() string { return fmt.Sprintf("there is no job %d", e.id) }
 
-// lostDaemonError is the error of a follower that lost the daemon: the job
-// goes on without it.
-type lostDaemonError struct {
-	id  sched.JobID
-	err error
+// notListed is what a follower makes of a job the daemon doesn't list,
+// whichever command follows it.
+func (f *jobFollower) notListed() (core.JobView, error) {
+	return core.JobView{}, &noJobError{id: f.id}
 }
 
-func (e *lostDaemonError) Error() string {
-	return fmt.Sprintf("job %d continues (loom job wait %d follows it again): lost the loom daemon: %v", e.id, e.id, e.err)
+// firstView waits for the first view of the job `run` submitted, and refuses
+// a daemon that ignored its locks (refuseIgnoredLocks, as an *ExitError). The
+// Reply to a submission can come before the view, but a daemon reached again
+// has already sent all its jobs.
+func (f *jobFollower) firstView() error {
+	if !f.rejoined {
+		if _, err := f.d.awaitJob(f.id); err != nil && f.d.Err() == nil {
+			return fmt.Errorf("job %d was submitted, but %w", f.id, err)
+		}
+	}
+	v, ok := jobOf(f.d.Queue(), f.id)
+	if !ok || f.d.Err() != nil {
+		return nil // run says why; the next connection's view is checked
+	}
+	sub := *f.sub
+	f.sub = nil
+	if err := f.d.refuseIgnoredLocks(sub, v); err != nil {
+		return &ExitError{Code: exitNotRun, Msg: "loom: " + err.Error()}
+	}
+	return nil
 }
 
-func (e *lostDaemonError) Unwrap() error { return e.err }
-
-// run follows the job until it has ended (its last view, with the log copied
-// whole) or the command's context ends (that context's error, with the last
-// view). A job the daemon does not hold is a *noJobError, and a lost daemon a
-// *lostDaemonError: the job goes on without it.
+// run follows the job on one connection until it has ended (its last view,
+// with the log copied whole) or the command's context ends (that context's
+// error, with the last view). A job the daemon does not list is notListed's,
+// and a lost daemon a *lostDaemonError: the job goes on without it.
 func (f *jobFollower) run() (core.JobView, error) {
+	if f.sub != nil {
+		if err := f.firstView(); err != nil {
+			return core.JobView{}, err
+		}
+	}
 	tick := time.NewTicker(logPoll)
 	defer tick.Stop()
 	for {
 		f.d.events()
 		v, ok := jobOf(f.d.Queue(), f.id)
 		if !ok {
-			return v, &noJobError{id: f.id}
+			if err := f.d.Err(); err != nil {
+				return v, &lostDaemonError{id: f.id, err: err}
+			}
+			return f.notListed()
+		}
+		// An interrupt is answered before more output goes out: a closed pipe
+		// would end the command first. A job seen ended has its own end.
+		if err := f.d.ctx.Err(); err != nil && !v.State.Finished() {
+			return v, err
 		}
 		if line := f.noteAttempt(v); line != "" {
 			if err := f.log.nextAttempt(); err != nil {
@@ -286,9 +322,6 @@ func (f *jobFollower) run() (core.JobView, error) {
 		}
 		if err := f.d.Err(); err != nil {
 			return v, &lostDaemonError{id: f.id, err: err}
-		}
-		if err := f.d.ctx.Err(); err != nil {
-			return v, err
 		}
 		select {
 		case <-f.d.Wakes():
@@ -347,27 +380,32 @@ func (f *jobFollower) report(v core.JobView) {
 
 // follow follows job id to its end, with its output on out, then writes the
 // outcome and returns the exit code it asks for (an *ExitError, or nil for
-// exit 0). A job the daemon does not know, a lost daemon or an output.log
-// that can't be read ends the command with exitNotRun and a line on stderr
-// that says which: with how to follow the job again while it may still run
-// (lostDaemon, mayStillRun), and with how it ended once it was seen ended.
-// An interrupt (signalled names it) leaves the job running and ends the
-// command (interrupted). queuedHere is true for a job this command queued,
-// so its start is reported even when it never waited.
-func (d *client) follow(out io.Writer, id sched.JobID, signalled func() os.Signal, queuedHere bool) error {
-	f := &jobFollower{d: d, id: id, log: jobOutput{out: out}, queued: queuedHere}
+// exit 0). A daemon lost on the way is waited for (runAcrossOutages). A job
+// the daemon does not know, a daemon that stays away or an output.log that
+// can't be read ends the command with exitNotRun and a line on stderr that
+// says which: with how to follow the job again while it may still run
+// (mayStillRun), and with how it ended once it was seen ended. An interrupt
+// (signalled names it) leaves the job running and ends the command
+// (interrupted). sub is the submission of a job this command queued, so its
+// start is reported even when it never waited; nil for any other.
+func (d *client) follow(out io.Writer, id sched.JobID, signalled func() os.Signal, sub *sched.Submit) error {
+	f := &jobFollower{d: d, id: id, log: jobOutput{out: out}, sub: sub, queued: sub != nil}
 	defer f.log.close()
-	v, err := f.run()
+	v, err := f.runAcrossOutages()
 	var (
 		noJob *noJobError
 		lost  *lostDaemonError
+		exit  *ExitError
 	)
 	switch {
+	case errors.As(err, &exit): // refuseIgnoredLocks
+		return exit
 	case errors.As(err, &noJob):
 		d.say("%v", noJob)
 		return &ExitError{Code: exitNotRun}
 	case errors.As(err, &lost):
-		return d.lostDaemon(id)
+		d.say("%v", lost)
+		return &ExitError{Code: exitNotRun}
 	case err == nil:
 		line, code := jobOutcome(v)
 		d.say("%s", line)
@@ -378,10 +416,10 @@ func (d *client) follow(out io.Writer, id sched.JobID, signalled func() os.Signa
 	case errors.Is(err, context.Canceled):
 		return d.interrupted(id, signalled())
 	}
-	// What is left is a log that can't be read (jobOutput's errors). The view
-	// was read before the log, so a job it shows ended is not running: the
-	// line says how it ended. The exit is exitNotRun all the same, since its
-	// output was not passed on.
+	// What is left is a job the daemon never reported (firstView) or a log
+	// that can't be read (jobOutput's errors). The view was read before the
+	// log, so a job it shows ended is not running: the line says how it ended.
+	// The exit is exitNotRun all the same, since its output was not passed on.
 	if v.State.Finished() {
 		line, _ := jobOutcome(v)
 		d.say("%v; %s", err, line)
@@ -390,18 +428,11 @@ func (d *client) follow(out io.Writer, id sched.JobID, signalled func() os.Signa
 	return d.mayStillRun(id, err.Error())
 }
 
-// lostDaemon ends a command that lost the daemon while job id was submitted:
-// it says so on stderr, with how to follow the job again, and exits with
-// exitNotRun. The job goes on without the daemon.
-func (d *client) lostDaemon(id sched.JobID) error {
-	return d.mayStillRun(id, "lost the daemon")
-}
-
 // mayStillRun ends a follower that can't go on though job id was submitted:
 // it says why (the line's start) and how to follow the job again, and exits
 // with exitNotRun, since it saw no exit of the job's own. The job goes on.
 func (d *client) mayStillRun(id sched.JobID, why string) error {
-	d.say("%s; job %d may still be running (loom job wait %d follows it again)", why, id, id)
+	d.say("%s; %s", why, followAgain(id))
 	return &ExitError{Code: exitNotRun}
 }
 
@@ -428,7 +459,8 @@ func submitFailure(err error) error {
 // cancelled by it. A job that has an owner and has not ended gets a message
 // asked for (the follower's job was submitted without one), and the line says
 // so only when the daemon took the request; otherwise it says how to follow
-// the job again. The exit code is the signal's.
+// the job again. With the daemon away there is nobody to ask. The exit code
+// is the signal's.
 func (d *client) interrupted(id sched.JobID, sig os.Signal) error {
 	d.events() // writes the daemon's pending notices before the outcome line
 	v, _ := jobOf(d.Queue(), id)
@@ -436,6 +468,8 @@ func (d *client) interrupted(id sched.JobID, sig os.Signal) error {
 	case v.State.Finished():
 		line, _ := jobOutcome(v)
 		d.say("%s", line)
+	case d.Err() != nil:
+		d.say("job %d may still be running; no message was asked for: the loom daemon is away (loom job wait %d follows it again)", id, id)
 	case v.Owner != 0 && d.askForMessage(id):
 		d.say("%s", continuesLine(v))
 	default:
@@ -494,7 +528,7 @@ func newJobRunCmd() *cobra.Command {
 		Long: "Queues the command and follows it: its output goes to stdout, where it stands in the queue to stderr, " +
 			"and the command exits with the job's exit code: the job's own; 128 plus N for a job killed by signal N; " +
 			"125 for a job that was lost, could not start or was cancelled, when the follower can't go on " +
-			"(it lost the daemon, the daemon does not know the job or never reported it, or the output can't be read), " +
+			"(the daemon stayed away for 10 minutes, does not know the job or never reported it, or the output can't be read), " +
 			"and when nothing was submitted; 130, 143 or 129 when an interrupt ends the follower. " +
 			"No message is sent when the job ends. An interrupt (Ctrl-C, a Bash timeout) leaves the job running: " +
 			"when it belongs to a session, that session is sent a message with its result.",
@@ -521,20 +555,7 @@ func newJobRunCmd() *cobra.Command {
 				case err != nil:
 					return submitFailure(err)
 				}
-				v, err := d.awaitJob(id)
-				if err != nil {
-					if errors.Is(err, context.Canceled) {
-						return d.interrupted(id, signalled())
-					}
-					if d.Err() != nil {
-						return d.lostDaemon(id)
-					}
-					return d.mayStillRun(id, fmt.Sprintf("job %d was submitted, but %v", id, err))
-				}
-				if err := d.refuseIgnoredLocks(sub, v); err != nil {
-					return &ExitError{Code: exitNotRun, Msg: "loom: " + err.Error()}
-				}
-				return d.follow(c.OutOrStdout(), id, signalled, true)
+				return d.follow(c.OutOrStdout(), id, signalled, &sub)
 			})
 			// A join that failed sent nothing.
 			var join *joinError
@@ -555,7 +576,7 @@ func newJobWaitCmd() *cobra.Command {
 		Long: "Follows a queued, running or finished job as `run` does: its output goes to stdout, its progress to stderr, " +
 			"and the exit code is the job's own; 128 plus N for a job killed by signal N; " +
 			"125 for a job that was lost, could not start or was cancelled, and when the follower can't go on " +
-			"(it lost the daemon, the daemon does not know the job, or the output can't be read); " +
+			"(the daemon stayed away for 10 minutes or does not know the job, or the output can't be read); " +
 			"130, 143 or 129 when an interrupt ends the follower, which leaves the job running.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -569,9 +590,15 @@ func newJobWaitCmd() *cobra.Command {
 			ctx, signalled, stop := interruptible(c.Context())
 			defer stop()
 			c.SetContext(ctx)
-			return withDaemon(c, func(d *client) error {
-				return d.follow(c.OutOrStdout(), id, signalled, false)
+			err = withDaemon(c, func(d *client) error {
+				return d.follow(c.OutOrStdout(), id, signalled, nil)
 			})
+			// Exit 1 would read as the job's own.
+			var join *joinError
+			if errors.As(err, &join) {
+				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom: job %d was not followed: %v; loom job wait %d tries again", id, join, id)}
+			}
+			return err
 		},
 	}
 }
@@ -616,17 +643,19 @@ func newJobLogsCmd() *cobra.Command {
 }
 
 // logs prints job id's output (the last tail lines of it, or all with nil)
-// and, with follow, goes on printing until the job ends.
+// and, with follow, goes on printing until the job ends, over a lost daemon
+// too (runAcrossOutages).
 func (d *client) logs(out io.Writer, id sched.JobID, tail *int, follow bool) error {
 	f := &jobFollower{d: d, id: id, log: jobOutput{out: out, tail: tail}, quiet: true}
 	defer f.log.close()
 	if follow {
-		_, err := f.run()
+		_, err := f.runAcrossOutages()
 		return err
 	}
 	v, ok := jobOf(d.Queue(), id)
 	if !ok {
-		return &noJobError{id: id}
+		_, err := f.notListed()
+		return err
 	}
 	return f.log.copy(v.LogPath)
 }

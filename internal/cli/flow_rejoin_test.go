@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -21,15 +22,27 @@ import (
 
 // restartable lets a test stop the daemon under the commands it serves and
 // start it again, as a restart to deploy a build does: the model, and so
-// its jobs, carry on, while stop drops every connection Join made and Join
-// fails until start. The test's own client (testDaemon.client) stays up.
+// its jobs, carry on, while stop drops every connection Join and Dial made
+// and both fail until start. The test's own client (testDaemon.client) stays
+// up.
 type restartable struct {
 	d       *testDaemon
 	mu      sync.Mutex
 	conns   []net.Conn
 	down    bool
 	joins   chan struct{} // a value for each Join that connected
-	refused chan struct{} // a value for each Join the stopped daemon refused
+	refused chan struct{} // a value for each Join or Dial the stopped daemon refused
+	// joinCalls and dialCalls count the calls, refused ones included; open is
+	// the clients made and not closed yet.
+	joinCalls, dialCalls, open int
+	// drops is how many of the next Dials lose the daemon as soon as they
+	// have connected.
+	drops int
+	// dialErr, when set, is what every Dial answers.
+	dialErr error
+	// joinThrough and dialThrough, when set, put a connection of the test's
+	// between the client and the daemon.
+	joinThrough, dialThrough func(io.ReadWriteCloser) io.ReadWriteCloser
 }
 
 // restartableDaemon makes d restartable from here on, with rejoin's backoff
@@ -37,41 +50,103 @@ type restartable struct {
 func restartableDaemon(t *testing.T, d *testDaemon) *restartable {
 	t.Helper()
 	r := &restartable{d: d, joins: make(chan struct{}, 64), refused: make(chan struct{}, 64)}
-	old := Join
+	oldJoin, oldDial := Join, Dial
 	Join = func() (*rpc.Client, error) {
 		r.mu.Lock()
-		if r.down {
-			r.mu.Unlock()
-			select { // a full channel already says it
-			case r.refused <- struct{}{}:
-			default:
-			}
-			return nil, errors.New("dial: no loom daemon listens (the test stopped it)")
-		}
-		a, b := net.Pipe()
-		r.conns = append(r.conns, a)
+		r.joinCalls++
+		through := r.joinThrough
 		r.mu.Unlock()
-		d.srv.Serve(a)
-		c, err := rpc.Dial(b)
+		c, err := r.connect(through)
 		if err == nil {
 			r.joins <- struct{}{}
 		}
 		return c, err
 	}
+	Dial = func() (*rpc.Client, error) {
+		r.mu.Lock()
+		r.dialCalls++
+		through, err := r.dialThrough, r.dialErr
+		drop := !r.down && r.drops > 0
+		if drop {
+			r.drops--
+		}
+		r.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		c, err := r.connect(through)
+		if err == nil && drop {
+			r.drop()
+		}
+		return c, err
+	}
 	first, most := rejoinFirst, rejoinMax
 	rejoinFirst, rejoinMax = 10*time.Millisecond, 40*time.Millisecond
-	t.Cleanup(func() { Join, rejoinFirst, rejoinMax = old, first, most })
+	t.Cleanup(func() { Join, Dial, rejoinFirst, rejoinMax = oldJoin, oldDial, first, most })
 	return r
 }
 
-func (r *restartable) stop() {
+// connect is one connection to the daemon, or its refusal while it is down.
+func (r *restartable) connect(through func(io.ReadWriteCloser) io.ReadWriteCloser) (*rpc.Client, error) {
+	r.mu.Lock()
+	if r.down {
+		r.mu.Unlock()
+		select { // a full channel already says it
+		case r.refused <- struct{}{}:
+		default:
+		}
+		return nil, errors.New("dial: no loom daemon listens (the test stopped it)")
+	}
+	a, b := net.Pipe()
+	r.conns = append(r.conns, a)
+	r.open++
+	r.mu.Unlock()
+	r.d.srv.Serve(a)
+	var nc io.ReadWriteCloser = &closeCounted{ReadWriteCloser: b, closed: func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.open--
+	}}
+	if through != nil {
+		nc = through(nc)
+	}
+	return rpc.Dial(nc)
+}
+
+// closeCounted is a connection that calls closed once, when it is closed.
+type closeCounted struct {
+	io.ReadWriteCloser
+	once   sync.Once
+	closed func()
+}
+
+func (c *closeCounted) Close() error {
+	c.once.Do(c.closed)
+	return c.ReadWriteCloser.Close()
+}
+
+// counts are the calls of Join and Dial so far, and the clients still open.
+func (r *restartable) counts() (joins, dials, open int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.down = true
+	return r.joinCalls, r.dialCalls, r.open
+}
+
+// drop loses every connection and leaves the daemon up.
+func (r *restartable) drop() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	for _, c := range r.conns {
 		c.Close()
 	}
 	r.conns = nil
+}
+
+func (r *restartable) stop() {
+	r.mu.Lock()
+	r.down = true
+	r.mu.Unlock()
+	r.drop()
 }
 
 func (r *restartable) start() {
@@ -101,6 +176,14 @@ func (r *restartable) stopOnJoin(t *testing.T, then func()) <-chan struct{} {
 		}
 	}()
 	return done
+}
+
+// cutRejoinFor cuts the bound of an outage until the test ends.
+func cutRejoinFor(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := rejoinFor
+	rejoinFor = d
+	t.Cleanup(func() { rejoinFor = old })
 }
 
 // setRunStatus rewrites run id's state with status, as an engine does.
