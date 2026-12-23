@@ -8,6 +8,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/aidan-bailey/loom/internal/testenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -251,4 +252,11 @@ func TestSameTools(t *testing.T) {
 	dir = written()
 	require.NoError(t, os.Remove(filepath.Join(dir, "lib", "flowconf.py")))
 	assert.False(t, SameTools(dir), "a missing script")
+}
+
+// testenv.IsolateLoomDirs clears a flow's marks by name: the names must be
+// these.
+func TestFlowEnvNamesMatchTestenv(t *testing.T) {
+	assert.Equal(t, EnvAgent, testenv.EnvFlowAgent)
+	assert.Equal(t, EnvRun, testenv.EnvFlowRun)
 }

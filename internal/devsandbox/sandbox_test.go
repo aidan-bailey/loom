@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session/claudemod"
 	"github.com/stretchr/testify/assert"
@@ -132,12 +133,14 @@ func TestEnviron_DropsTheHostLaunchsLinks(t *testing.T) {
 	t.Setenv(claudemod.EnvSocket, "/run/host-mod.sock")
 	t.Setenv(claudemod.EnvLaunch, "hostlaunch")
 	t.Setenv(sched.EnvJob, "42")
+	t.Setenv(flow.EnvAgent, "verifier")
+	t.Setenv(flow.EnvRun, "7")
 	t.Setenv(config.EnvDaemonChild, "1")
 	sb := &Sandbox{Name: "demo", Dir: t.TempDir()}
 	env := sb.Environ()
 	for _, kv := range env {
 		name, _, _ := strings.Cut(kv, "=")
-		assert.NotContains(t, []string{claudemod.EnvSocket, claudemod.EnvLaunch, sched.EnvJob, config.EnvDaemonChild}, name, kv)
+		assert.NotContains(t, []string{claudemod.EnvSocket, claudemod.EnvLaunch, sched.EnvJob, flow.EnvAgent, flow.EnvRun, config.EnvDaemonChild}, name, kv)
 	}
 	assert.Contains(t, env, "PATH="+os.Getenv("PATH"), "the rest of the host's environment passes")
 	assert.Contains(t, env, config.EnvGlobalDir+"="+sb.GlobalDir(), "and the overlay")
