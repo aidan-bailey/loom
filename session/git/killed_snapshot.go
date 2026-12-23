@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 )
@@ -145,7 +144,7 @@ func (k *keeper) snapshot(head string, nested *nestedCheck) (string, error) {
 		return "", fmt.Errorf("write its changed files: %w", err)
 	}
 	// What was untracked shows only now, a new repository as a gitlink.
-	if err := nested.inIndex(nested.outer, env); err != nil {
+	if err := nested.inIndex(nested.root, env); err != nil {
 		return "", err
 	}
 	if tree == headTree && indexTree == headTree {
@@ -241,10 +240,8 @@ func (k *keeper) seedIndex(index string) error {
 // is there. A question git can't answer is an error too.
 type nestedCheck struct {
 	k *keeper
-	// root is the worktree, resolved, as every path here is, and outer the
-	// same as the repository that others are nested in.
-	root  string
-	outer *outerRepo
+	// root is the worktree, resolved, as every path here is.
+	root string
 	// others are the repository's other worktrees under root. They are
 	// judged by their own rule: their branches outlive the kill.
 	others map[string]bool
@@ -261,11 +258,6 @@ func (k *keeper) checkNested(head, tip string) (*nestedCheck, error) {
 		k: k, root: resolvedPath(k.g.worktreePath),
 		others: map[string]bool{}, checked: map[string]bool{}, gitDirs: map[string]bool{},
 	}
-	gitDir, err := worktreeGitDir(k.g.worktreePath, k.g.runner)
-	if err != nil {
-		return nil, err
-	}
-	c.outer = c.checkout(c.root, gitDir)
 	trees, err := k.worktrees()
 	if err != nil {
 		return nil, err
@@ -283,20 +275,14 @@ func (k *keeper) checkNested(head, tip string) (*nestedCheck, error) {
 			return nil, err
 		}
 	}
-	if err := c.inside(c.outer, head != ""); err != nil {
+	if err := c.inside(c.root, head != ""); err != nil {
 		return nil, err
 	}
-	return c, c.leftovers(filepath.Join(gitDir, "modules"), c.outer)
-}
-
-// checkout is a worktree of the session's repository as the outer one of
-// what is nested in it.
-func (c *nestedCheck) checkout(dir, gitDir string) *outerRepo {
-	o := &outerRepo{dir: dir, gitDir: gitDir}
-	if base := c.k.g.GetBaseCommitSHA(); base != "" {
-		o.settled = []string{base}
+	gitDir, err := worktreeGitDir(k.g.worktreePath, k.g.runner)
+	if err != nil {
+		return nil, err
 	}
-	return o
+	return c, c.leftovers(filepath.Join(gitDir, "modules"))
 }
 
 // rel names a nested path from the worktree.
@@ -327,29 +313,28 @@ func (c *nestedCheck) worktree(e worktreeEntry, head, tip string) error {
 	if err := c.nothingAside(gitDir, what); err != nil {
 		return err
 	}
-	in := c.checkout(e.path, gitDir)
-	if err := c.inside(in, e.head != ""); err != nil {
+	if err := c.inside(e.path, e.head != ""); err != nil {
 		return err
 	}
-	return c.leftovers(filepath.Join(gitDir, "modules"), in)
+	return c.leftovers(filepath.Join(gitDir, "modules"))
 }
 
-// inside judges the repositories in the checkout of o: at each gitlink of its
-// index and its HEAD, and beside its tracked files.
-func (c *nestedCheck) inside(o *outerRepo, hasHead bool) error {
-	if err := c.inIndex(o, nil); err != nil {
+// inside judges the repositories in the checkout at dir: at each gitlink of
+// its index and its HEAD, and beside its tracked files.
+func (c *nestedCheck) inside(dir string, hasHead bool) error {
+	if err := c.inIndex(dir, nil); err != nil {
 		return err
 	}
 	if !hasHead {
 		return nil
 	}
-	out, err := c.k.git(nil, o.dir, "ls-tree", "-r", "-z", "HEAD")
+	out, err := c.k.git(nil, dir, "ls-tree", "-r", "-z", "HEAD")
 	if err != nil {
-		return fmt.Errorf("list the files %s committed: %w", c.rel(o.dir), err)
+		return fmt.Errorf("list the files %s committed: %w", c.rel(dir), err)
 	}
 	links, _ := gitlinks(out)
 	for _, link := range links {
-		if err := c.at(o, link, true); err != nil {
+		if err := c.at(dir, link, true); err != nil {
 			return err
 		}
 	}
@@ -357,17 +342,17 @@ func (c *nestedCheck) inside(o *outerRepo, hasHead bool) error {
 }
 
 // inIndex judges the repositories at the gitlinks of an index of the checkout
-// of o, and those in a directory that holds a tracked file. Git shows
+// at dir, and those in a directory that holds a tracked file. Git shows
 // nothing of the latter: it takes the files as the outer repository's. env
 // names another index than the checkout's own.
-func (c *nestedCheck) inIndex(o *outerRepo, env []string) error {
-	out, err := c.k.look(env, o.dir, append(slices.Clone(scratchConfig), "ls-files", "-s", "-z")...)
+func (c *nestedCheck) inIndex(dir string, env []string) error {
+	out, err := c.k.look(env, dir, append(slices.Clone(scratchConfig), "ls-files", "-s", "-z")...)
 	if err != nil {
-		return fmt.Errorf("list the files %s tracks: %w", c.rel(o.dir), err)
+		return fmt.Errorf("list the files %s tracks: %w", c.rel(dir), err)
 	}
 	links, files := gitlinks(out)
 	for _, link := range links {
-		if err := c.at(o, link, true); err != nil {
+		if err := c.at(dir, link, true); err != nil {
 			return err
 		}
 	}
@@ -375,7 +360,7 @@ func (c *nestedCheck) inIndex(o *outerRepo, env []string) error {
 	for _, file := range append(files, links...) {
 		for d := path.Dir(file); d != "." && !dirs[d]; d = path.Dir(d) {
 			dirs[d] = true
-			if err := c.at(o, d, false); err != nil {
+			if err := c.at(dir, d, false); err != nil {
 				return err
 			}
 		}
@@ -397,23 +382,23 @@ func gitlinks(listing string) (links, files []string) {
 	return links, files
 }
 
-// at judges what is at rel in the checkout of o. A gitlink without a
+// at judges what is at rel in the checkout at dir. A gitlink without a
 // repository is a submodule that was never initialised, complete when its
 // directory is empty; git says nothing of files in there.
-func (c *nestedCheck) at(o *outerRepo, rel string, gitlink bool) error {
-	p := filepath.Join(o.dir, filepath.FromSlash(rel))
+func (c *nestedCheck) at(dir, rel string, gitlink bool) error {
+	p := filepath.Join(dir, filepath.FromSlash(rel))
 	repository, err := hasGitEntry(p)
 	if err != nil {
 		return err
 	}
-	if !repository && !gitlink || throughLink(o.dir, rel) {
+	if !repository && !gitlink || throughLink(dir, rel) {
 		return nil
 	}
 	if repository {
 		if c.others[p] {
 			return nil
 		}
-		return c.repository(p, o)
+		return c.repository(p)
 	}
 	entries, err := os.ReadDir(p)
 	if err != nil && !isAbsent(err) {
@@ -425,10 +410,10 @@ func (c *nestedCheck) at(o *outerRepo, rel string, gitlink bool) error {
 	return nil
 }
 
-// repository judges a repository of its own at p, nested in o. Everything in
-// it goes with the worktree, so it must be clean, with no commit made there
-// that isn't pushed (pushed).
-func (c *nestedCheck) repository(p string, o *outerRepo) error {
+// repository judges a repository of its own at p. Everything in it goes with
+// the worktree, so it must be clean, with every commit on a remote branch or
+// tag of its own.
+func (c *nestedCheck) repository(p string) error {
 	if c.checked[p] {
 		return nil
 	}
@@ -442,24 +427,22 @@ func (c *nestedCheck) repository(p string, o *outerRepo) error {
 	if err := c.clean(p, what); err != nil {
 		return err
 	}
-	settled, err := c.pushed(gitDir, what, o)
-	if err != nil {
+	if err := c.pushed(gitDir, what); err != nil {
 		return err
 	}
 	if err := c.nothingAside(gitDir, what); err != nil {
 		return err
 	}
-	in := &outerRepo{dir: p, gitDir: gitDir, settled: settled}
-	if err := c.inside(in, true); err != nil {
+	if err := c.inside(p, true); err != nil {
 		return err
 	}
-	return c.leftovers(filepath.Join(gitDir, "modules"), in)
+	return c.leftovers(filepath.Join(gitDir, "modules"))
 }
 
 // leftovers judges the git directories under a modules directory that no
-// checkout led to: a submodule's stays there when the submodule is removed
-// from o. A submodule's name may hold slashes, so they sit at any depth.
-func (c *nestedCheck) leftovers(modules string, o *outerRepo) error {
+// checkout led to: a submodule's stays there when the submodule is removed.
+// A submodule's name may hold slashes, so they sit at any depth.
+func (c *nestedCheck) leftovers(modules string) error {
 	entries, err := os.ReadDir(modules)
 	if isAbsent(err) {
 		return nil
@@ -472,15 +455,14 @@ func (c *nestedCheck) leftovers(modules string, o *outerRepo) error {
 		if !e.IsDir() || c.gitDirs[resolvedPath(dir)] {
 			continue
 		}
-		inner, in := dir, o
+		inner := dir
 		if isGitDir(dir) {
-			settled, err := c.pushed(dir, dir+" is a removed submodule's repository", o)
-			if err != nil {
+			if err := c.pushed(dir, dir+" is a removed submodule's repository"); err != nil {
 				return err
 			}
-			inner, in = filepath.Join(dir, "modules"), &outerRepo{gitDir: dir, settled: settled}
+			inner = filepath.Join(dir, "modules")
 		}
-		if err := c.leftovers(inner, in); err != nil {
+		if err := c.leftovers(inner); err != nil {
 			return err
 		}
 	}
@@ -516,35 +498,34 @@ func (c *nestedCheck) clean(p, what string) error {
 	return nil
 }
 
-// pushed refuses the repository of gitDir, nested in o, when its HEAD, a
-// branch or its stash holds a commit that is on no remote branch or tag of
-// its own, and that o doesn't account for either: git clones a submodule with
-// "shallow = true" as its remote branch's tip alone and fetches the recorded
-// commit by itself, so an untouched one can be on no ref. settled are the
-// commits o accounts for, when it had to be asked.
-func (c *nestedCheck) pushed(gitDir, what string, o *outerRepo) (settled []string, err error) {
-	unpushed, err := c.unpushed(gitDir)
+// pushed refuses the repository of gitDir when its HEAD, a branch or its
+// stash holds a commit that is on no remote branch or tag of its own, and
+// that it didn't fetch from a remote either: git clones a submodule with
+// "shallow = true" as its remote branch's tip alone, and fetches the commit
+// to check out by its SHA, which leaves no ref.
+func (c *nestedCheck) pushed(gitDir, what string) error {
+	unpushed, err := c.unpushed(gitDir, nil)
 	if err == nil && unpushed {
-		if settled = c.fetched(gitDir, o); len(settled) > 0 {
-			unpushed, err = c.unpushed(gitDir, settled...)
+		if fetched := c.fetched(gitDir); len(fetched) > 0 {
+			unpushed, err = c.unpushed(gitDir, fetched)
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s whose commits git can't tell: %w", what, err)
+		return fmt.Errorf("%s whose commits git can't tell: %w", what, err)
 	}
 	if unpushed {
-		return nil, fmt.Errorf("%s with commits that are on no remote branch or tag of its own", what)
+		return fmt.Errorf("%s with commits that are on no remote branch or tag of its own", what)
 	}
-	return settled, nil
+	return nil
 }
 
 // unpushed reports whether the repository of gitDir has a commit that none of
-// its remote branches and tags holds, nor any of besides. Git appends "/*" to
+// its remote branches and tags holds, nor any of fetched. Git appends "/*" to
 // a glob without a wildcard, so a plain refs/stash would match nothing: hence
 // the bracket.
-func (c *nestedCheck) unpushed(gitDir string, besides ...string) (bool, error) {
+func (c *nestedCheck) unpushed(gitDir string, fetched []string) (bool, error) {
 	args := []string{"rev-list", "-1", "HEAD", "--branches", "--glob=refs/stas[h]", "--not", "--remotes", "--tags"}
-	out, err := c.gitAt(gitDir, append(args, besides...)...)
+	out, err := c.gitAt(gitDir, append(args, fetched...)...)
 	return out != "", err
 }
 
@@ -554,123 +535,49 @@ func (c *nestedCheck) gitAt(gitDir string, args ...string) (string, error) {
 	return c.k.git(nil, c.k.g.repoPath, append([]string{"--git-dir=" + gitDir, "--work-tree=" + gitDir}, args...)...)
 }
 
-// outerRepo is a repository that others are nested in: the worktree, another
-// worktree in it, or a nested repository itself.
-type outerRepo struct {
-	// dir is its checkout, "" for a removed submodule's repository.
-	dir, gitDir string
-	// settled are commits of it that aren't the session's work though no
-	// remote branch need hold them: the session's base commit, or what the
-	// repository around it accounts for (nestedCheck.pushed).
-	settled []string
-	// links are the submodule commits recordedLinks found, once asked is set.
-	links []string
-	asked bool
-}
-
-// fetched are the submodule commits that o records in a commit of its own
-// that isn't the session's work, and that the repository of gitDir has had
-// checked out. There are none unless nobody worked there (checkedOut): an
-// agent can commit in a submodule, and push only the repository around it.
-func (c *nestedCheck) fetched(gitDir string, o *outerRepo) []string {
-	there := c.checkedOut(gitDir)
-	if len(there) == 0 {
+// fetched are the commits the last fetch in the repository of gitDir got from
+// one of its remotes, as its FETCH_HEAD has them. A fetch from anywhere else,
+// such as "git fetch . HEAD", says nothing of where a commit is. None when
+// that can't be read: the tree is then left.
+func (c *nestedCheck) fetched(gitDir string) []string {
+	heads, err := os.ReadFile(filepath.Join(gitDir, "FETCH_HEAD"))
+	if err != nil {
 		return nil
 	}
+	remotes, err := c.gitAt(gitDir, "remote", "-v")
+	if err != nil {
+		return nil
+	}
+	urls := map[string]bool{}
+	for _, line := range strings.Split(remotes, "\n") {
+		_, url, _ := strings.Cut(line, "\t")
+		if end := strings.LastIndex(url, " (fetch)"); end > 0 {
+			urls[fetchHeadURL(url[:end])] = true
+		}
+	}
 	var found []string
-	for _, sha := range c.recordedLinks(o) {
-		if slices.Contains(there, sha) {
-			found = append(found, sha)
+	for _, line := range strings.Split(string(heads), "\n") {
+		// <sha> TAB [not-for-merge] TAB [<what> of ]<url>
+		fields := strings.SplitN(line, "\t", 3)
+		if len(fields) == 3 && IsFullSHA(fields[0]) && urls[fetchHeadRef.ReplaceAllString(fields[2], "")] {
+			found = append(found, fields[0])
 		}
 	}
 	return found
 }
 
-// untouchedLog matches what git logs of a clone nobody worked in. The reset
-// is a git stash's; one to another commit, or a fast-forward, can bring in a
-// commit made here.
-var untouchedLog = regexp.MustCompile(`^(clone: |checkout: |branch: Created from |reset: moving to HEAD$)`)
+// fetchHeadRef matches what git puts before the URL in FETCH_HEAD, for
+// anything but a remote's HEAD.
+var fetchHeadRef = regexp.MustCompile(`^((branch|tag|remote-tracking branch) )?'[^']*' of `)
 
-// checkedOut are the commits the HEAD of a submodule has been at, when it is
-// a shallow clone with no worktree of its own and no log of its HEAD or a
-// branch shows work. It is nil for any other, and when git can't tell.
-func (c *nestedCheck) checkedOut(gitDir string) []string {
-	if shallow, err := c.gitAt(gitDir, "rev-parse", "--is-shallow-repository"); err != nil || strings.TrimSpace(shallow) != "true" {
-		return nil
-	}
-	if linked, err := os.ReadDir(filepath.Join(gitDir, "worktrees")); len(linked) > 0 || err != nil && !isAbsent(err) {
-		return nil
-	}
-	branches, err := c.gitAt(gitDir, "for-each-ref", "--format=%(refname)", "refs/heads")
-	if err != nil {
-		return nil
-	}
-	var commits []string
-	for _, ref := range append(strings.Fields(branches), "HEAD") {
-		out, err := c.gitAt(gitDir, "log", "-g", "--no-show-signature", "--format=%H %gs", ref, "--")
-		if err != nil {
-			return nil
-		}
-		commits = nil // HEAD's, in the end
-		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-			sha, how, _ := strings.Cut(line, " ")
-			if !untouchedLog.MatchString(how) { // a missing log's as well
-				return nil
-			}
-			commits = append(commits, sha)
-		}
-	}
-	return commits
-}
+// urlUser matches the user of a URL or of an scp-like address, up to its
+// first "@", as git cuts it off.
+var urlUser = regexp.MustCompile(`^(?:([A-Za-z0-9+.-]+://)[^/@]*@|[^/:@]*@([^/:]*:))`)
 
-// recordedLinks are the submodule commits recorded in o's settled commits,
-// and in the newest commit of its HEAD's history that a remote branch holds.
-// A commit git can't read adds none, and the tree is left.
-func (c *nestedCheck) recordedLinks(o *outerRepo) []string {
-	if o.asked {
-		return o.links
-	}
-	o.asked = true
-	commits := slices.Clone(o.settled)
-	if newest, err := c.newestPushed(o.gitDir); err == nil && newest != "" {
-		commits = append(commits, newest)
-	}
-	for _, commit := range commits {
-		out, err := c.gitAt(o.gitDir, "ls-tree", "-r", "-z", "--full-tree", commit)
-		if err != nil {
-			continue
-		}
-		for _, entry := range splitNUL(out) {
-			if sha, ok := strings.CutPrefix(entry, "160000 commit "); ok {
-				sha, _, _ = strings.Cut(sha, "\t")
-				o.links = append(o.links, sha)
-			}
-		}
-	}
-	return o.links
-}
-
-// newestPushed is the newest commit in the history of the HEAD of gitDir that
-// a remote branch holds, "" when there is none.
-func (c *nestedCheck) newestPushed(gitDir string) (string, error) {
-	out, err := c.gitAt(gitDir, "rev-list", "--boundary", "--timestamp", "HEAD", "--not", "--remotes")
-	if err != nil {
-		return "", err
-	}
-	if out == "" {
-		return "HEAD", nil
-	}
-	// The boundary, marked with a "-", is where the pushed history begins:
-	// more than one commit when the session merged a pushed branch.
-	newest, at := "", int64(-1)
-	for _, line := range strings.Split(out, "\n") {
-		stamp, mark, _ := strings.Cut(line, " ")
-		sha, boundary := strings.CutPrefix(mark, "-")
-		if t, err := strconv.ParseInt(stamp, 10, 64); err == nil && boundary && t > at {
-			newest, at = sha, t
-		}
-	}
-	return newest, nil
+// fetchHeadURL is a remote's URL as git writes it into FETCH_HEAD. A form git
+// writes otherwise matches nothing there.
+func fetchHeadURL(url string) string {
+	return strings.TrimSuffix(strings.TrimRight(urlUser.ReplaceAllString(url, "$1$2"), "/"), ".git")
 }
 
 // nothingAside refuses the repository of gitDir when a stopped rebase or

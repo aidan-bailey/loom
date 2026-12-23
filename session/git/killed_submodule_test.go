@@ -3,6 +3,7 @@ package git
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -49,7 +50,7 @@ func updateSubmodules(t *testing.T, dir string) {
 // shallowFixture is a session cut from a main that records a shallow
 // submodule at a commit its remote's main has moved past. The session has
 // checked it out, and nothing more.
-func shallowFixture(t *testing.T) (f *keepFixture, lib, base string, commits []string) {
+func shallowFixture(t *testing.T) (f *keepFixture, lib string, commits []string) {
 	t.Helper()
 	f = newKeepFixture(t)
 	up, commits := history(t)
@@ -61,23 +62,12 @@ func shallowFixture(t *testing.T) (f *keepFixture, lib, base string, commits []s
 	require.Equal(t, commits[1], revParse(t, lib, "HEAD"))
 	requireOnNoRemote(t, lib)
 	require.Empty(t, f.status())
-	return f, lib, revParse(t, f.wt, "HEAD"), commits
+	return f, lib, commits
 }
 
 func requireOnNoRemote(t *testing.T, dir string) {
 	t.Helper()
 	require.NotEmpty(t, gitOut(t, dir, "rev-list", "-1", "HEAD", "--not", "--remotes", "--tags"), "no ref of its own holds its commit")
-}
-
-// from is the session's worktree as its record restores it, cut from base.
-func (f *keepFixture) from(base string) *GitWorktree {
-	return NewGitWorktreeFromStorage(f.repo, f.wt, "x", f.branch, base, false, f.cfg)
-}
-
-// publish has origin hold ref's commit as its branch name.
-func (f *keepFixture) publish(name, ref string) {
-	f.t.Helper()
-	runGit(f.t, f.repo, "update-ref", "refs/remotes/origin/"+name, ref)
 }
 
 const unpushedLib = "lib is a repository with commits that are on no remote branch or tag of its own"
@@ -87,181 +77,153 @@ const unpushedLib = "lib is a repository with commits that are on no remote bran
 // holds that one, so every kill of a session that had only checked it out
 // left the tree.
 func TestKeepWork_AShallowSubmodule(t *testing.T) {
-	requireLib := func(f *keepFixture, got Kept) {
-		f.t.Helper()
-		f.requireLeft(got)
-		assert.EqualError(f.t, got.Left, unpushedLib)
-	}
+	t.Run("untouched", func(t *testing.T) {
+		f, _, _ := shallowFixture(t)
+		assert.Equal(t, Kept{}, f.g.KeepWork(keepNow))
 
-	t.Run("at the commit the session's base records", func(t *testing.T) {
-		f, _, base, _ := shallowFixture(t)
-		assert.Equal(t, Kept{}, f.from(base).KeepWork(keepNow))
-		requireLib(f, f.from("").KeepWork(keepNow)) // nothing says whose the commit is
-		requireLib(f, f.from("1234567890123456789012345678901234567890").KeepWork(keepNow))
+		writeFile(t, f.wt, "README.md", "edited\n")
+		f.requireSnapshot(f.g.KeepWork(keepNow))
 	})
 
-	t.Run("at the commit a pushed base records", func(t *testing.T) {
-		f, _, base, _ := shallowFixture(t)
-		f.publish("main", base)
-		assert.Equal(t, Kept{}, f.from("").KeepWork(keepNow))
-	})
-
-	t.Run("at the commit of a newer base the session merged", func(t *testing.T) {
-		f, lib, base, commits := shallowFixture(t)
-		f.publish("main", base)
-		f.commit("own")
-		t.Setenv("GIT_COMMITTER_DATE", "2035-01-01T00:00:00Z") // newer by more than the test runs
+	t.Run("updated to a newer commit", func(t *testing.T) {
+		f, lib, commits := shallowFixture(t)
 		runGit(t, filepath.Join(f.repo, "lib"), "checkout", "-q", commits[2])
 		runGit(t, f.repo, "commit", "-qam", "a newer submodule")
-		f.publish("main", "main")
-		runGit(t, f.wt, "merge", "-q", "--no-edit", "main")
+		runGit(t, f.wt, "merge", "-q", "--ff-only", "main")
 		updateSubmodules(t, f.wt)
 		require.Equal(t, commits[2], revParse(t, lib, "HEAD"))
 		requireOnNoRemote(t, lib)
-		require.Empty(t, f.status())
-
-		got := f.from(base).KeepWork(keepNow)
-
-		f.requireKept(got, KeptRef{killedDevX, revParse(t, f.wt, "HEAD"), KeptCommits})
+		assert.Equal(t, Kept{}, f.g.KeepWork(keepNow))
 	})
 
-	t.Run("with a local commit on top", func(t *testing.T) {
-		f, lib, base, _ := shallowFixture(t)
-		commitFile(t, lib, "own.txt", "own\n")
-		requireLib(f, f.from(base).KeepWork(keepNow))
-	})
-
-	t.Run("with a local branch beside it", func(t *testing.T) {
-		f, lib, base, _ := shallowFixture(t)
-		runGit(t, lib, "checkout", "-q", "-b", "wip")
-		commitFile(t, lib, "own.txt", "own\n")
-		runGit(t, lib, "checkout", "-q", "--detach", "HEAD~1")
-		require.Empty(t, f.status())
-		requireLib(f, f.from(base).KeepWork(keepNow))
-	})
-
-	// Neither says that anyone else has the submodule's commit: a push of the
-	// repository around it takes no submodule along, and a session recovered
-	// from its worktree has its own HEAD for a base.
-	t.Run("with a local commit the session pushed the record of", func(t *testing.T) {
-		f, lib, base, _ := shallowFixture(t)
-		commitFile(t, lib, "own.txt", "own\n")
-		f.commit("two")
-		f.publish("dev/x", "dev/x")
-		require.Empty(t, f.status())
-		requireLib(f, f.from(base).KeepWork(keepNow))
-		requireLib(f, f.from(revParse(t, f.wt, "HEAD")).KeepWork(keepNow))
-
-	})
-
-	// Each brings a commit made here to the submodule's HEAD without HEAD's
-	// log showing that it was made, and pushes the record of it.
-	for name, bring := range map[string]func(t *testing.T, lib, linked string){
-		"merged from a linked worktree": func(t *testing.T, lib, _ string) {
-			runGit(t, lib, "merge", "-q", "fix")
-		},
-		"merged from a linked worktree that is gone": func(t *testing.T, lib, linked string) {
-			runGit(t, lib, "merge", "-q", "fix")
-			runGit(t, lib, "worktree", "remove", linked)
-		},
-		"checked out from a linked worktree that is gone": func(t *testing.T, lib, linked string) {
-			runGit(t, lib, "worktree", "remove", linked)
-			runGit(t, lib, "checkout", "-q", "--detach", "fix")
-		},
-		"reset to a commit no command logged": func(t *testing.T, lib, linked string) {
-			runGit(t, lib, "worktree", "remove", linked)
-			runGit(t, lib, "branch", "-qD", "fix")
-			runGit(t, lib, "reset", "-q", "--hard", gitOut(t, lib, "commit-tree", "-p", "HEAD", "-m", "own", "HEAD^{tree}"))
-		},
-	} {
-		t.Run("with a local commit "+name, func(t *testing.T) {
-			f, lib, base, _ := shallowFixture(t)
-			linked := filepath.Join(t.TempDir(), "linked")
-			runGit(t, lib, "worktree", "add", "-q", "-b", "fix", linked)
-			commitFile(t, linked, "own.txt", "own\n")
-			bring(t, lib, linked)
-			f.commit("two")
-			f.publish("dev/x", "dev/x")
-			require.Empty(t, f.status())
-			requireLib(f, f.from(base).KeepWork(keepNow))
-		})
-	}
-
-	t.Run("with a linked worktree of its own", func(t *testing.T) {
-		f, lib, base, _ := shallowFixture(t)
-		runGit(t, lib, "worktree", "add", "-q", "--detach", filepath.Join(t.TempDir(), "linked"))
-		requireLib(f, f.from(base).KeepWork(keepNow))
-	})
-
-	t.Run("after a stash that is gone", func(t *testing.T) {
-		f, lib, base, _ := shallowFixture(t)
-		writeFile(t, lib, "one", "edited\n")
-		runGit(t, lib, "stash", "-q")
-		requireLib(f, f.from(base).KeepWork(keepNow))
-		runGit(t, lib, "stash", "drop", "-q")
-		assert.Equal(t, Kept{}, f.from(base).KeepWork(keepNow))
-	})
-
-	// The base records a commit that is there but was never checked out.
-	t.Run("before the commit the base records", func(t *testing.T) {
-		f, lib, _, commits := shallowFixture(t)
+	t.Run("at a commit before the one fetched last", func(t *testing.T) {
+		f, lib, commits := shallowFixture(t)
 		runGit(t, lib, "fetch", "-q", "origin", commits[2])
-		runGit(t, f.wt, "update-index", "--cacheinfo", "160000,"+commits[2]+",lib")
-		runGit(t, f.wt, "commit", "-qm", "newer")
-		base := revParse(t, f.wt, "HEAD")
-		runGit(t, f.wt, "commit", "-qam", "back")
-		require.Equal(t, commits[1], revParse(t, f.wt, "HEAD:lib"))
-		require.Empty(t, f.status())
-		requireLib(f, f.from(base).KeepWork(keepNow))
-	})
-
-	// A whole clone has what its remote branches have: any other commit in it
-	// was made here, or fetched by hand.
-	t.Run("in a whole clone", func(t *testing.T) {
-		f := newKeepFixture(t)
-		up, _ := history(t)
-		runGit(t, f.wt, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "--name", "lib", "file://"+up, "lib")
-		lib := filepath.Join(f.wt, "lib")
-		identify(t, lib)
-		runGit(t, lib, "checkout", "-q", gitOut(t, lib, "commit-tree", "-p", "HEAD", "-m", "own", "HEAD^{tree}"))
-		runGit(t, f.wt, "add", ".")
-		f.commit("one")
-		require.Empty(t, f.status())
-		requireLib(f, f.from(revParse(t, f.wt, "HEAD")).KeepWork(keepNow))
-	})
-
-	t.Run("with no log of how it got there", func(t *testing.T) {
-		f, lib, base, _ := shallowFixture(t)
-		require.NoError(t, os.RemoveAll(filepath.Join(gitOut(t, lib, "rev-parse", "--absolute-git-dir"), "logs")))
-		requireLib(f, f.from(base).KeepWork(keepNow))
+		assert.Equal(t, Kept{}, f.g.KeepWork(keepNow))
 	})
 
 	t.Run("removed by the session", func(t *testing.T) {
-		f, lib, base, _ := shallowFixture(t)
+		f, lib, _ := shallowFixture(t)
 		gitDir := gitOut(t, lib, "rev-parse", "--absolute-git-dir")
 		runGit(t, f.wt, "rm", "-qf", "lib")
 		f.commit("two")
 		f.hold()
 		require.DirExists(t, gitDir)
-		assert.Equal(t, Kept{}, f.from(base).KeepWork(keepNow))
+		assert.Equal(t, Kept{}, f.g.KeepWork(keepNow))
 	})
 
 	t.Run("in another worktree inside the session's", func(t *testing.T) {
-		f, _, base, _ := shallowFixture(t)
+		f, _, _ := shallowFixture(t)
 		nested := filepath.Join(f.wt, ".claude", "worktrees", "n")
 		runGit(t, f.wt, "worktree", "add", "-q", "-b", "n", nested)
 		updateSubmodules(t, nested)
 		requireOnNoRemote(t, filepath.Join(nested, "lib"))
-		assert.Equal(t, Kept{}, f.from(base).KeepWork(keepNow))
+		assert.Equal(t, Kept{}, f.g.KeepWork(keepNow))
 
 		identify(t, filepath.Join(nested, "lib"))
 		commitFile(t, filepath.Join(nested, "lib"), "own.txt", "own\n")
-		f.requireLeft(f.from(base).KeepWork(keepNow))
+		f.requireLeft(f.g.KeepWork(keepNow))
+	})
+
+	// Each leaves the submodule clean, with a commit nothing says a remote
+	// has. linked is a worktree of the submodule with a commit of its own, on
+	// the branch fix.
+	for name, work := range map[string]func(t *testing.T, lib, linked string){
+		"a commit on top": func(t *testing.T, lib, _ string) {
+			commitFile(t, lib, "top.txt", "top\n")
+		},
+		"a branch beside it": func(t *testing.T, lib, _ string) {
+			runGit(t, lib, "checkout", "-q", "-b", "wip")
+			commitFile(t, lib, "top.txt", "top\n")
+			runGit(t, lib, "checkout", "-q", "--detach", "HEAD~1")
+		},
+		"a linked worktree's commit": func(*testing.T, string, string) {},
+		"a linked worktree's commit merged": func(t *testing.T, lib, _ string) {
+			runGit(t, lib, "merge", "-q", "fix")
+		},
+		"a commit merged from a linked worktree that is gone": func(t *testing.T, lib, linked string) {
+			runGit(t, lib, "merge", "-q", "fix")
+			runGit(t, lib, "worktree", "remove", linked)
+			runGit(t, lib, "branch", "-qD", "fix")
+		},
+		"a commit no log shows being made": func(t *testing.T, lib, linked string) {
+			runGit(t, lib, "worktree", "remove", linked)
+			runGit(t, lib, "checkout", "-q", "--detach", "fix")
+			runGit(t, lib, "branch", "-qD", "fix")
+		},
+		"a commit fetched from the submodule itself": func(t *testing.T, lib, linked string) {
+			runGit(t, lib, "merge", "-q", "fix")
+			runGit(t, lib, "fetch", "-q", "--append", ".", "HEAD")
+		},
+		"a commit fetched from a path": func(t *testing.T, lib, linked string) {
+			runGit(t, lib, "fetch", "-q", "--append", linked, "fix")
+			runGit(t, lib, "merge", "-q", "fix")
+		},
+		"a later fetch": func(t *testing.T, lib, linked string) {
+			runGit(t, lib, "worktree", "remove", linked)
+			runGit(t, lib, "branch", "-qD", "fix")
+			runGit(t, lib, "fetch", "-q", "origin", "main")
+		},
+		"no FETCH_HEAD": func(t *testing.T, lib, linked string) {
+			runGit(t, lib, "worktree", "remove", linked)
+			runGit(t, lib, "branch", "-qD", "fix")
+			require.NoError(t, os.Remove(filepath.Join(gitOut(t, lib, "rev-parse", "--absolute-git-dir"), "FETCH_HEAD")))
+		},
+	} {
+		t.Run("with "+name, func(t *testing.T) {
+			f, lib, _ := shallowFixture(t)
+			linked := filepath.Join(t.TempDir(), "linked")
+			runGit(t, lib, "worktree", "add", "-q", "-b", "fix", linked)
+			commitFile(t, linked, "own.txt", "own\n")
+			work(t, lib, linked)
+			f.commit("two")
+			f.hold() // a pushed record of the commit is no push of it
+			require.Empty(t, f.status())
+
+			got := f.g.KeepWork(keepNow)
+
+			f.requireLeft(got)
+			assert.EqualError(t, got.Left, unpushedLib)
+		})
+	}
+
+	t.Run("with a stash", func(t *testing.T) {
+		f, lib, _ := shallowFixture(t)
+		writeFile(t, lib, "one", "edited\n")
+		runGit(t, lib, "stash", "-q")
+		f.requireLeft(f.g.KeepWork(keepNow))
+		runGit(t, lib, "stash", "drop", "-q")
+		assert.Equal(t, Kept{}, f.g.KeepWork(keepNow))
 	})
 }
 
-// TestKeepWork_AShallowSubmoduleInASubmodule: the one inside is judged by
-// what the submodule around it records.
+// TestKeepWork_AWholeSubmodule: its remote branches hold what it was cloned
+// with, so its FETCH_HEAD matters only for a commit they don't.
+func TestKeepWork_AWholeSubmodule(t *testing.T) {
+	f := newKeepFixture(t)
+	up, _ := history(t)
+	runGit(t, f.wt, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "--name", "lib", "file://"+up, "lib")
+	f.commit("one")
+	f.hold()
+	lib := filepath.Join(f.wt, "lib")
+	identify(t, lib)
+	// A prune can delete what an old fetch got.
+	writeFile(t, gitOut(t, lib, "rev-parse", "--absolute-git-dir"), "FETCH_HEAD",
+		strings.Repeat("a1", 20)+"\t\tbranch 'gone' of "+strings.TrimSuffix("file://"+up, ".git")+"\n")
+	assert.Equal(t, Kept{}, f.g.KeepWork(keepNow))
+
+	commitFile(t, lib, "own.txt", "own\n")
+	runGit(t, lib, "fetch", "-q", "origin")
+	f.commit("two")
+	f.hold()
+	require.Empty(t, f.status())
+	got := f.g.KeepWork(keepNow)
+	f.requireLeft(got)
+	assert.EqualError(t, got.Left, unpushedLib)
+}
+
+// TestKeepWork_AShallowSubmoduleInASubmodule: each is judged by its own
+// FETCH_HEAD.
 func TestKeepWork_AShallowSubmoduleInASubmodule(t *testing.T) {
 	f := newKeepFixture(t)
 	inner, commits := history(t)
@@ -275,16 +237,66 @@ func TestKeepWork_AShallowSubmoduleInASubmodule(t *testing.T) {
 	lib := filepath.Join(f.wt, "lib")
 	requireOnNoRemote(t, lib)
 	requireOnNoRemote(t, filepath.Join(lib, "lib"))
-	g := f.from(revParse(t, f.wt, "HEAD"))
 
-	assert.Equal(t, Kept{}, g.KeepWork(keepNow))
+	assert.Equal(t, Kept{}, f.g.KeepWork(keepNow))
 
 	identify(t, filepath.Join(lib, "lib"))
 	runGit(t, filepath.Join(lib, "lib"), "checkout", "-q", "-b", "wip")
 	commitFile(t, filepath.Join(lib, "lib"), "own.txt", "own\n")
 	runGit(t, filepath.Join(lib, "lib"), "checkout", "-q", "--detach", "HEAD~1")
 	require.Empty(t, f.status())
-	got := g.KeepWork(keepNow)
+	got := f.g.KeepWork(keepNow)
 	f.requireLeft(got)
 	assert.EqualError(t, got.Left, "lib/"+unpushedLib)
+}
+
+// TestFetched_CountsOnlyWhatARemoteGave: the lines are as git 2.55 wrote them
+// for these URLs, and the ones it can't have written count for nothing.
+func TestFetched_CountsOnlyWhatARemoteGave(t *testing.T) {
+	sha := strings.Repeat("a1", 20)
+	for name, tc := range map[string]struct {
+		url, line string
+		counts    bool
+	}{
+		"a commit by its SHA":           {"https://h/o/r.git", sha + "\t\t'" + sha + "' of https://h/o/r", true},
+		"a branch":                      {"https://h/o/r", sha + "\tnot-for-merge\tbranch 'main' of https://h/o/r", true},
+		"a tag":                         {"https://h/o/r", sha + "\t\ttag 'v1' of https://h/o/r", true},
+		"the remote's HEAD":             {"https://h/o/r", sha + "\t\thttps://h/o/r", true},
+		"a slash at the end":            {"https://h/o/r.git/", sha + "\t\thttps://h/o/r", true},
+		"a repository's .git":           {"file:///o/r/.git", sha + "\t\tfile:///o/r/", true},
+		"a user and a password":         {"https://me:pw@h/o/r.git", sha + "\t\thttps://h/o/r", true},
+		"a password with an @":          {"ssh://me:p@w@h/o/r.git", sha + "\t\tssh://w@h/o/r", true},
+		"an scp-like address":           {"git@h:o/r.git", sha + "\t\tbranch 'main' of h:o/r", true},
+		"a path with \" of \" in it":    {"/o of r.git", sha + "\t\tbranch 'main' of /o of r", true},
+		"a URL with its host shortened": {"x:o/r", sha + "\t\thttps://h/o/r", true},
+		"a path with an @":              {"/a@b/r", sha + "\t\t/a@b/r", true},
+
+		"the repository itself":       {"https://h/o/r", sha + "\t\t.", false},
+		"another repository":          {"https://h/o/r", sha + "\t\tbranch 'main' of ../r", false},
+		"another host":                {"https://h/o/r", sha + "\t\thttps://g/o/r", false},
+		"a path that ends in the URL": {"https://h/o/r", sha + "\t\t./x of https://h/o/r", false},
+		"where the remote is pushed":  {"https://h/o/r", sha + "\t\thttps://push/o/r", false},
+		"no whole SHA":                {"https://h/o/r", "a1a1a1\t\thttps://h/o/r", false},
+		"no third field":              {"https://h/o/r", sha + "\thttps://h/o/r", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := newRepo(t, "main")
+			runGit(t, repo, "remote", "add", "origin", tc.url)
+			runGit(t, repo, "config", "remote.origin.pushurl", "https://push/o/r")
+			runGit(t, repo, "config", "remote.origin.promisor", "true")
+			runGit(t, repo, "config", "remote.origin.partialclonefilter", "blob:none") // git remote -v shows it
+			runGit(t, repo, "config", "url.https://h/.insteadOf", "x:")
+			gitDir := filepath.Join(repo, ".git")
+			writeFile(t, gitDir, "FETCH_HEAD", tc.line+"\n")
+			g := NewGitWorktreeFromStorage(repo, repo, "x", "main", "", true, t.TempDir())
+
+			got := (&nestedCheck{k: g.newKeeper(keepNow)}).fetched(gitDir)
+
+			if tc.counts {
+				assert.Equal(t, []string{sha}, got)
+			} else {
+				assert.Empty(t, got)
+			}
+		})
+	}
 }
