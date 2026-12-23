@@ -307,7 +307,7 @@ func (m *Model) loadQueue(cfgDir string, host sched.Host) {
 	switch {
 	case queueGOOS == "windows":
 		// No shim runs there (spec §10): the queue is paused from boot on
-		// with sched.ErrUnsupported's text, and submitJob refuses.
+		// with sched.ErrUnsupported's text, and submitRouted refuses.
 		q.runnerErr = sched.ErrUnsupported
 	case len(q.runner.Shim) == 0:
 		// SetJobRunnerForTest, called before Boot, keeps its runner.

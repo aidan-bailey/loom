@@ -62,6 +62,7 @@ The queue knows things about a job that its submitter can't see:
 - An older daemon refuses it as well. It is sent as a kind of cancel that such a daemon doesn't know, not as a field that it would ignore.
 - The flag takes no value, so `--own=false` is an error and not a way around the check.
 - Loom's launch settings allow it to a session's agents without a question. The headless agents of a flow run have settings of their own, which stay as they are.
+- They allow `loom job wait` too. It only follows a job and starts nothing, and since batch 4 every subagent waits by running it again and again, so in a permission mode that asks, each wait could stop at a question nobody answers. `loom job submit` and `loom job run` keep their question, because they run any command they are given.
 - The texts and the session context name this form where the job has a session, and `loom job cancel N` elsewhere. That command stays as it is.
 
 ## ADEVT-1931: frozen is a state you can see
@@ -143,7 +144,7 @@ So the runner sets 64 KB aside in the job's folder before the command starts. Wh
 ## Tests
 
 - **No room:** each cause with its text, a command sized by its measured runs and one by its claim; a gate and a flow agent's job; `submit`'s line, and none for an ordinary wait or an unsized job; nothing says `can't start` before the minute; a break of one pass restarts it, as today; a held job behind it; messages in the queue's order.
-- **`cancel --own`:** its own session's job, a subagent's job of that session, another session's, a flow run's engine, agent and gate, a plain shell and an older daemon (each refused, nothing changed); `--own=false`; the launch settings allow this form and no other.
+- **`cancel --own`:** its own session's job, a subagent's job of that session, another session's, a flow run's engine, agent and gate, a plain shell and an older daemon (each refused, nothing changed); `--own=false`; the launch settings allow this form of `cancel` and no other, and `loom job wait`, but neither `submit` nor `run`.
 - **Frozen:** each row of the table, and two at once; slowed, pausing and cancelling jobs; the phone's button; `loom flow wait`; the message after ten minutes, once per freeze, for each reason in the table; two jobs that keep each other out, where one message goes out and the second only ten minutes later; none for a job that went on after nine.
 - **Disk:** every text and every look-alike; each limit from both sides; two folders on one disk; an unreadable and a hanging disk; both signs, each one alone, a cancelled job, exit 0 with the text in the log; a gate's verdict; no duration learned; two short disks; an exit code that is written only after the reserve is given up, and one that isn't written at all.
 - **By hand, once:** a real `cargo build` and `go build` on a small disk that fills up.

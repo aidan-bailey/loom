@@ -32,6 +32,15 @@ var files embed.FS
 // EnvRoot names a launch's flow root in its environment.
 const EnvRoot = "LOOM_FLOW_ROOT"
 
+// The marks of a flow's processes, which their children inherit: the agent an
+// agent job runs, the run or draft that submitted a job, and the plan its
+// manager may edit.
+const (
+	EnvAgent = "LOOM_FLOW_AGENT"
+	EnvRun   = "LOOM_FLOW_RUN"
+	EnvPlan  = "LOOM_FLOW_PLAN"
+)
+
 // SuperpowersDir is loom's superpowers plugin in a flow root: superpowers/ in
 // this package, specialised for Claude Code, which a launch with flow loads
 // with its own --plugin-dir.

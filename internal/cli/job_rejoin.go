@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,19 +33,23 @@ func (o *outage) lost() bool {
 // middle of an update, and is refused by a newer one, where the flow
 // commands re-execute themselves: a re-executed `job run` would submit its
 // job again. It ends with an *outOfReachError at the bound (rejoinFor), a
-// *rpc.MismatchError, or the context's error. Dial ends by itself, so the
-// last try can outlast the bound by its own.
+// *rpc.MismatchError, or the context's error. A context with a deadline
+// (`wait --for`) is the bound in rejoinFor's place. Dial ends by itself, so the
+// last try can outlast rejoinFor by its own.
 func (d *client) reach(o *outage) error {
-	cause := d.Err()
+	cause, bound := d.Err(), rejoinFor
+	if _, ok := d.ctx.Deadline(); ok {
+		bound = 0
+	}
 	for {
-		pause, err := o.next(rejoinFor, time.Time{}, cause)
+		pause, err := o.next(bound, time.Time{}, cause)
 		if err != nil {
 			return err
 		}
 		if err := sleep(d.ctx, pause); err != nil {
 			return err
 		}
-		rc, err := dial(d.ctx)
+		rc, err := connectWithin(d.ctx, Dial)
 		var mismatch *rpc.MismatchError
 		switch {
 		case err == nil:
@@ -61,15 +66,16 @@ func (d *client) reach(o *outage) error {
 	}
 }
 
-// dial is Dial, given up when ctx ends (its error): it can take 20 s to
-// learn that a daemon doesn't answer. A client that comes after that is
-// closed.
-func dial(ctx context.Context) (*rpc.Client, error) {
+// connectWithin is connect (Dial, or Join under `wait --for`), given up when
+// ctx ends (its error): it can take 20 s to learn that a daemon doesn't answer,
+// and Join waits for minutes for one that is booting. A client that comes after
+// that is closed.
+func connectWithin(ctx context.Context, connect func() (*rpc.Client, error)) (*rpc.Client, error) {
 	type answer struct {
 		rc  *rpc.Client
 		err error
 	}
-	connect, got := Dial, make(chan answer)
+	got := make(chan answer)
 	go func() {
 		rc, err := connect()
 		select {
@@ -90,10 +96,12 @@ func dial(ctx context.Context) (*rpc.Client, error) {
 
 // lostDaemonError is the error of a follower that lost the daemon and stopped
 // trying to reach it: the job goes on without it. err is the loss itself, or
-// why reach gave up.
+// why reach gave up; again is the command that follows it again, "" for a plain
+// `wait`.
 type lostDaemonError struct {
-	id  sched.JobID
-	err error
+	id    sched.JobID
+	err   error
+	again string
 }
 
 func (e *lostDaemonError) Error() string {
@@ -101,29 +109,36 @@ func (e *lostDaemonError) Error() string {
 		away     *outOfReachError
 		mismatch *rpc.MismatchError
 	)
+	again := cmp.Or(e.again, waitCommand(e.id))
 	switch {
 	case errors.As(e.err, &away):
-		return fmt.Sprintf("%v; %s", away, followAgain(e.id))
+		return fmt.Sprintf("%v; %s", away, followWith(e.id, again))
 	case errors.As(e.err, &mismatch):
-		return fmt.Sprintf("the loom daemon that runs now can't talk to this loom (%v); job %d may still be running: loom job wait %d, run again, follows it",
-			mismatch, e.id, e.id)
+		return fmt.Sprintf("the loom daemon that runs now can't talk to this loom (%v); job %d may still be running: %s, run again, follows it",
+			mismatch, e.id, again)
 	}
-	return fmt.Sprintf("lost the loom daemon: %v; %s", e.err, followAgain(e.id))
+	return fmt.Sprintf("lost the loom daemon: %v; %s", e.err, followWith(e.id, again))
 }
 
 func (e *lostDaemonError) Unwrap() error { return e.err }
 
 // followAgain says of a job no longer followed that it goes on, and how to
 // follow it again.
-func followAgain(id sched.JobID) string {
-	return fmt.Sprintf("job %d may still be running (loom job wait %d follows it again)", id, id)
+func followAgain(id sched.JobID) string { return followWith(id, waitCommand(id)) }
+
+// followWith is followAgain with again as the command to follow it with.
+func followWith(id sched.JobID, again string) string {
+	return fmt.Sprintf("job %d may still be running (%s follows it again)", id, again)
 }
+
+// waitCommand is the plain `wait` of job id.
+func waitCommand(id sched.JobID) string { return fmt.Sprintf("loom job wait %d", id) }
 
 // runAcrossOutages is run, carried on over each daemon that comes back after
 // a loss: the follower keeps what it has seen and its place in the log, and
-// nothing in it submits. It says on stderr when an outage begins and when it
-// ends. Stopped before the job's end it returns a *lostDaemonError, or the
-// error of the command's context.
+// nothing in it submits. Unless it is silent it says on stderr when an outage
+// begins and when it ends. Stopped before the job's end it returns a
+// *lostDaemonError, or the error of the command's context.
 func (f *jobFollower) runAcrossOutages() (core.JobView, error) {
 	var o outage
 	for {
@@ -132,8 +147,8 @@ func (f *jobFollower) runAcrossOutages() (core.JobView, error) {
 		if !errors.As(err, &lost) || Dial == nil {
 			return v, err
 		}
-		began := o.lost()
-		if began {
+		say := o.lost() && !f.silent
+		if say {
 			f.d.say("lost the loom daemon (%v); trying for up to %v to follow job %d again", lost.err, rejoinFor, f.id)
 		}
 		if err := f.d.reach(&o); err != nil {
@@ -143,7 +158,7 @@ func (f *jobFollower) runAcrossOutages() (core.JobView, error) {
 			return v, &lostDaemonError{id: f.id, err: err}
 		}
 		f.rejoined = true
-		if began {
+		if say {
 			f.d.say("reached the loom daemon again after %s; following job %d", rounded(time.Since(o.since)), f.id)
 		}
 	}

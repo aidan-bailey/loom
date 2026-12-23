@@ -52,6 +52,10 @@ const (
 	EnvModSocket = "LOOM_MOD_SOCKET"
 	EnvLaunch    = "LOOM_LAUNCH"
 	EnvJob       = "LOOM_JOB"
+	// EnvFlowAgent and EnvFlowRun mirror flow.EnvAgent and flow.EnvRun: the
+	// marks of a flow's processes, inside which `loom job` asks for no message.
+	EnvFlowAgent = "LOOM_FLOW_AGENT"
+	EnvFlowRun   = "LOOM_FLOW_RUN"
 	// EnvDaemonChild mirrors config.EnvDaemonChild: the mark of a command
 	// the daemon runs, which makes replaceGuard refuse.
 	EnvDaemonChild = "LOOM_DAEMON_CHILD"
@@ -75,12 +79,13 @@ const (
 // opt-in test finds its root's parent; Claude's own root (claude-<uid>
 // inside it) is not, so it reads as absent and every archive operation is
 // a no-op unless a test makes one. It also clears LOOM_MOD_SOCKET,
-// LOOM_LAUNCH, LOOM_JOB and LOOM_DAEMON_CHILD, the links a loom session's environment holds to
-// the real daemon, and points the session bus (EnvDBus) at a socket that
-// doesn't exist, keeping the real address in EnvRealDBus. Call it from
-// TestMain before m.Run and run the returned
-// cleanup after it. Tests that need directories of their
-// own still t.Setenv over these; the rest are isolated by default.
+// LOOM_LAUNCH, LOOM_JOB and LOOM_DAEMON_CHILD, the links a loom session's
+// environment holds to the real daemon, and the marks of a flow
+// (LOOM_FLOW_AGENT, LOOM_FLOW_RUN), and points the session bus (EnvDBus) at a
+// socket that doesn't exist, keeping the real address in EnvRealDBus. Call it
+// from TestMain before m.Run and run the returned cleanup after it. Tests that
+// need directories of their own still t.Setenv over these; the rest are
+// isolated by default.
 func IsolateLoomDirs() (cleanup func(), err error) {
 	dir, err := os.MkdirTemp("", "loom-test-dirs")
 	if err != nil {
@@ -98,7 +103,7 @@ func IsolateLoomDirs() (cleanup func(), err error) {
 			return nil, fmt.Errorf("create %s's dir: %w", name, err)
 		}
 	}
-	for _, name := range []string{EnvModSocket, EnvLaunch, EnvJob, EnvDaemonChild} {
+	for _, name := range []string{EnvModSocket, EnvLaunch, EnvJob, EnvFlowAgent, EnvFlowRun, EnvDaemonChild} {
 		if err := os.Unsetenv(name); err != nil {
 			_ = os.RemoveAll(dir)
 			return nil, fmt.Errorf("clear %s: %w", name, err)

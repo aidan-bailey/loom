@@ -723,10 +723,11 @@ func TestRealClaude_AnswersAsksThroughTheDaemon(t *testing.T) {
 // `loom job submit` (an echo: no CLI is needed), and the mod reports the call
 // with the subagent's agentId. Once the subagent has finished, a message
 // queued for that agent reaches it ($.session.send resumes it), and it runs
-// the command the message gives it, which leaves a file behind. The mod does
-// not see that resumed run's calls: Claude counts the run as the loom
-// plugin's own work and skips its hooks (re-entry), so the test checks the
-// file, and only logs whether a report came.
+// the command the message gives it, which leaves a file behind and is a
+// `loom job submit` too. The mod reports that call as the same subagent's, so a
+// job submitted from a run that a message resumed is matched to it as well.
+// (Claude Code 2.1.355; 2.1.318 took such a run for the loom plugin's own work
+// and skipped its hooks.)
 func TestRealClaude_ASubagentGetsItsJobsResult(t *testing.T) {
 	host := &queueHost{}
 	var work string
@@ -753,7 +754,7 @@ func TestRealClaude_ASubagentGetsItsJobsResult(t *testing.T) {
 	// to finish, so the message resumes it rather than joining its run.
 	time.Sleep(20 * time.Second)
 	host.add(core.ModMessage{ID: "m2", Agent: first.Agent,
-		Text: `[loom] job 1 "probe" finished: exit 0. Run this Bash command exactly: touch probe-ack . Then reply DONE.`})
+		Text: `[loom] job 1 "probe" finished: exit 0. Run this Bash command exactly: touch probe-ack && echo loom job submit -- probe-second . Then reply DONE.`})
 	p.waitFor("the mod to hand the message to the subagent", time.Minute, func() bool {
 		_, ok := host.event("queued", "m2")
 		return ok
@@ -769,8 +770,9 @@ func TestRealClaude_ASubagentGetsItsJobsResult(t *testing.T) {
 	}
 	_, started := host.event("started", "m2")
 	require.False(t, started, "a subagent's message starts no main-loop turn")
-	_, reported := host.callWith("probe-ack")
-	t.Logf("the resumed run's call was reported to the mod: %v (Claude 2.1.318 skips the plugin's hooks for a run it resumed)", reported)
+	second, reported := host.callWith("probe-second") // before the command runs, so by now
+	require.True(t, reported, "the mod reports a resumed run's call; %s", host.said())
+	assert.Equal(t, first.Agent, second.Agent, "as the subagent's")
 }
 
 // TestRealClaude_InterruptsATurn drives an interrupt as the daemon hands it

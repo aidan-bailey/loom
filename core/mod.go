@@ -414,8 +414,8 @@ type ModHost interface {
 	ModAsk(launch, poller string, ask ModAsk) error
 	ModAnswer(launch, poller, ask string) (json.RawMessage, <-chan struct{}, error)
 	ModAskClosed(launch, poller, ask, how string) error
-	// ModCall records a Bash call the mod reports starting, or forgets it
-	// once ended; poller is as ModInbox's.
+	// ModCall records a Bash call the mod reports starting, or marks it
+	// ended; poller is as ModInbox's.
 	ModCall(launch, poller string, c ModCall, ended bool) error
 	// ModCommands records the slash commands the mod lists after its hello,
 	// in place of the last list; poller is as ModInbox's.
@@ -531,8 +531,8 @@ type modLink struct {
 	listed   []ModCommand
 	listedAt time.Time
 	// agents is the recorded hello's ModHello.Agents: the mod can send to a
-	// subagent. calls are the `loom job` Bash calls it reports in flight,
-	// oldest first (core/mod_calls.go).
+	// subagent. calls are the `loom job` Bash calls it reported, in flight or
+	// ended within the last hour, oldest first (core/mod_calls.go).
 	agents bool
 	calls  []*reportedCall
 	// canInterrupt is the recorded hello's ModHello.Interrupt: the mod can
@@ -1063,7 +1063,8 @@ func (m *Model) pastModGrace(inst *session.Instance, l *modLink, now time.Time) 
 // alone may poll: the one loaded last (ModHello.Loaded), whichever hello lands
 // last, so a stale instance's hello after a daemon restart is
 // ErrModSuperseded and records nothing. A hello naming no load time is taken
-// as the latest.
+// as the latest. The Bash calls another instance left in flight end with it
+// (endOthersCalls).
 func (m *Model) ModHello(launch string, h ModHello) error {
 	inst := m.instByLaunch(launch)
 	if inst == nil {
@@ -1095,6 +1096,7 @@ func (m *Model) ModHello(launch string, h ModHello) error {
 	l.live = modLive
 	l.heard = time.Now()
 	l.poller, l.loaded = h.Poller, h.Loaded
+	l.endOthersCalls(h.Poller)
 	l.recordCommands(h.Commands)
 	l.agents = h.Agents
 	l.canInterrupt = h.Interrupt

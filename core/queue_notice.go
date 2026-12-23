@@ -41,8 +41,8 @@ func (m *Model) sendJobNotice(rec sched.Record) {
 	m.sendNotice(rec, m.jobHead(rec), rec.ID)
 }
 
-// sendNotice sends head, then a line for each job whose result was folded into
-// job logOf's (chainLines), then the tail of logOf's log at rec's --tail, to
+// sendNotice sends head, then a line for each job that ran before job logOf in
+// its chain (chainLines), then the tail of logOf's log at rec's --tail, to
 // rec's owner (or the subagent that submitted rec, rec.Agent), and records
 // the notice's fate on rec. Nothing is sent for a job that asked for no
 // notice, has no owner, or already has a fate (wantsNotice). When the owner
@@ -353,18 +353,31 @@ func composeNotice(head string, chain []string, logPath string, tail int, hint b
 	for _, line := range chain {
 		b.WriteString("\n" + line)
 	}
-	lines = lines[max(0, len(lines)-tail):]
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		fmt.Fprintf(&b, "\nLog: %s (could not be read: %v)", logPath, err)
-	default:
-		fmt.Fprintf(&b, "\nLog: %s (%s).", logPath, plural(total, "line"))
-		if len(lines) > 0 {
-			fmt.Fprintf(&b, " Last %s:\n\n%s", plural(len(lines), "line"), strings.Join(lines, "\n"))
-		}
+	if end := logEnd(logPath, total, lines[max(0, len(lines)-tail):], err); end != "" {
+		b.WriteString("\n" + end)
 	}
 	return b.String()
+}
+
+// LogEnd is a message's log part (composeNotice) for the log at logPath: its
+// path and line count, and its last tail lines within its last 4,000 bytes. It
+// ends in no newline, and is "" when there is no log.
+func LogEnd(logPath string, tail int) string {
+	total, lines, err := readLogTail(logPath, tail)
+	return logEnd(logPath, total, lines, err)
+}
+
+// logEnd is LogEnd's text for what readLogTail answered.
+func logEnd(logPath string, total int, lines []string, err error) string {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return ""
+	case err != nil:
+		return fmt.Sprintf("Log: %s (could not be read: %v)", logPath, err)
+	case len(lines) == 0:
+		return fmt.Sprintf("Log: %s (%s).", logPath, plural(total, "line"))
+	}
+	return fmt.Sprintf("Log: %s (%s). Last %s:\n\n%s", logPath, plural(total, "line"), plural(len(lines), "line"), strings.Join(lines, "\n"))
 }
 
 // withSubmitter is a notice's text with line after its head line: the

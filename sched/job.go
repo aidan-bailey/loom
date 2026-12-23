@@ -146,13 +146,15 @@ type Policy struct {
 type Notice string
 
 // The fates of a notice: none due or yet, sent, recorded as undelivered
-// (with the reason in Record.NoticeWhy), or carried: another job's message
-// reports it (dependent jobs spec §5.5), named in NoticeWhy.
+// (with the reason in Record.NoticeWhy), carried: another job's message
+// reports it (dependent jobs spec §5.5), named in NoticeWhy, or unwanted: its
+// submitter takes no messages (Submit.NoMessages), so none is ever sent.
 const (
 	NoticeNone        Notice = ""
 	NoticeSent        Notice = "sent"
 	NoticeUndelivered Notice = "undelivered"
 	NoticeCarried     Notice = "carried"
+	NoticeUnwanted    Notice = "unwanted"
 )
 
 // ControlKind is a pause or resume the owner asked for (job controls spec
@@ -410,6 +412,19 @@ const (
 	PlaceRemote = "remote"
 )
 
+// MaxCallerBytes bounds Caller.Command: a longer one is refused, so a client
+// leaves it out.
+const MaxCallerBytes = 256 << 10
+
+// Caller is the Bash call a submission came from, as the CLI reads it off
+// Claude's shell, an ancestor of its own process. The daemon compares it with
+// the calls the session's loom mod reported, to tell which agent submitted,
+// and keeps it nowhere: not in a record, a log or a worker's offer.
+type Caller struct {
+	Command   string `json:"command"`    // the Bash command, as Claude gave it to its shell
+	StartedMS int64  `json:"started_ms"` // when that shell started, on the wall clock, in Unix milliseconds
+}
+
 // Submit is what a client sends to queue a job.
 type Submit struct {
 	Argv        []string `json:"argv"`
@@ -437,6 +452,15 @@ type Submit struct {
 	// RemoteEnv is the environment names (--env NAME) a remote run passes on
 	// beyond the allowlist's prefixes: names, never values.
 	RemoteEnv []string `json:"remote_env,omitempty"`
+
+	// Caller is the Bash call the submission came from: nil when the CLI
+	// found no such shell.
+	Caller *Caller `json:"caller,omitempty"`
+
+	// NoMessages says that the submitter can't be woken by a message: none is
+	// ever sent for this job (NoticeUnwanted), whatever Notify says and
+	// whoever asks for one later.
+	NoMessages bool `json:"no_messages,omitempty"`
 }
 
 // totalBytes is the summed length of items.
@@ -458,7 +482,8 @@ func totalBytes(items []string) int {
 // nothing, and no other kind is known; at most maxLocks locks, each a lock
 // name (ValidLockName) given once, and none on an agent or run job; a
 // placement that is "", PlaceLocal or PlaceRemote, and never PlaceRemote on
-// an agent or run job; at most MaxRemoteEnv env names, each a ValidEnvName. It does
+// an agent or run job; at most MaxRemoteEnv env names, each a ValidEnvName; a
+// caller's command of at most 256 KiB and an age that is not negative. It does
 // not check that the folder exists, or that the prerequisite does, which the
 // model does. It changes nothing: the caller stores the trimmed description.
 func (s Submit) Validate() error {
@@ -510,7 +535,23 @@ func (s Submit) Validate() error {
 	if err := checkLocks(s.Locks, s.Kind); err != nil {
 		return err
 	}
-	return checkRemote(s)
+	if err := checkRemote(s); err != nil {
+		return err
+	}
+	return checkCaller(s.Caller)
+}
+
+// checkCaller is Validate's check of the Bash call a submission names.
+func checkCaller(c *Caller) error {
+	switch {
+	case c == nil:
+		return nil
+	case len(c.Command) > MaxCallerBytes:
+		return fmt.Errorf("the caller's command is %d bytes: at most %d", len(c.Command), MaxCallerBytes)
+	case c.StartedMS <= 0:
+		return fmt.Errorf("the caller's shell started at %d ms: it must be positive", c.StartedMS)
+	}
+	return nil
 }
 
 // MaxRemoteEnv is how many --env names one submission may carry, and
