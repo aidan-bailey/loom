@@ -422,33 +422,25 @@ func (m *Model) saveQueueQuiet(after string) bool {
 	return false
 }
 
-// retainFinished drops the oldest finished jobs beyond keep_finished from the
-// store, oldest end first (spec §5.9). Their directories are queued in doomed
-// and removed once a write of the shorter jobs.json succeeds (saveQueue).
-// While admission is paused the limit is unknown (the policy is zero) and
-// nothing is dropped. The counter never goes back.
+// retainFinished drops the finished jobs beyond keep_finished that nothing
+// still needs from the store (droppable), oldest end first (spec §5.9). Their
+// directories are queued in doomed and removed once a write of the shorter
+// jobs.json succeeds (saveQueue). While admission is paused the limit is
+// unknown (the policy is zero) and nothing is dropped. The counter never goes
+// back.
 func (m *Model) retainFinished() {
 	q := m.queue
 	keep := q.policy.KeepFinished
 	if keep <= 0 {
 		return
 	}
-	var finished []int
-	for i := range q.store.Jobs {
-		if q.store.Jobs[i].State.Finished() {
-			finished = append(finished, i)
-		}
-	}
-	if len(finished) <= keep {
-		return
-	}
-	slices.SortStableFunc(finished, func(a, b int) int {
-		return q.store.Jobs[a].Ended.Compare(q.store.Jobs[b].Ended)
-	})
 	drop := map[sched.JobID]bool{}
-	for _, i := range finished[:len(finished)-keep] {
-		drop[q.store.Jobs[i].ID] = true
-		q.doomed = append(q.doomed, q.store.Jobs[i].ID)
+	for _, id := range droppable(q.store.Jobs, keep) {
+		drop[id] = true
+		q.doomed = append(q.doomed, id)
+	}
+	if len(drop) == 0 {
+		return
 	}
 	q.store.Jobs = slices.DeleteFunc(q.store.Jobs, func(r sched.Record) bool { return drop[r.ID] })
 	q.moved()

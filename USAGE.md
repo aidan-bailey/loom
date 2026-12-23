@@ -1882,7 +1882,7 @@ An absent or `0` field takes the host's default:
 | `default_claim.cpus` | the lesser of `4` and `cpus` | 1 to `cpus` |
 | `default_claim.memory_gb` | the lesser of `6` and `memory_gb` | 1 to `memory_gb` |
 | `starve_after_minutes` | `10` | 1–1440 |
-| `keep_finished` | `50` | 1–10000 |
+| `keep_finished` | `50` | 1–10000: how many of the newest finished jobs are kept. Beside them stay the finished jobs that a waiting, running or kept job comes after (up to 20 back), and those whose message is still on its way |
 | `agent_jobs` | `4` | 1–16: how many agent jobs (`loom flow agent`) of one account run at once; they claim nothing and are admitted apart from the caps |
 | `release_past_peaks` | `true` | `true` or `false`: let a running job reserve less than its claim once its own past runs show its peaks are behind it ([Holds](#the-work-queue)) |
 | `contain` | `true` | `true` or `false`: run each job in its own systemd scope ([Confinement](#the-work-queue)); Linux only |

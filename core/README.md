@@ -40,6 +40,7 @@ The session model (`core/`): everything that acts on sessions without a terminal
 | `build_sweep.go` | `maybeBuildSweep`, `SweepBuilds`, `buildSweepTargets`, `buildSweepJob`, `deliverBuildSweep`, `BuildSweep`, `ConfigureBuildSweep` |
 | `archive_health.go` | `ArchiveView`, `ArchiveHealth`, `refreshArchiveHealth`, `maybeArchiveProbe`, `archiveProbeJob`, `deliverArchiveProbe` |
 | `queue.go` | the work queue's state, boot, adoption and retention: `queueState`, `bootQueue`, `loadQueue`, `refreshPolicy`, `saveQueue`, `saveQueueQuiet`, `markPendingNotices`, `adoptJobs`, `reprobeHeld`, `retainFinished` |
+| `queue_retain.go` | which finished jobs retention lets go: `droppable` (the newest `keep_finished` stay, a job whose message is on its way, and up to `chainKept` jobs before one that is kept or unfinished) |
 | `queue_admit.go` | admission and starting: `admitJobs`, `tickQueue`, `startJob`, `runJobStart`, `deliverJobStarted` |
 | `queue_watch.go` | the gated lock pass and settling: `maybeQueue`, `queuePassFor`, `runQueuePass`, `deliverQueuePass`, `settleGone`, `finishJob`, `applyUsage`, `lockHeld`, `signalAlive` |
 | `queue_ops.go` | the queue's operations: `submitJob`, `cancelJob`, `moveJobToFront`, `notifyJob`, `setSchedulerCaps`, `cancelOwnerJobs` |

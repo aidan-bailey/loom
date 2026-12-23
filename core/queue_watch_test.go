@@ -737,6 +737,54 @@ func TestJobQueue_RetentionDropsNothingWhileAdmissionIsPaused(t *testing.T) {
 	assert.Len(t, m.queue.store.Jobs, 3, "the limit is unknown while the block is invalid")
 }
 
+// A chain's first job is done, and its result is in no message yet: it stays
+// listed however many jobs end after it, until the jobs after it have ended
+// and are past the newest 50 themselves (ADEVT-1921).
+func TestJobQueue_AFirstJobOutlivesFiftyOthersWhileItsFollowersWait(t *testing.T) {
+	m := wqModel(t)
+	wqConfig(t, m, `{"cpus": 1}`) // job 4 runs, so nothing else starts
+	m.refreshPolicy()
+	require.Empty(t, m.queue.paused)
+	require.Equal(t, 50, m.queue.policy.KeepFinished, "the default")
+	base := time.Now().Add(-time.Hour)
+	build := wqRunning(t, 1)
+	build.Started, build.Ended = base.Add(-time.Minute), base
+	wqSeed(t, m, build)
+	wqSeed(t, m, wqHeld(t, 2, 1, 1))
+	wqSeed(t, m, wqHeld(t, 3, 1, 1))
+	wqSeed(t, m, wqRunning(t, 4))
+	wqEnd(t, m, 1, sched.Done, &sched.Exit{Code: 0})
+	fifty := func(first sched.JobID, from time.Time) {
+		for i := range sched.JobID(50) {
+			r := wqEnded(first+i, 0)
+			r.Ended = from.Add(time.Duration(i+1) * time.Second)
+			wqSeed(t, m, r)
+		}
+		m.afterSettle()
+		wqPump(t, m)
+	}
+
+	fifty(100, base)
+
+	require.Equal(t, sched.Queued, wqRecord(t, m, 2).State, "released, and waiting for a core")
+	require.Equal(t, sched.Queued, wqRecord(t, m, 3).State)
+	assert.GreaterOrEqual(t, m.queue.index(1), 0, "two jobs that wait came after it")
+
+	for _, id := range []sched.JobID{2, 3} {
+		rec := &m.queue.store.Jobs[m.queue.index(id)]
+		rec.State, rec.Started = sched.Running, time.Now()
+		wqEnd(t, m, id, sched.Done, &sched.Exit{Code: 0})
+	}
+	assert.GreaterOrEqual(t, m.queue.index(1), 0, "they are among the newest 50")
+	fifty(200, time.Now())
+
+	assert.Negative(t, m.queue.index(1), "nothing needs it any more")
+	assert.Negative(t, m.queue.index(2))
+	assert.Negative(t, m.queue.index(3))
+	assert.GreaterOrEqual(t, m.queue.index(200), 0, "the newest 50 stay")
+	assert.Equal(t, sched.Running, wqRecord(t, m, 4).State)
+}
+
 // The jobs run off the loop on snapshots: while one runs, the loop edits the
 // queue in every way a request can. Under -race a job that read model state
 // shows up here.

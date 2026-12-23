@@ -18,7 +18,8 @@ import (
 // jobs.
 
 // maxFinishedJobs is how many finished jobs a session carries; the queue
-// itself keeps keep_finished (50 by default) across the host.
+// itself keeps the newest keep_finished (50 by default) across the host, and
+// those a chain or a message still needs.
 const maxFinishedJobs = 10
 
 // exitJSON is a finished job's exit: its code (-1 for a signal) and the
