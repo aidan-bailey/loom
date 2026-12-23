@@ -6,7 +6,7 @@ The `loom workspace`, `loom account`, `loom session`, `loom web`, `loom sweep`, 
 
 | File | Holds |
 |---|---|
-| `join.go` | `Join` (the join seam `main.go` sets to `joinCLI`), `withDaemon`, `client` (`events`, `await`, `awaitReply`, `awaitStart`, `awaitSend`, `awaitInterrupt`, `requestReply` (send, wait, the `Reply`), `request` (the same, for a command that prints nothing of it); `ctx`, which ends a wait), `accountWait` |
+| `join.go` | `Join` (the join seam `main.go` sets to `joinCLI`), `withDaemon` and `withClient` (the same with a `Join` of the caller's own), `client` (`events`, `await`, `awaitReply`, `awaitStart`, `awaitSend`, `awaitInterrupt`, `requestReply` (send, wait, the `Reply`), `request` (the same, for a command that prints nothing of it); `ctx`, which ends a wait), `accountWait` |
 | `workspace.go` | `WorkspaceCmd` and `add`, `list`, `remove`, `use`, `rename`, `status`, `remote`; `client.resolveWorkspace`, `client.served` |
 | `session.go` | `SessionCmd` (built by `newSessionCmd`) and `list`, `new`, `send`, `interrupt`, `kill`, `pause`, `resume`; `findSession`, `client.launchOptions`, `sessionJSON` (the `--json` row) |
 | `session_land.go` | `session land` (built by `newSessionLandCmd`); `checkLanding` (what it refuses before the join, exit 2), `insideLoom` (`launchedByLoom`, or a `loom_*` or `claudesquad_*` tmux session: the seam `enclosingSession`) |

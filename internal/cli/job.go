@@ -298,7 +298,7 @@ func newJobSubmitCmd() *cobra.Command {
 		},
 	}
 	f.add(cmd)
-	cmd.Flags().IntVar(&tail, "tail", defaultTail, "Lines of output the result message carries, 0–200")
+	cmd.Flags().IntVar(&tail, "tail", defaultTail, "Lines of output the result message carries, 0–200, within the output's last 4,000 bytes (loom job logs prints more)")
 	cmd.Flags().BoolVar(&noNotify, "no-notify", false, "Send no message when the job ends")
 	return cmd
 }
@@ -354,7 +354,7 @@ func (d *client) awaitJob(id sched.JobID) (core.JobView, error) {
 	return v, nil
 }
 
-// printPlacement writes the line `submit` ends with: where a queued job
+// printPlacement writes the line `submit` starts with: where a queued job
 // stands, what a held job runs after, how a job that has already ended
 // ended, or that it started.
 func (d *client) printPlacement(out io.Writer, v core.JobView) {
@@ -382,9 +382,9 @@ func (d *client) printPlacement(out io.Writer, v core.JobView) {
 // it when nobody is sure to. An agent often keeps only that line, so all it has
 // to do stands in it. route is the daemon's answer, and decides alone: the view
 // can name an agent that the session's mod can't send to. A daemon from before
-// routes gives "", and only then the view's agent says whose the result is. asked is false with
-// --no-notify, which gets no line, and so does a launch the daemon doesn't
-// serve: its warning says that no message comes.
+// routes gives "", and only then the view's agent says whose the result is.
+// asked is false with --no-notify, which gets no line, and so does a launch the
+// daemon doesn't serve: its warning says that no message comes.
 func resultRoute(sub sched.Submit, v core.JobView, route core.JobRoute, asked bool) string {
 	switch {
 	case sub.Launch == "":

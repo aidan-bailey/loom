@@ -618,7 +618,8 @@ func newJobRunCmd() *cobra.Command {
 			"125 for a job that was lost, could not start or was cancelled, when the follower can't go on " +
 			"(the daemon stayed away for 10 minutes, does not know the job or never reported it, or the output can't be read), " +
 			"and when nothing was submitted; 130, 143 or 129 when an interrupt ends the follower.\n\n" + followerEnds + " " +
-			"No message is sent when a followed job ends. An interrupted follower asks for one when the job belongs to a session, except inside a flow run.",
+			"No message is sent when a followed job ends. An interrupted follower asks for one when the job belongs to a session, " +
+			"except inside a flow run or when the agent that submitted it takes none.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
@@ -672,10 +673,11 @@ func newJobWaitCmd() *cobra.Command {
 			"125 for a job that was lost, could not start or was cancelled, and when the follower can't go on " +
 			"(the daemon stayed away for 10 minutes or does not know the job, or the output can't be read); " +
 			"130, 143 or 129 when an interrupt ends the follower.\n\n" + followerEnds + " " +
-			"An interrupted follower asks for a message with the result, which goes to the session that submitted the job, except inside a flow run.\n\n" +
+			"An interrupted follower asks for a message with the result, which goes to the agent that submitted the job, " +
+			"or to its session's main conversation when loom couldn't tell which; it asks for none inside a flow run, or when that agent takes none.\n\n" +
 			"With --for S it waits at most S seconds from its start, prints nothing meanwhile, and asks for no message. " +
-			"Of a job that has ended by then it prints the end of its log (--tail lines of it) and the log's path, and exits with the job's code " +
-			"(125 for one that did not run to an exit), also when the log can't be read, which it prints instead. " +
+			"Of a job that has ended by then it prints the end of its log (--tail lines of it) and the log's path, and exits with the job's code, " +
+			"or as above for a job that has none, also when the log can't be read, which it prints instead. " +
 			"Otherwise it says on stderr where the job stands, or that the daemon is away, and exits with 75: run it again. " +
 			"--for 170 with Bash's timeout at 180000 fits a subagent's call, which Claude Code moves to the background after 3 minutes.",
 		Args: cobra.ExactArgs(1),

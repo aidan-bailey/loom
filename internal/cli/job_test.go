@@ -1601,13 +1601,29 @@ func TestJobHelp_SaysWhatAnInterruptLeaves(t *testing.T) {
 		}
 		assert.NotContains(t, c.Long, "A timeout")
 	}
+	assert.Contains(t, newJobRunCmd().Long, "An interrupted follower asks for one when the job belongs to a session, "+
+		"except inside a flow run or when the agent that submitted it takes none.")
 	wait := newJobWaitCmd().Long
-	for _, want := range []string{"exits with 75", "no message", "the end of its log", "exits with the job's code (125 for one that did not run to an exit), also when the log can't be read"} {
+	for _, want := range []string{"exits with 75", "no message", "the end of its log",
+		"exits with the job's code, or as above for a job that has none, also when the log can't be read, which it prints instead.",
+		"An interrupted follower asks for a message with the result, which goes to the agent that submitted the job, " +
+			"or to its session's main conversation when loom couldn't tell which; it asks for none inside a flow run, or when that agent takes none."} {
 		assert.Contains(t, wait, want)
 	}
 	cancel := newJobCancelCmd().Long
 	assert.Contains(t, cancel, "Jobs held after the cancelled one (--after) are cancelled with it.")
 	assert.Contains(t, cancel, "The ID can be any session's job, so cancel only your own.")
+}
+
+// The end of a log that `wait --for` prints, and that a message carries, is cut
+// at so many bytes too: asking for more lines may show no more of it.
+func TestJobHelp_SaysWhatTheTailIsCutTo(t *testing.T) {
+	for cmd, want := range map[*cobra.Command]string{
+		newJobWaitCmd():   "With --for, the last `N` lines of the log to print, 0–200, within its last 4,000 bytes (loom job logs prints more)",
+		newJobSubmitCmd(): "Lines of output the result message carries, 0–200, within the output's last 4,000 bytes (loom job logs prints more)",
+	} {
+		assert.Equal(t, want, cmd.Flags().Lookup("tail").Usage, cmd.Name())
+	}
 }
 
 // The bullet both context files give an agent (in the tail they share), with

@@ -43,7 +43,7 @@ type waitFlags struct {
 // add registers the flags on c.
 func (f *waitFlags) add(c *cobra.Command) {
 	c.Flags().StringVar(&f.secs, "for", "", "Wait at most `S` seconds, 1–3600, then exit with 75 if the job hasn't ended")
-	c.Flags().StringVar(&f.tail, "tail", strconv.Itoa(defaultTail), "With --for, the last `N` lines of the log to print, 0–200")
+	c.Flags().StringVar(&f.tail, "tail", strconv.Itoa(defaultTail), "With --for, the last `N` lines of the log to print, 0–200, within its last 4,000 bytes (loom job logs prints more)")
 }
 
 // bound is the wait the flags ask for of the job named id, begun at began, but

@@ -84,7 +84,8 @@ const (
 // (LOOM_FLOW_AGENT, LOOM_FLOW_RUN), and points the session bus (EnvDBus) at a
 // socket that doesn't exist, keeping the real address in EnvRealDBus. Call it
 // from TestMain before m.Run and run the returned cleanup after it. Tests that
-// need directories of their own still t.Setenv over these; the rest are isolated by default.
+// need directories of their own still t.Setenv over these; the rest are
+// isolated by default.
 func IsolateLoomDirs() (cleanup func(), err error) {
 	dir, err := os.MkdirTemp("", "loom-test-dirs")
 	if err != nil {
