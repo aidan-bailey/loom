@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -1252,6 +1253,147 @@ func TestJobRun_AJobWhosePrerequisiteFailsExits125(t *testing.T) {
 
 	assert.Equal(t, 125, exitCode(t, err))
 	assert.Contains(t, errOut, "loom: job 2 was cancelled because job 1 failed (exit 3)\n")
+	assert.NotRegexp(t, chainLine, errOut, "the job it ran after was not done")
+}
+
+// chainLine is what a `run --after 1` says of job 1, whose result nobody else
+// is sent.
+var chainLine = regexp.MustCompile(`(?m)^loom: Job 1 "build" was done in \S+\. Log: \S+/1/output\.log$`)
+
+// saidChain asserts that the follower said chainLine want times.
+func (f *followerRun) saidChain(want int) {
+	f.t.Helper()
+	assert.Len(f.t, chainLine.FindAllString(f.errOut.String(), -1), want, "%s", f.errOut)
+}
+
+// chainFixture is a daemon on which job 1, "build", runs until the test opens
+// "built", with room beside it.
+func chainFixture(t *testing.T) (*testDaemon, string) {
+	t.Helper()
+	d, dir := rejoinFixture(t)
+	_, _, err := runJob(t, "submit", "-d", "build", "--cpus", "1", "--mem", "1", "--no-notify", "--", "sh", "-c", jobScript("echo up; await built"), "sh", dir)
+	require.NoError(t, err)
+	d.waitLog(t, 1, "up")
+	return d, dir
+}
+
+// runAfter is the command line of a `run --after 1` of script on 4 cores.
+func runAfter(dir, script string) []string {
+	return []string{"run", "-d", "tests", "--after", "1", "--cpus", "4", "--mem", "1", "--", "sh", "-c", jobScript(script), "sh", dir}
+}
+
+// heldFollower is runAfter's command, stopped at its first line, which says
+// that its job is held: it looks at nothing more until release.
+func heldFollower(t *testing.T, args []string) (f *followerRun, release func()) {
+	t.Helper()
+	f = newFollower(t)
+	f.errOut.hold, f.errOut.held = make(chan struct{}), make(chan struct{})
+	release = sync.OnceFunc(func() { close(f.errOut.hold) })
+	f.start(args...)
+	t.Cleanup(release) // before start's, which waits for the follower's end
+	select {
+	case <-f.errOut.held:
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "the follower said nothing", "%s", f.all)
+	}
+	return f, release
+}
+
+// waitQueued waits until job id was released into the queue, where it stays.
+func (d *testDaemon) waitQueued(t *testing.T, id sched.JobID) {
+	t.Helper()
+	require.Eventually(t, func() bool { return d.job(id).State == sched.Queued }, 30*time.Second, 20*time.Millisecond)
+}
+
+// A `run --after 1` sends no message, so its follower is who hears of job 1:
+// once, at the first view of its own job that shows it released or ended.
+func TestJobRun_AfterAJobSaysThatItWasDone(t *testing.T) {
+	// hog leaves one core free until the test opens "hog".
+	hog := func(t *testing.T, d *testDaemon, dir string) {
+		t.Helper()
+		_, _, err := runJob(t, "submit", "-d", "hog", "--cpus", "7", "--mem", "1", "--no-notify", "--", "sh", "-c", jobScript("echo up; await hog"), "sh", dir)
+		require.NoError(t, err)
+		d.waitLog(t, 2, "up")
+	}
+	t.Run("seen queued after its release", func(t *testing.T) {
+		d, dir := chainFixture(t)
+		hog(t, d, dir)
+		f := newFollower(t).start(runAfter(dir, "exit 7")...)
+		f.waitFor("loom: job 3 held: runs after job 1 (running)\n")
+		f.saidChain(0)
+		open(t, dir, "built")
+		f.waitFor(`loom: Job 1 "build" was done in `)
+		assert.Equal(t, sched.Queued, d.job(3).State, "before its own job starts")
+		open(t, dir, "hog")
+		f.endsWith(7)
+		f.saidChain(1)
+	})
+	t.Run("started and ended between two looks", func(t *testing.T) {
+		d, dir := chainFixture(t)
+		f, release := heldFollower(t, runAfter(dir, "exit 7"))
+		open(t, dir, "built")
+		d.waitFinished(t, 2)
+		release()
+		f.endsWith(7)
+		f.saidChain(1)
+	})
+	t.Run("both have left the list", func(t *testing.T) {
+		d, dir := chainFixture(t)
+		f, release := heldFollower(t, runAfter(dir, "echo out; exit 7"))
+		open(t, dir, "built")
+		d.waitFinished(t, 2)
+		d.leaves(t, 1, 2)
+		release()
+		f.endsWith(7)
+		assert.Equal(t, "out\n", f.out.String())
+		f.saidChain(1)
+	})
+	t.Run("cancelled while queued after its release", func(t *testing.T) {
+		d, dir := chainFixture(t)
+		hog(t, d, dir)
+		f, release := heldFollower(t, runAfter(dir, "exit 7"))
+		open(t, dir, "built")
+		d.waitQueued(t, 3)
+		_, _, err := runJob(t, "cancel", "3")
+		require.NoError(t, err)
+		d.waitFinished(t, 3)
+		release()
+		f.endsWith(125)
+		f.saidChain(1)
+		assert.Contains(t, f.errOut.String(), "loom: job 3 was cancelled")
+		open(t, dir, "hog")
+	})
+	t.Run("requeued later", func(t *testing.T) {
+		d, dir := chainFixture(t)
+		f := newFollower(t).start(runAfter(dir, "if [ ! -e second ]; then : > second; echo first; await never; fi; echo again; exit 7")...)
+		f.waitFor("loom: job 2 held: ")
+		open(t, dir, "built")
+		f.waitFor("first\n")
+		require.Eventually(t, func() bool { return d.loop.RequeueJobForTest(2, "memory ran short") }, 30*time.Second, 20*time.Millisecond)
+		f.endsWith(7)
+		assert.Equal(t, "first\nagain\n", f.out.String())
+		assert.Contains(t, f.errOut.String(), "loom: job 2 requeued: memory ran short")
+		f.saidChain(1)
+	})
+	t.Run("not by wait, on the same job", func(t *testing.T) {
+		_, dir := chainFixture(t)
+		args := append([]string{"submit", "--no-notify"}, runAfter(dir, "exit 7")[1:]...)
+		_, _, err := runJob(t, args...)
+		require.NoError(t, err)
+		f := newFollower(t).start("wait", "2")
+		f.waitFor("loom: job 2 held: ")
+		open(t, dir, "built")
+		f.endsWith(7)
+		f.saidChain(0)
+	})
+	t.Run("not of a job that had already ended", func(t *testing.T) {
+		d, dir := chainFixture(t)
+		open(t, dir, "built")
+		d.waitFinished(t, 1)
+		f := newFollower(t).start(runAfter(dir, "exit 7")...)
+		f.endsWith(7)
+		f.saidChain(0)
+	})
 }
 
 func TestJobFollower_NoteAttempt(t *testing.T) {

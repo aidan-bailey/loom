@@ -21,6 +21,12 @@ func (e *noJobError) Error() string { return e.why }
 // waits for that.
 func (d *client) findJob(id sched.JobID) (core.JobView, error) { return lookupJob(d.Queue(), id) }
 
+// lookedUp is findJob as core.ChainLines asks for a job.
+func (d *client) lookedUp(id sched.JobID) (core.JobView, bool) {
+	v, err := d.findJob(id)
+	return v, err == nil
+}
+
 // lookupJob is job id in q's list, else the result kept in its folder: a
 // folder can hold one while its job is still listed. Its error is a *noJobError,
 // whose text says which kind of missing the job is. A list that didn't load

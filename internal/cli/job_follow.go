@@ -149,6 +149,10 @@ type jobFollower struct {
 	// come and shown its locks (firstView); nil for a job the command did not
 	// submit.
 	sub *sched.Submit
+	// chain says that the lines of the jobs `run`'s job came after
+	// (core.ChainLines) are still to be said: it sends no message, so nobody
+	// else is told of them. False for a job the command did not submit.
+	chain bool
 	// rejoined says that the daemon was lost and reached again.
 	rejoined bool
 	queued   bool
@@ -321,13 +325,20 @@ func (f *jobFollower) run() (core.JobView, error) {
 	}
 }
 
-// report writes the held line when what a held job waits on changes, the
-// queue line when the job's place changes, the no-room line of a job no
-// running job's end makes room for, and the start line when a job seen
+// report writes the chain's lines at the first view of `run`'s job that shows
+// it released or ended (chain), the held line when what a held job waits on
+// changes, the queue line when the job's place changes, the no-room line of a
+// job no running job's end makes room for, and the start line when a job seen
 // waiting starts.
 func (f *jobFollower) report(v core.JobView) {
 	if f.quiet {
 		return
+	}
+	if f.chain && v.State != sched.Held {
+		f.chain = false
+		for _, line := range core.ChainLines(v, f.d.lookedUp) {
+			f.d.say("%s", line)
+		}
 	}
 	switch v.State {
 	case sched.Queued:
@@ -379,7 +390,7 @@ func (f *jobFollower) report(v core.JobView) {
 // (interrupted). sub is the submission of a job this command queued, so its
 // start is reported even when it never waited; nil for any other.
 func (d *client) follow(out io.Writer, id sched.JobID, signalled func() os.Signal, sub *sched.Submit) error {
-	f := &jobFollower{d: d, id: id, log: jobOutput{out: out}, sub: sub, queued: sub != nil}
+	f := &jobFollower{d: d, id: id, log: jobOutput{out: out}, sub: sub, queued: sub != nil, chain: sub != nil}
 	defer f.log.close()
 	v, err := f.runAcrossOutages()
 	var (
