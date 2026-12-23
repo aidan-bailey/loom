@@ -86,6 +86,7 @@ func TestRemoveJobDir_DoesNotFollowLinks(t *testing.T) {
 	writeFixtureFile(t, outsideFile)
 	outsideTree := filepath.Join(t.TempDir(), "tree")
 	writeFixtureFile(t, filepath.Join(outsideTree, "keep.txt"))
+	writeFixtureFile(t, filepath.Join(outsideTree, LogFile))
 
 	require.NoError(t, os.MkdirAll(JobDir(dir, 9), 0o700))
 	require.NoError(t, os.Symlink(outsideFile, filepath.Join(JobDir(dir, 9), "output.log")))
@@ -103,6 +104,34 @@ func TestRemoveJobDir_DoesNotFollowLinks(t *testing.T) {
 	_, err := os.Lstat(JobDir(dir, 10))
 	assert.True(t, os.IsNotExist(err), "the link itself is removed")
 	assert.FileExists(t, filepath.Join(outsideTree, "keep.txt"), "the tree the job directory linked to survives")
+	assert.FileExists(t, filepath.Join(outsideTree, LogFile), "its log too, though a job's log goes first")
+}
+
+// TestRemoveJobDir_TakesTheRecordAfterTheLog: a removal that gets no further
+// than the log leaves a result that a later boot still counts, not a log with
+// no record, which nothing would ever find. The log here is one that can't be
+// removed.
+func TestRemoveJobDir_TakesTheRecordAfterTheLog(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory whose mode keeps its files from being removed")
+	}
+	dir := t.TempDir()
+	log := filepath.Join(JobDir(dir, 14), LogFile)
+	writeFixtureFile(t, filepath.Join(log, "stuck"))
+	_, err := WriteResult(dir, keptEnded(14))
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(log, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(log, 0o700) })
+
+	assert.Error(t, RemoveJobDir(dir, 14))
+
+	kept, err := LoadResults(dir, func(JobID) bool { return false })
+	require.NoError(t, err)
+	assert.Len(t, kept, 1, "the next boot still sees it")
+
+	require.NoError(t, os.Chmod(log, 0o700))
+	require.NoError(t, RemoveJobDir(dir, 14))
+	assert.NoDirExists(t, JobDir(dir, 14), "and a removal that isn't stopped takes it all")
 }
 
 // TestRemoveJobDir_RefusesWhatItCannotProve: a dir that is empty, relative or
@@ -217,10 +246,11 @@ func TestRemoveAllCallers_Detection(t *testing.T) {
 	}
 }
 
-// TestSched_RemoveAllIsOnlyInRemoveJobDir: no non-test file of the package
-// uses os.RemoveAll but RemoveJobDir, which builds its path from a job ID.
-// The scan must find that one use, so a scan of nothing fails.
-func TestSched_RemoveAllIsOnlyInRemoveJobDir(t *testing.T) {
+// TestSched_RemoveAllIsOnlyInTheTwoRemovals: no non-test file of the package
+// uses os.RemoveAll but RemoveJobDir and StripJobDir, which build their paths
+// from a job ID behind one guard (checkJobPath). The scan must find those two
+// uses, so a scan of nothing fails.
+func TestSched_RemoveAllIsOnlyInTheTwoRemovals(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	require.NoError(t, err)
 	var found []string
@@ -234,7 +264,7 @@ func TestSched_RemoveAllIsOnlyInRemoveJobDir(t *testing.T) {
 			found = append(found, name+":"+fn)
 		}
 	}
-	assert.Equal(t, []string{"files.go:RemoveJobDir"}, found)
+	assert.Equal(t, []string{"files.go:RemoveJobDir", "kept.go:StripJobDir"}, found)
 }
 
 func TestSpec_RoundTrip(t *testing.T) {

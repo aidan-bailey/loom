@@ -143,6 +143,14 @@ func (f flagRef) onAny(root *cobra.Command) bool {
 	return false
 }
 
+// An agent that stops its follower's background task never sees the
+// follower's last line, so the context says what becomes of the job.
+func TestLoomContext_SaysWhatStoppingAFollowerLeaves(t *testing.T) {
+	b, err := os.ReadFile("../../session/loom_context_shared.md")
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "A timeout, an interrupt or stopping its background task ends the follower, never the job: `loom job wait N` follows it again, `loom job cancel N` cancels it.")
+}
+
 // The loom context names `fix`, `publish` and `close` as the user's, spelled
 // as the commands, and `publish` is a real subcommand.
 func TestLoomContext_NamesFeedbackPublish(t *testing.T) {

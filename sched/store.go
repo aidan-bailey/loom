@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 )
 
 // StoreVersion is the version of jobs.json this build reads and writes.
@@ -93,14 +92,9 @@ func raiseNextIDPastDirs(dir string, s *Store) error {
 		return fmt.Errorf("list %s: %w", dir, err)
 	}
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
+		if id, ok := jobDirID(e); ok {
+			s.NextID = max(s.NextID, id+1)
 		}
-		n, err := strconv.ParseInt(e.Name(), 10, 64)
-		if err != nil || n < 1 || strconv.FormatInt(n, 10) != e.Name() {
-			continue
-		}
-		s.NextID = max(s.NextID, JobID(n)+1)
 	}
 	return nil
 }

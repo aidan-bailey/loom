@@ -50,25 +50,34 @@ func (q *queueState) heldChain(id sched.JobID) []sched.JobID {
 }
 
 // prerequisiteOf is the record a submission names with --after (spec §5.1),
-// a copy, or nil for none (after 0). It refuses a job it has no record of, a
-// job with another owner than the submitter's (owner 0, a plain shell, is
-// an owner too), and a job that ended other than done.
+// a copy, or nil for none (after 0). It refuses a job that isn't in the list
+// (missingPrerequisite), a job with another owner than the submitter's (owner
+// 0, a plain shell, is an owner too), and a job that ended other than done.
 func (q *queueState) prerequisiteOf(after sched.JobID, owner InstanceID) (*sched.Record, error) {
 	if after == 0 {
 		return nil, nil
 	}
 	i := q.index(after)
 	if i < 0 {
-		return nil, fmt.Errorf("there is no job %d", after)
+		return nil, q.missingPrerequisite(after, owner)
 	}
 	p := q.store.Jobs[i]
-	switch {
-	case InstanceID(p.Owner) != owner:
-		return nil, fmt.Errorf("job %d has another owner: --after takes a job with the same owner as the new one", after)
-	case p.State.Finished() && p.State != sched.Done:
-		return nil, fmt.Errorf("job %d %s, so a job after it would never run", after, endedHow(p))
+	if err := prerequisiteRefusal(p, owner); err != nil {
+		return nil, err
 	}
 	return &p, nil
+}
+
+// prerequisiteRefusal is why owner may submit no job --after p, nil when it
+// may.
+func prerequisiteRefusal(p sched.Record, owner InstanceID) error {
+	switch {
+	case InstanceID(p.Owner) != owner:
+		return fmt.Errorf("job %d has another owner: --after takes a job with the same owner as the new one", p.ID)
+	case p.State.Finished() && p.State != sched.Done:
+		return fmt.Errorf("job %d %s, so a job after it would never run", p.ID, endedHow(p))
+	}
+	return nil
 }
 
 // afterPart is the prerequisite part of a dependent's signature (spec

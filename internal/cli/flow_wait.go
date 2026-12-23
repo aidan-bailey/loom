@@ -98,7 +98,7 @@ func newFlowWaitWaitCmd() *cobra.Command {
 		Short: "Wait up to SECONDS (170, at most) for a step's job to end, then say how it stands",
 		Long: "Prints `done NAME exit S` and exits with the job's exit code (128 + N for a job killed by signal N); " +
 			"`running NAME: job N …` and exits 75 while it hasn't ended; `lost NAME: …` and exits 70 for a job " +
-			"lost, cancelled, never started or no longer known to the queue; exits 125 when it can't follow the " +
+			"lost, cancelled, never started or no longer kept; exits 125 when it can't follow the " +
 			"job. Each call copies what the job's output gained to the step's log. A daemon lost mid-wait (a " +
 			"restart) is joined again within SECONDS, saying so on stderr; still away then, it exits 75.",
 		Args: cobra.RangeArgs(0, 2),
@@ -210,24 +210,29 @@ func readStepJob(path string) (sched.JobID, error) {
 // waitStep waits until deadline for job id to end, copies what its output
 // gained to logPath, and says how it stands as label (spec §5.6). It is
 // safe to run again on a daemon joined again (rejoin): the copy adds only
-// what the step's log lacks.
+// what the step's log lacks. Output that is gone is said on stderr.
 func (d *client) waitStep(out io.Writer, label string, id sched.JobID, logPath string, deadline time.Time) error {
-	v, known, err := d.jobWithin(id, time.Until(deadline))
+	v, missing, err := d.jobWithin(id, time.Until(deadline))
 	if err != nil {
 		return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow wait: job %d goes on, but %v (loom flow wait wait %s follows it again)", id, err, label)}
 	}
-	if !known {
-		fmt.Fprintf(out, "lost %s: the queue no longer knows job %d\n", label, id)
+	if cantTell(missing) {
+		return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow wait: %v", missing)}
+	}
+	if missing != nil {
+		fmt.Fprintf(out, "lost %s: %v\n", label, missing)
 		return &ExitError{Code: exitLost}
 	}
 	// The view came first, so a job seen ended has a complete log.
-	if err := appendNew(v.LogPath, logPath); err != nil {
+	read, err := appendNew(v.LogPath, logPath)
+	if err != nil {
 		return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow wait: job %d: %v", id, err)}
 	}
 	if !v.State.Finished() {
 		fmt.Fprintf(out, "running %s: job %d %s\n", label, id, standing(d.Queue(), v))
 		return &ExitError{Code: exitStillRunning}
 	}
+	d.sayOutputGone(v, read)
 	line, code := jobOutcome(v)
 	if !ranToAnEnd(v) {
 		fmt.Fprintf(out, "lost %s: %s\n", label, line)
@@ -241,14 +246,14 @@ func (d *client) waitStep(out io.Writer, label string, id sched.JobID, logPath s
 }
 
 // jobWithin waits up to bound for job id to end, and returns its last view;
-// known is false when the daemon doesn't hold the job. An error is a lost
-// daemon or an ended context.
-func (d *client) jobWithin(id sched.JobID, bound time.Duration) (v core.JobView, known bool, err error) {
+// missing is findJob's error when there is no such job to read, else nil. err
+// is a lost daemon or an ended context.
+func (d *client) jobWithin(id sched.JobID, bound time.Duration) (v core.JobView, missing, err error) {
 	_, err = d.await(max(bound, time.Millisecond), func([]core.Event) bool {
-		v, known = jobOf(d.Queue(), id)
-		return !known || v.State.Finished()
+		v, missing = d.findJob(id)
+		return missing != nil || v.State.Finished()
 	})
-	return v, known, err
+	return v, missing, err
 }
 
 // standing is where job v stands: "queued (3rd in line)", "held: runs after
@@ -275,35 +280,35 @@ func ranToAnEnd(v core.JobView) bool {
 
 // appendNew appends to dst what src holds past dst's own length: dst holds
 // the start of src, as every earlier call copied it. A src not written yet
-// (a job still queued) adds nothing.
-func appendNew(src, dst string) error {
+// (a job still queued) adds nothing; read says whether it was there.
+func appendNew(src, dst string) (read bool, err error) {
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
-		return fmt.Errorf("write the step's log: %w", err)
+		return false, fmt.Errorf("write the step's log: %w", err)
 	}
 	defer out.Close()
 	if src == "" {
-		return out.Close()
+		return false, out.Close()
 	}
 	in, err := os.Open(src)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return out.Close()
+		return false, out.Close()
 	case err != nil:
-		return fmt.Errorf("read the job's output: %w", err)
+		return false, fmt.Errorf("read the job's output: %w", err)
 	}
 	defer in.Close()
 	info, err := out.Stat()
 	if err != nil {
-		return fmt.Errorf("write the step's log: %w", err)
+		return false, fmt.Errorf("write the step's log: %w", err)
 	}
 	if _, err := in.Seek(info.Size(), io.SeekStart); err != nil {
-		return fmt.Errorf("read the job's output: %w", err)
+		return false, fmt.Errorf("read the job's output: %w", err)
 	}
 	if _, err := io.Copy(out, in); err != nil {
-		return fmt.Errorf("copy the job's output: %w", err)
+		return false, fmt.Errorf("copy the job's output: %w", err)
 	}
-	return out.Close()
+	return true, out.Close()
 }
 
 // waitSeconds is a wait's bound from its argument: waitCap when there is

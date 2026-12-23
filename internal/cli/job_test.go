@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -247,12 +250,62 @@ func TestJobSubmission_TheClaim(t *testing.T) {
 	}{
 		{"--cpus", "0", "--cpus is 0: it must be at least 1"},
 		{"--cpus", "-4", "--cpus is -4: it must be at least 1"},
-		{"--mem", "0", "--mem is 0: it must be at least 1"},
+		{"--mem", "0", `--mem is "0": it must be whole GB, at least 1, as 4 or 4G`},
+		{"--mem", "", `--mem is "": it must be whole GB, at least 1, as 4 or 4G`},
 	} {
 		f, c, args = parsedSubmit(t, tc.flag, tc.value, "--", "true")
 		_, err = f.submission(c, args, true, 20)
 		require.Error(t, err, tc.flag+" "+tc.value)
 		assert.Equal(t, tc.want, err.Error())
+	}
+}
+
+// --mem takes the number alone or with the unit it is in, and nothing else:
+// a fraction or another unit would be claimed as something it doesn't say.
+func TestParseGB(t *testing.T) {
+	for s, want := range map[string]int{
+		"4": 4, "4G": 4, "4g": 4, "4GB": 4, "4gb": 4, "4GiB": 4, "4gib": 4, "+4": 4, "010": 10, "010G": 10, "1": 1, "12gB": 12,
+	} {
+		got, err := parseGB(s)
+		assert.NoError(t, err, s)
+		assert.Equal(t, want, got, s)
+	}
+	for _, s := range []string{
+		"", "0", "0G", "-1", "1.5", "4M", "4T", "4 G", " 4", "0x4", "1_000", "G", "4GG", "4B", "4iB", "99999999999999999999", "99999999999999999999G",
+	} {
+		_, err := parseGB(s)
+		assert.EqualError(t, err, fmt.Sprintf(`--mem is "%s": it must be whole GB, at least 1, as 4 or 4G`, s))
+	}
+}
+
+// A --mem loom can't read is refused in loom's words, not the flag parser's
+// (which come with the usage), and queues nothing.
+func TestJobMem_ARefusalIsOneLine(t *testing.T) {
+	isolateWorkspaces(t)
+	t.Setenv(claudemod.EnvLaunch, "")
+	d := serveDaemon(t, "true")
+	const refusal = `--mem is "1.5": it must be whole GB, at least 1, as 4 or 4G`
+
+	out, errOut, err := runJob(t, "run", "-d", "x", "--mem", "1.5", "--", "true")
+	exit := exitOf(t, err)
+	assert.Equal(t, 125, exit.Code)
+	assert.Equal(t, "loom: nothing was submitted: "+refusal, exit.Msg)
+	assert.Empty(t, out+errOut)
+
+	out, _, err = runJob(t, "submit", "-d", "x", "--mem", "1.5", "--", "true")
+	require.EqualError(t, err, refusal)
+	assert.False(t, errors.As(err, &exit), "submit keeps exit 1")
+	assert.Empty(t, out)
+	assert.Empty(t, d.jobs())
+
+	_, _, err = runJob(t, "submit", "-d", "x", "--no-notify", "--mem", "1GiB", "--", "true")
+	require.NoError(t, err)
+	assert.Equal(t, 1, d.waitFinished(t, 1).Claim.MemoryGB)
+}
+
+func TestJobMem_TheHelpNamesItsUnit(t *testing.T) {
+	for _, c := range []*cobra.Command{newJobSubmitCmd(), newJobRunCmd()} {
+		assert.Regexp(t, `(?m)^ +--mem GB +GB of memory to claim, whole and at least 1, as 4 or 4G `, c.Flags().FlagUsages(), c.Name())
 	}
 }
 
@@ -400,7 +453,7 @@ func TestJobSubmit_RefusalsArePrintedAndQueueNothing(t *testing.T) {
 	}{
 		{"exclusive with cpus", []string{"submit", "-d", "x", "--exclusive", "--cpus", "2", "--", "true"}, "--exclusive claims everything: drop --cpus, --mem and --io"},
 		{"zero cpus", []string{"submit", "-d", "x", "--cpus", "0", "--", "true"}, "--cpus is 0: it must be at least 1"},
-		{"zero memory", []string{"submit", "-d", "x", "--mem", "0", "--", "true"}, "--mem is 0: it must be at least 1"},
+		{"zero memory", []string{"submit", "-d", "x", "--mem", "0", "--", "true"}, `--mem is "0": it must be whole GB, at least 1, as 4 or 4G`},
 		{"over the cpu cap", []string{"submit", "-d", "x", "--cpus", "5000", "--", "true"}, "claims 5000 cores; this host's cap is"},
 		{"over the memory cap", []string{"submit", "-d", "x", "--mem", "500000", "--", "true"}, "claims 500000 GB; this host's cap is"},
 		{"empty description", []string{"submit", "-d", "", "--", "true"}, "the description is empty"},
@@ -425,9 +478,9 @@ func exitCode(t *testing.T, err error) int {
 	return exit.Code
 }
 
-// interruptWhenAJobExists replaces the follower's signal source with one that
-// delivers sig once d serves a job, and restores it when the test ends.
-func interruptWhenAJobExists(t *testing.T, d *testDaemon, sig os.Signal) {
+// interruptWhen replaces the follower's signal source with one that delivers
+// sig once ready holds, and restores it when the test ends.
+func interruptWhen(t *testing.T, sig os.Signal, ready func() bool) {
 	t.Helper()
 	sigs := make(chan os.Signal, 1)
 	orig := notifySignals
@@ -435,7 +488,7 @@ func interruptWhenAJobExists(t *testing.T, d *testDaemon, sig os.Signal) {
 	t.Cleanup(func() { notifySignals = orig })
 	go func() {
 		for {
-			if len(d.jobs()) > 0 {
+			if ready() {
 				sigs <- sig
 				return
 			}
@@ -511,7 +564,6 @@ func TestJobTailOffset(t *testing.T) {
 		return content[off:]
 	}
 
-	assert.Equal(t, "a\nb\nc\n", tail("a\nb\nc\n", -1), "a negative count is all of it")
 	assert.Equal(t, "", tail("a\nb\nc\n", 0))
 	assert.Equal(t, "c\n", tail("a\nb\nc\n", 1))
 	assert.Equal(t, "b\nc\n", tail("a\nb\nc\n", 2))
@@ -527,30 +579,6 @@ func TestJobTailOffset(t *testing.T) {
 	assert.Equal(t, "line 04998\nline 04999\nline 05000\n", tail(long.String(), 3), "found across several read blocks")
 	assert.Equal(t, long.String(), tail(long.String(), 5000))
 	assert.Equal(t, long.String()[len("line 00001\n"):], tail(long.String(), 4999))
-}
-
-func TestJobCopyLog_CopiesOnlyWhatIsNew(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "output.log")
-	var out bytes.Buffer
-	f := &jobFollower{out: &out}
-
-	require.NoError(t, f.copyLog(path), "a job that has not started has no log yet")
-	assert.Empty(t, out.String())
-
-	require.NoError(t, os.WriteFile(path, []byte("ab"), 0o600))
-	require.NoError(t, f.copyLog(path))
-	assert.Equal(t, "ab", out.String())
-
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
-	require.NoError(t, err)
-	_, err = file.WriteString("cd")
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	require.NoError(t, f.copyLog(path))
-	assert.Equal(t, "abcd", out.String(), "the second read starts where the first stopped")
-
-	require.NoError(t, f.copyLog(path))
-	assert.Equal(t, "abcd", out.String(), "nothing new, nothing copied")
 }
 
 // `run` follows the job to its end: the job's output goes to stdout, its
@@ -810,20 +838,18 @@ func TestJobWait_AnUnreadableLogExits125(t *testing.T) {
 	})
 }
 
-// queueBlind is a connection to the daemon that drops the queue's views
-// (QueueChanged), so its client never sees a job, and passes every other frame
-// whole. With cutAtReply it delivers the frames up to the first Reply event,
-// then reads as closed: the daemon is lost the moment the submit's answer
-// lands, before the job's view has (the Reply can come first, as awaitJob
-// allows). The wire is one JSON frame per line.
-type queueBlind struct {
+// frameEdit is a connection to the daemon whose client reads each frame as
+// edit makes it, dropped where edit returns none, until edit says to cut: the
+// client reads that frame, then a closed connection. The wire is one JSON
+// frame per line.
+type frameEdit struct {
 	io.ReadWriteCloser
-	cutAtReply bool
-	in, out    []byte // what was read short of a whole frame; frames to deliver
-	cut        bool
+	edit    func(frame []byte) (edited []byte, cut bool)
+	in, out []byte // what was read short of a whole frame; frames to deliver
+	cut     bool
 }
 
-func (c *queueBlind) Read(p []byte) (int, error) {
+func (c *frameEdit) Read(p []byte) (int, error) {
 	for len(c.out) == 0 {
 		if c.cut {
 			c.ReadWriteCloser.Close()
@@ -837,13 +863,10 @@ func (c *queueBlind) Read(p []byte) (int, error) {
 			if end < 0 {
 				break
 			}
-			frame := c.in[:end+1]
+			var edited []byte
+			edited, c.cut = c.edit(c.in[:end+1])
+			c.out = append(c.out, edited...)
 			c.in = c.in[end+1:]
-			if bytes.Contains(frame, []byte(`"event":"QueueChanged"`)) {
-				continue
-			}
-			c.out = append(c.out, frame...)
-			c.cut = c.cutAtReply && bytes.Contains(frame, []byte(`"event":"Reply"`))
 		}
 		if err != nil && len(c.out) == 0 {
 			return 0, err
@@ -852,6 +875,24 @@ func (c *queueBlind) Read(p []byte) (int, error) {
 	n := copy(p, c.out)
 	c.out = c.out[n:]
 	return n, nil
+}
+
+// isEvent reports whether frame carries the event named name.
+func isEvent(frame []byte, name string) bool {
+	return bytes.Contains(frame, []byte(`"event":"`+name+`"`))
+}
+
+// queueBlind is a connection that drops the queue's views (QueueChanged), so
+// its client never sees a job. With cutAtReply the daemon is lost the moment
+// the submit's answer lands, before the job's view has (the Reply can come
+// first, as awaitJob allows).
+func queueBlind(nc io.ReadWriteCloser, cutAtReply bool) io.ReadWriteCloser {
+	return &frameEdit{ReadWriteCloser: nc, edit: func(frame []byte) ([]byte, bool) {
+		if isEvent(frame, "QueueChanged") {
+			return nil, false
+		}
+		return frame, cutAtReply && isEvent(frame, "Reply")
+	}}
 }
 
 // `run` whose job the daemon accepted but never reported (the queue's views
@@ -866,7 +907,7 @@ func TestJobRun_AJobTheDaemonNeverReportsExits125(t *testing.T) {
 	Join = func() (*rpc.Client, error) {
 		a, b := net.Pipe()
 		d.srv.Serve(a)
-		return rpc.Dial(&queueBlind{ReadWriteCloser: b})
+		return rpc.Dial(queueBlind(b, false))
 	}
 	defer func(w time.Duration) { jobWait = w }(jobWait)
 	jobWait = 50 * time.Millisecond
@@ -879,22 +920,22 @@ func TestJobRun_AJobTheDaemonNeverReportsExits125(t *testing.T) {
 }
 
 // `run` that loses the daemon after it accepted the job, before the job's
-// view arrives (awaitJob), says the job may still be running and exits 125.
+// view arrives (awaitJob), and never reaches it again, says the job may still
+// be running and exits 125.
 func TestJobRun_LosingTheDaemonBeforeTheJobsViewSaysTheJobContinues(t *testing.T) {
 	isolateWorkspaces(t)
 	t.Setenv(claudemod.EnvLaunch, "")
 	d := serveDaemon(t, "true")
-	t.Cleanup(func(j func() (*rpc.Client, error)) func() { return func() { Join = j } }(Join))
-	Join = func() (*rpc.Client, error) {
-		a, b := net.Pipe()
-		d.srv.Serve(a)
-		return rpc.Dial(&queueBlind{ReadWriteCloser: b, cutAtReply: true})
-	}
+	r := restartableDaemon(t, d)
+	r.joinThrough = func(nc io.ReadWriteCloser) io.ReadWriteCloser { return queueBlind(nc, true) }
+	r.dialErr = errors.New("dial: no loom daemon listens")
+	cutRejoinFor(t, 300*time.Millisecond)
 
 	_, errOut, err := runJob(t, "run", "-d", "quick", "--", "true")
 
 	assert.Equal(t, 125, exitCode(t, err))
-	assert.Equal(t, "loom: lost the daemon; job 1 may still be running (loom job wait 1 follows it again)\n", errOut)
+	assert.Regexp(t, `^loom: lost the loom daemon \(rpc: connection to the model lost: .+\); trying for up to 300ms to follow job 1 again\n`+
+		`loom: the loom daemon has been out of reach for 300ms: .+; job 1 may still be running \(loom job wait 1 follows it again\)\n$`, errOut)
 	d.waitFinished(t, 1) // the job went on without the follower
 }
 
@@ -905,21 +946,24 @@ func TestJobRun_AnInterruptWithNoOwnerSaysSo(t *testing.T) {
 	isolateWorkspaces(t)
 	t.Setenv(claudemod.EnvLaunch, "")
 	d := serveDaemon(t, "true")
-	interruptWhenAJobExists(t, d, syscall.SIGTERM)
+	dir := t.TempDir()
+	t.Cleanup(func() { open(t, dir, "end") })
+	interruptWhen(t, syscall.SIGTERM, func() bool { return d.job(1).State == sched.Running })
 
-	_, errOut, err := runJob(t, "run", "-d", "nap", "--", "sleep", "1")
+	_, errOut, err := runJob(t, "run", "-d", "nap", "--", "sh", "-c", jobScript("await end"), "sh", dir)
 
 	assert.Equal(t, 143, exitCode(t, err))
 	assert.Contains(t, errOut, "loom: job 1 continues (loom job wait 1 follows it again)\n")
 	assert.NotContains(t, errOut, "a message will bring")
 	assert.NotContains(t, errOut, "no message was asked for", "a job with no owner is not asked about")
+	open(t, dir, "end")
 	v := d.waitFinished(t, 1)
 	assert.Equal(t, sched.Done, v.State, "the job ran on and finished")
 }
 
-// Losing the daemon under a follower says the job may still be running and
-// how to follow it again, and ends it with 125: the job's own exit code is
-// not known.
+// Losing the daemon for good under a follower says the job may still be
+// running and how to follow it again, and ends it with 125: the job's own
+// exit code is not known.
 func TestJobWait_LosingTheDaemonSaysTheJobContinues(t *testing.T) {
 	isolateWorkspaces(t)
 	pinCaps(t)
@@ -928,27 +972,18 @@ func TestJobWait_LosingTheDaemonSaysTheJobContinues(t *testing.T) {
 	_, _, err := runJob(t, "submit", "-d", "nap", "--no-notify", "--", "sh", "-c", "echo up; sleep 2")
 	require.NoError(t, err)
 	d.waitLog(t, 1, "up")
-	// Close the server only once the follower has connected (and so holds the
+	// The daemon goes only once the follower has connected (and so holds the
 	// running job in its replica), not after a guessed delay.
-	dial := Join
-	connected := make(chan struct{})
-	Join = func() (*rpc.Client, error) {
-		c, err := dial()
-		if err == nil {
-			close(connected)
-		}
-		return c, err
-	}
-	t.Cleanup(func() { Join = dial })
-	go func() {
-		<-connected
-		d.srv.Close()
-	}()
+	r := restartableDaemon(t, d)
+	cutRejoinFor(t, 300*time.Millisecond)
+	stopped := r.stopOnJoin(t, nil)
 
 	_, errOut, err := runJob(t, "wait", "1")
+	<-stopped
 
 	assert.Equal(t, 125, exitCode(t, err))
-	assert.Equal(t, "loom: sized 4c/6G (default)\nloom: lost the daemon; job 1 may still be running (loom job wait 1 follows it again)\n", errOut)
+	assert.Regexp(t, `^loom: sized 4c/6G \(default\)\nloom: lost the loom daemon \(.+\); trying for up to 300ms to follow job 1 again\n`+
+		`loom: the loom daemon has been out of reach for 300ms: .+; job 1 may still be running \(loom job wait 1 follows it again\)\n$`, errOut)
 }
 
 // An interrupt that lands after the job ended reports its outcome, not that
@@ -965,7 +1000,7 @@ func TestJobInterrupted_AJobThatEndedReportsItsOutcome(t *testing.T) {
 	var errOut bytes.Buffer
 	c := &client{Client: d.client, errOut: &errOut, ctx: context.Background()}
 
-	err = c.interrupted(1, syscall.SIGTERM)
+	err = c.interrupted(1, syscall.SIGTERM, nil)
 
 	assert.Equal(t, 143, exitCode(t, err))
 	assert.Regexp(t, `loom: job 1 done in \S+ \(exit 0\)\n`, errOut.String())
@@ -1007,18 +1042,497 @@ func TestJobRun_AnInterruptAsksForAMessageWhenTheJobHasAnOwner(t *testing.T) {
 	require.NoError(t, d.loop.ModHello(launch, core.ModHello{Mod: 1}))
 	carried := playMod(t, d.loop, launch, "", "")
 	t.Setenv(claudemod.EnvLaunch, launch)
-	interruptWhenAJobExists(t, d, syscall.SIGTERM)
+	dir := t.TempDir()
+	t.Cleanup(func() { open(t, dir, "end") })
+	interruptWhen(t, syscall.SIGTERM, func() bool { return d.job(1).State == sched.Running })
 
-	_, errOut, err := runJob(t, "run", "-d", "nap", "--", "sleep", "2")
+	_, errOut, err := runJob(t, "run", "-d", "nap", "--", "sh", "-c", jobScript("await end"), "sh", dir)
 
 	assert.Equal(t, 143, exitCode(t, err))
 	assert.Contains(t, errOut, "loom: job 1 continues; a message will bring its result (loom job wait 1 follows it again)\n")
+	open(t, dir, "end")
 	select {
 	case text := <-carried:
 		assert.Contains(t, text, `[loom] job 1 "nap" finished: exit 0`, "the notice the interrupt asked for")
 	case <-time.After(30 * time.Second):
 		t.Fatal("the job's result never reached the session's Claude")
 	}
+}
+
+// waitingJobs has a session's shell queue jobs behind one that claims the
+// whole host: job 1 is that one, and runs until the test opens "hog" in dir.
+func waitingJobs(t *testing.T) (d *testDaemon, launch, dir string) {
+	t.Helper()
+	d, launch = modSession(t)
+	dir = t.TempDir()
+	t.Setenv(claudemod.EnvLaunch, launch)
+	_, _, err := runJob(t, "submit", "-d", "hog", "--exclusive", "--no-notify", "--", "sh", "-c", jobScript("echo up; await hog"), "sh", dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { open(t, dir, "hog") })
+	d.waitLog(t, 1, "up")
+	return d, launch, dir
+}
+
+// A follower interrupted while its job waits says so, and `run` how to cancel
+// it. The job stays where it is.
+func TestJobRun_AnInterruptWhileTheJobWaitsNamesTheCancel(t *testing.T) {
+	d, _, _ := waitingJobs(t)
+	for _, tc := range []struct {
+		name, says string
+		args       []string
+		id         sched.JobID
+		state      sched.State
+		last       string
+	}{
+		{"run of a queued job", "loom: job 2 queued (1st in line, 1 running)\n",
+			[]string{"run", "-d", "next", "--cpus", "1", "--", "true"}, 2, sched.Queued,
+			"loom: job 2 is still queued; a message will bring its result (loom job wait 2 follows it again, loom job cancel 2 cancels it)\n"},
+		{"run of a held job", "loom: job 3 held: runs after job 1 (running)\n",
+			[]string{"run", "-d", "after", "--after", "1", "--", "true"}, 3, sched.Held,
+			"loom: job 3 is still held; a message will bring its result (loom job wait 3 follows it again, loom job cancel 3 cancels it)\n"},
+		{"wait for a queued job", "loom: job 2 queued (1st in line, 1 running)\n",
+			[]string{"wait", "2"}, 2, sched.Queued,
+			"loom: job 2 is still queued; a message will bring its result to whoever submitted it (loom job wait 2 follows it again)\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFollower(t).start(tc.args...)
+			f.waitFor(tc.says)
+			f.sigs <- syscall.SIGTERM
+
+			f.endsWith(143)
+			assert.True(t, strings.HasSuffix(f.errOut.String(), tc.last), "%s", f.errOut)
+			assert.Equal(t, tc.state, d.job(tc.id).State)
+		})
+	}
+}
+
+// askedClient is a client of d's own whose daemon answers its request for a
+// message (askForMessage) only once the queue shows what ready waits for:
+// meanwhile runs when the answer has come and is kept back.
+func askedClient(t *testing.T, d *testDaemon, meanwhile func(), ready func(core.QueueView) bool) (*client, *bytes.Buffer) {
+	t.Helper()
+	old := notifyWait
+	notifyWait = 30 * time.Second
+	t.Cleanup(func() { notifyWait = old })
+	var kept []byte
+	return editedClient(t, d, func(frame []byte) ([]byte, bool) {
+		var (
+			f     rpc.Frame
+			reply core.Reply
+			ev    core.QueueChanged
+		)
+		if !assert.NoError(t, json.Unmarshal(frame, &f)) {
+			return nil, true
+		}
+		switch f.Event {
+		case "Reply":
+			if assert.NoError(t, json.Unmarshal(f.Data, &reply)) && reply.Req == notifyReq {
+				kept = bytes.Clone(frame)
+				meanwhile()
+				return nil, false
+			}
+		case "QueueChanged":
+			if assert.NoError(t, json.Unmarshal(f.Data, &ev)) && kept != nil && ready(ev.View) {
+				both := append(bytes.Clone(frame), kept...)
+				kept = nil
+				return both, false
+			}
+		}
+		return frame, false
+	})
+}
+
+// asItIs is editedClient's edit that changes nothing.
+func asItIs(frame []byte) ([]byte, bool) { return frame, false }
+
+// editedClient is a client of d's own that reads each frame as edit makes it
+// (frameEdit), with what it writes to stderr.
+func editedClient(t *testing.T, d *testDaemon, edit func([]byte) ([]byte, bool)) (*client, *bytes.Buffer) {
+	t.Helper()
+	a, b := net.Pipe()
+	d.srv.Serve(a)
+	rc, err := rpc.Dial(&frameEdit{ReadWriteCloser: b, edit: edit})
+	require.NoError(t, err)
+	t.Cleanup(func() { rc.Close() })
+	var errOut bytes.Buffer
+	return &client{Client: rc, errOut: &errOut, ctx: context.Background()}, &errOut
+}
+
+// The daemon can take two seconds to answer the request for a message, so the
+// last line says how the job stands once it has.
+func TestJobRun_AnInterruptReadsTheStateAgainAfterItsRequest(t *testing.T) {
+	d, launch, dir := waitingJobs(t)
+	sub := &sched.Submit{Launch: launch}
+	_, _, err := runJob(t, "submit", "-d", "next", "--no-notify", "--cpus", "1", "--", "sh", "-c", jobScript("await end; exit 7"), "sh", dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { open(t, dir, "end") })
+	shows := func(state sched.State) func(core.QueueView) bool {
+		return func(q core.QueueView) bool {
+			v, _ := jobOf(q, 2)
+			return v.State == state
+		}
+	}
+
+	t.Run("a queued job that started", func(t *testing.T) {
+		c, errOut := askedClient(t, d, func() { open(t, dir, "hog") }, shows(sched.Running))
+		v, err := c.awaitJob(2)
+		require.NoError(t, err)
+		require.Equal(t, sched.Queued, v.State)
+
+		err = c.interrupted(2, syscall.SIGTERM, sub)
+
+		assert.Equal(t, 143, exitCode(t, err))
+		assert.Equal(t, "loom: job 2 continues; a message will bring its result (loom job wait 2 follows it again)\n", errOut.String())
+	})
+	t.Run("a job that ended", func(t *testing.T) {
+		c, errOut := askedClient(t, d, func() { open(t, dir, "end") }, shows(sched.Failed))
+		v, err := c.awaitJob(2)
+		require.NoError(t, err)
+		require.Equal(t, sched.Running, v.State)
+
+		err = c.interrupted(2, syscall.SIGTERM, sub)
+
+		assert.Equal(t, 143, exitCode(t, err))
+		assert.Regexp(t, `^loom: job 2 failed in \S+ \(exit 7\)\n$`, errOut.String())
+	})
+	t.Run("a job that had ended before", func(t *testing.T) {
+		c, errOut := editedClient(t, d, asItIs)
+		_, err := c.awaitJob(2)
+		require.NoError(t, err)
+
+		err = c.interrupted(2, syscall.SIGTERM, sub)
+
+		assert.Equal(t, 143, exitCode(t, err))
+		assert.Regexp(t, `^loom: job 2 failed in \S+ \(exit 7\)\n$`, errOut.String(), "nothing is asked for")
+	})
+}
+
+// A daemon lost before it answers the request for a message leaves how the job
+// stands unknown; one lost once it has taken it will send the message.
+func TestJobRun_AnInterruptWhoseRequestLosesTheDaemon(t *testing.T) {
+	d, launch, _ := waitingJobs(t)
+	interrupted := func(answered bool) string {
+		c, errOut := editedClient(t, d, func(frame []byte) ([]byte, bool) {
+			switch { // the client's one request is the one for a message
+			case !isEvent(frame, "Reply"):
+				return frame, false
+			case answered:
+				return frame, true
+			}
+			return nil, true
+		})
+		_, err := c.awaitJob(1)
+		require.NoError(t, err)
+		err = c.interrupted(1, syscall.SIGTERM, &sched.Submit{Launch: launch})
+		assert.Equal(t, 143, exitCode(t, err))
+		return errOut.String()
+	}
+
+	assert.Equal(t, "loom: job 1 continues; a message will bring its result (loom job wait 1 follows it again)\n", interrupted(true))
+	assert.Regexp(t, `^loom: no message was asked for: lost the loom daemon: .+\nloom: job 1 may still be running \(loom job wait 1 follows it again\)\n$`, interrupted(false))
+}
+
+// `run` interrupted before the first view of its job came asks for a message
+// all the same when a session submitted it, or nobody would hear of the job
+// again. It reads as running.
+func TestJobRun_AnInterruptBeforeTheFirstViewAsksForAMessage(t *testing.T) {
+	d, launch, _ := waitingJobs(t)
+	blind := func(frame []byte) ([]byte, bool) {
+		if isEvent(frame, "QueueChanged") {
+			return nil, false
+		}
+		return frame, false
+	}
+
+	c, errOut := editedClient(t, d, blind)
+	err := c.interrupted(1, syscall.SIGTERM, &sched.Submit{Launch: launch})
+	assert.Equal(t, 143, exitCode(t, err))
+	assert.Equal(t, "loom: job 1 continues; a message will bring its result (loom job wait 1 follows it again)\n", errOut.String())
+
+	c, errOut = editedClient(t, d, blind)
+	err = c.interrupted(1, syscall.SIGTERM, &sched.Submit{})
+	assert.Equal(t, 143, exitCode(t, err))
+	assert.Equal(t, "loom: job 1 continues (loom job wait 1 follows it again)\n", errOut.String(), "from a plain shell there is nobody to message")
+}
+
+// An interrupt ends the copy of the job's output where it is, so the request
+// for a message goes out though the job writes on and nobody reads any more.
+// The output's first write is held until the job has written more and the
+// interrupt has come, and its next one would fail.
+func TestJobRun_AnInterruptStopsTheCopyBeforeItAsks(t *testing.T) {
+	d, launch := modSession(t)
+	dir := t.TempDir()
+	t.Setenv(claudemod.EnvLaunch, launch)
+	submitted(t, d, dir, "echo one; await more; echo two; await end", "one\n")
+	t.Cleanup(func() { open(t, dir, "end") })
+	c, errOut := editedClient(t, d, asItIs)
+	var interrupt context.CancelFunc
+	c.ctx, interrupt = context.WithCancel(context.Background())
+	defer interrupt()
+	_, err := c.awaitJob(1)
+	require.NoError(t, err)
+	out := &liveBuffer{hold: make(chan struct{}), held: make(chan struct{}), gone: syscall.EPIPE}
+	release := sync.OnceFunc(func() { close(out.hold) })
+	defer release()
+	ended := make(chan error, 1)
+
+	go func() {
+		ended <- c.follow(out, 1, func() os.Signal { return syscall.SIGTERM }, &sched.Submit{Launch: launch})
+	}()
+	select {
+	case <-out.held:
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "the follower copied nothing")
+	}
+	open(t, dir, "more")
+	d.waitLog(t, 1, "two\n")
+	interrupt()
+	release()
+
+	select {
+	case err = <-ended:
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "the follower never ended")
+	}
+	assert.Equal(t, 143, exitCode(t, err), "%s", errOut)
+	assert.Equal(t, "one\n", out.String())
+	assert.True(t, strings.HasSuffix(errOut.String(), "loom: job 1 continues; a message will bring its result (loom job wait 1 follows it again)\n"), "%s", errOut)
+}
+
+// failingWriter is an output whose every write fails with err, once the test
+// has closed fail; wrote closes at the first.
+type failingWriter struct {
+	err         error
+	wrote, fail chan struct{}
+	once        sync.Once
+}
+
+func (w *failingWriter) Write([]byte) (int, error) {
+	w.once.Do(func() { close(w.wrote) })
+	<-w.fail
+	return 0, w.err
+}
+
+// A write that fails because an interrupt also took its reader still has the
+// message asked for. A reader that is gone with no interrupt ends the follower
+// silently with a shell's 141, and asks for nothing. Any other failed write is
+// said, as it was.
+func TestJobWait_AReaderThatIsGone(t *testing.T) {
+	d, launch := modSession(t)
+	dir := t.TempDir()
+	t.Setenv(claudemod.EnvLaunch, launch)
+	submitted(t, d, dir, "echo one; await end", "one\n")
+	t.Cleanup(func() { open(t, dir, "end") })
+	grace := pipeGrace
+	t.Cleanup(func() { pipeGrace = grace })
+	const continues = "loom: job 1 continues; a message will bring its result to whoever submitted it (loom job wait 1 follows it again)\n"
+
+	const (
+		never  = iota
+		before // the write fails
+		after  // the write has failed
+	)
+	follow := func(t *testing.T, writeErr error, stderrToo bool, interrupted int) (code int, said string, asked bool) {
+		var replied atomic.Bool
+		c, errOut := editedClient(t, d, func(frame []byte) ([]byte, bool) {
+			if isEvent(frame, "Reply") { // the client's one request is the one for a message
+				replied.Store(true)
+			}
+			return frame, false
+		})
+		ctx, interrupt := context.WithCancel(context.Background())
+		defer interrupt()
+		c.ctx = ctx
+		_, err := c.awaitJob(1)
+		require.NoError(t, err)
+		w := &failingWriter{err: writeErr, wrote: make(chan struct{}), fail: make(chan struct{})}
+		fail := sync.OnceFunc(func() { close(w.fail) })
+		defer fail()
+		var out io.Writer = w
+		if stderrToo {
+			out, c.errOut = io.Discard, w
+		}
+		pipeGrace = 10 * time.Millisecond
+		if interrupted == after {
+			pipeGrace = 30 * time.Second
+		}
+		ended := make(chan error, 1)
+		go func() { ended <- c.follow(out, 1, func() os.Signal { return syscall.SIGTERM }, nil) }()
+		select {
+		case <-w.wrote:
+		case <-time.After(30 * time.Second):
+			require.Fail(t, "the follower wrote nothing")
+		}
+		if interrupted == before {
+			interrupt()
+		}
+		fail()
+		if interrupted == after {
+			time.Sleep(100 * time.Millisecond) // a follower that doesn't wait for the interrupt has ended
+			interrupt()
+		}
+		select {
+		case err = <-ended:
+		case <-time.After(30 * time.Second):
+			require.Fail(t, "the follower never ended")
+		}
+		return exitCode(t, err), errOut.String(), replied.Load()
+	}
+
+	for _, tc := range []struct {
+		name        string
+		err         error
+		stderr      bool
+		interrupted int
+		code        int
+		said        string
+		asked       bool
+	}{
+		{"stdout's, taken by the interrupt", syscall.EPIPE, false, before, 143, continues, true},
+		{"stdout's, just before the interrupt", syscall.EPIPE, false, after, 143, continues, true},
+		{"stdout's, with no interrupt", syscall.EPIPE, false, never, 141, "", false},
+		{"stderr's, taken by the interrupt", syscall.EPIPE, true, before, 143, "", true},
+		{"stderr's, with no interrupt", syscall.EPIPE, true, never, 141, "", false},
+		{"another failure, at an interrupt", syscall.EIO, false, before, 143, continues, true},
+		{"another failure, with no interrupt", syscall.EIO, false, never, 125,
+			"loom: copy the job's output: input/output error; job 1 may still be running (loom job wait 1 follows it again)\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, said, asked := follow(t, tc.err, tc.stderr, tc.interrupted)
+			assert.Equal(t, tc.code, code)
+			assert.Equal(t, tc.said, said)
+			assert.Equal(t, tc.asked, asked, "asked for a message")
+		})
+	}
+
+	open(t, dir, "end")
+	d.waitFinished(t, 1)
+	for name, interrupted := range map[string]int{"with no interrupt": never, "at an interrupt": before} {
+		t.Run("of a job that has ended, "+name, func(t *testing.T) {
+			code, said, asked := follow(t, syscall.EPIPE, false, interrupted)
+			assert.Equal(t, 141, code)
+			assert.Empty(t, said)
+			assert.False(t, asked)
+		})
+	}
+}
+
+// An interrupt stops `logs` in the middle of a log, an ended job's too: it has
+// no outcome to give.
+func TestJobLogs_AnInterruptStopsThePrinting(t *testing.T) {
+	d, dir := rejoinFixture(t)
+	submitted(t, d, dir, "echo one", "one\n")
+	d.waitFinished(t, 1)
+	for _, follow := range []bool{false, true} {
+		c, _ := editedClient(t, d, asItIs)
+		_, err := c.awaitJob(1)
+		require.NoError(t, err)
+		var out bytes.Buffer
+		require.NoError(t, c.logs(&out, 1, nil, follow))
+		assert.Equal(t, "one\n", out.String())
+
+		ctx, interrupt := context.WithCancel(context.Background())
+		interrupt()
+		c.ctx = ctx
+		out.Reset()
+		assert.ErrorIs(t, c.logs(&out, 1, nil, follow), context.Canceled, "follow %v", follow)
+		assert.Empty(t, out.String())
+	}
+}
+
+// A follower interrupted in a write that a slow reader held up may have missed
+// its job's end, and the job may have left the list by then: the last line is
+// how it ended, as its kept result says, not that it continues.
+func TestJobRun_AnInterruptAfterTheJobLeftTheListGivesItsOutcome(t *testing.T) {
+	d, dir := rejoinFixture(t)
+	submitted(t, d, dir, "echo one; await end; exit 7", "one\n")
+	c, errOut := editedClient(t, d, asItIs)
+	var interrupt context.CancelFunc
+	c.ctx, interrupt = context.WithCancel(context.Background())
+	defer interrupt()
+	_, err := c.awaitJob(1)
+	require.NoError(t, err)
+	out := &liveBuffer{hold: make(chan struct{}), held: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(out.hold) })
+	defer release()
+	ended := make(chan error, 1)
+
+	go func() { ended <- c.follow(out, 1, func() os.Signal { return syscall.SIGINT }, &sched.Submit{}) }()
+	select {
+	case <-out.held:
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "the follower copied nothing")
+	}
+	open(t, dir, "end")
+	d.waitFinished(t, 1)
+	d.leaves(t, 1)
+	require.NoError(t, c.FlushForTest()) // the follower's client knows it too
+	interrupt()
+	release()
+
+	select {
+	case err = <-ended:
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "the follower never ended")
+	}
+	assert.Equal(t, 130, exitCode(t, err))
+	assert.Regexp(t, `^loom: job 1 failed in \S+ \(exit 7\)\n$`, errOut.String())
+}
+
+// A daemon that is there but answers nothing can't keep an interrupted follower:
+// the request for a message and the wait for its answer have one bound.
+func TestJobWait_AnInterruptOutlastsASilentDaemon(t *testing.T) {
+	d, _, _ := waitingJobs(t)
+	join, wait := Join, notifyWait
+	t.Cleanup(func() { Join, notifyWait = join, wait })
+	notifyWait = 200 * time.Millisecond
+	for _, tc := range []struct {
+		name string
+		lost func(frame []byte, f rpc.Frame) bool
+	}{
+		{"that doesn't answer the request", func(_ []byte, f rpc.Frame) bool { return f.ID != 0 || f.Event != "" }},
+		{"that sends no Reply after it", func(frame []byte, _ rpc.Frame) bool { return isEvent(frame, "Reply") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var silent atomic.Bool
+			Join = func() (*rpc.Client, error) {
+				a, b := net.Pipe()
+				d.srv.Serve(a)
+				return rpc.Dial(&frameEdit{ReadWriteCloser: b, edit: func(frame []byte) ([]byte, bool) {
+					var f rpc.Frame
+					if silent.Load() && assert.NoError(t, json.Unmarshal(frame, &f)) && tc.lost(frame, f) {
+						return nil, false
+					}
+					return frame, false
+				}})
+			}
+			f := newFollower(t).start("wait", "1")
+			f.waitFor("up\n")
+			silent.Store(true)
+			f.sigs <- syscall.SIGTERM
+
+			f.endsWith(143)
+			assert.True(t, strings.HasSuffix(f.errOut.String(),
+				"loom: no message was asked for: the daemon did not answer\nloom: job 1 continues (loom job wait 1 follows it again)\n"), "%s", f.errOut)
+		})
+	}
+}
+
+// The helps say what a last line can't tell an agent that stopped its
+// follower's background task.
+func TestJobHelp_SaysWhatAnInterruptLeaves(t *testing.T) {
+	for _, c := range []*cobra.Command{newJobRunCmd(), newJobWaitCmd()} {
+		for _, want := range []string{
+			"A timeout, an interrupt (Ctrl-C) or stopping its background task ends the follower, never the job: ",
+			"loom job wait N follows it again, loom job cancel N cancels it.",
+			"A restart of the loom daemon ends neither: the follower waits for the daemon and carries on.",
+		} {
+			assert.Contains(t, c.Long, want, c.Name())
+		}
+	}
+	cancel := newJobCancelCmd().Long
+	assert.Contains(t, cancel, "Jobs held after the cancelled one (--after) are cancelled with it.")
+	assert.Contains(t, cancel, "The ID can be any session's job, so cancel only your own.")
 }
 
 // The bullet both context files give an agent (in the tail they share), with
@@ -1103,20 +1617,67 @@ func TestOwnerText_NamesTheSubagent(t *testing.T) {
 }
 
 // submit says where a job's result will go, so a subagent knows whether it
-// may end its turn (subagent job results spec §5.5).
+// may end its turn (subagent job results spec §5.5), and names the job, so two
+// submissions can be told apart.
 func TestResultRoute(t *testing.T) {
 	served := sched.Submit{Launch: "L1", Notify: true}
-	assert.Equal(t, "its result comes back to this subagent (ab91bd4)", resultRoute(served, core.JobView{ID: 1, Owner: 3, Agent: "ab91bd4b710780552"}))
-	assert.Equal(t, "its result comes to this session", resultRoute(served, core.JobView{ID: 1, Owner: 3}))
+	assert.Equal(t, "job 16's result comes back to this subagent (ab91bd4)", resultRoute(served, core.JobView{ID: 16, Owner: 3, Agent: "ab91bd4b710780552"}))
+	assert.Equal(t, "job 16's result comes to this session", resultRoute(served, core.JobView{ID: 16, Owner: 3}))
 	assert.Equal(t, "", resultRoute(served, core.JobView{ID: 1}), "an unknown launch: the daemon's warning says so")
 	assert.Equal(t, "", resultRoute(sched.Submit{Launch: "L1"}, core.JobView{ID: 1, Owner: 3}), "--no-notify")
 	assert.Equal(t, "no session to notify: follow it with loom job wait 1", resultRoute(sched.Submit{Notify: true}, core.JobView{ID: 1}))
 	assert.Equal(t, "no session to notify: follow it with loom job wait 1", resultRoute(sched.Submit{}, core.JobView{ID: 1}), "a plain shell, as before")
 }
 
-func TestContinuesLine_NamesTheSubagent(t *testing.T) {
-	assert.Equal(t, "job 4 continues; a message will bring its result (loom job wait 4 follows it again)", continuesLine(core.JobView{ID: 4}))
-	assert.Equal(t, "job 4 continues; a message will bring its result to this subagent (ab91bd4) (loom job wait 4 follows it again)", continuesLine(core.JobView{ID: 4, Agent: "ab91bd4b710780552"}))
+// An interrupted follower's last line says how the job stands, whether a
+// message comes and to whom, and what can be done with it. A job not seen yet
+// has no view, only its ID.
+func TestInterruptedLine(t *testing.T) {
+	const agent = "ab91bd4b710780552"
+	view := func(state sched.State, attempt int, agent string) core.JobView {
+		return core.JobView{ID: 14, State: state, Attempt: attempt, Agent: agent}
+	}
+	for _, tc := range []struct {
+		name       string
+		view       core.JobView
+		asked, run bool
+		want       string
+	}{
+		{"run, queued", view(sched.Queued, 0, ""), true, true,
+			"job 14 is still queued; a message will bring its result (loom job wait 14 follows it again, loom job cancel 14 cancels it)"},
+		{"run, held", view(sched.Held, 0, ""), true, true,
+			"job 14 is still held; a message will bring its result (loom job wait 14 follows it again, loom job cancel 14 cancels it)"},
+		{"run, requeued", view(sched.Queued, 1, ""), true, true,
+			"job 14 is queued again; a message will bring its result (loom job wait 14 follows it again, loom job cancel 14 cancels it)"},
+		{"run, running", view(sched.Running, 0, ""), true, true,
+			"job 14 continues; a message will bring its result (loom job wait 14 follows it again)"},
+		{"run, running again", view(sched.Running, 1, ""), true, true,
+			"job 14 continues; a message will bring its result (loom job wait 14 follows it again)"},
+		{"run, not seen yet", core.JobView{ID: 14}, true, true,
+			"job 14 continues; a message will bring its result (loom job wait 14 follows it again)"},
+		{"wait, queued", view(sched.Queued, 0, ""), true, false,
+			"job 14 is still queued; a message will bring its result to whoever submitted it (loom job wait 14 follows it again)"},
+		{"wait, held", view(sched.Held, 0, ""), true, false,
+			"job 14 is still held; a message will bring its result to whoever submitted it (loom job wait 14 follows it again)"},
+		{"wait, requeued", view(sched.Queued, 2, ""), true, false,
+			"job 14 is queued again; a message will bring its result to whoever submitted it (loom job wait 14 follows it again)"},
+		{"wait, running", view(sched.Running, 0, ""), true, false,
+			"job 14 continues; a message will bring its result to whoever submitted it (loom job wait 14 follows it again)"},
+		{"wait, a subagent's", view(sched.Running, 0, agent), true, false,
+			"job 14 continues; a message will bring its result to whoever submitted it (loom job wait 14 follows it again)"},
+		{"run, a subagent's, queued", view(sched.Queued, 0, agent), true, true,
+			"job 14 is still queued; a message will bring its result to this subagent (ab91bd4) (loom job wait 14 follows it again, loom job cancel 14 cancels it)"},
+		{"run, a subagent's, running", view(sched.Running, 0, agent), true, true,
+			"job 14 continues; a message will bring its result to this subagent (ab91bd4) (loom job wait 14 follows it again)"},
+		{"run, no message, queued", view(sched.Queued, 0, agent), false, true,
+			"job 14 is still queued (loom job wait 14 follows it again, loom job cancel 14 cancels it)"},
+		{"run, no message, running", view(sched.Running, 0, agent), false, true,
+			"job 14 continues (loom job wait 14 follows it again)"},
+		{"wait, no message, queued", view(sched.Queued, 0, ""), false, false,
+			"job 14 is still queued (loom job wait 14 follows it again)"},
+	} {
+		assert.Equal(t, tc.want, interruptedLine(tc.view, tc.asked, tc.run), tc.name)
+	}
 }
 
 func TestJobSubmission_TheAfterFlag(t *testing.T) {
@@ -1265,16 +1826,187 @@ func TestJobRun_AJobWhosePrerequisiteFailsExits125(t *testing.T) {
 
 	assert.Equal(t, 125, exitCode(t, err))
 	assert.Contains(t, errOut, "loom: job 2 was cancelled because job 1 failed (exit 3)\n")
+	assert.NotRegexp(t, chainLine, errOut, "the job it ran after was not done")
+}
+
+// chainLine is what a `run --after 1` says of job 1, whose result nobody else
+// is sent.
+var chainLine = regexp.MustCompile(`(?m)^loom: Job 1 "build" was done in \S+\. Log: \S+/1/output\.log$`)
+
+// saidChain asserts that the follower said chainLine want times.
+func (f *followerRun) saidChain(want int) {
+	f.t.Helper()
+	assert.Len(f.t, chainLine.FindAllString(f.errOut.String(), -1), want, "%s", f.errOut)
+}
+
+// chainFixture is a daemon on which job 1, "build", runs until the test opens
+// "built", with room beside it.
+func chainFixture(t *testing.T) (*testDaemon, string) {
+	t.Helper()
+	d, dir := rejoinFixture(t)
+	_, _, err := runJob(t, "submit", "-d", "build", "--cpus", "1", "--mem", "1", "--no-notify", "--", "sh", "-c", jobScript("echo up; await built"), "sh", dir)
+	require.NoError(t, err)
+	d.waitLog(t, 1, "up")
+	return d, dir
+}
+
+// runAfter is the command line of a `run --after 1` of script on 4 cores.
+func runAfter(dir, script string) []string {
+	return []string{"run", "-d", "tests", "--after", "1", "--cpus", "4", "--mem", "1", "--", "sh", "-c", jobScript(script), "sh", dir}
+}
+
+// heldFollower is runAfter's command, stopped at its first line, which says
+// that its job is held: it looks at nothing more until release.
+func heldFollower(t *testing.T, args []string) (f *followerRun, release func()) {
+	t.Helper()
+	f = newFollower(t)
+	f.errOut.hold, f.errOut.held = make(chan struct{}), make(chan struct{})
+	release = sync.OnceFunc(func() { close(f.errOut.hold) })
+	f.start(args...)
+	t.Cleanup(release) // before start's, which waits for the follower's end
+	select {
+	case <-f.errOut.held:
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "the follower said nothing", "%s", f.all)
+	}
+	return f, release
+}
+
+// waitQueued waits until job id was released into the queue, where it stays.
+func (d *testDaemon) waitQueued(t *testing.T, id sched.JobID) {
+	t.Helper()
+	require.Eventually(t, func() bool { return d.job(id).State == sched.Queued }, 30*time.Second, 20*time.Millisecond)
+}
+
+// A `run --after 1` sends no message, so its follower is who hears of job 1:
+// once, at the first view of its own job that shows it released or ended.
+func TestJobRun_AfterAJobSaysThatItWasDone(t *testing.T) {
+	// hog leaves one core free until the test opens "hog".
+	hog := func(t *testing.T, d *testDaemon, dir string) {
+		t.Helper()
+		_, _, err := runJob(t, "submit", "-d", "hog", "--cpus", "7", "--mem", "1", "--no-notify", "--", "sh", "-c", jobScript("echo up; await hog"), "sh", dir)
+		require.NoError(t, err)
+		d.waitLog(t, 2, "up")
+	}
+	t.Run("seen queued after its release", func(t *testing.T) {
+		d, dir := chainFixture(t)
+		hog(t, d, dir)
+		f := newFollower(t).start(runAfter(dir, "exit 7")...)
+		f.waitFor("loom: job 3 held: runs after job 1 (running)\n")
+		f.saidChain(0)
+		open(t, dir, "built")
+		f.waitFor(`loom: Job 1 "build" was done in `)
+		assert.Equal(t, sched.Queued, d.job(3).State, "before its own job starts")
+		open(t, dir, "hog")
+		f.endsWith(7)
+		f.saidChain(1)
+	})
+	t.Run("started and ended between two looks", func(t *testing.T) {
+		d, dir := chainFixture(t)
+		f, release := heldFollower(t, runAfter(dir, "exit 7"))
+		open(t, dir, "built")
+		d.waitFinished(t, 2)
+		release()
+		f.endsWith(7)
+		f.saidChain(1)
+	})
+	t.Run("both have left the list", func(t *testing.T) {
+		d, dir := chainFixture(t)
+		f, release := heldFollower(t, runAfter(dir, "echo out; exit 7"))
+		open(t, dir, "built")
+		d.waitFinished(t, 2)
+		d.leaves(t, 1, 2)
+		release()
+		f.endsWith(7)
+		assert.Equal(t, "out\n", f.out.String())
+		f.saidChain(1)
+	})
+	t.Run("cancelled while queued after its release", func(t *testing.T) {
+		d, dir := chainFixture(t)
+		hog(t, d, dir)
+		f, release := heldFollower(t, runAfter(dir, "exit 7"))
+		open(t, dir, "built")
+		d.waitQueued(t, 3)
+		_, _, err := runJob(t, "cancel", "3")
+		require.NoError(t, err)
+		d.waitFinished(t, 3)
+		release()
+		f.endsWith(125)
+		f.saidChain(1)
+		assert.Contains(t, f.errOut.String(), "loom: job 3 was cancelled")
+		open(t, dir, "hog")
+	})
+	t.Run("requeued later", func(t *testing.T) {
+		d, dir := chainFixture(t)
+		f := newFollower(t).start(runAfter(dir, "if [ ! -e second ]; then : > second; echo first; await never; fi; echo again; exit 7")...)
+		f.waitFor("loom: job 2 held: ")
+		open(t, dir, "built")
+		f.waitFor("first\n")
+		require.Eventually(t, func() bool { return d.loop.RequeueJobForTest(2, "memory ran short") }, 30*time.Second, 20*time.Millisecond)
+		f.endsWith(7)
+		assert.Equal(t, "first\nagain\n", f.out.String())
+		assert.Contains(t, f.errOut.String(), "loom: job 2 requeued: memory ran short")
+		f.saidChain(1)
+	})
+	t.Run("not by wait, on the same job", func(t *testing.T) {
+		_, dir := chainFixture(t)
+		args := append([]string{"submit", "--no-notify"}, runAfter(dir, "exit 7")[1:]...)
+		_, _, err := runJob(t, args...)
+		require.NoError(t, err)
+		f := newFollower(t).start("wait", "2")
+		f.waitFor("loom: job 2 held: ")
+		open(t, dir, "built")
+		f.endsWith(7)
+		f.saidChain(0)
+	})
+	t.Run("not of a job that had already ended", func(t *testing.T) {
+		d, dir := chainFixture(t)
+		open(t, dir, "built")
+		d.waitFinished(t, 1)
+		f := newFollower(t).start(runAfter(dir, "exit 7")...)
+		f.endsWith(7)
+		f.saidChain(0)
+	})
+}
+
+// The jobs before `run --after`'s own are said nearest first, and a gap ends
+// them.
+func TestJobRun_AfterAChainOfTwoSaysBoth(t *testing.T) {
+	const link = `loom: Job 2 "link" was done in \S+\. Log: \S+/2/output\.log\n`
+	for _, tc := range []struct {
+		name, first string
+		gone        bool
+	}{
+		{"both still there", `loom: Job 1 "build" was done in \S+\. Log: \S+/1/output\.log\n`, false},
+		{"the first gone", `loom: Job 1, which came before it, is no longer listed\.\n`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, dir := chainFixture(t)
+			_, _, err := runJob(t, "submit", "-d", "link", "--after", "1", "--cpus", "1", "--mem", "1", "--no-notify", "--", "true")
+			require.NoError(t, err)
+			f, release := heldFollower(t, []string{"run", "-d", "tests", "--after", "2", "--cpus", "1", "--mem", "1", "--", "sh", "-c", "exit 7"})
+			open(t, dir, "built")
+			d.waitFinished(t, 3)
+			if tc.gone {
+				d.leaves(t, 1, 2, 3)
+				d.forget(t, 1)
+			}
+			release()
+
+			f.endsWith(7)
+			assert.Regexp(t, `(?m)^`+link+tc.first, f.errOut.String())
+			assert.Equal(t, 2, strings.Count(f.errOut.String(), "loom: Job "), "%s", f.errOut)
+		})
+	}
 }
 
 func TestJobFollower_NoteAttempt(t *testing.T) {
-	f := &jobFollower{off: 120, started: true}
+	f := &jobFollower{started: true}
 	assert.Empty(t, f.noteAttempt(core.JobView{ID: 7}), "the first view sets the attempt")
-	assert.Equal(t, int64(120), f.off)
+	assert.True(t, f.started)
 	assert.Empty(t, f.noteAttempt(core.JobView{ID: 7}), "the same attempt says nothing")
 	line := f.noteAttempt(core.JobView{ID: 7, Attempt: 1, LastRequeue: "memory ran short (1.2 GB free)"})
 	assert.Equal(t, "job 7 requeued: memory ran short (1.2 GB free); following its next attempt", line)
-	assert.Zero(t, f.off, "the next attempt's log is read from its start")
 	assert.False(t, f.started)
 	assert.True(t, f.queued, "its next start is reported")
 }

@@ -41,8 +41,9 @@ func (m *Model) sendJobNotice(rec sched.Record) {
 	m.sendNotice(rec, m.jobHead(rec), rec.ID)
 }
 
-// sendNotice sends head, then the tail of job logOf's log at rec's --tail,
-// to rec's owner (or the subagent that submitted rec, rec.Agent), and records
+// sendNotice sends head, then a line for each job whose result was folded into
+// job logOf's (chainLines), then the tail of logOf's log at rec's --tail, to
+// rec's owner (or the subagent that submitted rec, rec.Agent), and records
 // the notice's fate on rec. Nothing is sent for a job that asked for no
 // notice, has no owner, or already has a fate (wantsNotice). When the owner
 // is gone or can't take it the notice is recorded undelivered at once;
@@ -59,7 +60,21 @@ func (m *Model) sendNotice(rec sched.Record, head string, logOf sched.JobID) {
 		return
 	}
 	logPath := filepath.Join(m.queue.jobDir(logOf), sched.LogFile)
-	m.spawnBackground(buildNoticeJob(rec.ID, owner, rec.Agent, head, logPath, rec.Tail, wantsLockHint(rec)))
+	m.spawnBackground(buildNoticeJob(rec.ID, owner, rec.Agent, head, m.queue.chainLines(logOf), logPath, rec.Tail, wantsLockHint(rec)))
+}
+
+// chainLines is ChainLines of job id over the store's records; none when id's
+// own record is gone.
+func (q *queueState) chainLines(id sched.JobID) []string {
+	job := func(id sched.JobID) (JobView, bool) {
+		i := q.index(id)
+		if i < 0 {
+			return JobView{}, false
+		}
+		return JobViewOf(q.dir, q.store.Jobs[i]), true
+	}
+	v, _ := job(id)
+	return ChainLines(v, job)
 }
 
 // wantsLockHint reports whether rec's notice looks in its log for a port
@@ -199,10 +214,10 @@ func (m *Model) noteNotice(id sched.JobID, fate sched.Notice, why string) {
 }
 
 // buildNoticeJob reads the log's tail off the loop and returns the notice's
-// text. It reads no model state: head, logPath and tail are copies.
-func buildNoticeJob(id sched.JobID, owner InstanceID, agent, head, logPath string, tail int, hint bool) Job {
+// text. It reads no model state: head, chain, logPath and tail are copies.
+func buildNoticeJob(id sched.JobID, owner InstanceID, agent, head string, chain []string, logPath string, tail int, hint bool) Job {
 	return func() any {
-		return jobNoticeBuilt{id: id, owner: owner, agent: agent, text: composeNotice(head, logPath, tail, hint)}
+		return jobNoticeBuilt{id: id, owner: owner, agent: agent, text: composeNotice(head, chain, logPath, tail, hint)}
 	}
 }
 
@@ -316,11 +331,13 @@ func startFailReason(rec sched.Record) string {
 // roundedDur is a duration to the second, as the CLI shows durations.
 func roundedDur(d time.Duration) string { return d.Round(time.Second).String() }
 
-// composeNotice is head, then the log's line: its path and line count, and the
-// last tail lines within the last 4,000 bytes. A job that never ran has no log
-// and gets the head alone. With hint, the last hintLines lines (at least) are
-// searched for a port already in use, and lockHint's line follows the head.
-func composeNotice(head, logPath string, tail int, hint bool) string {
+// composeNotice is head, then chain's lines (ChainLines), then the log's line:
+// its path and line count, and the last tail lines within the last 4,000
+// bytes. A job that never ran has no log, and its message ends before that
+// line. With hint, the last hintLines lines (at least) are searched for a port
+// already in use, and lockHint's line follows the head, above the chain's:
+// head and hint say "it" of the message's own job.
+func composeNotice(head string, chain []string, logPath string, tail int, hint bool) string {
 	want := tail
 	if hint {
 		want = max(tail, hintLines)
@@ -332,6 +349,9 @@ func composeNotice(head, logPath string, tail int, hint bool) string {
 		if line := lockHint(lines); line != "" {
 			b.WriteString("\n" + line)
 		}
+	}
+	for _, line := range chain {
+		b.WriteString("\n" + line)
 	}
 	lines = lines[max(0, len(lines)-tail):]
 	switch {

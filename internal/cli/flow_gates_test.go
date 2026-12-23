@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aidan-bailey/loom/core"
 	"github.com/aidan-bailey/loom/internal/flowrun"
@@ -467,7 +468,7 @@ func TestFlowGates_ARecordItCantReadIsLeftAsItIs(t *testing.T) {
 	assert.Equal(t, "{not json", string(b))
 }
 
-func TestFlowGates_AJobTheQueueNoLongerKnowsIsAnInfraFail(t *testing.T) {
+func TestFlowGates_AJobThatNeverWasIsAnInfraFail(t *testing.T) {
 	_, conf := flowJobsDaemon(t)
 	dir := filepath.Join(conf.state, "gates")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
@@ -476,7 +477,7 @@ func TestFlowGates_AJobTheQueueNoLongerKnowsIsAnInfraFail(t *testing.T) {
 
 	out, _, err := runFlow(t, "gates", "wait", "final")
 	assert.Equal(t, 1, flowExit(err))
-	assert.Contains(t, out, "1 FAIL (infra): echo x (the queue no longer knows job 99)\n")
+	assert.Contains(t, out, "1 FAIL (infra): echo x (there is no job 99)\n")
 }
 
 func TestFlowGates_StartRefusesAnExpansionItCantRead(t *testing.T) {
@@ -548,4 +549,58 @@ func TestJudgeStep_ACrashedVacuousCheckIsInfraOnOneLine(t *testing.T) {
 	assert.Equal(t, verdictInfra, st.Verdict)
 	assert.Contains(t, st.Why, "ValueError: bad byte")
 	assert.NotContains(t, st.Why, "\n")
+}
+
+// A gate that ran and whose output is gone names no log, and one that has a
+// log, or never ran, is judged as ever.
+func TestJudgeStep_AGateWhoseOutputIsGone(t *testing.T) {
+	began := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, verdict, why string
+		job                core.JobView
+		ran                bool
+	}{
+		{"failed", verdictFail, "job 1 failed in 3s (exit 3)", core.JobView{State: sched.Failed, Started: began, Exit: &sched.Exit{Code: 3}}, true},
+		{"killed", verdictKilled, "job 1 was killed by SIGKILL after 3s", core.JobView{State: sched.Failed, Started: began, Exit: &sched.Exit{Code: -1, Signal: "SIGKILL"}}, true},
+		{"cancelled while it ran", verdictInfra, "job 1 was cancelled by hand", core.JobView{State: sched.Cancelled, Started: began, CancelReason: "by hand", Exit: &sched.Exit{Code: -1, Signal: "SIGTERM"}}, true},
+		{"lost", verdictInfra, "job 1 was lost: its runner is gone", core.JobView{State: sched.Lost, Started: began, Failure: "its runner is gone"}, false},
+		{"cancelled while it waited", verdictInfra, "job 1 was cancelled by hand", core.JobView{State: sched.Cancelled, CancelReason: "by hand"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			tc.job.ID, tc.job.Ended, tc.job.LogPath = 1, began.Add(3*time.Second), filepath.Join(dir, "output.log")
+			judge := func(name string) gateStep {
+				var st gateStep
+				judgeStep(&fakeConf{}, filepath.Join(dir, name), &st, tc.job)
+				return st
+			}
+			without := gateStep{Verdict: tc.verdict, Why: tc.why + "; its output is gone"}
+			if !tc.ran {
+				without = gateStep{Verdict: tc.verdict, Why: tc.why, Log: filepath.Join(dir, "without.log")}
+			}
+			assert.Equal(t, without, judge("without.log"))
+
+			require.NoError(t, os.WriteFile(tc.job.LogPath, nil, 0o600)) // of a gate that printed nothing
+			assert.Equal(t, gateStep{Verdict: tc.verdict, Why: tc.why, Log: filepath.Join(dir, "with.log")}, judge("with.log"))
+		})
+	}
+}
+
+// The one open of a job's log says whether it was there, so that nothing
+// looks twice and takes a log removed in between for an empty one.
+func TestCopies_SayWhetherTheLogWasThere(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "output.log")
+	for name, copied := range map[string]func(src, dst string) (bool, error){"a gate's": copyFile, "a step's": appendNew} {
+		dst := filepath.Join(dir, name)
+		read, err := copied(src, dst)
+		require.NoError(t, err, name)
+		assert.False(t, read, name)
+	}
+	require.NoError(t, os.WriteFile(src, nil, 0o600)) // of a job that printed nothing
+	for name, copied := range map[string]func(src, dst string) (bool, error){"a gate's": copyFile, "a step's": appendNew} {
+		read, err := copied(src, filepath.Join(dir, name))
+		require.NoError(t, err, name)
+		assert.True(t, read, name)
+	}
 }

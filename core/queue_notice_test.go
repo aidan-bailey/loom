@@ -134,23 +134,23 @@ func TestJobQueue_ANoticeCarriesTheLogsTail(t *testing.T) {
 	full := write("thirty.log", thirty.String())
 
 	assert.Equal(t, "HEAD\nLog: "+full+" (30 lines). Last 5 lines:\n\nline 26\nline 27\nline 28\nline 29\nline 30",
-		composeNotice("HEAD", full, 5, false))
-	assert.Equal(t, "HEAD\nLog: "+full+" (30 lines).", composeNotice("HEAD", full, 0, false),
+		composeNotice("HEAD", nil, full, 5, false))
+	assert.Equal(t, "HEAD\nLog: "+full+" (30 lines).", composeNotice("HEAD", nil, full, 0, false),
 		"--tail 0 names the log and sends none of it")
 
 	short := write("short.log", "a\nb")
-	assert.Equal(t, "HEAD\nLog: "+short+" (2 lines). Last 2 lines:\n\na\nb", composeNotice("HEAD", short, 20, false),
+	assert.Equal(t, "HEAD\nLog: "+short+" (2 lines). Last 2 lines:\n\na\nb", composeNotice("HEAD", nil, short, 20, false),
 		"a last line without its newline counts")
 	one := write("one.log", "only\n")
-	assert.Equal(t, "HEAD\nLog: "+one+" (1 line). Last 1 line:\n\nonly", composeNotice("HEAD", one, 20, false))
+	assert.Equal(t, "HEAD\nLog: "+one+" (1 line). Last 1 line:\n\nonly", composeNotice("HEAD", nil, one, 20, false))
 	empty := write("empty.log", "")
-	assert.Equal(t, "HEAD\nLog: "+empty+" (0 lines).", composeNotice("HEAD", empty, 20, false))
-	assert.Equal(t, "HEAD", composeNotice("HEAD", filepath.Join(dir, "never.log"), 20, false),
+	assert.Equal(t, "HEAD\nLog: "+empty+" (0 lines).", composeNotice("HEAD", nil, empty, 20, false))
+	assert.Equal(t, "HEAD", composeNotice("HEAD", nil, filepath.Join(dir, "never.log"), 20, false),
 		"a job that never ran has no log to name")
 
 	line := strings.Repeat("x", 99)
 	wide := write("wide.log", strings.Repeat(line+"\n", 100))
-	capped := composeNotice("HEAD", wide, 200, false)
+	capped := composeNotice("HEAD", nil, wide, 200, false)
 	_, tail, found := strings.Cut(capped, ":\n\n")
 	require.True(t, found)
 	assert.LessOrEqual(t, len(tail), 4000, "at most the last 4,000 bytes")
@@ -505,11 +505,11 @@ func TestJobQueue_AFailedJobsNoticeHintsAtALock(t *testing.T) {
 	body := "Error: http://localhost:4300 is already used\n" + strings.Repeat("noise\n", 10)
 	require.NoError(t, os.WriteFile(logPath, []byte(body), 0o600))
 
-	hinted := composeNotice("HEAD", logPath, 2, true)
+	hinted := composeNotice("HEAD", nil, logPath, 2, true)
 	assert.Equal(t, "HEAD\nIts log says a port was already in use. If another job binds it too, submit both with --lock port:4300 so they take turns.\n"+
 		"Log: "+logPath+" (11 lines). Last 2 lines:\n\nnoise\nnoise", hinted,
 		"the hint reads past --tail, which still bounds the lines sent")
-	assert.Equal(t, "HEAD\nLog: "+logPath+" (11 lines). Last 2 lines:\n\nnoise\nnoise", composeNotice("HEAD", logPath, 2, false))
+	assert.Equal(t, "HEAD\nLog: "+logPath+" (11 lines). Last 2 lines:\n\nnoise\nnoise", composeNotice("HEAD", nil, logPath, 2, false))
 
 	failed := sched.Record{State: sched.Failed, Exit: &sched.Exit{Code: 1}}
 	assert.True(t, wantsLockHint(failed))

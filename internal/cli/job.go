@@ -70,7 +70,8 @@ func checkPlatform(goos string) error {
 // claims, and the job it runs after.
 type claimFlags struct {
 	desc          string
-	cpus, mem     int
+	cpus          int
+	mem           string // as typed: parseGB reads it
 	io, exclusive bool
 	after         int64
 	noRequeue     bool
@@ -84,7 +85,7 @@ func (f *claimFlags) add(c *cobra.Command) {
 	fl := c.Flags()
 	fl.StringVarP(&f.desc, "desc", "d", "", "What the job is (default: the command line, cut to 60 characters)")
 	fl.IntVar(&f.cpus, "cpus", 0, "Cores to claim, at least 1 (default: the host's default claim)")
-	fl.IntVar(&f.mem, "mem", 0, "GB of memory to claim, at least 1 (default: the host's default claim)")
+	fl.StringVar(&f.mem, "mem", "", "`GB` of memory to claim, whole and at least 1, as 4 or 4G (default: the host's default claim)")
 	fl.BoolVar(&f.io, "io", false, "I/O-heavy: takes one of the host's I/O slots")
 	fl.BoolVar(&f.exclusive, "exclusive", false, "Claim every cap, for a benchmark (not with --cpus, --mem or --io)")
 	fl.Int64Var(&f.after, "after", 0, "Run after job N ends done: held until then, and cancelled if it ends any other way")
@@ -96,21 +97,38 @@ func (f *claimFlags) add(c *cobra.Command) {
 }
 
 // claim is the claim the flags ask for. The daemon applies the default claim
-// to a 0 and holds every other bound, so an explicit 0 is the one value the
-// wire cannot carry: it is refused here, with the daemon's wording.
+// to a 0 and holds every other bound, so an explicit 0 is the one number the
+// wire cannot carry: it is refused here, that of --cpus with the daemon's
+// wording.
 func (f *claimFlags) claim(c *cobra.Command) (sched.Claim, error) {
-	for _, o := range []struct {
-		flag string
-		n    int
-	}{
-		{"cpus", f.cpus},
-		{"mem", f.mem},
-	} {
-		if c.Flags().Changed(o.flag) && o.n < 1 {
-			return sched.Claim{}, fmt.Errorf("--%s is %d: it must be at least 1", o.flag, o.n)
+	if c.Flags().Changed("cpus") && f.cpus < 1 {
+		return sched.Claim{}, fmt.Errorf("--cpus is %d: it must be at least 1", f.cpus)
+	}
+	gb := 0
+	if c.Flags().Changed("mem") {
+		var err error
+		if gb, err = parseGB(f.mem); err != nil {
+			return sched.Claim{}, err
 		}
 	}
-	return sched.Claim{CPUs: f.cpus, MemoryGB: f.mem, IO: f.io, Exclusive: f.exclusive}, nil
+	return sched.Claim{CPUs: f.cpus, MemoryGB: gb, IO: f.io, Exclusive: f.exclusive}, nil
+}
+
+// parseGB is a --mem as typed: whole GB, at least 1, in decimal, alone or with
+// G, GB or GiB in any case.
+func parseGB(s string) (int, error) {
+	number := strings.ToLower(s)
+	for _, unit := range []string{"gib", "gb", "g"} {
+		if n, ok := strings.CutSuffix(number, unit); ok {
+			number = n
+			break
+		}
+	}
+	gb, err := strconv.Atoi(number)
+	if err != nil || gb < 1 {
+		return 0, fmt.Errorf("--mem is %q: it must be whole GB, at least 1, as 4 or 4G", s)
+	}
+	return gb, nil
 }
 
 // submission is the job the command line asks for: args (everything after
@@ -347,8 +365,9 @@ func (d *client) printPlacement(out io.Writer, v core.JobView) {
 }
 
 // resultRoute says where a submitted job's result will go (subagent job
-// results spec §5.5): to the subagent that submitted it, to the session, or,
-// from a plain shell, nowhere. "" when the submit asked for no message, or
+// results spec §5.5), by its ID, so that several submissions' lines can be told
+// apart: to the subagent that submitted it, to the session, or, from a plain
+// shell, nowhere. "" when the submit asked for no message, or
 // its launch is unknown (the daemon's warning says so).
 func resultRoute(sub sched.Submit, v core.JobView) string {
 	switch {
@@ -357,9 +376,9 @@ func resultRoute(sub sched.Submit, v core.JobView) string {
 	case !sub.Notify || v.Owner == 0:
 		return ""
 	case v.Agent != "":
-		return fmt.Sprintf("its result comes back to this subagent (%s)", core.ShortAgent(v.Agent))
+		return fmt.Sprintf("job %d's result comes back to this subagent (%s)", v.ID, core.ShortAgent(v.Agent))
 	}
-	return "its result comes to this session"
+	return fmt.Sprintf("job %d's result comes to this session", v.ID)
 }
 
 // jobOf is job id among q's jobs.
@@ -456,7 +475,8 @@ func newJobCancelCmd() *cobra.Command {
 		Use:   "cancel ID",
 		Short: "Cancel a queued or running job",
 		Long: "A queued job is cancelled at once. A running job's processes get SIGTERM, and SIGKILL ten seconds later " +
-			"if they are still there; the job ends as cancelled either way.",
+			"if they are still there; the job ends as cancelled either way.\n\n" +
+			"Jobs held after the cancelled one (--after) are cancelled with it. The ID can be any session's job, so cancel only your own.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
@@ -488,7 +508,7 @@ type ExitError struct {
 func (e *ExitError) Error() string { return e.Msg }
 
 // exitNotRun is the exit code of a follower whose job was lost, could not
-// start or was cancelled, or that can't go on (it lost the daemon, found it did
-// not know the job or never heard of it, or could not read the output), and of
-// `run` when it submitted nothing: it saw no exit of the job's own.
+// start or was cancelled, or that can't go on (the daemon stayed away, did
+// not know the job or never reported it, or the output could not be read),
+// and of `run` when it submitted nothing: it saw no exit of the job's own.
 const exitNotRun = 125

@@ -11,7 +11,8 @@ The work scheduler's package. This file covers the logic half: the job types, th
 - `remote.go` — `RemotePick` and `PickRemote`: which queued remote-eligible jobs go to which idle workers.
 - `hints.go` — `Hints`.
 - `store.go` — `Store`, `LoadStore`, `SaveStore` and `ErrNewerStore`.
-- `files.go` — the file names, `JobDir`, `CreateJobDir`, `RemoveJobDir`, and the codecs of `Spec`, `Started` and `Exit`, and `WriteExit` (the shim's atomic `exit.json` writer, which the model also uses to settle a remote job).
+- `files.go` — the file names, `JobDir`, `CreateJobDir`, `RemoveJobDir`, `checkJobPath` (the guard both removals share), and the codecs of `Spec`, `Started` and `Exit`, and `WriteExit` (the shim's atomic `exit.json` writer, which the model also uses to settle a remote job).
+- `kept.go` — the results kept after a job left the list: `Kept`, `WriteResult`, `ReadResult`, `LoadResults`, `StripJobDir`, the limits `KeepResults` and `KeepResultsBytes`, and `NoJobText` and `GoneJobText`, what is said of a job that isn't listed.
 - `command.go` — `CheckCommand`, and the command lookup on the submitter's `PATH` that the shim and the check share.
 - `signature.go` — `SignatureID`, `Signature`, `AfterNone`, `NewSignature`, `Normalize`, `RepoName`.
 - `repo.go` — `FindRepo`: the repository, the folder within it and the checkout.
@@ -86,7 +87,7 @@ With `Policy.Borrow` ([memory borrowing spec](../docs/superpowers/specs/2026-11-
 - `Submit.Validate` refuses a placement that isn't local or remote (`placement must be local or remote`), `PlaceRemote` on an agent or run job (`an agent or run job can't run on a worker`), more than `MaxRemoteEnv` (64) names (`at most 64 --env names`) and a name that isn't a valid environment-variable name (`--env takes a variable's name, not NAME=VALUE`).
 - `PickRemote(jobs, idle)` is pure: in queue order it takes each queued, ready remote-eligible job that no running job's lock (nor an earlier pick's) blocks and gives it an idle worker, the one its `After` prerequisite ran on first when idle; a job whose `After` prerequisite ran locally, and a job with no idle worker left, go in the list for local. A remote pick may take a named lock ahead of a local job queued before it, even one local admission would favour (a forced job or a starved head), because `PickRemote` runs before local admission and looks only at running jobs' locks and earlier picks; the local job's turn comes once the remote job ends, since part 1 has no wait. A parked or sizing job is in neither list.
 - `Admit`, `AdmitGreedy`, `Grant` and `Borrow` treat a `Remote()` record as claiming nothing, as an `Unclaimed` kind claims nothing.
-- A remote job's snapshot is written by the model under `<jobs>/<id>/source/<attempt>/` (`head.bundle`, `changes.patch`); nothing here removes it except `RemoveJobDir`.
+- A remote job's snapshot is written by the model under `<jobs>/<id>/source/<attempt>/` (`head.bundle`, `changes.patch`); nothing here removes it except `StripJobDir` and `RemoveJobDir`.
 
 ## Signatures, beliefs and sizing
 
@@ -119,10 +120,11 @@ Everything is under `<globalDir>/jobs/`, in directories of mode 0700 and files o
 | `<id>/run.lock` | the shim's lock, held while the job runs |
 | `<id>/started.json` | `Started`: the shim's pid and start time, and the scope it joined with the cgroup it landed in (`unit`, `cgroup`), or why it runs uncontained (`uncontained`) |
 | `<id>/attempt-<n>/` | a requeued attempt's `output.log`, `started.json` and `exit.json` (`ArchiveAttempt`) |
-| `<id>/source/<attempt>/` | a remote job's snapshot: `head.bundle` and `changes.patch`, written by the model; nothing here removes it except `RemoveJobDir` |
+| `<id>/source/<attempt>/` | a remote job's snapshot: `head.bundle` and `changes.patch`, written by the model; nothing here removes it except `StripJobDir` and `RemoveJobDir` |
 | `<id>/exit.json` | `Exit`: the exit code or signal, the end time, the command's max RSS, its CPU seconds, on Linux the bytes it read and wrote (from `/proc/self/io` after the shim reaps it), and the start error if the exec failed |
+| `<id>/record.json` | a finished job's result: `{"version": 1, "record": {…}}`, its `Record` as it left the list (`WriteResult`). `ReadResult` refuses a newer version, another job's record and one of a job that hadn't ended; `LoadResults` leaves such a folder alone and names its job in the error it returns beside the good results |
 
-`JobDir(dir, id)` is `<dir>/<id>`, `CreateJobDir` makes it only if it does not exist (a submit never writes into a directory it did not create), and `RemoveJobDir` removes it when retention drops a finished job.
+`JobDir(dir, id)` is `<dir>/<id>`, `CreateJobDir` makes it only if it does not exist (a submit never writes into a directory it did not create), `StripJobDir` leaves only `output.log` and `record.json` once the job has left `jobs.json`, and `RemoveJobDir` removes the whole of it, the log first: a result past the limits (`KeepResults` results, `KeepResultsBytes` in all), or a submit's take-back of a directory it just created. A folder with no `record.json` is stripped by nothing.
 
 ## The runtime
 

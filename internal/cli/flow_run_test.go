@@ -933,12 +933,66 @@ func draftView(t *testing.T, state, status string, engine int64) func() (engineV
 	}
 }
 
-// The line for a lost engine names the command that carries it on.
+// The line for a lost engine names the command that carries it on, and says
+// of one with no result which kind of missing it is.
 func TestLostEngine_NamesItsCommand(t *testing.T) {
-	assert.Equal(t, "lost p-draft: the engine (job 3) is no longer in the queue; loom flow draft resume p-draft carries on",
-		lostEngine(engineDraft, "p-draft", 3, core.JobView{}, false))
-	assert.Equal(t, "lost plan: the engine (job 3) is no longer in the queue; loom flow run resume plan carries on",
-		lostEngine(engineRun, "plan", 3, core.JobView{}, false))
+	assert.Equal(t, "lost p-draft: the engine is gone ("+goneText+"); loom flow draft resume p-draft carries on",
+		lostEngine(engineDraft, "p-draft", 1, core.JobView{}, &noJobError{why: goneText}))
+	assert.Equal(t, "lost plan: the engine is gone (there is no job 3); loom flow run resume plan carries on",
+		lostEngine(engineRun, "plan", 3, core.JobView{}, &noJobError{why: "there is no job 3"}))
+}
+
+// An engine that has left the daemon's list is lost as it ended, with its
+// log's last line; one of which nothing is left is gone; and one of which
+// nothing can be told is neither.
+func TestLostEngine_AnEngineThatLeftTheList(t *testing.T) {
+	d, state, _ := runFixture(t, runStory("1", "intermediate-dev"))
+	engineArgv = func(string) ([]string, error) { return []string{"sh", "-c", "echo the wall; exit 3"}, nil } // runFixture restores it
+	_, _, err := runRun(t, "", "start", "docs/plan.md")
+	require.NoError(t, err)
+	d.waitFinished(t, 1)
+	d.leaves(t, 1)
+	defer func(w time.Duration) { jobWait = w }(jobWait)
+	load := draftView(t, state, flowcore.Running, 1)
+	wait := func() (string, error) {
+		var out strings.Builder
+		err := flowDaemon(&cobra.Command{}, func(c *client) error { return c.waitEngine(&out, engineDraft, "p-draft", load) })
+		return out.String(), err
+	}
+	show := func() string {
+		line, err := engineLost(&cobra.Command{}, engineDraft, "p-draft", load)
+		require.NoError(t, err)
+		return line
+	}
+
+	const ended = "lost p-draft: the engine (job 1) ended failed (exit 3) without parking; its log ends: the wall; loom flow draft resume p-draft carries on"
+	jobWait = 30 * time.Second // which a kept result doesn't wait out
+	began := time.Now()
+	out, err := wait()
+	assert.Equal(t, 1, exitCode(t, err))
+	assert.Equal(t, ended+"\n", out)
+	assert.Equal(t, ended, show())
+	assert.Less(t, time.Since(began), jobWait)
+
+	jobWait = 50 * time.Millisecond
+	for name, u := range unknowns(t, d, 1) {
+		back := u.hide()
+		out, err := wait()
+		line := show()
+		back()
+		assert.Equal(t, exitNotRun, exitCode(t, err), name)
+		require.Error(t, err, name)
+		assert.Regexp(t, `^loom flow draft: `+u.text+` \(loom flow draft wait p-draft follows it again\)$`, err.Error())
+		assert.Empty(t, out, name)
+		assert.Empty(t, line, name)
+	}
+
+	d.forget(t, 1)
+	const gone = "lost p-draft: the engine is gone (" + goneText + "); loom flow draft resume p-draft carries on"
+	out, err = wait()
+	assert.Equal(t, 1, exitCode(t, err))
+	assert.Equal(t, gone+"\n", out)
+	assert.Equal(t, gone, show())
 }
 
 // A wait on a state whose engine's job has ended says the engine is lost,

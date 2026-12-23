@@ -40,10 +40,13 @@ The session model (`core/`): everything that acts on sessions without a terminal
 | `build_sweep.go` | `maybeBuildSweep`, `SweepBuilds`, `buildSweepTargets`, `buildSweepJob`, `deliverBuildSweep`, `BuildSweep`, `ConfigureBuildSweep` |
 | `archive_health.go` | `ArchiveView`, `ArchiveHealth`, `refreshArchiveHealth`, `maybeArchiveProbe`, `archiveProbeJob`, `deliverArchiveProbe` |
 | `queue.go` | the work queue's state, boot, adoption and retention: `queueState`, `bootQueue`, `loadQueue`, `refreshPolicy`, `saveQueue`, `saveQueueQuiet`, `markPendingNotices`, `adoptJobs`, `reprobeHeld`, `retainFinished` |
+| `queue_retain.go` | which finished jobs retention lets go: `droppable` (the newest `keep_finished` stay, a job whose message is on its way, and up to `chainKept` jobs before one that is kept or unfinished) |
+| `queue_kept.go` | the results kept after a job left the list: `writeResultsJob` and `deliverResults` (a job leaves once its result is written), `tidyKept` (the strip, and `trimKept`'s limits), `loadKept` (at boot), and `missing`, what a request naming a job that isn't listed is refused with |
 | `queue_admit.go` | admission and starting: `admitJobs`, `tickQueue`, `startJob`, `runJobStart`, `deliverJobStarted` |
 | `queue_watch.go` | the gated lock pass and settling: `maybeQueue`, `queuePassFor`, `runQueuePass`, `deliverQueuePass`, `settleGone`, `finishJob`, `applyUsage`, `lockHeld`, `signalAlive` |
 | `queue_ops.go` | the queue's operations: `submitJob`, `cancelJob`, `moveJobToFront`, `notifyJob`, `setSchedulerCaps`, `cancelOwnerJobs` |
-| `queue_notice.go` | a job's end sent to its owner's Claude: `sendJobNotice`, `noticeTarget`, `buildNoticeJob`, `deliverJobNotice`, `composeNotice`, `readLogTail` |
+| `queue_notice.go` | a job's end sent to its owner's Claude: `sendJobNotice`, `noticeTarget`, `buildNoticeJob`, `deliverJobNotice`, `chainLines`, `composeNotice`, `readLogTail` |
+| `job_chain.go` | `JobViewOf`, the part of a job's view its record alone gives, and `ChainLines`, the lines that name the jobs whose results were folded into a job's; both pure and exported, for a command that holds only views |
 | `queue_noroom.go` | the jobs no running job's end makes room for (`sched.Decision.NoRoom`): `noteNoRoom`, which shows one that has had no room for `noRoomAfter` (`JobView.NoRoom`) and tells its owner once (`tellNoRoom`) |
 | `queue_requests.go` | the queue's requests: `SubmitJob`, `CancelJob` (`CancelFrom`), `MoveJobToFront`, `NotifyJob`, `SetSchedulerCaps` |
 | `queue_control.go` | the owner's job controls ([spec](../docs/superpowers/specs/2026-11-16-job-controls-design.md)): `ControlJob` (`JobControl`, `JobAction`) and its refusals, and `stepJobControls`, which pauses (freeze, then a reclaim when swap has room) and resumes jobs one confinement call at a time with the ladder and the give-back (`laddering`) |
