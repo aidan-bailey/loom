@@ -189,6 +189,26 @@ func TestKeepWork_ASplitIndex(t *testing.T) {
 	assert.Equal(t, before, shared())
 }
 
+// TestKeepWork_ASplitIndexInTheConfigAlone: git splits an index that isn't yet
+// when it next writes it, and puts the shared half in the worktree's git dir,
+// wherever the index itself is.
+func TestKeepWork_ASplitIndexInTheConfigAlone(t *testing.T) {
+	f := newKeepFixture(t)
+	runGit(t, f.repo, "config", "core.splitIndex", "true")
+	writeFile(t, f.wt, "README.md", "edited\n")
+	shared := filepath.Join(adminDir(t, f.wt), "sharedindex.*")
+	before, err := filepath.Glob(shared)
+	require.NoError(t, err)
+	require.Empty(t, before, "the index is whole")
+
+	got := f.g.KeepWork(keepNow)
+
+	after, err := filepath.Glob(shared)
+	require.NoError(t, err)
+	assert.Empty(t, after)
+	f.requireSnapshot(got)
+}
+
 func TestKeepWork_IgnoredFilesOnly(t *testing.T) {
 	f := newKeepFixture(t)
 	writeFile(t, f.wt, "build.log", "log\n")
@@ -218,6 +238,7 @@ func TestKeepWork_NoHookNoKeyNoIdentity(t *testing.T) {
 
 	ref := f.requireSnapshot(f.g.KeepWork(keepNow))
 	assert.Equal(t, "loom <loom@localhost>", gitOut(t, f.repo, "log", "-1", "--format=%an <%ae>", ref))
+	assert.Equal(t, "loom <loom@localhost>", gitOut(t, f.repo, "log", "-g", "-1", "--format=%gn <%ge>", ref), "the ref's log")
 }
 
 func TestKeepWork_AFailingCleanFilter(t *testing.T) {

@@ -777,6 +777,22 @@ func TestKeepWork_ARetry(t *testing.T) {
 	f.requireKept(f.g.KeepWork(keepNow.Add(time.Hour)), refs...)
 }
 
+// TestKeepWork_ARetryPastTheFirstRef: an earlier try made a ref for the
+// branch's tip, and HEAD has moved on since. The ref for HEAD holds the tip
+// too, so the user needs to hear of that one alone.
+func TestKeepWork_ARetryPastTheFirstRef(t *testing.T) {
+	f := newKeepFixture(t)
+	tip := f.commit("one")
+	f.requireKept(f.g.KeepWork(keepNow), KeptRef{killedDevX, tip, KeptCommits})
+	runGit(t, f.wt, "checkout", "-q", "--detach")
+	head := f.commit("two")
+
+	got := f.g.KeepWork(keepNow.Add(time.Hour))
+
+	assert.Equal(t, Kept{Refs: []KeptRef{{"refs/loom/killed/dev-x-20261222T180000Z", head, KeptCommits}}}, got)
+	assert.Equal(t, tip, f.killed()[killedDevX], "the first try's ref is unchanged")
+}
+
 func TestKeepWork_ALongBranchName(t *testing.T) {
 	branch := strings.Repeat("a", 119) + "/" + strings.Repeat("é", 120)
 	require.Equal(t, 240, utf8.RuneCountInString(branch))
