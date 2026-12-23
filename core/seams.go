@@ -451,7 +451,8 @@ func (l *Loop) IdleWorkersForTest() []string {
 // does where memory runs short (applyLadder), with a SIGKILL of its group in
 // place of its scope's cgroup.kill, which a test has not: the next pass
 // settles it and requeues it, with why as its reason. It reports false,
-// having done nothing, while id is not running or its process isn't known.
+// having done nothing, while id is not running, its process isn't known or
+// the signal fails.
 func (l *Loop) RequeueJobForTest(id sched.JobID, why string) bool {
 	return get(l, func(m *Model) bool {
 		i := m.queue.index(id)
@@ -462,8 +463,11 @@ func (l *Loop) RequeueJobForTest(id sched.JobID, why string) bool {
 		if rec.State != sched.Running || rec.PID == 0 {
 			return false
 		}
+		if sched.SignalGroup(rec.PID, syscall.SIGKILL) != nil {
+			return false
+		}
 		rec.Requeue = why
-		return sched.SignalGroup(rec.PID, syscall.SIGKILL) == nil
+		return true
 	})
 }
 
