@@ -17,15 +17,14 @@ The switch is stored in the workspace's own config (`<repo>/.loom/config.json`, 
 
 ## Which repository
 
-The watcher acts on origin's repository or not at all. `gh` picks a default repository of its own for a directory: the one `gh repo set-default` chose, else a remote named `upstream`, then `github`, then `origin`. In a fork that is the upstream project. So every tick asks `gh` which repository it would use (`gh repo view`) and compares it with origin: owner and name, ignoring case, and the host too when origin's URL is http(s). An ssh host may be an alias, so it proves nothing against `gh`'s answer by itself; but when it isn't the host `gh` names, and another remote has the same owner and name on another host (as the URLs write it, `ssh.github.com` counting as `github.com`), `gh` may be on that one, a mirror say, and the watcher takes neither. When they differ it also asks `gh` about origin's name, since a renamed repository answers with its new one and is no fault. On a match, every `gh` command about a repository names it with `-R`, and `gh api user` names its host.
+The watcher acts on origin's repository or not at all. `gh` picks a default repository of its own for a directory: the one `gh repo set-default` chose, else a remote named `upstream`, then `github`, then `origin`. In a fork that is the upstream project. So every tick asks `gh` which repository it would use (`gh repo view`) and compares it with origin: owner and name, ignoring case, and the host too. An ssh host may be an alias, so when it isn't the host `gh` names, the watcher asks `ssh` which one it stands for (`ssh -G <host>`), as `gh` does; without `ssh` it counts as written. When they differ it also asks `gh` about origin's name, since a renamed repository answers with its new one and is no fault. On a match, every `gh` command about a repository names it with `-R`, and `gh api user` names its host.
 
 Any other answer is a fault: the watcher decides nothing that tick, `status` and `dry-run` show why, and the next tick checks again. The check protects the sessions too, whose own `gh issue view` and `gh pr create` follow the same default.
 
 | `status` says | It means | What to do |
 |---|---|---|
-| `gh's default repository here is <A>, not origin's <B>` | `gh`, and so every session, would work on another repository | the command it names, in the repository: `gh repo set-default origin`, or the two under [Choosing origin across hosts](#choosing-origin-across-hosts) when origin's URL names another host than `<A>`'s. Either moves the PR badges, the issue picker and your own `gh pr create` there too |
-| `gh's default repository here is <A>, and nothing shows that it is origin's, whose URL names the host <H>` | origin is an ssh URL, `<A>` isn't on `<H>`, and the remotes it goes on to name have the same owner and name on another host | the two commands under [Choosing origin across hosts](#choosing-origin-across-hosts): `gh` then answers with origin's own repository. If `<H>` is an ssh alias and the message stays, both remotes are on one host: write that host the same way in both URLs (`git remote set-url`). `loom watch on` doesn't answer this one |
-| `gh can't say which repository it works on here` | `gh` failed; its words follow | what they say, or the same command |
+| `gh's default repository here is <A>, not origin's <B>` | `gh`, and so every session, would work on another repository: upstream's in a fork, or a mirror's, which can have the same owner and name on another host | what it says, in the repository: `gh repo set-default origin`, or the two commands under [Choosing origin across hosts](#choosing-origin-across-hosts) when the remotes' URLs name more than one host. Either moves the PR badges, the issue picker and your own `gh pr create` there too. When origin is on another host than `<A>`, `gh` must also be logged in there: `gh auth login --hostname <host>`. When origin is a local path, no command helps: its URL must name the repository on its host (`git remote set-url origin <URL>`) |
+| `gh can't say which repository it works on here` | `gh` failed; its words follow | what they say, or what the message goes on to name, as above |
 | `origin remote: …` or `origin's URL does not name an owner/name` | there is no origin to compare with | fix the remote; the URL is not printed, since it can hold a token (where `git` or `gh` quotes one, its user part is left out) |
 | `this repository also has the remote …, and nothing records which one the watcher's memory … to` | there is memory, or a watcher session, from before the watcher recorded its repository, and another remote on a network host with another owner or name, or the same on another host | `loom watch on`, if they are origin's. If they are the other's, make that remote `gh`'s default (`gh repo set-default <remote>`), wait for the next tick, which records it, then do the same for origin: the watcher moves as below. Across hosts, use [the two commands](#choosing-origin-across-hosts) for each |
 | `the watcher worked on <A> until now, and its sessions … are still open` (or `an action there is still running`) | the watcher moved to another repository | finish or kill them |
@@ -36,18 +35,18 @@ Any other answer is a fault: the watcher decides nothing that tick, `status` and
 
 **`loom watch on` as an answer.** It confirms only what the last tick's fault asked: switching on a watcher that has not asked yet confirms nothing, and neither does it skip the wait for open sessions. A dry run asks nothing: when it meets one of these questions first, switch the watcher on, then run `loom watch on` once more when `loom watch status` asks.
 
-**Not covered:** a `GH_REPO` in the daemon's environment doesn't move the watcher, whose commands name their repository, but it can move a session's own `gh` if the session inherits it. Nor is this: origin, an ssh URL, is `gh`'s chosen default, a mirror of the same name has an ssh alias for its host (`gh-mirror:acme/app`), and the daemon's `gh` can't use origin's host, because it is logged out there or `GH_HOST` in the daemon's environment names another. `gh` then drops origin and answers with the mirror, and the watcher takes it for origin's repository. Write the mirror's real host in its URL, and the watcher stops instead.
+**Not covered:** a `GH_REPO` in the daemon's environment doesn't move the watcher, whose commands name their repository, but it can move a session's own `gh` if the session inherits it.
 
 ### Choosing origin across hosts
 
-`gh repo set-default origin` works when all the remotes `gh` knows are on one host, as in the usual fork. With remotes on two (origin on a GitHub Enterprise host, `upstream` or `github` on github.com), it looks every remote up on the first one's host, says origin's repository "does not correspond to any git remotes", and changes nothing (`gh` 2.102.0). Write what it would have written instead, in the repository:
+`gh repo set-default origin` works when all the remotes are on one host, as in the usual fork. With remotes on two (origin on a GitHub Enterprise host, `upstream` or `github` on github.com), `gh` 2.102.0 looks every remote up on the first one's host, says origin's repository "does not correspond to any git remotes", and changes nothing. These two work, and the watcher names them whenever the URLs write more than one host, an ssh alias included. Run them in the repository:
 
 ```
 gh repo set-default --unset
 git config remote.origin.gh-resolved base
 ```
 
-The first command clears an earlier choice, which `gh` could take before origin's; with none there it does nothing and succeeds. For another remote, put its name in place of `origin`.
+The first command clears an earlier choice, which `gh` could take before origin's; with none there it does nothing and succeeds, and with two (`upstream` and `github` both chosen once) it clears one, so run both commands again if the message stays. `gh` passes over a remote on a host it isn't logged in to, so without a login on origin's host it goes on answering with the other one. For another remote, put its name in place of `origin`.
 
 ## `loom-watch.json`
 

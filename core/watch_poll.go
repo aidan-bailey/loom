@@ -206,9 +206,10 @@ type watchPoll struct {
 	// rev is what the config and prompts are read at: the fetched commit,
 	// or origin/<base> as it stands when the fetch failed.
 	rev string
-	// originHost and originSlug are what origin's URL names (parseOrigin), and
-	// originWritten its host as written, an ssh one too (writtenHost).
-	originHost, originSlug, originWritten string
+	// originHost and originSlug are what origin's URL names (parseOrigin, ghHost).
+	// originSSH is the host as an ssh URL writes it, for ssh to resolve (sshHost),
+	// "" for any other URL.
+	originHost, originSlug, originSSH string
 }
 
 func (p *watchPoll) run() watchResult {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -27,7 +28,8 @@ import (
 // the sessions as they are now (judgeWatchRepo) and does every write
 // (settleWatchRepo).
 
-// watchGitTimeout bounds each plain git read of the remotes.
+// watchGitTimeout bounds each plain git read of the remotes, and ssh's of an
+// alias.
 const watchGitTimeout = 10 * time.Second
 
 // repoVerdict is what a poll's check of its repository found. Only repoOK
@@ -40,8 +42,7 @@ const (
 	repoUnchecked repoVerdict = iota
 	// repoOK: gh's default is origin's repository, and the memory is its own.
 	repoOK
-	// repoElsewhere: gh's default is another repository than origin's, or may
-	// be one of the same owner and name on another host (repoCheck.twins).
+	// repoElsewhere: gh's default is another repository than origin's.
 	repoElsewhere
 	// repoUnsure: gh's default is origin's, but nothing shows whether the
 	// memory is: the owner confirms it with `loom watch on`.
@@ -58,13 +59,9 @@ type repoCheck struct {
 	// failed is set when the check itself could not be made (repoUnchecked):
 	// origin, gh or git did not answer.
 	failed bool
-	// origin is how a fault names origin's repository (repoElsewhere).
-	origin string
-	// originHost is the host in origin's URL (writtenHost), and twins are the
-	// remotes that make gh's default doubtful: origin's owner and name on
-	// another host, worded for a fault (repoElsewhere).
-	originHost string
-	twins      []string
+	// origin is how a fault names origin's repository, and fix what the owner
+	// does to make it gh's default (repoElsewhere).
+	origin, fix string
 	// why is what gh said when it could not answer a second question.
 	why string
 	// recorded is the repository memory names, "" for none.
@@ -81,26 +78,18 @@ type repoCheck struct {
 	sessions, waits bool
 }
 
-// parseOrigin reads a remote's URL: the last two parts of its path, without a
-// trailing slash or ".git", and its host when the URL is http(s) (an ssh host
-// may be an alias, which only gh resolves), without user, port and a leading
-// "www.". Both are "" when the path has fewer than two parts, or an "@" in
-// them, which could be a token. The result is for comparing with gh's answer
-// and for asking gh about, never for acting on: a local path gives an
-// invented name.
+// parseOrigin reads a remote's URL: its network host as written, without user
+// and port, "" for a local path; and the last two parts of its path, without a
+// trailing slash or ".git". Both are "" when the path has fewer than two parts,
+// or an "@" in them, which could be a token. The result is for comparing with
+// gh's answer and for asking gh about, never for acting on: a local path gives
+// an invented name.
 func parseOrigin(url string) (host, slug string) {
-	path := url
-	switch scheme, rest, ok := strings.Cut(url, "://"); {
-	case ok && strings.EqualFold(scheme, "file"):
-		path = rest
-	case ok:
-		var authority string
+	authority, path := "", url
+	if _, rest, ok := strings.Cut(url, "://"); ok {
 		authority, path, _ = strings.Cut(rest, "/")
-		if strings.EqualFold(scheme, "https") || strings.EqualFold(scheme, "http") {
-			host = webHost(authority)
-		}
-	case networkRemote(url):
-		_, path, _ = strings.Cut(url, ":")
+	} else if networkRemote(url) {
+		authority, path, _ = strings.Cut(url, ":")
 	}
 	path = strings.TrimSuffix(strings.TrimRight(path, "/"), ".git")
 	parts := strings.FieldsFunc(path, func(r rune) bool { return r == '/' })
@@ -111,17 +100,24 @@ func parseOrigin(url string) (host, slug string) {
 	if strings.Contains(slug, "@") {
 		return "", ""
 	}
-	return host, slug
-}
-
-// webHost is an http(s) URL's authority as a bare host name: lower case,
-// without user, port and a leading "www.".
-func webHost(authority string) string {
-	host := authority[strings.LastIndex(authority, "@")+1:]
+	if !networkRemote(url) {
+		return "", slug
+	}
+	host = authority[strings.LastIndex(authority, "@")+1:]
 	if i := strings.LastIndex(host, ":"); i > strings.LastIndex(host, "]") {
 		host = host[:i]
 	}
-	return strings.TrimPrefix(strings.ToLower(host), "www.")
+	return host, slug
+}
+
+// ghHost is a host as gh compares it: lower case, without a leading "www.", and
+// github.com for ssh.github.com, where GitHub takes ssh on port 443.
+func ghHost(host string) string {
+	host = strings.TrimPrefix(strings.ToLower(host), "www.")
+	if host == "ssh.github.com" {
+		return "github.com"
+	}
+	return host
 }
 
 // networkRemote reports whether a remote's URL reaches a network host: any
@@ -135,22 +131,11 @@ func networkRemote(url string) bool {
 	return colon > 1 && (slash < 0 || colon < slash)
 }
 
-// writtenHost is the host a remote's URL names, as written: an ssh one may be
-// an alias. It is lower case, without user, port and a leading "www.", with
-// ssh.github.com, where GitHub takes ssh on port 443, as github.com, and "" for
-// a URL that reaches no network host.
-func writtenHost(url string) string {
-	if !networkRemote(url) {
-		return ""
-	}
-	authority, _, _ := strings.Cut(url, ":")
-	if _, rest, ok := strings.Cut(url, "://"); ok {
-		authority, _, _ = strings.Cut(rest, "/")
-	}
-	if host := webHost(authority); host != "ssh.github.com" {
-		return host
-	}
-	return "github.com"
+// sshRemote reports whether a network remote's URL is an ssh one, whose host may
+// be an alias.
+func sshRemote(url string) bool {
+	scheme, _, ok := strings.Cut(url, "://")
+	return !ok || strings.EqualFold(scheme, "ssh") || strings.EqualFold(scheme, "git+ssh")
 }
 
 // hookRepo is repo (HOST/OWNER/NAME) as the hook is given it: owner/name.
@@ -185,107 +170,93 @@ func (p *watchPoll) readOrigin() error {
 		return p.repoFailed(fmt.Errorf("origin remote: %w", err))
 	}
 	url = strings.TrimSpace(url)
-	p.originHost, p.originSlug = parseOrigin(url)
-	p.originWritten = writtenHost(url)
-	if p.originSlug == "" {
+	host, slug := parseOrigin(url)
+	p.originHost, p.originSlug = ghHost(host), slug
+	if host != "" && sshRemote(url) {
+		p.originSSH = host
+	}
+	if slug == "" {
 		return p.repoFailed(errors.New("origin's URL does not name an owner/name"))
 	}
 	return nil
 }
 
 // checkRepo asks gh which repository it works on and compares it with
-// origin's, ignoring case. When they differ it asks gh about origin's own
-// name too, since a renamed repository answers with its new one. An ssh origin
-// says no host to compare, so on a match its twins are looked for (twinsOf);
-// without any, checkMemory has the last word.
+// origin's, ignoring case: the host too, unless origin is a local path, which
+// names none. When they differ it asks gh about origin's own name too, since a
+// renamed repository answers with its new one. Once they match, checkMemory has
+// the last word.
 func (p *watchPoll) checkRepo(ctx context.Context) error {
 	repo, err := github.DefaultRepo(ctx, p.rq.repo, "", p.r)
 	if err != nil {
-		return p.repoFailed(fmt.Errorf("gh can't say which repository it works on here: run `gh repo set-default origin` in %s (%w)", p.rq.repo, err))
+		return p.repoFailed(fmt.Errorf("gh can't say which repository it works on here: %s (%w)", p.chooseOrigin(), err))
 	}
 	p.res.repo = repo
 	c := &p.res.check
-	c.originHost = p.originWritten
 	host, slug, _ := strings.Cut(repo, "/")
-	sameSlug := strings.EqualFold(slug, p.originSlug)
-	if !sameSlug || (p.originHost != "" && !strings.EqualFold(host, p.originHost)) {
-		named := cmp.Or(p.originHost, host) + "/" + p.originSlug
-		now, err := github.DefaultRepo(ctx, p.rq.repo, named, p.r)
-		if err != nil || !strings.EqualFold(now, repo) {
-			c.verdict, c.origin = repoElsewhere, p.originSlug
-			if sameSlug {
-				c.origin = named // only the host tells the two apart
-			}
-			if err != nil {
-				c.why = err.Error()
-			}
-			return nil
-		}
+	origin := p.originHost
+	if p.originSSH != "" && !strings.EqualFold(host, origin) {
+		origin = ghHost(p.sshHost(ctx, p.originSSH))
 	}
-	twins, err := p.twinsOf(host, slug)
-	switch {
+	sameHost := origin == "" || strings.EqualFold(host, origin)
+	if sameHost && strings.EqualFold(slug, p.originSlug) {
+		return p.checkMemory(ctx)
+	}
+	named := cmp.Or(origin, host) + "/" + p.originSlug
+	switch now, err := github.DefaultRepo(ctx, p.rq.repo, named, p.r); {
 	case err != nil:
-		return p.repoFailed(fmt.Errorf("the repository's other remotes: %w", err))
-	case len(twins) > 0:
-		c.verdict, c.twins = repoElsewhere, describeRemotes(twins)
-		return nil
+		c.why = err.Error()
+	case strings.EqualFold(now, repo):
+		return p.checkMemory(ctx)
 	}
-	return p.checkMemory(ctx)
+	c.verdict, c.origin, c.fix = repoElsewhere, p.originSlug, p.chooseOrigin()
+	if !sameHost {
+		c.origin = named
+		c.fix += fmt.Sprintf("; gh must also be logged in to %s: `gh auth login --hostname %[1]s`", origin)
+	}
+	return nil
 }
 
-// twinsOf lists the remotes gh's default (host, slug) may be instead of
-// origin, whose owner and name it has: those with them, or with the default's,
-// on another host than origin's. There are none to fear when origin's URL names
-// the default's own host. Otherwise that host may be an ssh alias of the
-// default's, or another one whose mirror gh prefers. A remote on the default's
-// own host leaves that open; with none there, gh's record that origin was
-// chosen (ghChoseOrigin) settles it. An origin on no network host has none: gh
-// never takes it for the default, so no choice could settle it.
-func (p *watchPoll) twinsOf(host, slug string) ([]otherRemote, error) {
-	if p.originWritten == "" || strings.EqualFold(host, p.originWritten) {
-		return nil, nil
+// sshHost is the host that ssh reaches for host, which its config may make an
+// alias. gh names an ssh remote's repository by it, so this follows gh 2.102.0
+// (Translator in github.com/cli/go-gh/v2 v2.16.1, pkg/ssh): the last hostname
+// line of `ssh -G <host>`, with the host as written, letter case included, and
+// that host itself when ssh is missing or fails.
+func (p *watchPoll) sshHost(ctx context.Context, host string) string {
+	if strings.HasPrefix(host, "-") {
+		return host // ssh would read it as an option
 	}
-	others, err := p.otherRemotes()
+	ctx, cancel := context.WithTimeout(ctx, watchGitTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ssh", "-G", host)
+	cmd.Dir, cmd.WaitDelay = p.rq.repo, time.Second // a config's Match exec may outlive ssh
+	out, err := p.r.Output(cmd)
 	if err != nil {
-		return nil, err
+		return host
 	}
-	var twins []otherRemote
-	onDefaultsHost := false
-	for _, r := range others {
-		if r.host != p.originWritten && (strings.EqualFold(r.slug, p.originSlug) || strings.EqualFold(r.slug, slug)) {
-			twins = append(twins, r)
-			onDefaultsHost = onDefaultsHost || strings.EqualFold(r.host, host)
+	for _, line := range strings.Split(string(out), "\n") {
+		if name, ok := strings.CutPrefix(strings.TrimSpace(line), "hostname "); ok {
+			host = name
 		}
 	}
-	if len(twins) > 0 && !onDefaultsHost && p.ghChoseOrigin() {
-		return nil, nil
-	}
-	return twins, nil
+	return host
 }
 
-// ghChoseOrigin reports whether gh's record of a chosen default
-// (remote.<name>.gh-resolved) makes origin the one: `gh repo set-default`
-// writes it, or the owner does where that can't (chooseOrigin). gh takes the
-// first remote with a record, and upstream and github before origin, so one of
-// those with a record overrules origin's. A read that fails counts as no
-// record: git exits 1 when there is none.
-func (p *watchPoll) ghChoseOrigin() bool {
-	out, err := p.gitRead("config", "--get-regexp", `^remote\..*\.gh-resolved$`)
-	if err != nil {
-		return false
+// chooseOrigin is what the owner does to make origin gh's default. gh's own
+// command looks every remote up on the host of the one it ranks first, so with
+// remotes on two hosts it can fail and write nothing (gh 2.102.0). The record it
+// would have written works there; gh may take an older one on another remote
+// before it, so that goes first. gh drops a remote on no network host, so
+// nothing chooses such an origin.
+func (p *watchPoll) chooseOrigin() string {
+	if p.originHost == "" {
+		return "origin's URL in " + p.rq.repo + " must name the repository on its host"
 	}
-	chosen := false
-	for _, line := range strings.Split(out, "\n") {
-		key, value, _ := strings.Cut(line, " ")
-		name := strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".gh-resolved")
-		switch {
-		case name == "origin":
-			chosen = value == "base"
-		case strings.EqualFold(name, "upstream") || strings.EqualFold(name, "github"):
-			return false
-		}
+	run := "`gh repo set-default --unset`, then `git config remote.origin.gh-resolved base`,"
+	if _, oneHost, _ := p.otherRemotes(); oneHost { // not when they can't be read
+		run = "`gh repo set-default origin`"
 	}
-	return chosen
+	return "run " + run + " in " + p.rq.repo
 }
 
 // checkMemory settles whose the memory is, once gh's default is origin's
@@ -306,11 +277,11 @@ func (p *watchPoll) checkMemory(ctx context.Context) error {
 	case strings.EqualFold(recorded, p.res.repo) || (recorded == "" && confirmed):
 		return nil
 	case recorded == "":
-		others, err := p.otherRemotes()
+		others, _, err := p.otherRemotes()
 		if err != nil {
 			return p.repoFailed(fmt.Errorf("the repository's other remotes: %w", err))
 		}
-		c.others = describeRemotes(others)
+		c.others = others
 		if len(others) > 0 && (!empty || len(watchOwnTitles(p.rq.sessions, p.res.tmpl)) > 0) {
 			c.verdict = repoUnsure
 		}
@@ -325,59 +296,38 @@ func (p *watchPoll) checkMemory(ctx context.Context) error {
 	return nil
 }
 
-// otherRemote is a remote besides origin: what its URL names, the host as
-// writtenHost has it and "" for a slug it doesn't name.
-type otherRemote struct {
-	name, host, slug string
-	// twin: the owner and name are origin's, so only the host differs.
-	twin bool
-}
-
-// describeRemotes words remotes for a fault: "remote (owner/name)", a twin's with
-// its host.
-func describeRemotes(remotes []otherRemote) []string {
-	var names []string
-	for _, r := range remotes {
-		switch {
-		case r.twin:
-			names = append(names, r.name+" ("+r.host+"/"+r.slug+")")
-		case r.slug != "":
-			names = append(names, r.name+" ("+r.slug+")")
-		default:
-			names = append(names, r.name)
-		}
-	}
-	return names
-}
-
 // otherRemotes lists the remotes besides origin that fetch from a network host
-// and name another repository than it does: another owner/name, or the same on
-// another host as the two URLs write it. An origin on no network host has none
-// to compare.
-func (p *watchPoll) otherRemotes() ([]otherRemote, error) {
+// and name another repository than it does, as "remote (owner/name)": another
+// owner/name, or the same on another host, which is then named too. oneHost is
+// whether every network remote is on origin's host. Hosts are compared as the
+// URLs write them. An origin on no network host has none to compare.
+func (p *watchPoll) otherRemotes() (others []string, oneHost bool, err error) {
 	out, err := p.gitRead("remote", "-v")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var others []otherRemote
+	oneHost = true
 	for _, line := range strings.Split(out, "\n") {
 		name, rest, _ := strings.Cut(line, "\t")
 		end := strings.LastIndex(rest, " (fetch)")
-		if name == "origin" || end < 0 {
+		if name == "origin" || end < 0 || !networkRemote(rest[:end]) {
 			continue
 		}
-		url := rest[:end]
-		if !networkRemote(url) {
+		host, slug := parseOrigin(rest[:end])
+		host = ghHost(host)
+		oneHost = oneHost && host == p.originHost
+		switch {
+		case slug == "":
+		case !strings.EqualFold(slug, p.originSlug):
+			name += " (" + slug + ")"
+		case host == p.originHost || p.originHost == "":
 			continue
+		default:
+			name += " (" + host + "/" + slug + ")"
 		}
-		_, slug := parseOrigin(url)
-		r := otherRemote{name: name, host: writtenHost(url), slug: slug, twin: strings.EqualFold(slug, p.originSlug)}
-		if r.twin && (p.originWritten == "" || r.host == p.originWritten) {
-			continue
-		}
-		others = append(others, r)
+		others = append(others, name)
 	}
-	return others, nil
+	return others, oneHost, nil
 }
 
 // watchOwnTitles are the titles of the watcher's own sessions among sessions.
@@ -416,19 +366,6 @@ func (m *Model) judgeWatchRepo(res *watchResult) {
 	}
 }
 
-// chooseOrigin is what the owner runs to make origin gh's default. gh's own
-// command looks every remote up on the host of the one it ranks first, so it
-// fails, writing nothing, when origin is on another host (gh 2.102.0). The record
-// it would have written works; gh takes an older one on upstream or github
-// before it, so that goes first.
-func chooseOrigin(repo, originHost string) string {
-	host, _, _ := strings.Cut(repo, "/")
-	if originHost == "" || strings.EqualFold(host, originHost) {
-		return "`gh repo set-default origin`"
-	}
-	return "`gh repo set-default --unset`, then `git config remote.origin.gh-resolved base`,"
-}
-
 // watchRepoFault is why the round of res decides nothing, by its check's
 // verdict: own are the titles of the watcher's own sessions, busy whether an
 // action is in flight.
@@ -439,12 +376,8 @@ func watchRepoFault(res watchResult, own []string, busy bool) string {
 		confirm = "switch the watcher on, then run `loom watch on` once more when `loom watch status` asks,"
 	}
 	switch {
-	case c.verdict == repoElsewhere && len(c.twins) > 0:
-		return fmt.Sprintf("gh's default repository here is %s, and nothing shows that it is origin's, whose URL names the host %s: it may be that of %s. "+
-			"Run %s in %s; if that changes nothing and %s is an ssh alias, write the same host in both remotes' URLs (`git remote set-url`)",
-			res.repo, c.originHost, strings.Join(c.twins, " or "), chooseOrigin(res.repo, c.originHost), res.ws.ctx.RepoPath, c.originHost)
 	case c.verdict == repoElsewhere:
-		fault := fmt.Sprintf("gh's default repository here is %s, not origin's %s: run %s in %s", res.repo, c.origin, chooseOrigin(res.repo, c.originHost), res.ws.ctx.RepoPath)
+		fault := fmt.Sprintf("gh's default repository here is %s, not origin's %s: %s", res.repo, c.origin, c.fix)
 		if c.why != "" {
 			fault += fmt.Sprintf(" (asking gh about %s failed: %s)", c.origin, c.why)
 		}

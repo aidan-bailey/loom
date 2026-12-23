@@ -84,12 +84,14 @@ func watchFiles(cfg string) map[string]string {
 	return map[string]string{"loom-watch.json": cfg, ".loom-watch/start.md": watchTestPrompt}
 }
 
-// watchGH answers every gh command from a script and hands every other
-// command (git) to the real executor, so a poll's git half runs against
-// real repositories. git, when it takes a command (ok), answers it instead;
-// for CombinedOutput, out is what the command printed on both streams.
+// watchGH answers every gh command from a script, and ssh's, which would read
+// the user's config, and hands every other command (git) to the real executor,
+// so a poll's git half runs against real repositories. git, when it takes a
+// command (ok), answers it instead; for CombinedOutput, out is what the command
+// printed on both streams.
 type watchGH struct {
 	answer func(argv string) (string, error)
+	ssh    func(c *exec.Cmd) (string, error)
 	git    func(argv string) (out string, ok bool, err error)
 	calls  []string
 }
@@ -106,6 +108,10 @@ func (w *watchGH) ask(c *exec.Cmd) ([]byte, error) {
 func (w *watchGH) Output(c *exec.Cmd) ([]byte, error) {
 	if isGHCmd(c) {
 		return w.ask(c)
+	}
+	if c.Args[0] == "ssh" {
+		out, err := w.ssh(c)
+		return []byte(out), err
 	}
 	if w.git != nil {
 		if out, ok, err := w.git(strings.Join(c.Args[1:], " ")); ok {
@@ -178,6 +184,14 @@ type watchRig struct {
 	// origin's repository on github.com and a name is its own answer.
 	repos    map[string]string
 	repoErrs map[string]error
+	// ghHosts, when set, are the hosts gh is logged in to, and its answers are
+	// then worked out as the real one's (ghModelView).
+	ghHosts []string
+	// sshOut is what ssh -G prints about a host, by default the host itself as
+	// its hostname; sshErr fails it, and sshAsked are the hosts it was asked.
+	sshOut   map[string]string
+	sshErr   error
+	sshAsked []string
 }
 
 var watchViewRE = regexp.MustCompile(`issue view (\d+)`)
@@ -191,6 +205,22 @@ func failedCmd(t *testing.T, words string) error {
 	require.ErrorAs(t, err, &exit)
 	require.NotEmpty(t, exit.Stderr)
 	return err
+}
+
+// sshAnswer is ssh's only use: the config it would use for one host.
+func (r *watchRig) sshAnswer(c *exec.Cmd) (string, error) {
+	require.Len(r.t, c.Args, 3)
+	require.Equal(r.t, "-G", c.Args[1])
+	assert.NotNil(r.t, c.Cancel, "ssh is given a time limit")
+	r.sshAsked = append(r.sshAsked, c.Args[2])
+	return r.sshSays(c.Args[2]), r.sshErr
+}
+
+func (r *watchRig) sshSays(host string) string {
+	if out, ok := r.sshOut[host]; ok {
+		return out
+	}
+	return "host " + host + "\nuser me\nhostname " + strings.ToLower(host) + "\nport 22\n"
 }
 
 // gitAnswer stands in for the reads of the remotes the test overrides.
@@ -225,6 +255,9 @@ func (r *watchRig) originSlug() string {
 func (r *watchRig) repoView(name string) (string, error) {
 	if err := r.repoErrs[name]; err != nil {
 		return "", err
+	}
+	if r.ghHosts != nil {
+		return r.ghModelView(name)
 	}
 	repo, ok := r.repos[name]
 	switch {
@@ -281,8 +314,8 @@ func newWatchRig(t *testing.T, files map[string]string) *watchRig {
 	repo := filepath.Join(t.TempDir(), "repo")
 	runGit(t, t.TempDir(), "clone", "-q", origin, repo)
 
-	rig := &watchRig{t: t, origin: origin, repo: repo, viewer: "bot", views: map[int]string{}, repos: map[string]string{}, repoErrs: map[string]error{}}
-	rig.gh = &watchGH{answer: rig.answer, git: rig.gitAnswer}
+	rig := &watchRig{t: t, origin: origin, repo: repo, viewer: "bot", views: map[int]string{}, repos: map[string]string{}, repoErrs: map[string]error{}, sshOut: map[string]string{}}
+	rig.gh = &watchGH{answer: rig.answer, ssh: rig.sshAnswer, git: rig.gitAnswer}
 	rig.ws = watchWorkspace(t, repo, true)
 	dir := rig.ws.ctx.ConfigDir
 	state := config.LoadStateFrom(dir)
