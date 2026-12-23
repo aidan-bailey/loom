@@ -32,12 +32,16 @@ func (o *outage) lost() bool {
 // middle of an update, and is refused by a newer one, where the flow
 // commands re-execute themselves: a re-executed `job run` would submit its
 // job again. It ends with an *outOfReachError at the bound (rejoinFor), a
-// *rpc.MismatchError, or the context's error. Dial ends by itself, so the
-// last try can outlast the bound by its own.
+// *rpc.MismatchError, or the context's error. A context with a deadline
+// (`wait --for`) is the bound in rejoinFor's place. Dial ends by itself, so the
+// last try can outlast rejoinFor by its own.
 func (d *client) reach(o *outage) error {
-	cause := d.Err()
+	cause, bound := d.Err(), rejoinFor
+	if _, ok := d.ctx.Deadline(); ok {
+		bound = 0
+	}
 	for {
-		pause, err := o.next(rejoinFor, time.Time{}, cause)
+		pause, err := o.next(bound, time.Time{}, cause)
 		if err != nil {
 			return err
 		}
@@ -121,9 +125,9 @@ func followAgain(id sched.JobID) string {
 
 // runAcrossOutages is run, carried on over each daemon that comes back after
 // a loss: the follower keeps what it has seen and its place in the log, and
-// nothing in it submits. It says on stderr when an outage begins and when it
-// ends. Stopped before the job's end it returns a *lostDaemonError, or the
-// error of the command's context.
+// nothing in it submits. Unless it is silent it says on stderr when an outage
+// begins and when it ends. Stopped before the job's end it returns a
+// *lostDaemonError, or the error of the command's context.
 func (f *jobFollower) runAcrossOutages() (core.JobView, error) {
 	var o outage
 	for {
@@ -132,8 +136,8 @@ func (f *jobFollower) runAcrossOutages() (core.JobView, error) {
 		if !errors.As(err, &lost) || Dial == nil {
 			return v, err
 		}
-		began := o.lost()
-		if began {
+		say := o.lost() && !f.silent
+		if say {
 			f.d.say("lost the loom daemon (%v); trying for up to %v to follow job %d again", lost.err, rejoinFor, f.id)
 		}
 		if err := f.d.reach(&o); err != nil {
@@ -143,7 +147,7 @@ func (f *jobFollower) runAcrossOutages() (core.JobView, error) {
 			return v, &lostDaemonError{id: f.id, err: err}
 		}
 		f.rejoined = true
-		if began {
+		if say {
 			f.d.say("reached the loom daemon again after %s; following job %d", rounded(time.Since(o.since)), f.id)
 		}
 	}

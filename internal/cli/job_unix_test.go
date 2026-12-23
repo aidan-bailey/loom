@@ -21,7 +21,7 @@ import (
 )
 
 // The real notifySignals (the other tests replace it) catches each signal
-// that interrupts a follower sent to the process (a Bash timeout sends
+// that interrupts a follower sent to the process (a stopped call sends
 // SIGTERM), instead of letting it kill the follower; the stop it returns
 // releases the handler.
 func TestNotifySignals_CatchesTheInterruptSignals(t *testing.T) {

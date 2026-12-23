@@ -1592,12 +1592,18 @@ func TestJobWait_AnInterruptOutlastsASilentDaemon(t *testing.T) {
 func TestJobHelp_SaysWhatAnInterruptLeaves(t *testing.T) {
 	for _, c := range []*cobra.Command{newJobRunCmd(), newJobWaitCmd()} {
 		for _, want := range []string{
-			"A timeout, an interrupt (Ctrl-C) or stopping its background task ends the follower, never the job: ",
+			"An interrupt (Ctrl-C) or stopping its background task ends the follower, never the job: ",
 			"loom job wait N follows it again, loom job cancel N cancels it.",
 			"A restart of the loom daemon ends neither: the follower waits for the daemon and carries on.",
+			"A Bash timeout can move the command to the background, where it goes on.",
 		} {
 			assert.Contains(t, c.Long, want, c.Name())
 		}
+		assert.NotContains(t, c.Long, "A timeout")
+	}
+	wait := newJobWaitCmd().Long
+	for _, want := range []string{"exits with 75", "no message", "the end of its log"} {
+		assert.Contains(t, wait, want)
 	}
 	cancel := newJobCancelCmd().Long
 	assert.Contains(t, cancel, "Jobs held after the cancelled one (--after) are cancelled with it.")

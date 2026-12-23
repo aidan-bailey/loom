@@ -122,6 +122,26 @@ func TestJobQueue_ANoticeNamesItsJobsOutcome(t *testing.T) {
 	}
 }
 
+// LogEnd is the log's part of a message, as composeNotice writes it, with or
+// without the port hint that has it read more lines.
+func TestLogEnd_IsAMessagesLogPart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, sched.LogFile)
+	assert.Empty(t, LogEnd(path, 20), "no log")
+	assert.Empty(t, LogEnd("", 20), "no path")
+	require.NoError(t, os.WriteFile(path, []byte("a\nb\nc\n"), 0o600))
+	for tail, want := range map[int]string{
+		20: "Log: " + path + " (3 lines). Last 3 lines:\n\na\nb\nc",
+		2:  "Log: " + path + " (3 lines). Last 2 lines:\n\nb\nc",
+		0:  "Log: " + path + " (3 lines).",
+	} {
+		assert.Equal(t, want, LogEnd(path, tail))
+		assert.Equal(t, "HEAD\n"+want, composeNotice("HEAD", nil, path, tail, false))
+		assert.Equal(t, "HEAD\n"+want, composeNotice("HEAD", nil, path, tail, true))
+	}
+	assert.Regexp(t, `^Log: \S+ \(could not be read: .+\)$`, LogEnd(dir, 20))
+}
+
 func TestJobQueue_ANoticeCarriesTheLogsTail(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) string {

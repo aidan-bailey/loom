@@ -29,7 +29,7 @@ const notifyReq core.ReqID = 2
 var notifyWait = 2 * time.Second
 
 // notifySignals delivers the signals that interrupt a follower (SIGINT,
-// SIGTERM and SIGHUP, as a Bash timeout sends them) on the channel it
+// SIGTERM and SIGHUP, as a stopped call sends them) on the channel it
 // returns, until the stop function it returns is called. It registers with
 // signal.Notify and releases with signal.Stop, never signal.Ignore: an
 // ignored signal would survive into a process started later. Tests replace
@@ -145,6 +145,9 @@ type jobFollower struct {
 	// log is the job's output, with the place reached in it.
 	log   jobOutput
 	quiet bool
+	// silent says that no output is copied and no outage said either
+	// (`wait --for`, which prints what it has to say at its end).
+	silent bool
 	// sub is the submission of `run`, until the first view of its job has
 	// come and shown its locks (firstView); nil for a job the command did not
 	// submit.
@@ -312,8 +315,10 @@ func (f *jobFollower) run() (core.JobView, error) {
 			}
 		}
 		// The view comes first, so a job seen ended has a complete log.
-		if err := f.log.copy(v.LogPath); err != nil {
-			return v, err
+		if !f.silent {
+			if err := f.log.copy(v.LogPath); err != nil {
+				return v, err
+			}
 		}
 		f.report(v)
 		if v.State.Finished() {
@@ -598,9 +603,10 @@ func (d *client) askForMessage(id sched.JobID) bool {
 // followerEnds is what the help of `run` and `wait` says of a follower's end,
 // for a reader who never sees the follower's last line: an agent that stops
 // its background task.
-const followerEnds = "A timeout, an interrupt (Ctrl-C) or stopping its background task ends the follower, never the job: " +
+const followerEnds = "An interrupt (Ctrl-C) or stopping its background task ends the follower, never the job: " +
 	"loom job wait N follows it again, loom job cancel N cancels it. " +
-	"A restart of the loom daemon ends neither: the follower waits for the daemon and carries on."
+	"A restart of the loom daemon ends neither: the follower waits for the daemon and carries on. " +
+	"A Bash timeout can move the command to the background, where it goes on."
 
 func newJobRunCmd() *cobra.Command {
 	var f claimFlags
@@ -651,7 +657,8 @@ func newJobRunCmd() *cobra.Command {
 }
 
 func newJobWaitCmd() *cobra.Command {
-	return &cobra.Command{
+	var f waitFlags
+	cmd := &cobra.Command{
 		Use:   "wait ID",
 		Short: "Follow a job to its end, and exit with its exit code",
 		Long: "Follows a queued, running or finished job as `run` does: its output goes to stdout, its progress to stderr, " +
@@ -659,30 +666,49 @@ func newJobWaitCmd() *cobra.Command {
 			"125 for a job that was lost, could not start or was cancelled, and when the follower can't go on " +
 			"(the daemon stayed away for 10 minutes or does not know the job, or the output can't be read); " +
 			"130, 143 or 129 when an interrupt ends the follower.\n\n" + followerEnds + " " +
-			"An interrupted follower asks for a message with the result, which goes to the session that submitted the job, except inside a flow run.",
+			"An interrupted follower asks for a message with the result, which goes to the session that submitted the job, except inside a flow run.\n\n" +
+			"With --for S it waits at most S seconds from its start, prints nothing meanwhile, and asks for no message. " +
+			"Of a job that has ended by then it prints the end of its log (--tail lines of it) and the log's path, and exits as above. " +
+			"Otherwise it says on stderr where the job stands, or that the daemon is away, and exits with 75: run it again. " +
+			"--for 170 with Bash's timeout at 180000 fits a subagent's call, which Claude Code moves to the background after 3 minutes.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
+			began := time.Now()
 			if err := beginJob(c); err != nil {
+				return err
+			}
+			bounded, err := f.bound(c, args[0], began)
+			if err != nil {
 				return err
 			}
 			id, err := parseJobID(args[0])
 			if err != nil {
 				return err
 			}
+			again := fmt.Sprintf("loom job wait %d", id)
+			if bounded != nil {
+				bounded.id = id
+				again = bounded.again()
+			}
 			ctx, signalled, stop := interruptible(c.Context())
 			defer stop()
 			c.SetContext(ctx)
 			err = withDaemon(c, func(d *client) error {
+				if bounded != nil {
+					return d.waitFor(c.OutOrStdout(), *bounded, signalled)
+				}
 				return d.follow(c.OutOrStdout(), id, signalled, nil)
 			})
 			// Exit 1 would read as the job's own.
 			var join *joinError
 			if errors.As(err, &join) {
-				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom: job %d was not followed: %v; loom job wait %d tries again", id, join, id)}
+				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom: job %d was not followed: %v; %s tries again", id, join, again)}
 			}
 			return err
 		},
 	}
+	f.add(cmd)
+	return cmd
 }
 
 func newJobLogsCmd() *cobra.Command {

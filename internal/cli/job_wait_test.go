@@ -1,0 +1,462 @@
+package cli
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/aidan-bailey/loom/core"
+	"github.com/aidan-bailey/loom/core/rpc"
+	"github.com/aidan-bailey/loom/sched"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// logEnd is what `wait --for` prints of a log at path that holds lines, all of
+// which it shows, written out here rather than taken from core.LogEnd.
+func logEnd(path string, lines ...string) string {
+	noun := "lines"
+	if len(lines) == 1 {
+		noun = "line"
+	}
+	return fmt.Sprintf("Log: %s (%d %s). Last %d %s:\n\n%s\n", path, len(lines), noun, len(lines), noun, strings.Join(lines, "\n"))
+}
+
+// queued submits script with flags as the daemon's next job, id.
+func queued(t *testing.T, id sched.JobID, dir, script string, flags ...string) {
+	t.Helper()
+	args := append([]string{"submit", "-d", "job", "--no-notify"}, flags...)
+	out, _, err := runJob(t, append(args, "--", "sh", "-c", jobScript(script), "sh", dir)...)
+	require.NoError(t, err)
+	require.Contains(t, out, fmt.Sprintf("job %d ", id))
+}
+
+// joined waits until a command has joined the daemon.
+func (r *restartable) joined(t *testing.T) {
+	t.Helper()
+	select {
+	case <-r.joins:
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "the command never joined the daemon")
+	}
+}
+
+// A job that hasn't ended at the bound: where it stands and how to go on,
+// alone, and an exit code that is not a job's own.
+func TestJobWaitFor_AJobThatHasNotEnded(t *testing.T) {
+	d, dir := rejoinFixture(t)
+	t.Cleanup(func() { open(t, dir, "end") })
+	queued(t, 1, dir, "echo up; await end", "--exclusive")
+	d.waitLog(t, 1, "up\n")
+	for id := sched.JobID(2); id <= 4; id++ {
+		queued(t, id, dir, "true", "--cpus=1")
+	}
+	queued(t, 5, dir, "true", "--after=1")
+
+	for _, tc := range []struct{ name, id, stands string }{
+		{"running", "1", `running \d+s`},
+		{"queued", "4", `queued \(3rd in line\)`},
+		{"held", "5", `held: runs after job 1 \(running\)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			began := time.Now()
+			out, errOut, err := runJob(t, "wait", tc.id, "--for", "1")
+			took := time.Since(began)
+
+			assert.Equal(t, 75, exitCode(t, err))
+			assert.Empty(t, out)
+			assert.Regexp(t, `^loom: job `+tc.id+` hasn't ended after 1 s: `+tc.stands+`\. Go on with loom job wait `+tc.id+` --for 1\n$`, errOut)
+			assert.GreaterOrEqual(t, took, time.Second)
+			assert.Less(t, took, 10*time.Second)
+		})
+	}
+}
+
+// The bound counts from the command's start: what joining the daemon takes is
+// part of it.
+func TestJobWaitFor_CountsFromTheCommandsStart(t *testing.T) {
+	d, dir := rejoinFixture(t)
+	t.Cleanup(func() { open(t, dir, "end") })
+	submitted(t, d, dir, "echo up; await end", "up\n")
+	join := Join
+	t.Cleanup(func() { Join = join })
+	Join = func() (*rpc.Client, error) {
+		time.Sleep(3 * time.Second)
+		return join()
+	}
+	began := time.Now()
+	_, errOut, err := runJob(t, "wait", "1", "--for", "3")
+
+	assert.Equal(t, 75, exitCode(t, err))
+	assert.Contains(t, errOut, "loom: job 1 hasn't ended after 3 s: running ")
+	assert.Less(t, time.Since(began), 5500*time.Millisecond)
+}
+
+// A job that has ended by the bound: the end of its log on stdout, how it ended
+// on stderr, and its own exit code, 75 included. The bound may have passed
+// before the first look.
+func TestJobWaitFor_AJobThatHasEnded(t *testing.T) {
+	d, dir := rejoinFixture(t)
+	r := restartableDaemon(t, d)
+	ends := []struct {
+		script string
+		code   int
+		line   string
+	}{
+		{"exit 0", 0, `done in \S+ \(exit 0\)`},
+		{"exit 7", 7, `failed in \S+ \(exit 7\)`},
+		{"exit 75", 75, `failed in \S+ \(exit 75\)`},
+		{"kill -KILL $$", 137, `was killed by SIGKILL after \S+`},
+	}
+	for i, end := range ends {
+		queued(t, sched.JobID(i+1), dir, "echo one; echo two; "+end.script)
+		d.waitFinished(t, sched.JobID(i+1))
+	}
+	check := func(t *testing.T, bound string) {
+		for i, end := range ends {
+			id := sched.JobID(i + 1)
+			out, errOut, err := runJob(t, "wait", fmt.Sprint(id), "--for", bound)
+			if end.code == 0 {
+				assert.NoError(t, err)
+			} else {
+				assert.Equal(t, end.code, exitCode(t, err))
+			}
+			path := filepath.Join(d.jobDir(id), sched.LogFile)
+			assert.Equal(t, logEnd(path, "one", "two"), out)
+			assert.Equal(t, core.LogEnd(path, defaultTail)+"\n", out, "as a message has it")
+			assert.Regexp(t, fmt.Sprintf(`^loom: job %d %s\n$`, id, end.line), errOut)
+		}
+	}
+
+	t.Run("before the command", func(t *testing.T) { check(t, "60") })
+	t.Run("when the first look comes after the bound", func(t *testing.T) {
+		join := Join
+		defer func() { Join = join }()
+		Join = func() (*rpc.Client, error) {
+			time.Sleep(1100 * time.Millisecond)
+			return join()
+		}
+		check(t, "1")
+	})
+	t.Run("lost", func(t *testing.T) {
+		r.mu.Lock()
+		r.joinThrough = editQueue(t, func(q *core.QueueView) {
+			for i := range q.Jobs {
+				q.Jobs[i].State, q.Jobs[i].Failure = sched.Lost, "its runner died"
+			}
+		})
+		r.mu.Unlock()
+		out, errOut, err := runJob(t, "wait", "1", "--for", "1")
+		assert.Equal(t, 125, exitCode(t, err))
+		assert.Equal(t, logEnd(filepath.Join(d.jobDir(1), sched.LogFile), "one", "two"), out)
+		assert.Equal(t, "loom: job 1 was lost: its runner died\n", errOut)
+	})
+}
+
+// A job that ends before the bound ends the wait then, which has printed
+// nothing until it, whatever the job did.
+func TestJobWaitFor_AJobThatEndsMeanwhile(t *testing.T) {
+	d, dir := rejoinFixture(t)
+	queued(t, 1, dir, "echo hog; await hog", "--exclusive")
+	d.waitLog(t, 1, "hog\n")
+	queued(t, 2, dir, "echo up; await end; echo down; exit 7", "--cpus=1")
+	t.Cleanup(func() { open(t, dir, "hog"); open(t, dir, "end") })
+	r := restartableDaemon(t, d)
+	f := newFollower(t).start("wait", "2", "--for", "600")
+	r.joined(t)
+
+	open(t, dir, "hog")
+	d.waitLog(t, 2, "up\n")
+	time.Sleep(5 * logPoll) // a follower with output of its own has copied it
+	assert.Empty(t, f.all.String())
+	open(t, dir, "end")
+
+	f.endsWith(7)
+	assert.Equal(t, logEnd(filepath.Join(d.jobDir(2), sched.LogFile), "up", "down"), f.out.String())
+	assert.Regexp(t, `^loom: job 2 failed in \S+ \(exit 7\)\n$`, f.errOut.String())
+}
+
+// A job that left the list ends the wait with the result kept of it; one with
+// no output, and one never issued, have no log to print.
+func TestJobWaitFor_AJobWithNoViewOrNoLog(t *testing.T) {
+	d, dir := rejoinFixture(t)
+	queued(t, 1, dir, "echo out; exit 7")
+	d.waitFinished(t, 1)
+	d.leaves(t, 1)
+	path := filepath.Join(d.jobDir(1), sched.LogFile)
+	wait := func(t *testing.T, id string, code int) (string, string) {
+		out, errOut, err := runJob(t, "wait", id, "--for", "1")
+		assert.Equal(t, code, exitCode(t, err))
+		return out, errOut
+	}
+
+	t.Run("kept", func(t *testing.T) {
+		out, errOut := wait(t, "1", 7)
+		assert.Equal(t, logEnd(path, "out"), out)
+		assert.Regexp(t, `^loom: job 1 failed in \S+ \(exit 7\)\n$`, errOut)
+	})
+	t.Run("kept, its log gone", func(t *testing.T) {
+		require.NoError(t, os.Remove(path))
+		out, errOut := wait(t, "1", 7)
+		assert.Empty(t, out)
+		assert.Regexp(t, `^loom: job 1's output is gone\nloom: job 1 failed in \S+ \(exit 7\)\n$`, errOut)
+	})
+	t.Run("no longer kept", func(t *testing.T) {
+		d.forget(t, 1)
+		out, errOut := wait(t, "1", 125)
+		assert.Empty(t, out)
+		assert.Equal(t, "loom: "+goneText+"\n", errOut)
+	})
+	t.Run("never issued", func(t *testing.T) {
+		out, errOut := wait(t, "99", 125)
+		assert.Empty(t, out)
+		assert.Equal(t, "loom: there is no job 99\n", errOut)
+	})
+	t.Run("never started", func(t *testing.T) {
+		t.Cleanup(func() { open(t, dir, "end") })
+		queued(t, 3, dir, "echo up; await end", "--exclusive")
+		d.waitLog(t, 3, "up\n")
+		queued(t, 4, dir, "true")
+		_, _, err := runJob(t, "cancel", "4")
+		require.NoError(t, err)
+		out, errOut := wait(t, "4", 125)
+		assert.Empty(t, out)
+		assert.Equal(t, "loom: job 4 was cancelled with loom job cancel\n", errOut)
+	})
+}
+
+// --tail says how many of the log's last lines are printed, 20 without it, as
+// for a submission's message.
+func TestJobWaitFor_Tail(t *testing.T) {
+	d, dir := rejoinFixture(t)
+	queued(t, 1, dir, "i=1; while [ $i -le 30 ]; do echo line $i; i=$((i+1)); done")
+	d.waitFinished(t, 1)
+	head := "Log: " + filepath.Join(d.jobDir(1), sched.LogFile) + " (30 lines)."
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{nil, head + " Last 20 lines:\n\n" + numbered(11, 30)},
+		{[]string{"--tail", "2"}, head + " Last 2 lines:\n\nline 29\nline 30\n"},
+		{[]string{"--tail", "0"}, head + "\n"},
+		{[]string{"--tail", "200"}, head + " Last 30 lines:\n\n" + numbered(1, 30)},
+	} {
+		out, _, err := runJob(t, append([]string{"wait", "1", "--for", "1"}, tc.args...)...)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, out, tc.args)
+	}
+}
+
+// A daemon away at the bound leaves open how the job stands: the wait ends
+// then, however it is trying to reach the daemon, and the bound of an outage
+// doesn't end it before.
+func TestJobWaitFor_TheDaemonIsAwayAtTheBound(t *testing.T) {
+	const away = "loom: job 1 may still be running: the loom daemon is away. Go on with loom job wait 1 --for 2\n"
+	for _, tc := range []struct {
+		name string
+		set  func(t *testing.T)
+	}{
+		{"trying often", func(*testing.T) {}},
+		{"past the bound of an outage", func(t *testing.T) { cutRejoinFor(t, 50*time.Millisecond) }},
+		{"in a pause", func(*testing.T) { rejoinFirst, rejoinMax = 5*time.Minute, 5*time.Minute }}, // restartableDaemon puts them back
+		{"in a dial that hangs", func(t *testing.T) {
+			answer := make(chan struct{})
+			t.Cleanup(func() { close(answer) })
+			Dial = func() (*rpc.Client, error) { // restartableDaemon puts the old one back
+				<-answer
+				return nil, errors.New("too late")
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, dir := rejoinFixture(t)
+			submitted(t, d, dir, "echo up; await end", "up\n")
+			t.Cleanup(func() { open(t, dir, "end") })
+			r := restartableDaemon(t, d)
+			tc.set(t)
+			began := time.Now()
+			f := newFollower(t).start("wait", "1", "--for", "2")
+			r.joined(t)
+			r.stop()
+
+			f.endsWith(75)
+			assert.GreaterOrEqual(t, time.Since(began), 2*time.Second)
+			assert.Less(t, time.Since(began), 15*time.Second)
+			assert.Empty(t, f.out.String())
+			assert.Equal(t, away, f.errOut.String())
+		})
+	}
+}
+
+// A daemon that comes back within the bound goes unsaid, and a job that ended
+// meanwhile ends the wait.
+func TestJobWaitFor_TheDaemonComesBack(t *testing.T) {
+	d, dir := rejoinFixture(t)
+	submitted(t, d, dir, "echo up; await end; exit 7", "up\n")
+	t.Cleanup(func() { open(t, dir, "end") })
+	r := restartableDaemon(t, d)
+	f := newFollower(t).start("wait", "1", "--for", "600")
+	r.joined(t)
+	r.restart(t)
+	r.stop()
+	r.waitRefused(t)
+	open(t, dir, "end")
+	d.waitFinished(t, 1)
+	r.start()
+
+	f.endsWith(7)
+	assert.Equal(t, logEnd(filepath.Join(d.jobDir(1), sched.LogFile), "up"), f.out.String())
+	assert.Regexp(t, `^loom: job 1 failed in \S+ \(exit 7\)\n$`, f.errOut.String())
+}
+
+// A daemon this loom can't talk to, or can't join, is not waited for: that is
+// not a job that goes on, whose code asks for another call.
+func TestJobWaitFor_ADaemonItCannotFollowOnExits125(t *testing.T) {
+	d, dir := rejoinFixture(t)
+	submitted(t, d, dir, "echo up; await end", "up\n")
+	t.Cleanup(func() { open(t, dir, "end") })
+	r := restartableDaemon(t, d)
+	r.dialErr = &rpc.MismatchError{Peer: &rpc.Hello{Protocol: 99}}
+	f := newFollower(t).start("wait", "1", "--for", "600")
+	r.joined(t)
+	r.stop()
+	f.endsWith(125)
+	assert.Regexp(t, `^loom: the loom daemon that runs now can't talk to this loom \(.+\); job 1 may still be running: loom job wait 1, run again, follows it\n$`, f.errOut.String())
+
+	Join = func() (*rpc.Client, error) { return nil, errors.New("no daemon to join") }
+	_, _, err := runJob(t, "wait", "1", "--for", "170")
+	exit := exitOf(t, err)
+	assert.Equal(t, 125, exit.Code)
+	assert.Equal(t, "loom: job 1 was not followed: no daemon to join; loom job wait 1 --for 170 tries again", exit.Msg)
+}
+
+// An interrupted `wait --for` asks for no message, where a plain `wait` of the
+// same job asks for one: the submission has settled that.
+func TestJobWaitFor_AnInterruptAsksForNoMessage(t *testing.T) {
+	d, _, dir := waitingJobs(t)
+	queued(t, 2, dir, "true", "--cpus=1")
+	var asked atomic.Bool
+	join := Join
+	t.Cleanup(func() { Join = join })
+	Join = func() (*rpc.Client, error) {
+		a, b := net.Pipe()
+		d.srv.Serve(a)
+		return rpc.Dial(&frameEdit{ReadWriteCloser: b, edit: func(frame []byte) ([]byte, bool) {
+			if isEvent(frame, "Reply") { // a wait's one request is the one for a message
+				asked.Store(true)
+			}
+			return frame, false
+		}})
+	}
+	for _, tc := range []struct {
+		id, last string
+		sig      os.Signal
+		code     int
+	}{
+		{"1", "loom: job 1 continues (loom job wait 1 follows it again)\n", syscall.SIGTERM, 143},
+		{"1", "loom: job 1 continues (loom job wait 1 follows it again)\n", os.Interrupt, 130},
+		{"2", "loom: job 2 is still queued (loom job wait 2 follows it again)\n", syscall.SIGHUP, 129},
+	} {
+		t.Run(fmt.Sprintf("job %s, %v", tc.id, tc.sig), func(t *testing.T) {
+			f := newFollower(t).start("wait", tc.id, "--for", "600")
+			f.sigs <- tc.sig
+			f.endsWith(tc.code)
+			assert.Empty(t, f.out.String())
+			assert.Equal(t, tc.last, f.errOut.String())
+			assert.False(t, asked.Load(), "asked for a message")
+		})
+	}
+	t.Run("without --for", func(t *testing.T) {
+		f := newFollower(t).start("wait", "1")
+		f.waitFor("up\n")
+		f.sigs <- syscall.SIGTERM
+		f.endsWith(143)
+		assert.True(t, asked.Load(), "asked for a message")
+	})
+	t.Run("while the daemon is away", func(t *testing.T) {
+		r := restartableDaemon(t, d)
+		f := newFollower(t).start("wait", "1", "--for", "600")
+		r.joined(t)
+		r.stop()
+		r.waitRefused(t)
+		f.sigs <- syscall.SIGTERM
+		f.endsWith(143)
+		assert.Equal(t, "loom: job 1 may still be running (loom job wait 1 follows it again)\n", f.errOut.String())
+	})
+}
+
+// A command line it can't take is refused with 125 before it joins the daemon:
+// exit 1 would read as the job's own.
+func TestJobWaitFor_Refusals(t *testing.T) {
+	join := Join
+	t.Cleanup(func() { Join = join })
+	Join = func() (*rpc.Client, error) {
+		t.Error("it joined the daemon")
+		return nil, errors.New("no daemon")
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--for", "0"}, `--for is "0": it must be whole seconds from 1 to 3600`},
+		{[]string{"--for", ""}, `--for is "": it must be whole seconds from 1 to 3600`},
+		{[]string{"--for", "-1"}, `--for is "-1": it must be whole seconds from 1 to 3600`},
+		{[]string{"--for", "1.5"}, `--for is "1.5": it must be whole seconds from 1 to 3600`},
+		{[]string{"--for", "2m"}, `--for is "2m": it must be whole seconds from 1 to 3600`},
+		{[]string{"--for", "170s"}, `--for is "170s": it must be whole seconds from 1 to 3600`},
+		{[]string{"--for", "3601"}, `--for is "3601": it must be whole seconds from 1 to 3600`},
+		{[]string{"--for", "0", "--tail", "201"}, `--for is "0": it must be whole seconds from 1 to 3600`},
+		{[]string{"--for", "1", "--tail", "201"}, "--tail is 201: it must be 0–200"},
+		{[]string{"--for", "1", "--tail", "-1"}, "--tail is -1: it must be 0–200"},
+		{[]string{"--tail", "20"}, "--tail goes with --for: loom job logs 14 --tail 20 prints the end of a log"},
+		{[]string{"--tail", "0"}, "--tail goes with --for: loom job logs 14 --tail 0 prints the end of a log"},
+	} {
+		out, errOut, err := runJob(t, append([]string{"wait", "14"}, tc.args...)...)
+		exit := exitOf(t, err)
+		assert.Equal(t, 125, exit.Code, tc.args)
+		assert.Equal(t, tc.want, exit.Msg)
+		assert.Empty(t, out+errOut, tc.args)
+	}
+	Join = func() (*rpc.Client, error) { return nil, errors.New("no daemon") }
+	for _, args := range [][]string{{"--for", "1"}, {"--for", "3600"}, {"--for", "1", "--tail", "0"}, {"--for", "1", "--tail", "200"}} {
+		_, _, err := runJob(t, append([]string{"wait", "14"}, args...)...)
+		assert.Contains(t, exitOf(t, err).Msg, "job 14 was not followed: no daemon", args)
+	}
+}
+
+// A reader that has gone ends it as it ends a plain `wait`: silently, with 141.
+// Another write that fails is said, with how the job ended.
+func TestJobWaitFor_AReaderThatIsGone(t *testing.T) {
+	d, dir := rejoinFixture(t)
+	queued(t, 1, dir, "echo out")
+	d.waitFinished(t, 1)
+	grace := pipeGrace
+	t.Cleanup(func() { pipeGrace = grace })
+	pipeGrace = 10 * time.Millisecond
+	for _, tc := range []struct {
+		err  error
+		code int
+		said string
+	}{
+		{syscall.EPIPE, 141, `^$`},
+		{syscall.EIO, 125, `^loom: print the end of the log: input/output error; job 1 done in \S+ \(exit 0\)\n$`},
+	} {
+		w := &failingWriter{err: tc.err, wrote: make(chan struct{}), fail: make(chan struct{})}
+		close(w.fail)
+		root := newJobCmd()
+		var errOut bytes.Buffer
+		root.SetOut(w)
+		root.SetErr(&errOut)
+		root.SetArgs([]string{"wait", "1", "--for", "1"})
+		assert.Equal(t, tc.code, exitCode(t, root.Execute()))
+		assert.Regexp(t, tc.said, errOut.String())
+	}
+}
