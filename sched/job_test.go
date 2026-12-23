@@ -119,6 +119,11 @@ func TestSubmit_Validate(t *testing.T) {
 		{"65 env names", func(s *Submit) { s.RemoteEnv = envNames(65) }, "at most 64 --env names"},
 		{"env names", func(s *Submit) { s.RemoteEnv = []string{"RUST_LOG", "MY_TOKEN_2"} }, ""},
 		{"an env assignment", func(s *Submit) { s.RemoteEnv = []string{"RUST_LOG=debug"} }, "--env takes a variable's name, not NAME=VALUE"},
+		{"no caller", func(s *Submit) { s.Caller = nil }, ""},
+		{"a caller's command of 256 KiB, aged 0", func(s *Submit) { s.Caller = &Caller{Command: strings.Repeat("c", 262144)} }, ""},
+		{"a caller's command of 256 KiB and a byte", func(s *Submit) { s.Caller = &Caller{Command: strings.Repeat("c", 262145)} }, "the caller's command is 262145 bytes: at most 262144"},
+		{"a caller of a negative age", func(s *Submit) { s.Caller = &Caller{Command: "c", AgeMS: -1} }, "the caller's age is -1 ms: it must not be negative"},
+		{"a bad env name is reported before a bad caller", func(s *Submit) { s.RemoteEnv, s.Caller = []string{"A=B"}, &Caller{AgeMS: -1} }, "--env takes a variable's name, not NAME=VALUE"},
 		{"a bad placement is reported before a bad env name", func(s *Submit) { s.Placement, s.RemoteEnv = "cloud", []string{"A=B"} }, "placement must be local or remote"},
 		{"too many env names are reported before a bad one", func(s *Submit) { s.RemoteEnv = append(envNames(64), "A=B") }, "at most 64 --env names"},
 	}
@@ -134,6 +139,24 @@ func TestSubmit_Validate(t *testing.T) {
 			assert.EqualError(t, err, tc.want)
 		})
 	}
+}
+
+// The caller and NoMessages are optional on the wire: a submission without
+// them is written as before, and with them reads back whole.
+func TestSubmit_CallerOnTheWire(t *testing.T) {
+	plain, err := json.Marshal(submitFixture())
+	require.NoError(t, err)
+	assert.NotContains(t, string(plain), "caller")
+	assert.NotContains(t, string(plain), "no_messages")
+
+	s := submitFixture()
+	s.Caller, s.NoMessages = &Caller{Command: "loom job submit -- $X", AgeMS: 40}, true
+	data, err := json.Marshal(s)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"caller":{"command":"loom job submit -- $X","age_ms":40},"no_messages":true`)
+	var back Submit
+	require.NoError(t, json.Unmarshal(data, &back))
+	assert.Equal(t, s, back)
 }
 
 // TestSubmit_ValidateReportsTheFirstFault: a submission with every fault is
