@@ -16,7 +16,6 @@ const (
 	maxEnvBytes         = 1 << 20
 	maxTail             = 200
 	maxKeyBytes         = 200
-	maxCallerBytes      = 256 << 10
 )
 
 // JobID names a job: per host, from 1, never reused.
@@ -413,6 +412,10 @@ const (
 	PlaceRemote = "remote"
 )
 
+// MaxCallerBytes bounds Caller.Command: a longer one is refused, so a client
+// leaves it out.
+const MaxCallerBytes = 256 << 10
+
 // Caller is the Bash call a submission came from, as the CLI reads it off
 // Claude's shell, an ancestor of its own process. The daemon compares it with
 // the calls the session's loom mod reported, to tell which agent submitted,
@@ -543,8 +546,8 @@ func checkCaller(c *Caller) error {
 	switch {
 	case c == nil:
 		return nil
-	case len(c.Command) > maxCallerBytes:
-		return fmt.Errorf("the caller's command is %d bytes: at most %d", len(c.Command), maxCallerBytes)
+	case len(c.Command) > MaxCallerBytes:
+		return fmt.Errorf("the caller's command is %d bytes: at most %d", len(c.Command), MaxCallerBytes)
 	case c.AgeMS < 0:
 		return fmt.Errorf("the caller's age is %d ms: it must not be negative", c.AgeMS)
 	}

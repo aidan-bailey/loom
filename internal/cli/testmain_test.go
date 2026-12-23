@@ -29,6 +29,9 @@ func TestMain(m *testing.M) {
 	// without its own fake (fakeExec) is refused.
 	execProcess = func(string, []string, []string) error { return errors.New("no exec in tests") }
 	cleanup := testenv.MustIsolateLoomDirs()
+	// Run straight from a Bash call of Claude's, a submission here would name
+	// that call.
+	_ = os.Unsetenv("CLAUDE_PID")
 	sock := fmt.Sprintf("lt-cli-%d", os.Getpid())
 	if err := os.Setenv(tmux.EnvTmuxSocket, sock); err != nil {
 		fmt.Fprintf(os.Stderr, "set %s: %v\n", tmux.EnvTmuxSocket, err)

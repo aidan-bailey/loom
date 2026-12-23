@@ -133,8 +133,10 @@ func parseGB(s string) (int, error) {
 
 // submission is the job the command line asks for: args (everything after
 // --) as the argv, with the shell it runs in: its working directory, its
-// whole environment and the launch it belongs to ($LOOM_LAUNCH, which the
-// daemon resolves to the owning session). The daemon checks every bound.
+// whole environment, the launch it belongs to ($LOOM_LAUNCH, which the daemon
+// resolves to the owning session) and the Bash command of Claude's it runs in
+// (bashCaller), by which the daemon tells which agent submits. The daemon checks
+// every bound.
 func (f *claimFlags) submission(c *cobra.Command, args []string, notify bool, tail int) (sched.Submit, error) {
 	if len(args) == 0 || c.ArgsLenAtDash() != 0 {
 		return sched.Submit{}, fmt.Errorf("put the command after --, as in: loom job %s -d \"<what>\" -- <cmd> [args…]", c.Name())
@@ -169,6 +171,7 @@ func (f *claimFlags) submission(c *cobra.Command, args []string, notify bool, ta
 		Notify: notify, Tail: tail, Launch: os.Getenv(claudemod.EnvLaunch), After: sched.JobID(f.after),
 		NoRequeue: f.noRequeue, Locks: slices.Clone(f.locks),
 		Placement: placement, RemoteEnv: slices.Clone(f.env),
+		Caller: bashCaller(),
 	}, nil
 }
 
