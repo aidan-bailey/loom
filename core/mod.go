@@ -531,8 +531,8 @@ type modLink struct {
 	listed   []ModCommand
 	listedAt time.Time
 	// agents is the recorded hello's ModHello.Agents: the mod can send to a
-	// subagent. calls are the `loom job` Bash calls it reports in flight,
-	// oldest first (core/mod_calls.go).
+	// subagent. calls are the `loom job` Bash calls it reported, in flight or
+	// ended within the last hour, oldest first (core/mod_calls.go).
 	agents bool
 	calls  []*reportedCall
 	// canInterrupt is the recorded hello's ModHello.Interrupt: the mod can

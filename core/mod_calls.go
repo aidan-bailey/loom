@@ -4,19 +4,32 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aidan-bailey/loom/log"
+	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session/claudemod"
 )
 
 // jobCall matches a `loom job submit` or `loom job run` in a Bash command
-// (claudemod.JobCallPattern): each match is one submit a call may account
-// for (subagent job results spec §5.2).
+// (claudemod.JobCallPattern): each match is one submit a call may account for
+// when the submission doesn't name its command (subagent job results spec
+// §5.2).
 var jobCall = regexp.MustCompile(claudemod.JobCallPattern)
 
-// maxModCalls caps the calls a link keeps in flight: a call whose ended
-// report never came stays until the cap drops it, oldest first.
-const maxModCalls = 64
+const (
+	// maxModCalls caps the calls a link keeps: past it an ended one goes
+	// first, then the oldest, such as a call whose ended report never came.
+	maxModCalls = 256
+	// endedCallKept is how long a link keeps a call after its end. A call that
+	// runs in the background ends for the mod as it starts, before its `loom
+	// job` has submitted anything.
+	endedCallKept = time.Hour
+	// callSpare is how far outside a call's run the shell of a submission may
+	// have started and still be that call's: the two times are read by two
+	// processes, and the calls are reported over a socket.
+	callSpare = 2 * time.Second
+)
 
 // ModCall is a Bash call the loom mod reports while it runs (POST /v1/calls):
 // its tool_use_id, the subagent it runs in (Claude's agentId; "" on the main
@@ -32,29 +45,33 @@ type ModCall struct {
 	Model string `json:"model,omitempty"`
 }
 
-// reportedCall is a call in flight on a link: uses is how many submits it
-// may still account for, one per match of jobCall in its command, and
-// unquoted is its command as the shell reads it (unquoted).
+// reportedCall is a call a link keeps, in flight or ended: uses is how many
+// submits without a text it may still account for, one per match of jobCall in
+// its command, and unquoted is its command as the shell reads it (unquoted).
+// began and ended are when its reports came; ended is zero while it runs.
 type reportedCall struct {
 	ModCall
-	uses     int
-	unquoted string
+	uses         int
+	unquoted     string
+	began, ended time.Time
 }
 
-// ModCall records a call launch's mod reports starting, or forgets it once
-// ended. A call already recorded stays as it is (a retried report), and a
-// command with no match is not kept. poller is as ModAsk's: another than the
-// latest hello's is ErrModSuperseded.
+// ModCall records a call launch's mod reports starting, or marks it ended: it
+// is kept for endedCallKept after that. A call already recorded stays as it is
+// (a retried report), and a command with no match is not kept. poller is as
+// ModAsk's: another than the latest hello's is ErrModSuperseded.
 func (m *Model) ModCall(launch, poller string, c ModCall, ended bool) error {
 	inst, l, err := m.askLink(launch, poller)
 	if err != nil {
 		return err
 	}
+	now := time.Now()
+	l.calls = slices.DeleteFunc(l.calls, func(x *reportedCall) bool { return x.forgotten(now) })
 	i := slices.IndexFunc(l.calls, func(x *reportedCall) bool { return x.ID == c.ID })
 	switch {
 	case ended:
-		if i >= 0 {
-			l.calls = slices.Delete(l.calls, i, i+1)
+		if i >= 0 && l.calls[i].ended.IsZero() {
+			l.calls[i].ended = now
 		}
 		return nil
 	case i >= 0:
@@ -65,20 +82,29 @@ func (m *Model) ModCall(launch, poller string, c ModCall, ended bool) error {
 		return nil
 	}
 	if len(l.calls) >= maxModCalls {
-		log.For("core").Info("mod.call_dropped", "instance", inst.Title, "call", l.calls[0].ID)
-		l.calls = l.calls[1:]
+		drop := max(0, slices.IndexFunc(l.calls, func(x *reportedCall) bool { return !x.ended.IsZero() }))
+		log.For("core").Info("mod.call_dropped", "instance", inst.Title, "call", l.calls[drop].ID)
+		l.calls = slices.Delete(l.calls, drop, drop+1)
 	}
-	l.calls = append(l.calls, &reportedCall{ModCall: c, uses: uses, unquoted: unquoted(c.Command)})
+	l.calls = append(l.calls, &reportedCall{ModCall: c, uses: uses, unquoted: unquoted(c.Command), began: now})
 	return nil
 }
 
-// attribution is the reported call a submit of argv from launch came from:
-// the one call in flight on that launch's link whose command holds every
-// element of argv, as written or unquoted, and has a use left. nil when none
-// does, or more than one could have made it: the job then reports to the
-// session (spec §5.2). The caller spends the use once the job is saved. A
-// link for an earlier launch is never consulted.
-func (m *Model) attribution(launch string, argv []string) *reportedCall {
+// forgotten reports whether the call ended more than endedCallKept before now.
+func (c *reportedCall) forgotten(now time.Time) bool {
+	return !c.ended.IsZero() && now.Sub(c.ended) > endedCallKept
+}
+
+// ranAt reports whether a shell that started at start can be the call's: the
+// call was running then, with callSpare on either side.
+func (c *reportedCall) ranAt(start time.Time) bool {
+	return !start.Before(c.began.Add(-callSpare)) && (c.ended.IsZero() || !start.After(c.ended.Add(callSpare)))
+}
+
+// callsOf is the calls reported on launch's link, oldest first; none when no
+// served session's current link is that launch's, so a link for an earlier
+// launch is never consulted.
+func (m *Model) callsOf(launch string) []*reportedCall {
 	inst := m.instByLaunch(launch)
 	if inst == nil {
 		return nil
@@ -87,9 +113,57 @@ func (m *Model) attribution(launch string, argv []string) *reportedCall {
 	if l == nil || l.launch != launch {
 		return nil
 	}
+	return l.calls
+}
+
+// submitter is who submitted s from launch, as of now: the subagent ("" for
+// the main conversation, or when loom can't tell), and the route that says
+// which of these it is (RouteAgent, RouteMain or RouteUnknown).
+//
+// A submission that names its Bash command (Submit.Caller) came from a call of
+// exactly that text which was running when its shell started (ranAt). When
+// every such call is one agent's, or all are the main conversation's, that is
+// who submitted; none, or calls of several, is RouteUnknown. It never falls
+// back to the argv then: that could only name an agent that did not submit it.
+//
+// One without falls to attribution, and spend is the call it used, whose use
+// the caller spends once the job is saved; a match by text spends none.
+func (m *Model) submitter(launch string, s sched.Submit, now time.Time) (agent string, route JobRoute, spend *reportedCall) {
 	var found *reportedCall
-	for _, c := range l.calls {
-		if c.uses == 0 || !c.holdsAll(argv) {
+	if s.Caller == nil || s.Caller.Command == "" {
+		found = m.attribution(launch, s.Argv)
+		spend = found
+	} else {
+		start := now.Add(-time.Duration(s.Caller.AgeMS) * time.Millisecond)
+		for _, c := range m.callsOf(launch) {
+			if c.Command != s.Caller.Command || c.forgotten(now) || !c.ranAt(start) {
+				continue
+			}
+			if found != nil && found.Agent != c.Agent {
+				return "", RouteUnknown, nil
+			}
+			found = c
+		}
+	}
+	switch {
+	case found == nil:
+		return "", RouteUnknown, nil
+	case found.Agent == "":
+		return "", RouteMain, spend
+	}
+	return found.Agent, RouteAgent, spend
+}
+
+// attribution is the reported call that ran argv, for a submission that names
+// no Bash command (submitter) and for a feedback note: the one call in flight
+// on launch's link whose command holds every element of argv, as written or
+// unquoted, and has a use left. nil when none does, or more than one could
+// have made it: the job then reports to the session (spec §5.2). The caller
+// spends the use once the job is saved.
+func (m *Model) attribution(launch string, argv []string) *reportedCall {
+	var found *reportedCall
+	for _, c := range m.callsOf(launch) {
+		if !c.ended.IsZero() || c.uses == 0 || !c.holdsAll(argv) {
 			continue
 		}
 		if found != nil {

@@ -19,7 +19,7 @@ const noRoomAfter = time.Minute
 type noRoomState struct {
 	since time.Time // since when it has had none, without a break; zero while it has room
 	shown bool      // it has had none for noRoomAfter: the view's NoRoom
-	told  bool      // its owner was sent the message, or it has no owner to send one
+	told  bool      // its owner was sent the message, or there is no one to send it to
 }
 
 // noteNoRoom records the queued jobs the pass at now left with no room (ids,
@@ -65,7 +65,8 @@ func (m *Model) noteNoRoom(ids []sched.JobID, why map[sched.JobID]string, now ti
 
 // tellNoRoom sends job id's owner (or the subagent that submitted it) the
 // message of a job with no room, and reports whether the telling is settled:
-// it was sent, or the job has no owner to send it to. It asks nothing of
+// it was sent, the job has no owner to send it to, or its submitter takes no
+// messages (sched.NoticeUnwanted). It asks nothing of
 // Record.Notify, which is about the job's end: the usual submitter here
 // follows the job (`loom job run`) from a call whose output nobody reads
 // until it ends. Like sendRequeueNotice it records no fate on the job, so
@@ -73,7 +74,7 @@ func (m *Model) noteNoRoom(ids []sched.JobID, why map[sched.JobID]string, now ti
 func (m *Model) tellNoRoom(id sched.JobID, why string) bool {
 	q := m.queue
 	i := q.index(id)
-	if i < 0 || q.store.Jobs[i].Owner == 0 {
+	if i < 0 || q.store.Jobs[i].Owner == 0 || q.store.Jobs[i].Notice == sched.NoticeUnwanted {
 		return true
 	}
 	rec := q.store.Jobs[i]

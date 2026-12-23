@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/sched"
+	"github.com/aidan-bailey/loom/session"
+	"github.com/aidan-bailey/loom/session/hooks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -519,4 +521,145 @@ func TestJobQueue_AFailedJobsNoticeHintsAtALock(t *testing.T) {
 	assert.False(t, wantsLockHint(sched.Record{State: sched.Done, Exit: &sched.Exit{}}), "nor one that passed")
 	assert.False(t, wantsLockHint(sched.Record{State: sched.Cancelled}), "nor one cancelled")
 	assert.False(t, wantsLockHint(sched.Record{State: sched.Failed, Exit: &sched.Exit{Code: -1, Signal: "SIGKILL"}}), "nor one killed")
+}
+
+// unreachableWhy is the why of a job whose submitter no message can reach.
+const unreachableWhy = "the agent that submitted it takes no messages"
+
+// conversationOf gives L1's session a conversation in a folder of its own, and
+// returns its subagents folder.
+func conversationOf(t *testing.T, m *Model) string {
+	t.Helper()
+	root := t.TempDir()
+	m.Deliver(hookScanResults{results: []hookScanResult{{instance: m.instByLaunch("L1"), result: session.HookScanResult{
+		LaunchID: "L1", Replayed: true, Events: []hooks.Event{{Name: hooks.EventSessionStart, SessionID: "11111111-1111-1111-1111-111111111111",
+			TranscriptPath: filepath.Join(root, "conv.jsonl"), Source: "startup", At: time.Now()}},
+	}}}})
+	return filepath.Join(root, "conv", "subagents")
+}
+
+// putFile makes an empty file at path, and its folder.
+func putFile(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+}
+
+// A job whose submitter can't be woken by a message (a flow run's agent, which
+// says so itself, or one that a Claude Code workflow runs, by its files) never
+// sends one: not at its end, not at a requeue, not when the host has no room
+// for it, and not on a follower's request. Any other's does: a plain
+// subagent's, with its files or without, and a job of a flow run whose
+// submitter doesn't say that it takes none (a gate's owner may ask).
+func TestJobQueue_AnAgentThatTakesNoMessagesIsSentNone(t *testing.T) {
+	const text = "loom job submit -- true"
+	cases := []struct {
+		name   string
+		files  []string // under the conversation's subagents folder
+		edit   func(*sched.Submit)
+		agent  string
+		silent bool
+	}{
+		{"it says so", nil, func(s *sched.Submit) { s.NoMessages = true }, "a1", true},
+		{"a workflow's agent, by its transcript", []string{"workflows/wf_1/agent-a1.jsonl"}, func(*sched.Submit) {}, "a1", true},
+		{"a workflow's agent, by its sidecar", []string{"workflows/wf_1/agent-a1.meta.json"}, func(*sched.Submit) {}, "a1", true},
+		{"a workflow's agent, with no text", []string{"workflows/wf_1/agent-a1.jsonl"}, func(s *sched.Submit) { s.Caller = nil }, "a1", true},
+		{"a plain subagent beside a workflow", []string{"agent-a1.jsonl", "workflows/wf_1/agent-a2.jsonl"}, func(*sched.Submit) {}, "a1", false},
+		{"an agent with no files", nil, func(*sched.Submit) {}, "a1", false},
+		{"a flow run's job", nil, func(s *sched.Submit) { s.Env = append(s.Env, "LOOM_FLOW_RUN=3") }, "a1", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m := callModel(t)
+			dir := conversationOf(t, m)
+			for _, f := range c.files {
+				putFile(t, filepath.Join(dir, filepath.FromSlash(f)))
+			}
+			reportCall(t, m, ModCall{ID: "c1", Agent: "a1", Command: text})
+			sub := calledJob(t, text, 0, "true")
+			c.edit(&sub)
+
+			rec, route := submitRouted(t, m, sub)
+
+			assert.Equal(t, c.agent, rec.Agent)
+			// said is whether what happened since the last look was told.
+			said := func(what string) {
+				t.Helper()
+				wqPump(t, m)
+				want := 1
+				if c.silent {
+					want = 0
+				}
+				assert.Len(t, wqInbox(t, m), want, what)
+			}
+			if c.silent {
+				assert.Equal(t, RouteNone, route)
+				assert.False(t, rec.Notify)
+				assert.Equal(t, sched.NoticeUnwanted, rec.Notice)
+				assert.Equal(t, unreachableWhy, rec.NoticeWhy)
+			} else {
+				assert.Equal(t, RouteAgent, route)
+				assert.True(t, rec.Notify)
+				assert.Equal(t, sched.NoticeNone, rec.Notice)
+			}
+
+			assert.True(t, m.tellNoRoom(rec.ID, "there is no room"), "settled: no later pass tries again")
+			said("no room")
+			m.requeueJob(m.queue.index(rec.ID), "memory ran short", time.Now())
+			said("a requeue")
+			if c.silent {
+				assert.EqualError(t, m.notifyJob(rec.ID), "the agent that submitted job 1 takes no messages", "a requeue keeps it")
+			} else {
+				assert.NoError(t, m.notifyJob(rec.ID))
+			}
+			again := wqRecord(t, m, rec.ID)
+			assert.Equal(t, []any{rec.Notify, rec.Notice, rec.NoticeWhy}, []any{again.Notify, again.Notice, again.NoticeWhy})
+
+			wqEnd(t, m, rec.ID, sched.Done, &sched.Exit{Code: 0})
+			said("its end")
+			if c.silent {
+				assert.Equal(t, sched.NoticeUnwanted, wqRecord(t, m, rec.ID).Notice)
+			}
+		})
+	}
+}
+
+// An interrupted `loom job run` or `loom job wait` asks for a message; the job
+// of a submitter that takes none refuses, by its record alone, and an ordinary
+// job beside it takes the request.
+func TestJobQueue_NotifyJobRefusesAnUnwantedMessage(t *testing.T) {
+	m := wqModel(t)
+	unwanted := wqRunning(t, 14)
+	unwanted.Owner, unwanted.Notice, unwanted.NoticeWhy = 77, sched.NoticeUnwanted, unreachableWhy
+	wqSeed(t, m, unwanted)
+	plain := wqRunning(t, 15)
+	plain.Owner = 77
+	wqSeed(t, m, plain)
+
+	assert.EqualError(t, m.notifyJob(14), "the agent that submitted job 14 takes no messages")
+	assert.False(t, wqRecord(t, m, 14).Notify)
+	require.NoError(t, m.notifyJob(15))
+	assert.True(t, wqRecord(t, m, 15).Notify)
+}
+
+// Nobody is waiting for it, so nothing keeps the record of a job whose message
+// is unwanted: it is written whole, and a daemon that reads it back still
+// sends none.
+func TestJobQueue_AnUnwantedMessageSurvivesARestart(t *testing.T) {
+	dir := t.TempDir()
+	m := wqModelAt(t, dir)
+	sub := wqJob(t, "true")
+	sub.NoMessages = true
+	rec, route := submitRouted(t, m, sub)
+	assert.Equal(t, RouteNone, route, "with or without a session")
+
+	store, err := sched.LoadStore(m.queue.dir)
+	require.NoError(t, err)
+	require.Len(t, store.Jobs, 1)
+	assert.Equal(t, sched.NoticeUnwanted, store.Jobs[0].Notice)
+	assert.Equal(t, unreachableWhy, store.Jobs[0].NoticeWhy)
+	assert.False(t, store.Jobs[0].Notify)
+
+	again := wqModelAt(t, dir)
+	assert.Equal(t, sched.NoticeUnwanted, wqRecord(t, again, rec.ID).Notice)
 }
