@@ -51,8 +51,16 @@ var shippedDirs = []string{"superpowers/.claude-plugin", "superpowers/agents", "
 // from this package's dir, sorted.
 func shippedFiles(t *testing.T) []string {
 	t.Helper()
-	out := []string{"superpowers/LICENSE"}
-	for _, dir := range shippedDirs {
+	out := append([]string{"superpowers/LICENSE"}, filesUnder(t, shippedDirs...)...)
+	sort.Strings(out)
+	return out
+}
+
+// filesUnder is every file below dirs, by slash path from this package's dir.
+func filesUnder(t *testing.T, dirs ...string) []string {
+	t.Helper()
+	var out []string
+	for _, dir := range dirs {
 		err := filepath.WalkDir(filepath.FromSlash(dir), func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -67,7 +75,6 @@ func shippedFiles(t *testing.T) []string {
 		}
 		require.NoError(t, err)
 	}
-	sort.Strings(out)
 	return out
 }
 
@@ -510,4 +517,86 @@ func TestSuperpowers_SDDDispatchesGiveWhatItsAgentsAsk(t *testing.T) {
 	assert.Contains(t, sdd, "the BASE and HEAD commits")
 	fix := read(t, "superpowers/skills/subagent-driven-development/references/fix-loop.md")
 	assert.Contains(t, fix, "dispatch a fresh `superpowers:implementer`", "rounds 4-5 name the agent")
+}
+
+// unwrapped is a source file's text with each run of white space as one space,
+// so that a sentence reads the same however its lines are wrapped.
+func unwrapped(t *testing.T, p string) string {
+	t.Helper()
+	return strings.Join(strings.Fields(read(t, p)), " ")
+}
+
+// namesADispatch matches text that tells a dispatch to take a name: the
+// implementer's old name, a name parameter spelled out, and the two
+// imperatives. It spares the rule itself and what says what a name does.
+var namesADispatch = regexp.MustCompile(strings.Join([]string{
+	`task-(?:<N>|N|[0-9]+)-impl`,
+	"`name: *[^` ]", // with a value: a bare `name:` is the frontmatter key
+	"(?i:\\b(?:dispatch|launch|spawn)\\b[^.]{0,80}\\bwith (?:a |the )?`?name\\b)",
+	`(?i:\bgive (?:each|every|the|a|an|it|them|your)\b[^.]{0,40}\ba name\b)`,
+}, "|"))
+
+// With agent teams on, a named agent loses its preloaded skills and wakes only
+// the main session (ADEVT-1925), so no text loom ships tells anyone to name one.
+func TestSuperpowers_NoDispatchIsNamed(t *testing.T) {
+	for _, caught := range []string{
+		"Send it the findings, to `task-3-impl`.",
+		"Set `name: review-<N>` on the call.",
+		"Dispatch each reviewer with a name you can message.",
+		"Give each dispatch a name.",
+	} {
+		assert.Regexp(t, namesADispatch, caught)
+	}
+	for _, spared := range []string{
+		"Give no dispatch a name: with agent teams on.",
+		"Give none of them a name: with agent teams on.",
+		"Dispatched with a `name`, an agent joins the session as a teammate.",
+		"So dispatch an agent that dispatches others without a name.",
+		"The lint fails on a `name:` that doesn't match the filename.",
+	} {
+		assert.NotRegexp(t, namesADispatch, spared)
+	}
+
+	guides := filesUnder(t, "plugin/agents", "plugin/docs", "plugin/skills")
+	// filesUnder passes over a missing dir, so hold one file of each.
+	require.Subset(t, guides, []string{"plugin/agents/recon.md", "plugin/docs/dispatch.md", "plugin/skills/habits/SKILL.md"})
+	for _, p := range append(shippedFiles(t), guides...) {
+		assert.Empty(t, namesADispatch.FindString(unwrapped(t, p)), "%s tells a dispatch to take a name", p)
+	}
+
+	for p, rule := range map[string]string{
+		"superpowers/skills/subagent-driven-development/SKILL.md": "Give no dispatch a name: with agent teams on, a named agent loses its skills and wakes only the main session.",
+		"superpowers/agents/sdd-controller.md":                    "Give none of them a name: with agent teams on, a named agent's end never reaches you, and you would sleep until someone messages you.",
+		"plugin/docs/dispatch.md":                                 "Give no dispatch a name: a teammate also starts without the skills its definition preloads (`flow:habits` for the developers), and nothing wakes it when a background command of its own ends.",
+	} {
+		assert.Contains(t, unwrapped(t, p), rule, p)
+	}
+}
+
+// The fix loop finds its implementer by the agent ID the ledger records, which
+// resumes an agent where a name doesn't after a restart.
+func TestSuperpowers_FixLoopResumesTheLedgersAgent(t *testing.T) {
+	const dir = "superpowers/skills/subagent-driven-development/"
+	const form = "Task <N>: implementer <ID>"
+	skill := unwrapped(t, dir+"SKILL.md")
+	fix := unwrapped(t, dir+"references/fix-loop.md")
+	resuming := unwrapped(t, dir+"references/resuming.md")
+
+	assert.Contains(t, skill, "Ledger the implementer's agent ID from the dispatch result (`"+form+"`) — fix-loop rounds 1-3 resume this agent.")
+	assert.Contains(t, fix, "to the agent ID the ledger records.")
+	assert.Contains(t, fix, "ledgered as `"+form+" (round <R>)`")
+	assert.Contains(t, fix, "If that ID can't be resumed (the ledger is from another session), dispatch a fresh implementer carrying the brief path, the report-file path, and the findings")
+	assert.Contains(t, resuming, "A task whose last line is its implementer's ID may not have reported: read its report file and `git log` before you dispatch it again.")
+	for _, text := range []string{skill, fix, resuming} {
+		assert.Equal(t, strings.Count(text, "Task <N>: implementer"), strings.Count(text, form), "the implementer's ledger line has one form")
+	}
+}
+
+// An implementer whose report only says that it waits for a job reports again
+// once the job's message wakes it: reviewing it or replacing it then would be
+// work on half a task.
+func TestSuperpowers_AWaitingImplementerHasNotReported(t *testing.T) {
+	handling := unwrapped(t, "superpowers/skills/subagent-driven-development/references/handling-reports.md")
+	const waiting = "**Only waiting for a job:** An implementer that reports only that it waits for a job has not reported. Don't review its work, and don't dispatch in its place: its job's message wakes it, and it reports again. If you are a subagent yourself, wait for that job in your own turn, with `loom job wait N --for 170`, again for as long as it says that the job hasn't ended."
+	assert.Contains(t, handling, waiting+" **NEEDS_CONTEXT:**")
 }
