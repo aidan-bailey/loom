@@ -1,6 +1,7 @@
 package session
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -165,4 +166,146 @@ func TestRecoveryLaunch_NamesTheSessionsTmpDir(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, env, "TMPDIR="+dir)
 	assert.DirExists(t, dir)
+}
+
+// claudeUID is the name of Claude's root under a temp dir.
+func claudeUID() string { return fmt.Sprintf("claude-%d", os.Getuid()) }
+
+// tmpDirUnder makes <root>/<name>/ holding a scratch file, and returns the
+// dir and the file.
+func tmpDirUnder(t *testing.T, root, name string) (dir, scratch string) {
+	t.Helper()
+	dir = filepath.Join(root, name)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	scratch = filepath.Join(dir, "scratch.txt")
+	require.NoError(t, os.WriteFile(scratch, []byte("x"), 0o600))
+	return dir, scratch
+}
+
+// TestRemoveTmpDir_RefusesWhatIsNotADirectChildOfTheRoot: the one deletion
+// loom makes of a whole tree may reach a session's own dir and nothing
+// else, whatever a caller hands it.
+func TestRemoveTmpDir_RefusesWhatIsNotADirectChildOfTheRoot(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "tmp")
+	const name = "0123456789ab"
+	for _, tc := range []struct {
+		what, root, dir string
+	}{
+		{"the root itself", root, root},
+		{"two levels down", root, filepath.Join(root, name, name)},
+		{"beside the root", root, filepath.Join(parent, name)},
+		{"not a session's name", root, filepath.Join(root, "scratch")},
+		{"a name of another length", root, filepath.Join(root, name+"c")},
+		{"upper-case hex", root, filepath.Join(root, "0123456789AB")},
+		{"an unclean root", root + string(filepath.Separator), filepath.Join(root, name)},
+		{"an unclean dir", root, root + "/sub/../" + name},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			_, scratch := tmpDirUnder(t, filepath.Dir(filepath.Clean(tc.dir)), filepath.Base(tc.dir))
+
+			kept, err := removeTmpDir(tc.root, tc.dir)
+
+			require.Error(t, err)
+			assert.False(t, kept)
+			assert.FileExists(t, scratch, "nothing was removed")
+		})
+	}
+	t.Run("a relative root", func(t *testing.T) {
+		_, scratch := tmpDirUnder(t, root, name)
+		t.Chdir(parent)
+
+		_, err := removeTmpDir("tmp", filepath.Join("tmp", name))
+
+		require.Error(t, err)
+		assert.FileExists(t, scratch, "nothing was removed")
+	})
+	t.Run("a session's own dir goes", func(t *testing.T) {
+		dir, _ := tmpDirUnder(t, root, name)
+
+		kept, err := removeTmpDir(root, dir)
+
+		require.NoError(t, err)
+		assert.False(t, kept)
+		assert.NoDirExists(t, dir)
+		assert.DirExists(t, root, "the root stays for the next session")
+	})
+	t.Run("a dir that is not there is nothing to do", func(t *testing.T) {
+		kept, err := removeTmpDir(root, filepath.Join(root, "ba9876543210"))
+		require.NoError(t, err)
+		assert.False(t, kept)
+	})
+}
+
+// TestRemoveTmpDir_UnlinksASymlinkAndLeavesItsTarget: a link where the dir
+// should be, or inside it, is removed as a link; what it points at is
+// someone else's.
+func TestRemoveTmpDir_UnlinksASymlinkAndLeavesItsTarget(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "tmp")
+	require.NoError(t, os.MkdirAll(root, 0o700))
+	_, outside := tmpDirUnder(t, t.TempDir(), "elsewhere")
+
+	link := filepath.Join(root, "0123456789ab")
+	require.NoError(t, os.Symlink(filepath.Dir(outside), link))
+	_, err := removeTmpDir(root, link)
+	require.NoError(t, err)
+	_, statErr := os.Lstat(link)
+	assert.ErrorIs(t, statErr, os.ErrNotExist, "the link is gone")
+	assert.FileExists(t, outside, "its target is untouched")
+
+	dir, _ := tmpDirUnder(t, root, "ba9876543210")
+	require.NoError(t, os.Symlink(filepath.Dir(outside), filepath.Join(dir, "link")))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, claudeUID()), 0o700))
+	require.NoError(t, os.Symlink(filepath.Dir(outside), filepath.Join(dir, claudeUID(), "-linked-cwd")))
+	kept, err := removeTmpDir(root, dir)
+	require.NoError(t, err)
+	assert.False(t, kept, "a link under Claude's root is no directory of Claude's")
+	assert.NoDirExists(t, dir)
+	assert.FileExists(t, outside, "a link inside the dir is not followed")
+}
+
+// TestRemoveTmpDir_RemovesAReadOnlyTree: Go's module cache, which a build
+// with GOFLAGS=-modcacherw unset leaves under TMPDIR, makes its
+// directories read-only.
+func TestRemoveTmpDir_RemovesAReadOnlyTree(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "tmp")
+	dir, _ := tmpDirUnder(t, root, "0123456789ab")
+	ro := filepath.Join(dir, "mod", "cache")
+	require.NoError(t, os.MkdirAll(ro, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(ro, "file.go"), []byte("x"), 0o400))
+	require.NoError(t, os.Chmod(ro, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(ro, 0o700) })
+
+	_, err := removeTmpDir(root, dir)
+
+	require.NoError(t, err)
+	assert.NoDirExists(t, dir)
+}
+
+// TestRemoveTmpDir_KeepsAClaudeRootThatStillHoldsADir: a dir of Claude's
+// that no archive took (the archive failed, or it is another cwd's) may be
+// the only copy of a scratchpad. It stays; the rest of the dir goes.
+func TestRemoveTmpDir_KeepsAClaudeRootThatStillHoldsADir(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "tmp")
+
+	dir, scratch := tmpDirUnder(t, root, "0123456789ab")
+	notes := filepath.Join(dir, claudeUID(), "-some-cwd", "sess-1", "scratchpad", "notes.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(notes), 0o700))
+	require.NoError(t, os.WriteFile(notes, []byte("plan"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "build", "obj"), 0o700))
+	kept, err := removeTmpDir(root, dir)
+	require.NoError(t, err)
+	assert.True(t, kept)
+	assert.FileExists(t, notes, "Claude's dir is kept")
+	assert.NoFileExists(t, scratch, "the scratch is gone")
+	assert.NoDirExists(t, filepath.Join(dir, "build"))
+
+	gone, _ := tmpDirUnder(t, root, "ba9876543210")
+	require.NoError(t, os.MkdirAll(filepath.Join(gone, claudeUID(), ".loom-trash-1-2", "sess-1"), 0o700))
+	require.NoError(t, os.MkdirAll(filepath.Join(gone, claudeUID(), ".loom-restore-3"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(gone, claudeUID(), "a-file"), nil, 0o600))
+	kept, err = removeTmpDir(root, gone)
+	require.NoError(t, err)
+	assert.False(t, kept, "only what an archive or restore left behind, which is safe elsewhere")
+	assert.NoDirExists(t, gone)
 }

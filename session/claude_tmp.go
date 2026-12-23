@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -75,19 +76,39 @@ var archiveClaudeTempFn = archiveClaudeTemp
 // Best-effort: a failure is logged and the dir stays where it is, for a
 // resume to find in place or a later sweep to retry. A no-op when Claude's
 // root or the dir is absent, so non-Claude programs need no special case.
-func archiveClaudeTemp(configDir, worktreePath, reason string) {
+//
+// tmpDir is the session's own temp dir ("" for none), which its launch
+// named in CLAUDE_CODE_TMPDIR. The dir is looked for under the shared root
+// (claudetmp.Root, the daemon's own) and then under tmpDir's
+// (claudeTempRoots): a session launched before it had a temp dir of its
+// own, or whose dir could not be made, left one in the shared root. The
+// session's own comes last, so it is the zip left parked for a resume; an
+// earlier one becomes a permanent archive (claudetmp.ArchiveAs).
+func archiveClaudeTemp(configDir, worktreePath, tmpDir, reason string) {
 	if configDir == "" || worktreePath == "" {
 		return
 	}
-	root, ok := claudetmp.Root()
-	if !ok {
-		return
+	for _, root := range claudeTempRoots(tmpDir) {
+		if src, ok := claudetmp.Locate(root, worktreePath); ok {
+			_ = archiveClaudeTempDir(configDir, src, worktreePath, reason)
+		}
 	}
-	src, ok := claudetmp.Locate(root, worktreePath)
-	if !ok {
-		return
+}
+
+// claudeTempRoots lists the roots, of those that exist, under which the
+// Claude of a session whose own temp dir is tmpDir may keep its files: the
+// shared one, then tmpDir's when it is another.
+func claudeTempRoots(tmpDir string) []string {
+	var roots []string
+	if root, ok := claudetmp.Root(); ok {
+		roots = append(roots, root)
 	}
-	_ = archiveClaudeTempDir(configDir, src, worktreePath, reason)
+	if tmpDir != "" {
+		if root, ok := claudetmp.RootIn(tmpDir); ok && !slices.Contains(roots, root) {
+			roots = append(roots, root)
+		}
+	}
+	return roots
 }
 
 // archiveClaudeTempDir archives src, a temp dir already found, as
@@ -122,7 +143,11 @@ func archiveClaudeTempDir(configDir, src, worktreePath, reason string) error {
 // whose archive failed left it in place). A failed restore returns what
 // the user must hear; the zip is kept and the launch goes ahead without the
 // scratchpad.
-func restoreClaudeTemp(configDir, worktreePath string) error {
+//
+// The dir goes back under the root the launch will hand Claude: tmpDir's
+// when the session has a temp dir of its own, else the shared one. Only
+// that root is asked whether the dir is already there.
+func restoreClaudeTemp(configDir, worktreePath, tmpDir string) error {
 	if configDir == "" || worktreePath == "" {
 		return nil
 	}
@@ -142,6 +167,9 @@ func restoreClaudeTemp(configDir, worktreePath string) error {
 		return nil
 	}
 	root, exists := claudetmp.Root()
+	if tmpDir != "" {
+		root, exists = claudetmp.RootIn(tmpDir)
+	}
 	if exists {
 		if _, found := claudetmp.Locate(root, worktreePath); found {
 			return nil

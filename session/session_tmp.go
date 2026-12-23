@@ -3,8 +3,12 @@ package session
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -100,4 +104,105 @@ func (i *Instance) ensureSessionTmp() string {
 		return ""
 	}
 	return dir
+}
+
+// sessionTmpName matches the name SessionTmpDir gives a session's dir.
+var sessionTmpName = regexp.MustCompile(`^[0-9a-f]{12}$`)
+
+// removeTmpDir removes dir, a session's temp dir under root, and
+// everything in it. It is the one place loom deletes a tree of files an
+// agent wrote, so it refuses, removing nothing, whatever is not a session's
+// dir directly under root: root must be absolute and clean, and dir a clean
+// path whose parent is root and whose name is one SessionTmpDir gives. It
+// never follows a link: a dir that is itself a link (or a file) is unlinked
+// alone, and RemoveAll unlinks the links inside one.
+//
+// One thing in it may be the only copy of work: a directory under Claude's
+// root (<dir>/claude-<uid>) that no archive took, because the archive
+// failed or because the agent ran a Claude in another directory. When
+// that root still holds a directory that is not an archive's or a restore's
+// own leftover (claudetmp.IsLeftover), every other entry of dir goes, the
+// root stays as it is, and keptClaude says so. A root that can't be read is
+// kept the same way. A dir that is not there is nothing to do.
+func removeTmpDir(root, dir string) (keptClaude bool, err error) {
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root || filepath.Clean(dir) != dir ||
+		filepath.Dir(dir) != root || !sessionTmpName.MatchString(filepath.Base(dir)) {
+		return false, fmt.Errorf("refusing to remove %q: not a session's temp dir directly under %q", dir, root)
+	}
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !fi.IsDir() {
+		return false, os.Remove(dir)
+	}
+	claude := fmt.Sprintf("claude-%d", os.Getuid())
+	if !holdsClaudeDir(filepath.Join(dir, claude)) {
+		return false, claudetmp.RemoveTree(dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return true, err
+	}
+	var errs []error
+	for _, e := range entries {
+		if e.Name() == claude {
+			continue
+		}
+		if err := claudetmp.RemoveTree(filepath.Join(dir, e.Name())); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return true, errors.Join(errs...)
+}
+
+// holdsClaudeDir reports whether root, Claude's root under a session's temp
+// dir, holds a directory that may be a session's files: any directory
+// there but an archive's or a restore's leftover. A root that is a link, a
+// file or missing holds none; one that can't be read is taken to hold one.
+func holdsClaudeDir(root string) bool {
+	fi, err := os.Lstat(root)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	if !fi.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return true
+	}
+	for _, e := range entries {
+		if e.IsDir() && !claudetmp.IsLeftover(e.Name()) {
+			return true
+		}
+	}
+	return false
+}
+
+// removeSessionTmp removes i's temp dir at the end of a kill that
+// succeeded, after the archives took Claude's dir out of it (removeTmpDir).
+// It returns nothing: the kill is done, and a dir it could not remove, or a
+// Claude dir it kept, is logged for whoever looks under the root.
+func (i *Instance) removeSessionTmp() {
+	root, dir := SessionTmpRoot(), i.sessionTmpDir()
+	if root == "" || dir == "" {
+		return
+	}
+	if _, err := os.Lstat(dir); err != nil {
+		return
+	}
+	lg := log.For("session")
+	kept, err := removeTmpDir(root, dir)
+	switch {
+	case err != nil:
+		lg.Warn("session.tmp_dir_remove_failed", "title", i.Title, "dir", dir, "kept_claude", kept, "err", err.Error())
+	case kept:
+		lg.Warn("session.tmp_dir_kept_claude", "title", i.Title, "dir", dir)
+	default:
+		lg.Info("session.tmp_dir_removed", "title", i.Title, "dir", dir)
+	}
 }

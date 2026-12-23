@@ -78,11 +78,11 @@ func restore(zr *zip.Reader, root string) error {
 		return fmt.Errorf("create a staging dir under %s: %w", root, err)
 	}
 	if err := extract(zr, staging, manifest); err != nil {
-		_ = removeTree(staging)
+		_ = RemoveTree(staging)
 		return err
 	}
 	if err := os.Rename(staging, target); err != nil {
-		_ = removeTree(staging)
+		_ = RemoveTree(staging)
 		return fmt.Errorf("move the restored dir into place at %q: %w", target, err)
 	}
 	return nil

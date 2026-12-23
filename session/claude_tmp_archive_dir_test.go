@@ -74,7 +74,7 @@ func TestPause_ArchivesIntoTheConfiguredDirAndResumeRestores(t *testing.T) {
 	assert.Empty(t, zipsIn(t, claudetmp.ArchiveDir(inst.ConfigDir)), "not in the workspace's own folder")
 
 	require.NoError(t, inst.Resume(nil))
-	assert.FileExists(t, filepath.Join(dir, "sess-1", "scratchpad", "notes.md"))
+	assert.FileExists(t, filepath.Join(sessionClaudeDir(inst, dir), "sess-1", "scratchpad", "notes.md"))
 	assert.Empty(t, zipsIn(t, ClaudeTmpArchiveDir(inst.ConfigDir)), "a restored archive is deleted")
 }
 
@@ -93,7 +93,7 @@ func TestResume_FindsAZipParkedBeforeTheSettingChanged(t *testing.T) {
 	setGlobalArchiveDir(t, t.TempDir())
 	require.NoError(t, inst.Resume(nil))
 
-	assert.FileExists(t, filepath.Join(dir, "sess-1", "scratchpad", "notes.md"))
+	assert.FileExists(t, filepath.Join(sessionClaudeDir(inst, dir), "sess-1", "scratchpad", "notes.md"))
 	assert.Empty(t, zipsIn(t, claudetmp.ArchiveDir(inst.ConfigDir)), "restored from the old location and deleted")
 }
 

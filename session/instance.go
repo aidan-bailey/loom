@@ -1266,9 +1266,12 @@ func (i *Instance) Kill() (err error) {
 	// Only once everything else is gone: a kill that failed restored the
 	// instance above, which still claims its dir.
 	if gitWT != nil && !isWorkspaceTerm {
-		archiveClaudeTempFn(i.ConfigDir, gitWT.GetWorktreePath(), "kill")
+		archiveClaudeTempFn(i.ConfigDir, gitWT.GetWorktreePath(), i.sessionTmpDir(), "kill")
 		i.archiveChat(gitWT.GetWorktreePath(), "kill")
 	}
+	// After the archives, which took Claude's dir out of it: the session's
+	// own temp dir goes with the session, a workspace terminal's too.
+	i.removeSessionTmp()
 	// Last: the file is the record's own only once nothing failed (a failed
 	// kill returned above, its restored Program still naming the file), and
 	// a session started elsewhere under the name keeps it.
@@ -1505,7 +1508,7 @@ func (i *Instance) Pause(saveState func() error) (err error) {
 	// reconcile marks the record Paused, with no relaunch attempted. Resume
 	// then finds the temp dir either intact or zipped and restores it from
 	// either.
-	archiveClaudeTempFn(i.ConfigDir, gw.GetWorktreePath(), "pause")
+	archiveClaudeTempFn(i.ConfigDir, gw.GetWorktreePath(), i.sessionTmpDir(), "pause")
 	// Claude deletes a transcript a month after its last write, and a paused
 	// session writes none: keep a copy for Resume to put back. A copy deletes
 	// nothing, so unlike the archive above it has no ordering to keep.
@@ -1653,7 +1656,7 @@ func (i *Instance) Resume(saveState func() error) (err error) {
 		// scratchpad and recoveryLaunch its transcript. (Evaluated first: Go
 		// evaluates call arguments in order, so these must not move into
 		// withNotices' argument list after finishResume.)
-		tmpNote := restoreClaudeTemp(i.ConfigDir, gw.GetWorktreePath())
+		tmpNote := restoreClaudeTemp(i.ConfigDir, gw.GetWorktreePath(), i.ensureSessionTmp())
 		chatNote := i.restoreChat()
 		return withNotices(i.finishResume(saveState, ts, gw), note, tmpNote, chatNote)
 	case resumeRefuse:
@@ -1713,7 +1716,7 @@ func (i *Instance) Resume(saveState func() error) (err error) {
 
 	// Before finishResume launches the agent, so Claude finds its scratchpad
 	// and recoveryLaunch its transcript.
-	notes = append(notes, restoreClaudeTemp(i.ConfigDir, gw.GetWorktreePath()), i.restoreChat())
+	notes = append(notes, restoreClaudeTemp(i.ConfigDir, gw.GetWorktreePath(), i.ensureSessionTmp()), i.restoreChat())
 	return withNotices(i.finishResume(saveState, ts, gw), notes...)
 }
 
