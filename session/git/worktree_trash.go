@@ -61,6 +61,14 @@ func readGitFile(worktreePath string) (string, bool) {
 	return filepath.Clean(dir), true
 }
 
+// NamesItsRepository reports whether the tree's .git file names an admin dir
+// of the repository on record, whether or not that dir is still there. It
+// reads false when that can't be told.
+func (g *GitWorktree) NamesItsRepository() bool {
+	admin, ok := readGitFile(g.worktreePath)
+	return ok && filepath.Dir(resolvedAbsent(admin)) == resolvedAbsent(filepath.Join(g.repoPath, ".git", "worktrees"))
+}
+
 // linkedWorktreeOf reports whether worktreePath is registered as a linked
 // worktree of the repository at repoPath, unlocked, from the files git
 // keeps for it: its .git file names an admin dir under the repository's

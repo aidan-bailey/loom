@@ -237,27 +237,69 @@ func TestKill_AProbeThatTimesOutKeepsTheMarker(t *testing.T) {
 	assert.Equal(t, DisposeReview, got.Disposition())
 }
 
+// TestKill_ATreeWhoseOwnerIsAwayKeepsTheMarker: the moved repository's disk
+// isn't mounted during the kill. Git refuses the tree then, and reads it as
+// clean once the disk is back.
+func TestKill_ATreeWhoseOwnerIsAwayKeepsTheMarker(t *testing.T) {
+	isolateOrphanTmux(t)
+	f := newKillFixture(t)
+	moved, away := f.repo+".old", f.repo+".unmounted"
+	require.NoError(t, os.Rename(f.repo, moved))
+	gitIn(t, moved, "clone", "-q", moved, f.repo)
+	gitIn(t, moved, "worktree", "repair", f.wt)
+	require.NoError(t, os.Rename(moved, away))
+
+	f.killNotice()
+
+	mark, left := git.ReadLeftMark(f.wt)
+	require.True(t, left)
+	assert.NotEqual(t, unfinishedKill, mark.Why, "the real reason")
+	require.NoError(t, os.Rename(away, moved))
+	assert.False(t, probeWorktreeDirty(f.wt), "it reads clean")
+	got, found := f.nextStart()
+	require.True(t, found)
+	assert.Equal(t, DisposeReview, got.Disposition())
+}
+
 // TestDisowned_OnlyByProof: whatever else keeps git from answering must not
 // cost a tree its marker.
 func TestDisowned_OnlyByProof(t *testing.T) {
 	exited := func(script string) error { return exec.Command("sh", "-c", script).Run() }
-	gutted, tree, hidden := t.TempDir(), t.TempDir(), t.TempDir()
-	for _, dir := range []string{tree, hidden} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /gone\n"), 0o644))
+	repo := t.TempDir()
+	admin := filepath.Join(repo, ".git", "worktrees", "x") // pruned: it isn't there
+	treeOf := func(gitFile string) *git.GitWorktree {
+		dir := t.TempDir()
+		if gitFile != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".git"), []byte(gitFile), 0o644))
+		}
+		return git.NewGitWorktreeFromStorage(repo, dir, "x", "x", "", false, t.TempDir())
 	}
-	notStarted := exec.Command(filepath.Join(gutted, "no-git")).Run()
+	gutted, tree := treeOf(""), treeOf("gitdir: "+admin+"\n")
+	refused := exited("exit 128")
+	notStarted := exec.Command(filepath.Join(repo, "no-git")).Run()
 	require.Error(t, notStarted)
 
 	assert.True(t, disowned(gutted, errors.New("not a git worktree root")), "no .git")
-	assert.True(t, disowned(tree, exited("exit 128")), "git says so")
-	assert.True(t, disowned(tree, fmt.Errorf("probe: %w", exited("exit 1"))))
+	assert.True(t, disowned(tree, refused), "git says so")
+	assert.True(t, disowned(tree, fmt.Errorf("probe: %w", refused)))
+	assert.False(t, disowned(tree, exited("exit 1")), "a git killed on Windows")
+	assert.False(t, disowned(tree, exited("exit 137")), "a wrapper whose git was killed")
 	assert.False(t, disowned(tree, exited("kill -9 $$")), "git was killed")
 	assert.False(t, disowned(tree, context.DeadlineExceeded))
 	assert.False(t, disowned(tree, notStarted))
 
+	for name, gitFile := range map[string]string{
+		"another repository":              "gitdir: /gone/.git/worktrees/x\n",
+		"a submodule of the record's own": "gitdir: " + filepath.Join(repo, ".git", "modules", "sub", "worktrees", "x") + "\n",
+		"nothing":                         "not a git file\n",
+	} {
+		assert.False(t, disowned(treeOf(gitFile), refused), "its .git names %s", name)
+	}
+
 	if os.Geteuid() != 0 { // root looks into any directory
+		hidden := tree.GetWorktreePath()
 		require.NoError(t, os.Chmod(hidden, 0))
 		t.Cleanup(func() { _ = os.Chmod(hidden, 0o755) })
-		assert.False(t, disowned(hidden, context.DeadlineExceeded), "whether it has a .git can't be told")
+		assert.False(t, disowned(tree, context.DeadlineExceeded), "whether it has a .git can't be told")
 	}
 }

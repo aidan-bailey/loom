@@ -226,7 +226,7 @@ func (i *Instance) settleLeftoverMark(gw *git.GitWorktree, why error) {
 	switch {
 	case err == nil:
 		err = markLeftOf(gw, repo, oneLine(why))
-	case gw.RepoGone() || !disowned(path, err):
+	case gw.RepoGone() || !disowned(gw, err):
 		err = markLeft(gw, oneLine(why))
 	default:
 		err = git.UnmarkLeftTree(path)
@@ -236,16 +236,18 @@ func (i *Instance) settleLeftoverMark(gw *git.GitWorktree, why error) {
 	}
 }
 
-// disowned reports whether probeErr, probeWorktreeRepo's answer for the tree
-// at path, proves that no repository has it: there is no .git, or git ran to
-// its end and said so. A git that was killed (exit code -1), timed out or
-// didn't start has said nothing, and may answer the next load.
-func disowned(path string, probeErr error) bool {
-	if _, err := os.Lstat(filepath.Join(path, ".git")); errors.Is(err, fs.ErrNotExist) {
+// disowned reports whether probeErr, probeWorktreeRepo's answer for gw's
+// tree, proves that no repository has it: there is no .git, or git refused
+// the tree and its .git names the record's own repository. Another repository
+// may only be away, on a disk that isn't mounted. Only exit code 128, git's
+// for a fatal error, is a refusal: a git killed at its deadline exits -1, or
+// 1 on Windows, and may answer the next load.
+func disowned(gw *git.GitWorktree, probeErr error) bool {
+	if _, err := os.Lstat(filepath.Join(gw.GetWorktreePath(), ".git")); errors.Is(err, fs.ErrNotExist) {
 		return true
 	}
 	var exit *exec.ExitError
-	return errors.As(probeErr, &exit) && exit.ExitCode() > 0
+	return errors.As(probeErr, &exit) && exit.ExitCode() == 128 && gw.NamesItsRepository()
 }
 
 // leaveTree marks a worktree the kill leaves, so that the next load offers it
