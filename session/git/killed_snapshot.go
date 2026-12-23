@@ -7,7 +7,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -499,85 +498,25 @@ func (c *nestedCheck) clean(p, what string) error {
 }
 
 // pushed refuses the repository of gitDir when its HEAD, a branch or its
-// stash holds a commit that is on no remote branch or tag of its own, and
-// that it didn't fetch from a remote either: git clones a submodule with
-// "shallow = true" as its remote branch's tip alone, and fetches the commit
-// to check out by its SHA, which leaves no ref.
+// stash holds a commit that is on no remote branch or tag of its own. The
+// work tree is given since a removed submodule's config names one that is
+// gone. Git appends "/*" to a glob without a wildcard, so a plain
+// refs/stash would match nothing: hence the bracket.
+//
+// Only those refs prove that a remote has a commit. A shallow submodule whose
+// commit none of them holds is therefore left, untouched as it may be: its
+// logs and its FETCH_HEAD read the same for a commit made here, which a
+// "git submodule update" fetches from itself under the remote's URL.
 func (c *nestedCheck) pushed(gitDir, what string) error {
-	unpushed, err := c.unpushed(gitDir, nil)
-	if err == nil && unpushed {
-		if fetched := c.fetched(gitDir); len(fetched) > 0 {
-			unpushed, err = c.unpushed(gitDir, fetched)
-		}
-	}
+	out, err := c.k.git(nil, c.k.g.repoPath, "--git-dir="+gitDir, "--work-tree="+gitDir,
+		"rev-list", "-1", "HEAD", "--branches", "--glob=refs/stas[h]", "--not", "--remotes", "--tags")
 	if err != nil {
 		return fmt.Errorf("%s whose commits git can't tell: %w", what, err)
 	}
-	if unpushed {
+	if out != "" {
 		return fmt.Errorf("%s with commits that are on no remote branch or tag of its own", what)
 	}
 	return nil
-}
-
-// unpushed reports whether the repository of gitDir has a commit that none of
-// its remote branches and tags holds, nor any of fetched. Git appends "/*" to
-// a glob without a wildcard, so a plain refs/stash would match nothing: hence
-// the bracket.
-func (c *nestedCheck) unpushed(gitDir string, fetched []string) (bool, error) {
-	args := []string{"rev-list", "-1", "HEAD", "--branches", "--glob=refs/stas[h]", "--not", "--remotes", "--tags"}
-	out, err := c.gitAt(gitDir, append(args, fetched...)...)
-	return out != "", err
-}
-
-// gitAt runs git on the repository of gitDir. The work tree is given since a
-// removed submodule's config names one that is gone.
-func (c *nestedCheck) gitAt(gitDir string, args ...string) (string, error) {
-	return c.k.git(nil, c.k.g.repoPath, append([]string{"--git-dir=" + gitDir, "--work-tree=" + gitDir}, args...)...)
-}
-
-// fetched are the commits the last fetch in the repository of gitDir got from
-// one of its remotes, as its FETCH_HEAD has them. A fetch from anywhere else,
-// such as "git fetch . HEAD", says nothing of where a commit is. None when
-// that can't be read: the tree is then left.
-func (c *nestedCheck) fetched(gitDir string) []string {
-	heads, err := os.ReadFile(filepath.Join(gitDir, "FETCH_HEAD"))
-	if err != nil {
-		return nil
-	}
-	remotes, err := c.gitAt(gitDir, "remote", "-v")
-	if err != nil {
-		return nil
-	}
-	urls := map[string]bool{}
-	for _, line := range strings.Split(remotes, "\n") {
-		_, url, _ := strings.Cut(line, "\t")
-		if end := strings.LastIndex(url, " (fetch)"); end > 0 {
-			urls[fetchHeadURL(url[:end])] = true
-		}
-	}
-	var found []string
-	for _, line := range strings.Split(string(heads), "\n") {
-		// <sha> TAB [not-for-merge] TAB [<what> of ]<url>
-		fields := strings.SplitN(line, "\t", 3)
-		if len(fields) == 3 && IsFullSHA(fields[0]) && urls[fetchHeadRef.ReplaceAllString(fields[2], "")] {
-			found = append(found, fields[0])
-		}
-	}
-	return found
-}
-
-// fetchHeadRef matches what git puts before the URL in FETCH_HEAD, for
-// anything but a remote's HEAD.
-var fetchHeadRef = regexp.MustCompile(`^((branch|tag|remote-tracking branch) )?'[^']*' of `)
-
-// urlUser matches the user of a URL or of an scp-like address, up to its
-// first "@", as git cuts it off.
-var urlUser = regexp.MustCompile(`^(?:([A-Za-z0-9+.-]+://)[^/@]*@|[^/:@]*@([^/:]*:))`)
-
-// fetchHeadURL is a remote's URL as git writes it into FETCH_HEAD. A form git
-// writes otherwise matches nothing there.
-func fetchHeadURL(url string) string {
-	return strings.TrimSuffix(strings.TrimRight(urlUser.ReplaceAllString(url, "$1$2"), "/"), ".git")
 }
 
 // nothingAside refuses the repository of gitDir when a stopped rebase or
