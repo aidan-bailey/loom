@@ -120,10 +120,11 @@ func TestSubmit_Validate(t *testing.T) {
 		{"env names", func(s *Submit) { s.RemoteEnv = []string{"RUST_LOG", "MY_TOKEN_2"} }, ""},
 		{"an env assignment", func(s *Submit) { s.RemoteEnv = []string{"RUST_LOG=debug"} }, "--env takes a variable's name, not NAME=VALUE"},
 		{"no caller", func(s *Submit) { s.Caller = nil }, ""},
-		{"a caller's command of 256 KiB, aged 0", func(s *Submit) { s.Caller = &Caller{Command: strings.Repeat("c", 262144)} }, ""},
-		{"a caller's command of 256 KiB and a byte", func(s *Submit) { s.Caller = &Caller{Command: strings.Repeat("c", 262145)} }, "the caller's command is 262145 bytes: at most 262144"},
-		{"a caller of a negative age", func(s *Submit) { s.Caller = &Caller{Command: "c", AgeMS: -1} }, "the caller's age is -1 ms: it must not be negative"},
-		{"a bad env name is reported before a bad caller", func(s *Submit) { s.RemoteEnv, s.Caller = []string{"A=B"}, &Caller{AgeMS: -1} }, "--env takes a variable's name, not NAME=VALUE"},
+		{"a caller's command of 256 KiB, started at 1", func(s *Submit) { s.Caller = &Caller{Command: strings.Repeat("c", 262144), StartedMS: 1} }, ""},
+		{"a caller's command of 256 KiB and a byte", func(s *Submit) { s.Caller = &Caller{Command: strings.Repeat("c", 262145), StartedMS: 1} }, "the caller's command is 262145 bytes: at most 262144"},
+		{"a caller with no start", func(s *Submit) { s.Caller = &Caller{Command: "c"} }, "the caller's shell started at 0 ms: it must be positive"},
+		{"a caller that started before 1970", func(s *Submit) { s.Caller = &Caller{Command: "c", StartedMS: -1} }, "the caller's shell started at -1 ms: it must be positive"},
+		{"a bad env name is reported before a bad caller", func(s *Submit) { s.RemoteEnv, s.Caller = []string{"A=B"}, &Caller{StartedMS: -1} }, "--env takes a variable's name, not NAME=VALUE"},
 		{"a bad placement is reported before a bad env name", func(s *Submit) { s.Placement, s.RemoteEnv = "cloud", []string{"A=B"} }, "placement must be local or remote"},
 		{"too many env names are reported before a bad one", func(s *Submit) { s.RemoteEnv = append(envNames(64), "A=B") }, "at most 64 --env names"},
 	}
@@ -150,10 +151,10 @@ func TestSubmit_CallerOnTheWire(t *testing.T) {
 	assert.NotContains(t, string(plain), "no_messages")
 
 	s := submitFixture()
-	s.Caller, s.NoMessages = &Caller{Command: "loom job submit -- $X", AgeMS: 40}, true
+	s.Caller, s.NoMessages = &Caller{Command: "loom job submit -- $X", StartedMS: 1798066800123}, true
 	data, err := json.Marshal(s)
 	require.NoError(t, err)
-	assert.Contains(t, string(data), `"caller":{"command":"loom job submit -- $X","age_ms":40},"no_messages":true`)
+	assert.Contains(t, string(data), `"caller":{"command":"loom job submit -- $X","started_ms":1798066800123},"no_messages":true`)
 	var back Submit
 	require.NoError(t, json.Unmarshal(data, &back))
 	assert.Equal(t, s, back)

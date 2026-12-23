@@ -49,9 +49,10 @@ type ModCall struct {
 // submits without a text it may still account for, one per match of jobCall in
 // its command, and unquoted is its command as the shell reads it (unquoted).
 // poller is the module instance that reported it. began and ended are when its
-// reports came; ended is zero while it runs. Both are wall-clock times with no
-// monotonic reading (Round(0)): they are compared with a shell's age, which
-// counts the time the host slept, as Go's monotonic clock doesn't.
+// reports came to the daemon; ended is zero while it runs. Both are wall-clock
+// times with no monotonic reading (Round(0)), as the start of a shell is that
+// they are compared with: Go's monotonic clock stands still while the host
+// sleeps.
 type reportedCall struct {
 	ModCall
 	poller       string
@@ -61,22 +62,22 @@ type reportedCall struct {
 }
 
 // ModCall records a call launch's mod reports starting, or marks it ended: it
-// is kept for endedCallKept after that. A call already recorded stays as it is
-// (a retried report; a call with no ID is never taken for one), and a command
-// with no match is not kept. poller is as ModAsk's: another than the latest
-// hello's is ErrModSuperseded.
-func (m *Model) ModCall(launch, poller string, c ModCall, ended bool) error {
+// is kept for endedCallKept after that. at is when the report came, on the wall
+// clock with no monotonic reading, which can be well before the model gets to
+// it. A call already recorded stays as it is (a retried report; a call with no
+// ID is never taken for one), and a command with no match is not kept. poller
+// is as ModAsk's: another than the latest hello's is ErrModSuperseded.
+func (m *Model) ModCall(launch, poller string, c ModCall, ended bool, at time.Time) error {
 	inst, l, err := m.askLink(launch, poller)
 	if err != nil {
 		return err
 	}
-	now := time.Now().Round(0)
-	l.calls = slices.DeleteFunc(l.calls, func(x *reportedCall) bool { return x.forgotten(now) })
+	l.calls = slices.DeleteFunc(l.calls, func(x *reportedCall) bool { return x.forgotten(at) })
 	i := slices.IndexFunc(l.calls, func(x *reportedCall) bool { return x.is(c) })
 	switch {
 	case ended:
 		if i >= 0 && l.calls[i].ended.IsZero() {
-			l.calls[i].ended = now
+			l.calls[i].ended = at
 		}
 		return nil
 	case i >= 0 && c.ID != "":
@@ -91,7 +92,7 @@ func (m *Model) ModCall(launch, poller string, c ModCall, ended bool) error {
 		log.For("core").Info("mod.call_dropped", "instance", inst.Title, "call", l.calls[drop].ID)
 		l.calls = slices.Delete(l.calls, drop, drop+1)
 	}
-	l.calls = append(l.calls, &reportedCall{ModCall: c, uses: uses, unquoted: unquoted(c.Command), poller: poller, began: now})
+	l.calls = append(l.calls, &reportedCall{ModCall: c, uses: uses, unquoted: unquoted(c.Command), poller: poller, began: at})
 	return nil
 }
 
@@ -149,10 +150,12 @@ func (m *Model) callsOf(launch string) []*reportedCall {
 // which of these it is (RouteAgent, RouteMain or RouteUnknown).
 //
 // A submission that names its Bash command (Submit.Caller) came from a call of
-// exactly that text which was running when its shell started (ranAt). When
-// every such call is one agent's, or all are the main conversation's, that is
-// who submitted; none, or calls of several, is RouteUnknown. It never falls
-// back to the argv then: that could only name an agent that did not submit it.
+// exactly that text which was running when its shell started (ranAt). The CLI
+// gives that as a time, not as an age, so how long the request waited doesn't
+// count. When every such call is one agent's, or all are the main
+// conversation's, that is who submitted; none, or calls of several, is
+// RouteUnknown. It never falls back to the argv then: that could only name an
+// agent that did not submit it.
 //
 // One without falls to attribution, and spend is the call it used, whose use
 // the caller spends once the job is saved; a match by text spends none.
@@ -162,7 +165,7 @@ func (m *Model) submitter(launch string, s sched.Submit, now time.Time) (agent s
 		found = m.attribution(launch, s.Argv)
 		spend = found
 	} else {
-		start := now.Round(0).Add(-time.Duration(s.Caller.AgeMS) * time.Millisecond)
+		start := time.UnixMilli(s.Caller.StartedMS)
 		for _, c := range m.callsOf(launch) {
 			if c.Command != s.Caller.Command || c.forgotten(now) || !c.ranAt(start) {
 				continue

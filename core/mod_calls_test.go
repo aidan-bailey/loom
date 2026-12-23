@@ -25,10 +25,13 @@ func callModel(t *testing.T) *Model {
 	return m
 }
 
+// wallNow is a report's time as Loop.ModCall takes it.
+func wallNow() time.Time { return time.Now().Round(0) }
+
 // reportCall has L1's mod report c starting.
 func reportCall(t *testing.T, m *Model, c ModCall) {
 	t.Helper()
-	require.NoError(t, m.ModCall("L1", "p", c, false))
+	require.NoError(t, m.ModCall("L1", "p", c, false, wallNow()))
 }
 
 // submitFromL1 submits argv from launch L1 and returns the job's agent.
@@ -133,7 +136,7 @@ func TestSubmit_TheJobViewCarriesTheAgent(t *testing.T) {
 func TestModCall_AnEndedCallMatchesNothing(t *testing.T) {
 	m := callModel(t)
 	reportCall(t, m, ModCall{ID: "c1", Agent: "a1", Command: "loom job submit -- true"})
-	require.NoError(t, m.ModCall("L1", "p", ModCall{ID: "c1"}, true))
+	require.NoError(t, m.ModCall("L1", "p", ModCall{ID: "c1"}, true, wallNow()))
 	assert.Equal(t, "", submitFromL1(t, m, "true"))
 }
 
@@ -179,8 +182,8 @@ func TestModCall_AnEndedLinkForgetsItsCalls(t *testing.T) {
 func TestModCall_RefusesAnUnknownLaunchAndASupersededPoller(t *testing.T) {
 	m := callModel(t)
 	c := ModCall{ID: "c1", Agent: "a1", Command: "loom job submit -- true"}
-	assert.ErrorIs(t, m.ModCall("L9", "p", c, false), ErrModUnknownLaunch)
-	assert.ErrorIs(t, m.ModCall("L1", "old", c, false), ErrModSuperseded)
+	assert.ErrorIs(t, m.ModCall("L9", "p", c, false, wallNow()), ErrModUnknownLaunch)
+	assert.ErrorIs(t, m.ModCall("L1", "old", c, false, wallNow()), ErrModSuperseded)
 	assert.Equal(t, "", submitFromL1(t, m, "true"), "a refused report records nothing")
 }
 
@@ -197,7 +200,7 @@ func reportRan(t *testing.T, m *Model, now time.Time, c ranCall) {
 	t.Helper()
 	reportCall(t, m, c.ModCall)
 	if c.ended > 0 {
-		require.NoError(t, m.ModCall("L1", "p", c.ModCall, true))
+		require.NoError(t, m.ModCall("L1", "p", c.ModCall, true, wallNow()))
 	}
 	calls := m.mods[m.instByLaunch("L1")].calls
 	require.NotEmpty(t, calls)
@@ -227,7 +230,7 @@ func calledJob(t *testing.T, text string, age time.Duration, argv ...string) sch
 	sub := wqJob(t, argv...)
 	sub.Launch = "L1"
 	if text != "" {
-		sub.Caller = &sched.Caller{Command: text, AgeMS: age.Milliseconds()}
+		sub.Caller = &sched.Caller{Command: text, StartedMS: time.Now().Add(-age).UnixMilli()}
 	}
 	return sub
 }
@@ -296,7 +299,7 @@ func TestSubmit_ATextSpendsNoUseOfItsCall(t *testing.T) {
 // either side, and for an hour after it ended.
 func TestSubmitter_ACallCountsForAShellThatStartedWhileItRan(t *testing.T) {
 	const text = "loom job run -- true"
-	now := time.Now()
+	now := time.Now().Truncate(time.Millisecond) // a shell's start has no finer part
 	cases := []struct {
 		name         string
 		began, ended time.Duration // before now
@@ -318,7 +321,10 @@ func TestSubmitter_ACallCountsForAShellThatStartedWhileItRan(t *testing.T) {
 			m := callModel(t)
 			reportRan(t, m, now, ranCall{ModCall{ID: "c1", Agent: "a1", Command: text}, c.began, c.ended})
 
-			agent, route, spend := m.submitter("L1", calledJob(t, text, c.age, "true"), now)
+			sub := calledJob(t, text, 0, "true")
+			sub.Caller.StartedMS = now.Add(-c.age).UnixMilli()
+
+			agent, route, spend := m.submitter("L1", sub, now)
 
 			assert.Nil(t, spend)
 			if c.want {
@@ -330,6 +336,78 @@ func TestSubmitter_ACallCountsForAShellThatStartedWhileItRan(t *testing.T) {
 			}
 		})
 	}
+}
+
+// However long a submission waited for the model's loop, it is matched by when
+// its shell started. A background call has ended by then: another agent's with
+// the same text, still in flight, must not become the only one that fits.
+func TestSubmitter_AWaitForTheLoopChangesNothing(t *testing.T) {
+	const text = "loom job submit -d gate -- true"
+	background := ranCall{ModCall{ID: "c1", Agent: "a1", Command: text}, 350 * time.Millisecond, 250 * time.Millisecond}
+	inFlight := ranCall{ModCall{ID: "c2", Agent: "a2", Command: text}, time.Minute, 0}
+	for _, c := range []struct {
+		name  string
+		calls []ranCall
+		agent string
+		route JobRoute
+	}{
+		{"another agent's equal call in flight", []ranCall{inFlight, background}, "", RouteUnknown},
+		{"no other call", []ranCall{background}, "a1", RouteAgent},
+	} {
+		for _, late := range []time.Duration{0, 3 * time.Second} {
+			t.Run(fmt.Sprintf("%s, %s late", c.name, late), func(t *testing.T) {
+				m := callModel(t)
+				now := time.Now()
+				for _, call := range c.calls {
+					reportRan(t, m, now, call)
+				}
+				sub := calledJob(t, text, 300*time.Millisecond, "true")
+
+				agent, route, _ := m.submitter("L1", sub, now.Add(late))
+
+				assert.Equal(t, c.agent, agent)
+				assert.Equal(t, c.route, route)
+			})
+		}
+	}
+}
+
+// A report that waits for the loop keeps the time it came, for a call's start
+// and for its end.
+func TestLoopModCall_AReportsTimeIsWhenItCame(t *testing.T) {
+	l := StartForTest(callModel(t))
+	t.Cleanup(l.Stop)
+	c := ModCall{ID: "c1", Agent: "a1", Command: "loom job run -- true"}
+	// whileBusy reports c while the loop is busy, and returns when the loop
+	// was free again.
+	whileBusy := func(ended bool) time.Time {
+		busy, free, reporting, done := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan error, 1)
+		go l.do(func(*Model) {
+			close(busy)
+			<-free
+		})
+		<-busy
+		go func() {
+			close(reporting)
+			done <- l.ModCall("L1", "p", c, ended)
+		}()
+		<-reporting
+		time.Sleep(200 * time.Millisecond)
+		freed := wallNow()
+		close(free)
+		require.NoError(t, <-done)
+		return freed
+	}
+
+	begunBy := whileBusy(false)
+	endedBy := whileBusy(true)
+
+	call := get(l, func(m *Model) reportedCall { return *m.mods[m.instByLaunch("L1")].calls[0] })
+	assert.True(t, call.began.Before(begunBy), "began %s, and the loop was free from %s", call.began, begunBy)
+	assert.True(t, call.ended.Before(endedBy), "ended %s, and the loop was free from %s", call.ended, endedBy)
+	assert.True(t, call.ended.After(begunBy))
+	assert.True(t, call.began == call.began.Round(0), "a monotonic reading in %s", call.began)
+	assert.True(t, call.ended == call.ended.Round(0), "a monotonic reading in %s", call.ended)
 }
 
 // With no text the argv is compared with the calls in flight, as before, and
@@ -365,7 +443,7 @@ func TestModCall_AnEndIsRecordedOnce(t *testing.T) {
 	ended := call.ended
 
 	reportCall(t, m, c)
-	require.NoError(t, m.ModCall("L1", "p", c, true))
+	require.NoError(t, m.ModCall("L1", "p", c, true, wallNow()))
 
 	require.Len(t, m.mods[m.instByLaunch("L1")].calls, 1)
 	assert.Equal(t, ended, call.ended)
@@ -419,13 +497,14 @@ func TestModCall_AnEndedCallIsForgottenAfterAnHour(t *testing.T) {
 	assert.Equal(t, []string{"kept", "running"}, callIDs(m))
 }
 
-// The host may sleep between a call and its submission: the shell's age counts
-// the sleep and Go's monotonic clock doesn't, so the times a call keeps carry
-// none, and are compared by the wall clock.
+// The host may sleep between a call and its submission: a shell's start is a
+// wall-clock time and Go's monotonic clock doesn't count the sleep, so the times
+// a call keeps carry none, and are compared by the wall clock
+// (TestLoopModCall_AReportsTimeIsWhenItCame has those of a report).
 func TestModCall_ItsTimesAreTheWallClocks(t *testing.T) {
 	m := callModel(t)
 	reportCall(t, m, ModCall{ID: "c1", Agent: "a1", Command: "loom job run -- true"})
-	require.NoError(t, m.ModCall("L1", "p", ModCall{ID: "c1"}, true))
+	require.NoError(t, m.ModCall("L1", "p", ModCall{ID: "c1"}, true, wallNow()))
 	reportCall(t, m, ModCall{ID: "c2", Agent: "a1", Command: "loom job run -- true"})
 	require.NoError(t, m.ModHello("L1", ModHello{Mod: 1, Poller: "p2", Agents: true}))
 
@@ -450,7 +529,7 @@ func TestModHello_ANewModuleEndsTheOldOnesCalls(t *testing.T) {
 	// from is the agent of a shell that starts so long after the hello.
 	from := func(t *testing.T, m *Model, after time.Duration) string {
 		t.Helper()
-		agent, _, _ := m.submitter("L1", calledJob(t, text, 0, "true"), time.Now().Add(after))
+		agent, _, _ := m.submitter("L1", calledJob(t, text, -after, "true"), time.Now().Add(after))
 		return agent
 	}
 
@@ -461,7 +540,7 @@ func TestModHello_ANewModuleEndsTheOldOnesCalls(t *testing.T) {
 		assert.Equal(t, "a1", from(t, m, 0), "the shell from before it")
 		assert.Empty(t, from(t, m, 10*time.Second), "one from after it")
 
-		require.NoError(t, m.ModCall("L1", "p2", ModCall{ID: "c2", Agent: "a2", Command: text}, false))
+		require.NoError(t, m.ModCall("L1", "p2", ModCall{ID: "c2", Agent: "a2", Command: text}, false, wallNow()))
 		assert.Equal(t, "a2", from(t, m, 10*time.Second), "is the new call's alone")
 	})
 	t.Run("ended before the reload", func(t *testing.T) {
@@ -487,7 +566,7 @@ func TestModHello_ANewModuleEndsTheOldOnesCalls(t *testing.T) {
 			withMod(t)
 			m := wqModel(t)
 			modInst(t, m, "owner")
-			require.NoError(t, m.ModCall("L1", by.poller, c, false))
+			require.NoError(t, m.ModCall("L1", by.poller, c, false, wallNow()))
 			hello(t, m, "p2")
 			assert.Equal(t, "a1", from(t, m, 0))
 			assert.Equal(t, by.want, from(t, m, 10*time.Second))
@@ -505,7 +584,7 @@ func TestModCall_AnEmptyIDNamesNoCall(t *testing.T) {
 	named := ModCall{ID: "c1", Agent: "a2", Command: second.Command}
 	end := func(t *testing.T, m *Model, c ModCall) {
 		t.Helper()
-		require.NoError(t, m.ModCall("L1", "p", c, true))
+		require.NoError(t, m.ModCall("L1", "p", c, true, wallNow()))
 	}
 	// running is whether each call L1's link holds is in flight, oldest first.
 	running := func(m *Model) []bool {

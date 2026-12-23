@@ -632,7 +632,7 @@ func newJobRunCmd() *cobra.Command {
 			defer stop()
 			c.SetContext(ctx)
 			err = withDaemon(c, func(d *client) error {
-				id, _, err := d.submitJob(f.sentNow(sub))
+				id, _, err := d.submitJob(sub)
 				switch {
 				case errors.Is(err, context.Canceled):
 					return &ExitError{

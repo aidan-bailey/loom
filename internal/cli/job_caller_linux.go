@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aidan-bailey/loom/sched"
 )
@@ -52,11 +53,11 @@ func callerOf(proc string, self int, claude string) *sched.Caller {
 			return nil // loom in the shell's place: its arguments are loom's own
 		}
 		command, ok := callerIn(lastArg(proc, pid))
-		age := ageMS(proc, started)
-		if !ok || age < 0 || len(command) > sched.MaxCallerBytes {
+		at, known := wallMS(proc, started)
+		if !ok || !known || len(command) > sched.MaxCallerBytes {
 			return nil
 		}
-		return &sched.Caller{Command: command, AgeMS: age}
+		return &sched.Caller{Command: command, StartedMS: at}
 	}
 	return nil
 }
@@ -92,20 +93,24 @@ func lastArg(proc string, pid int) string {
 	return args[len(args)-1]
 }
 
-// ageMS is how long ago started was, in milliseconds; -1 when the host doesn't
-// say how long it has been up, or says less than that.
-func ageMS(proc string, started int64) int64 {
+// wallMS is started, in clockTicks since the host did, on the wall clock, in
+// Unix milliseconds; false when the host doesn't say how long it has been up, or
+// says less than that. Both counts take in the time the host slept. The time is
+// fixed here, so nothing the command waits for later moves it.
+func wallMS(proc string, started int64) (int64, bool) {
 	b, err := os.ReadFile(filepath.Join(proc, "uptime"))
+	now := time.Now().UnixMilli()
 	if err != nil {
-		return -1
+		return 0, false
 	}
 	up, _, _ := strings.Cut(string(b), " ")
 	seconds, err := strconv.ParseFloat(up, 64)
 	if err != nil {
-		return -1
+		return 0, false
 	}
 	// Both are whole hundredths of a second, which a float only comes near.
-	return max(-1, (int64(seconds*clockTicks+0.5)-started)*(1000/clockTicks))
+	age := (int64(seconds*clockTicks+0.5) - started) * (1000 / clockTicks)
+	return now - age, age >= 0
 }
 
 // callerIn is the word after the shell script's own `eval`, unquoted; "" and

@@ -225,16 +225,28 @@ func TestCallerOf(t *testing.T) {
 		p.process(self, up, "loom", 99950, "loom", "job", "submit", "--", "true && eval 'nor this'"+claudeTail)
 		return p
 	}
-	found := &sched.Caller{Command: command, AgeMS: 2340} // up 1000.50 s, started at 998.16 s
+	// found asserts that callerOf reads the command from p, and the shell's
+	// start on the wall clock: the host has been up 1000.50 s, the time it
+	// slept included, and the shell started at 998.16 s of that.
+	found := func(t *testing.T, p fakeProc, msg string) {
+		t.Helper()
+		before := time.Now().UnixMilli()
+		got := callerOf(p.dir, self, "40")
+		after := time.Now().UnixMilli()
+		require.NotNil(t, got, msg)
+		assert.Equal(t, command, got.Command, msg)
+		assert.GreaterOrEqual(t, got.StartedMS, before-2340, msg)
+		assert.LessOrEqual(t, got.StartedMS, after-2340, msg)
+	}
 
 	for _, between := range []int{0, 1, 9} {
-		assert.Equal(t, found, callerOf(tree(t, between).dir, self, "40"), "the shell is %d levels up", between+1)
+		found(t, tree(t, between), fmt.Sprintf("the shell is %d levels up", between+1))
 	}
 
 	t.Run("a name with spaces and parentheses", func(t *testing.T) {
 		p := tree(t, 1)
 		p.process(shell+1, shell, "a) S 1 (b c", 99900, "x")
-		assert.Equal(t, found, callerOf(p.dir, self, "40"))
+		found(t, p, "")
 	})
 	for _, pid := range []string{"", "x", "0", "-40", "40 ", "41", "100"} {
 		assert.Nil(t, callerOf(tree(t, 1).dir, self, pid), "CLAUDE_PID=%q", pid)
@@ -429,8 +441,8 @@ func TestJobSubmit_TheResultGoesToTheAgentWhoseBashCommandItWas(t *testing.T) {
 		end := reported(t, a, command)
 		wait := shells.start(t, command)
 		end()
-		// Another agent runs the same command later: only the shell's age says
-		// whose this one is, which core takes to within 2 s.
+		// Another agent runs the same command later: only the shell's start
+		// says whose this one is, which core takes to within 2 s.
 		time.Sleep(3 * time.Second)
 		end = reported(t, b, command)
 		require.NoError(t, os.WriteFile(filepath.Join(shells.dir, "go"), nil, 0o600))
@@ -451,8 +463,8 @@ func TestJobSubmit_TheResultGoesToTheAgentWhoseBashCommandItWas(t *testing.T) {
 			waits = append(waits, slow.start(t, command(verb)))
 			end()
 		}
-		// As above, but the shell's age is read now and sent after the other
-		// agent's call began: sent as it was read, it would name that one.
+		// As above, but the shell's start is read now and sent after the other
+		// agent's call began, which a start counted from then would name.
 		time.Sleep(3 * time.Second)
 		for _, verb := range verbs {
 			defer reported(t, b, command(verb))()

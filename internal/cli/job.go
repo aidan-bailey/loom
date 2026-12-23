@@ -78,8 +78,6 @@ type claimFlags struct {
 	locks         []string
 	local, remote bool
 	env           []string
-
-	callerRead time.Time // when submission read the Bash command it runs in, on the wall clock
 }
 
 // add registers the flags on c.
@@ -169,7 +167,6 @@ func (f *claimFlags) submission(c *cobra.Command, args []string, notify bool, ta
 	if !c.Flags().Changed("desc") {
 		desc = defaultDescription(args)
 	}
-	f.callerRead = time.Now().Round(0)
 	return sched.Submit{
 		Argv: slices.Clone(args), Cwd: cwd, Env: os.Environ(), Description: desc, Claim: claim,
 		Notify: notify && !inFlow(), Tail: tail, Launch: os.Getenv(claudemod.EnvLaunch), After: sched.JobID(f.after),
@@ -177,20 +174,6 @@ func (f *claimFlags) submission(c *cobra.Command, args []string, notify bool, ta
 		Placement: placement, RemoteEnv: slices.Clone(f.env),
 		Caller: bashCaller(), NoMessages: inFlow(),
 	}, nil
-}
-
-// sentNow is sub, which submission made, with its caller's age as it is now.
-// The Bash command is read before the join, while its shell surely runs, and a
-// join can take longer than the daemon lets a shell's start be off. The wait is
-// the wall clock's, as the host's uptime counts it: Go's monotonic clock stands
-// still while the host sleeps.
-func (f *claimFlags) sentNow(sub sched.Submit) sched.Submit {
-	if sub.Caller != nil {
-		aged := *sub.Caller
-		aged.AgeMS += max(0, time.Since(f.callerRead).Milliseconds()) // a clock can be set back
-		sub.Caller = &aged
-	}
-	return sub
 }
 
 // inFlow reports whether this process descends from a flow run's agent or
@@ -286,7 +269,7 @@ func newJobSubmitCmd() *cobra.Command {
 				return err
 			}
 			return withDaemon(c, func(d *client) error {
-				id, route, err := d.submitJob(f.sentNow(sub))
+				id, route, err := d.submitJob(sub)
 				var lost *lostAfterSend
 				if errors.As(err, &lost) {
 					return fmt.Errorf("%w; the job may be queued (loom job list shows it)", err)

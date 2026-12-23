@@ -421,8 +421,8 @@ const MaxCallerBytes = 256 << 10
 // the calls the session's loom mod reported, to tell which agent submitted,
 // and keeps it nowhere: not in a record, a log or a worker's offer.
 type Caller struct {
-	Command string `json:"command"` // the Bash command, as Claude gave it to its shell
-	AgeMS   int64  `json:"age_ms"`  // how long ago that shell started
+	Command   string `json:"command"`    // the Bash command, as Claude gave it to its shell
+	StartedMS int64  `json:"started_ms"` // when that shell started, on the wall clock, in Unix milliseconds
 }
 
 // Submit is what a client sends to queue a job.
@@ -548,8 +548,8 @@ func checkCaller(c *Caller) error {
 		return nil
 	case len(c.Command) > MaxCallerBytes:
 		return fmt.Errorf("the caller's command is %d bytes: at most %d", len(c.Command), MaxCallerBytes)
-	case c.AgeMS < 0:
-		return fmt.Errorf("the caller's age is %d ms: it must not be negative", c.AgeMS)
+	case c.StartedMS <= 0:
+		return fmt.Errorf("the caller's shell started at %d ms: it must be positive", c.StartedMS)
 	}
 	return nil
 }
