@@ -257,6 +257,37 @@ func TestQueueLadder_AKernelOOMKillRequeues(t *testing.T) {
 	}
 }
 
+// A requeue's kill takes the shim with the command, so nothing says how the
+// attempt ended: it still teaches its command's belief the memory it reached,
+// as a floor, and the next attempt claims at least that.
+func TestQueueLadder_ARequeuedAttemptTeachesItsFloor(t *testing.T) {
+	for _, giveBack := range []bool{false, true} {
+		t.Run(fmt.Sprintf("give-back %v", giveBack), func(t *testing.T) {
+			l := newWQLadder(t, 64, 1)
+			id := l.ids[0]
+			rec := l.rec(t, id)
+			sig := sched.NewSignature("/src/x/.git", ".", rec.Argv)
+			l.m.queue.beliefs.Ensure(sig, time.Now())
+			rec.Signature = sig.ID()
+			rec.Sources = sched.ClaimSources{CPUs: sched.SourceDefault, Memory: sched.SourceDefault, IO: sched.SourceDefault}
+			l.write(t, id, map[string]string{"memory.current": fmt.Sprint(int64(10<<30) + 268435456)}) // a working set of 10 GB
+			wqPass(t, l.m)
+			require.Equal(t, int64(10*kbPerGB), l.rec(t, id).PeakRSSKB)
+
+			l.rec(t, id).Requeue, l.rec(t, id).GivingBack = "memory ran short (1.0 GB free)", giveBack
+			require.NoError(t, sched.SignalGroup(l.rec(t, id).PID, syscall.SIGKILL))
+			wqWait(t, "the requeue", func() bool { wqPass(t, l.m); return l.rec(t, id).Attempt == 1 })
+
+			runs := l.m.queue.beliefs.Find(sig.ID()).Runs
+			require.Len(t, runs, 1)
+			assert.Equal(t, int64(10*kbPerGB), runs[0].PeakKB)
+			assert.Equal(t, sched.OutcomeCancelled, runs[0].Outcome, "loom stopped it: no surprise to look into")
+			assert.False(t, runs[0].FullPeak(), "a floor: it raises a claim and never sets one alone")
+			assert.Equal(t, 12, l.rec(t, id).Claim.MemoryGB, "the next attempt claims the peak and its margin")
+		})
+	}
+}
+
 // A requeue asked for while the job was ending loses to the exit.json of
 // an end of its own: a job that finished before its kill landed is done,
 // never run again.

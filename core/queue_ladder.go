@@ -294,8 +294,10 @@ func (m *Model) requeueJob(i int, why string, now time.Time) {
 		m.finishJob(i, sched.Failed, now)
 		return
 	}
+	// Its kill took the shim before an exit.json, which settleGone reads as a
+	// lost job: that reason would keep the run from teaching (sched.RunOf).
 	floor := *rec
-	floor.State, floor.Ended = sched.Cancelled, now
+	floor.State, floor.Ended, floor.Failure = sched.Cancelled, now, ""
 	q.forgetRunning(rec.ID)
 	m.recordRun(floor, nil)
 	// A give-back requeue counts toward GaveBack, not MaxRequeues, makes
