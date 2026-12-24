@@ -409,13 +409,13 @@ func (m *Model) setSchedulerCaps(s config.SchedulerSettings) error {
 		return fmt.Errorf("config.json could not be read, so the caps were not saved: %w", err)
 	}
 	// The caps form never edits the agent block (smart scheduler spec §6),
-	// release_past_peaks (past-peak holds spec §8), the cgroup keys (cgroup
-	// spec §10), agent_jobs (flow in loom part 3a), borrow (memory
-	// borrowing spec §9) nor explore (exploration spec §5): keep the
-	// file's.
+	// release_past_peaks (past-peak holds spec §8), release_unused, the
+	// cgroup keys (cgroup spec §10), agent_jobs (flow in loom part 3a),
+	// borrow (memory borrowing spec §9) nor explore (exploration spec §5):
+	// keep the file's.
 	file := cfg.GetScheduler()
 	s.Agent, s.AgentJobs = file.Agent, file.AgentJobs
-	s.ReleasePastPeaks = file.ReleasePastPeaks
+	s.ReleasePastPeaks, s.ReleaseUnused = file.ReleasePastPeaks, file.ReleaseUnused
 	s.Contain, s.JobsCPUWeight = file.Contain, file.JobsCPUWeight
 	s.InteractiveReserveGB, s.CPUPressurePct, s.CPUOvercommit = file.InteractiveReserveGB, file.CPUPressurePct, file.CPUOvercommit
 	s.Borrow, s.Explore = file.Borrow, file.Explore

@@ -165,17 +165,19 @@ func TestJobQueue_AnAdoptedRunGetsNoProfile(t *testing.T) {
 	assert.Nil(t, b.Runs[0].Profile, "an adopted run's trace began partway through")
 }
 
-// The caps form never edits release_past_peaks: a caps edit keeps the
-// file's, as it keeps the agent block.
+// The caps form never edits release_past_peaks or release_unused: a caps
+// edit keeps the file's, as it keeps the agent block.
 func TestJobQueue_ACapsEditKeepsTheReleaseSwitch(t *testing.T) {
 	m := wqModel(t)
-	wqConfig(t, m, `{"cpus": 4, "release_past_peaks": false, "contain": false, "jobs_cpu_weight": 30, "interactive_reserve_gb": 3, "cpu_pressure_pct": 40, "cpu_overcommit": 3, "agent_jobs": 8, "borrow": true, "explore": false}`)
+	wqConfig(t, m, `{"cpus": 4, "release_past_peaks": false, "release_unused": false, "contain": false, "jobs_cpu_weight": 30, "interactive_reserve_gb": 3, "cpu_pressure_pct": 40, "cpu_overcommit": 3, "agent_jobs": 8, "borrow": true, "explore": false}`)
 	require.NoError(t, m.setSchedulerCaps(config.SchedulerSettings{CPUs: 6}))
 	got := config.LoadConfigFrom(m.queue.cfgDir).GetScheduler()
 	require.NotNil(t, got.ReleasePastPeaks, "the switch is still in the file")
 	assert.False(t, *got.ReleasePastPeaks)
 	assert.Equal(t, 6, got.CPUs)
 	assert.False(t, m.queue.policy.ReleasePastPeaks, "and in effect")
+	require.NotNil(t, got.ReleaseUnused, "and release_unused")
+	assert.False(t, *got.ReleaseUnused)
 	require.NotNil(t, got.Contain, "the cgroup keys too (cgroup spec §10)")
 	assert.False(t, *got.Contain)
 	assert.Equal(t, 30, got.JobsCPUWeight)

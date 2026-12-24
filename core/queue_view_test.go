@@ -27,6 +27,7 @@ var qvPolicy = sched.Policy{
 	StarveAfter:      4 * time.Hour,
 	KeepFinished:     50,
 	ReleasePastPeaks: true,
+	ReleaseUnused:    true,
 	Contain:          true,
 	JobsCPUWeight:    50,
 	ReserveGB:        4,

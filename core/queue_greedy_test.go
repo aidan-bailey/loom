@@ -210,3 +210,59 @@ func TestQueueGreedy_NoUsualPeakForALadderedOrTwiceRequeuedJob(t *testing.T) {
 	assert.Zero(t, m.predictNew(requeued, now, expect)[0].ExcessKB, "and starts at it")
 	assert.Positive(t, m.predictNew(rec, now, expect)[0].ExcessKB)
 }
+
+// A running job's reservation shrinks towards what it has shown it uses
+// (sched.Shrink, whose tests hold the rule), so a sample lets in a job that
+// its claim held back.
+func TestQueueGreedy_AJobStartsInWhatARunningOneNeverUsed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		block string
+		want  sched.State
+	}{
+		"by default":   {`{"cpus": 8, "memory_gb": 14, "io_jobs": 2}`, sched.Running},
+		"switched off": {`{"cpus": 8, "memory_gb": 14, "io_jobs": 2, "release_unused": false}`, sched.Queued},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, a := wqGreedyModel(t)
+			wqConfig(t, m, tc.block)
+			m.queue.store.Jobs[m.queue.index(a)].Signature = "" // no run has measured its command
+			sub := wqJob(t, "sh", "-c", "sleep 30")
+			sub.Claim = sched.Claim{CPUs: 1, MemoryGB: 8}
+			id, _, err := m.submitJob(sub)
+			require.NoError(t, err)
+			require.Equal(t, sched.Queued, wqRecord(t, m, id).State, "job A has just started, and 12 + 8 GB of claims pass 14")
+
+			rec := &m.queue.store.Jobs[m.queue.index(a)]
+			rec.Started = time.Now().Add(-20 * time.Minute)
+			m.Deliver(queuePassResult{at: time.Now(), obs: []jobObs{{id: a, pid: rec.PID, cg: &sched.CgroupSample{WorkingKB: 1 << 20, CPU: time.Minute}}}})
+			assert.Equal(t, tc.want, wqRecord(t, m, id).State, "20 minutes in, job A has used 1 of its 12 GB: %q", m.queue.waiting[id])
+		})
+	}
+}
+
+// The shrink starts from the job's hold when it has one, and heeds what its
+// command's own runs usually reach.
+func TestQueueGreedy_WhatARunningJobShrinksFromAndTo(t *testing.T) {
+	expect := func(sched.Record) time.Duration { return time.Hour }
+	for name, tc := range map[string]struct {
+		set  func(m *Model, rec *sched.Record)
+		want int64
+	}{
+		"half its claim after 5 minutes": {func(*Model, *sched.Record) {}, 6 << 20},
+		"half its hold": {func(m *Model, rec *sched.Record) {
+			m.queue.holding[rec.ID] = sched.Need{CPUs: 1, MemoryGB: 4}
+		}, 2 << 20},
+		"no lower than its command's usual peak": {func(m *Model, rec *sched.Record) {
+			sig := sched.NewSignature("/repo", ".", []string{"measured"})
+			wqPeaks(m, sig, 8, 8, 8)
+			rec.Signature = sig.ID()
+		}, sched.WithMarginKB(8 << 20)},
+	} {
+		m, a := wqGreedyModel(t)
+		rec := m.queue.store.Jobs[m.queue.index(a)]
+		now := time.Now()
+		rec.Signature, rec.Started, rec.PeakRSSKB = "", now.Add(-5*time.Minute), 1<<20
+		tc.set(m, &rec)
+		assert.Equal(t, tc.want, m.predictRunning(rec, now, expect).At(now), name)
+	}
+}

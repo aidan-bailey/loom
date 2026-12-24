@@ -65,10 +65,11 @@ func (m *Model) greedyInputs(p sched.Policy, now time.Time) (sched.Greedy, bool)
 
 // predictRunning is a running job's prediction from now (cgroup spec §7.2):
 // a contained job whose command has curves follows them from its progress;
-// any other counts flat at its hold or claim until its expected end, usually
-// at its command's usual peak (withUsualPeak); and a job using more than
-// predicted counts flat at its use plus the margin, and one using less at
-// least that usually (usual plus one worst spec).
+// any other counts flat at its hold or claim, less what it has gone without
+// using (sched.Shrink), until its expected end, usually at its command's
+// usual peak (withUsualPeak); and a job using more than predicted counts
+// flat at its use plus the margin, and one using less at least that usually
+// (usual plus one worst spec).
 func (m *Model) predictRunning(rec sched.Record, now time.Time, expect func(sched.Record) time.Duration) sched.Prediction {
 	q := m.queue
 	if rec.Paused() {
@@ -88,15 +89,17 @@ func (m *Model) predictRunning(rec sched.Record, now time.Time, expect func(sche
 	}
 	var pred sched.Prediction
 	ok := false
-	if tr := q.traces[rec.ID]; rec.Cgroup != "" && !rec.Adopted && rec.Rung == "" && rec.Requeues < sched.MaxRequeues && tr != nil && len(tr.Points) > 0 {
-		pred, ok = sched.Predict(sched.CurvedRuns(q.beliefOf(rec.Signature)), tr.Points[len(tr.Points)-1].X, now)
+	tr, b := q.traces[rec.ID], q.beliefOf(rec.Signature)
+	if rec.Cgroup != "" && !rec.Adopted && rec.Rung == "" && rec.Requeues < sched.MaxRequeues && tr != nil && len(tr.Points) > 0 {
+		pred, ok = sched.Predict(sched.CurvedRuns(b), tr.Points[len(tr.Points)-1].X, now)
 	}
 	if !ok {
 		gb := rec.Claim.MemoryGB
 		if h, held := q.holding[rec.ID]; held {
 			gb = h.MemoryGB
 		}
-		pred = m.withUsualPeak(rec, sched.Flat(int64(gb)*kbPerGB, now, end))
+		kb := sched.Shrink(rec, b, tr, int64(gb)*kbPerGB, q.policy, now)
+		pred = m.withUsualPeak(rec, sched.Flat(kb, now, end))
 	}
 	if use := sched.WithMarginKB(q.usage[rec.ID].RSSKB); use > pred.At(now) {
 		pred = sched.Flat(use, now, later(end, pred.End()))
