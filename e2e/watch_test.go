@@ -55,10 +55,12 @@ func watchLoom(sb *devsandbox.Sandbox, argv ...string) (string, error) {
 	return watchLoomIn(sb, "", argv...)
 }
 
-// watchLoomIn is watchLoom run in dir ("" keeps the test's working directory).
+// watchLoomIn is watchLoom run in dir ("" for the toy repo, as sb.Cmd runs it).
 func watchLoomIn(sb *devsandbox.Sandbox, dir string, argv ...string) (string, error) {
 	c := sb.Cmd(argv...)
-	c.Dir = dir
+	if dir != "" {
+		c.Dir = dir
+	}
 	var out bytes.Buffer
 	c.Stdout, c.Stderr = &out, &out
 	if err := c.Start(); err != nil {
