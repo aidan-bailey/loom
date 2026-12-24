@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -210,6 +211,59 @@ func TestSettings_CloneCopiesTheSchedulerBlock(t *testing.T) {
 	assert.Nil(t, Settings{}.Clone().Scheduler, "an absent block stays absent")
 	noClaim := Settings{Scheduler: &SchedulerSettings{CPUs: 8}}.Clone()
 	assert.Nil(t, noClaim.Scheduler.DefaultClaim, "an absent default claim stays absent")
+}
+
+// fill gives every pointer in v, at any depth, a new value, every slice an
+// element and every map a table, so a copy that shares one of them shows.
+func fill(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		fill(v.Elem())
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		fill(v.Index(0))
+	case reflect.Map:
+		v.Set(reflect.MakeMap(v.Type()))
+	case reflect.Struct:
+		for i := range v.NumField() {
+			fill(v.Field(i))
+		}
+	}
+}
+
+// shared names the fields at which a and b, filled alike, hold the same
+// pointer, slice or map.
+func shared(path string, a, b reflect.Value) []string {
+	var out []string
+	switch a.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map:
+		if a.Pointer() == b.Pointer() {
+			return []string{path}
+		}
+		if a.Kind() == reflect.Pointer {
+			return shared(path, a.Elem(), b.Elem())
+		}
+		for i := 0; a.Kind() == reflect.Slice && i < a.Len(); i++ {
+			out = append(out, shared(path, a.Index(i), b.Index(i))...)
+		}
+	case reflect.Struct:
+		for i := range a.NumField() {
+			out = append(out, shared(path+"."+a.Type().Field(i).Name, a.Field(i), b.Field(i))...)
+		}
+	}
+	return out
+}
+
+// TestSettings_CloneCopiesEveryPointer: a clone holds what every pointer,
+// slice and map of the settings holds, at any depth, and shares none of
+// them, so a new field that Clone misses fails here.
+func TestSettings_CloneCopiesEveryPointer(t *testing.T) {
+	var s Settings
+	fill(reflect.ValueOf(&s).Elem())
+	c := s.Clone()
+	require.Equal(t, s, c, "every field is kept")
+	assert.Empty(t, shared("Settings", reflect.ValueOf(s), reflect.ValueOf(c)))
 }
 
 // TestSettings_FeedbackBlockRoundTripsAndClones: the "feedback" block loads

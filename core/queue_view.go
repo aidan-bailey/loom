@@ -230,35 +230,11 @@ func startFailed(state sched.State, failure string, exit *sched.Exit) bool {
 }
 
 // Clone is v with its own copy of everything a caller could edit in place:
-// the scheduler block's default claim, and each job's argv and exit.
+// the scheduler block, and each job's argv and exit.
 func (v QueueView) Clone() QueueView {
-	v.Settings = cloneSchedulerSettings(v.Settings)
+	v.Settings = v.Settings.Clone()
 	v.Jobs = cloneJobViews(v.Jobs)
 	return v
-}
-
-func cloneSchedulerSettings(s config.SchedulerSettings) config.SchedulerSettings {
-	if s.DefaultClaim != nil {
-		c := *s.DefaultClaim
-		s.DefaultClaim = &c
-	}
-	if s.ReleasePastPeaks != nil {
-		on := *s.ReleasePastPeaks
-		s.ReleasePastPeaks = &on
-	}
-	if s.Borrow != nil {
-		on := *s.Borrow
-		s.Borrow = &on
-	}
-	if s.Agent != nil {
-		a := *s.Agent
-		if a.Enabled != nil {
-			on := *a.Enabled
-			a.Enabled = &on
-		}
-		s.Agent = &a
-	}
-	return s
 }
 
 func cloneJobViews(jobs []JobView) []JobView {
@@ -346,7 +322,7 @@ func (m *Model) queueView() QueueView {
 	q := m.queue
 	v := QueueView{
 		Host:     q.host,
-		Settings: cloneSchedulerSettings(q.settings),
+		Settings: q.settings.Clone(),
 		Policy:   q.policy,
 		Paused:   q.paused,
 		Learning: q.learningOff(),

@@ -247,10 +247,12 @@ type ClaimSettings struct {
 	MemoryGB int `json:"memory_gb,omitempty"`
 }
 
-// clone deep-copies s: its default claim is its own.
-func (s SchedulerSettings) clone() SchedulerSettings {
+// Clone deep-copies s: its default claim, its agent block and every switch
+// are its own.
+func (s SchedulerSettings) Clone() SchedulerSettings {
 	out := s
 	out.DefaultClaim = clonePtr(s.DefaultClaim)
+	out.ReleasePastPeaks = clonePtr(s.ReleasePastPeaks)
 	out.Contain = clonePtr(s.Contain)
 	out.Borrow = clonePtr(s.Borrow)
 	out.Explore = clonePtr(s.Explore)
@@ -280,7 +282,7 @@ func (s Settings) Clone() Settings {
 	out.CacheTTL1h = clonePtr(s.CacheTTL1h)
 	out.Claude1MContext = clonePtr(s.Claude1MContext)
 	if s.Scheduler != nil {
-		block := s.Scheduler.clone()
+		block := s.Scheduler.Clone()
 		out.Scheduler = &block
 	}
 	if s.Feedback != nil {
@@ -373,7 +375,7 @@ func (s Settings) GetScheduler() SchedulerSettings {
 	if s.Scheduler == nil {
 		return SchedulerSettings{}
 	}
-	return s.Scheduler.clone()
+	return s.Scheduler.Clone()
 }
 
 // ClaudeTmpArchiveRoot returns ClaudeTmpArchiveDir with a leading ~
