@@ -244,7 +244,7 @@ func TestConfiner_Live_AReclaimItCannotMeetReturns(t *testing.T) {
 	defer cancel()
 	c, err := NewConfiner(ctx)
 	require.NoError(t, err)
-	defer c.Close()
+	t.Cleanup(c.Close) // after the thaw below: systemd keeps a scope killed frozen under a stopped slice
 	slice := fmt.Sprintf("loom_test%d_eagain.slice", os.Getpid())
 	unit := fmt.Sprintf("loom-test%d-job-3-1.scope", os.Getpid())
 	t.Cleanup(func() { removeTestSlice(t, slice) })
