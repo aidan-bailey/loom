@@ -478,7 +478,7 @@ func TestQueueLadder_ARequeuedJobIsNoStarvingHeadAtOnce(t *testing.T) {
 	m := wqLiveModel(t)
 	busy := wqSubmit(t, m, "sleep", "30") // 4 of the 14 cores
 	require.Equal(t, sched.Running, wqRecord(t, m, busy).State)
-	long := time.Now().Add(-25 * time.Minute)
+	long := time.Now().Add(-2 * m.queue.policy.StarveAfter)
 	rec := wqEnded(50, 0)
 	rec.State, rec.Exit, rec.Ended, rec.Notify = sched.Running, nil, time.Time{}, false
 	rec.Submitted, rec.Ready, rec.Started = long, long, long.Add(time.Minute)
@@ -491,7 +491,7 @@ func TestQueueLadder_ARequeuedJobIsNoStarvingHeadAtOnce(t *testing.T) {
 	small.Claim = sched.Claim{CPUs: 1, MemoryGB: 1}
 	id, _, err := m.submitJob(small)
 	require.NoError(t, err)
-	assert.Equal(t, sched.Running, wqRecord(t, m, id).State, "the requeued job has waited no 10m: %q", m.queue.waiting[id])
+	assert.Equal(t, sched.Running, wqRecord(t, m, id).State, "the requeued job has only begun to wait: %q", m.queue.waiting[id])
 }
 
 // requeueKept, requeueSet and requeueReset place every field of

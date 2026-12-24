@@ -1891,7 +1891,7 @@ The work queue admits jobs against caps on the host's cores, memory and I/O-heav
     "memory_gb": 24,
     "io_jobs": 2,
     "default_claim": { "cpus": 4, "memory_gb": 6 },
-    "starve_after_minutes": 10,
+    "starve_after_minutes": 240,
     "keep_finished": 50,
     "agent_jobs": 4,
     "release_past_peaks": true,
@@ -1915,7 +1915,7 @@ An absent or `0` field takes the host's default:
 | `io_jobs` | `2` | 1–64 |
 | `default_claim.cpus` | the lesser of `4` and `cpus` | 1 to `cpus` |
 | `default_claim.memory_gb` | the lesser of `6` and `memory_gb` | 1 to `memory_gb` |
-| `starve_after_minutes` | `10` | 1–1440 |
+| `starve_after_minutes` | `240` | 1–1440: how long the first job in line waits before nothing else starts ahead of it. A lower value starts a large job sooner and makes all the others wait longer, since the host stands partly idle until it fits |
 | `keep_finished` | `50` | 1–10000: how many of the newest finished jobs are kept. Beside them stay the finished jobs that a waiting, running or kept job comes after (up to 20 back), and those whose message is still on its way |
 | `agent_jobs` | `4` | 1–16: how many agent jobs (`loom flow agent`) of one account run at once; they claim nothing and are admitted apart from the caps |
 | `release_past_peaks` | `true` | `true` or `false`: let a running job reserve less than its claim once its own past runs show its peaks are behind it ([Holds](#the-work-queue)) |

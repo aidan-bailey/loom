@@ -24,7 +24,7 @@ const qvBlock = `{"cpus": 8, "memory_gb": 16, "io_jobs": 2, "default_claim": {"c
 var qvPolicy = sched.Policy{
 	Caps:             sched.Caps{CPUs: 8, MemoryGB: 16, IOJobs: 2},
 	DefaultClaim:     sched.Claim{CPUs: 2, MemoryGB: 4},
-	StarveAfter:      10 * time.Minute,
+	StarveAfter:      4 * time.Hour,
 	KeepFinished:     50,
 	ReleasePastPeaks: true,
 	Contain:          true,

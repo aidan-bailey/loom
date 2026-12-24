@@ -1228,8 +1228,8 @@ func TestJobQueue_ResetCancelsAllItsQueuedJobsBeforeAdmitting(t *testing.T) {
 		rec.Owner, rec.Claim, rec.Submitted = uint64(owner), claim, submitted
 		wqSeed(t, f.m, rec)
 	}
-	seed(2, a, sched.Claim{CPUs: 11, MemoryGB: 1}, time.Now().Add(-2*time.Hour)) // starved, and 4 + 11 > 14
-	seed(3, b, sched.Claim{CPUs: 1, MemoryGB: 1}, time.Now())                    // fits, but waits for job 2
+	seed(2, a, sched.Claim{CPUs: 11, MemoryGB: 1}, time.Now().Add(-2*f.m.queue.policy.StarveAfter)) // starved, and 4 + 11 > 14
+	seed(3, b, sched.Claim{CPUs: 1, MemoryGB: 1}, time.Now())                                       // fits, but waits for job 2
 	f.m.admitJobs()
 	require.Equal(t, sched.Queued, wqRecord(t, f.m, 3).State, "the setup: job 2 holds job 3 back")
 

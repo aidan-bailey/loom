@@ -88,7 +88,8 @@ func TestQueueGreedy_AJobNoEmptyQueueCouldTakeHoldsNoOneBack(t *testing.T) {
 	require.NoError(t, err)
 	rec := &m.queue.store.Jobs[m.queue.index(b)]
 	require.Equal(t, sched.Queued, rec.State)
-	rec.Submitted, rec.Ready = time.Now().Add(-11*time.Minute), time.Now().Add(-11*time.Minute)
+	starved := time.Now().Add(-m.queue.policy.StarveAfter - time.Minute)
+	rec.Submitted, rec.Ready = starved, starved
 
 	small := wqJob(t, "sh", "-c", "sleep 31")
 	small.Claim = sched.Claim{CPUs: 1, MemoryGB: 1}

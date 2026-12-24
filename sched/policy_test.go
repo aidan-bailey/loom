@@ -20,13 +20,13 @@ func policyHost(cores int, ramBytes uint64) Host {
 var policyFresco = policyHost(16, 30<<30+(1<<30)/5)
 
 // policyWant is the policy a host's defaults give: 2 I/O slots, a starvation
-// wait of 10 minutes, 50 finished jobs kept, holds that may fall, and the
-// caps and default claim given.
+// wait of 4 hours, 50 finished jobs kept, holds that may fall, and the caps
+// and default claim given.
 func policyWant(cpus, memoryGB, claimCPUs, claimMemoryGB int) Policy {
 	return Policy{
 		Caps:             Caps{CPUs: cpus, MemoryGB: memoryGB, IOJobs: 2},
 		DefaultClaim:     Claim{CPUs: claimCPUs, MemoryGB: claimMemoryGB},
-		StarveAfter:      10 * time.Minute,
+		StarveAfter:      4 * time.Hour,
 		KeepFinished:     50,
 		AgentJobs:        4,
 		ReleasePastPeaks: true,
@@ -72,7 +72,11 @@ func TestResolve_Explicit(t *testing.T) {
 				DefaultClaim:       &config.ClaimSettings{CPUs: 4, MemoryGB: 6},
 				StarveAfterMinutes: 10, KeepFinished: 50,
 			},
-			want: policyWant(14, 24, 4, 6),
+			want: func() Policy {
+				p := policyWant(14, 24, 4, 6)
+				p.StarveAfter = 10 * time.Minute
+				return p
+			}(),
 		},
 		{
 			name: "every field set",
