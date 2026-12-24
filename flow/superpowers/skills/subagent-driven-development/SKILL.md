@@ -169,8 +169,10 @@ and fix-round diffs need it.
   controller dispatched anyway — a full extra review seat per task.
 - If an earlier task parked a finding in the area this task touches, carry
   a pointer to that ledger entry in the dispatch.
-- Dispatch the implementer with `name: task-<N>-impl` and record that name in
-  the ledger — fix-loop rounds 1-3 resume it with SendMessage.
+- Give no dispatch a name: with agent teams on, a named agent loses its skills
+  and wakes only the main session. Ledger the implementer's agent ID from the
+  dispatch result (`Task <N>: implementer <ID>`) — fix-loop rounds 1-3 resume
+  this agent.
 - Never dispatch multiple implementation subagents in parallel (conflicts).
 
 Agent: `superpowers:implementer` (`agents/implementer.md`) carries the rest of
@@ -182,7 +184,7 @@ Implementer subagents report one of four statuses. Handle each appropriately:
 
 **DONE:** Generate the review package (`bash ${CLAUDE_SKILL_DIR}/scripts/review-package PLAN_FILE BASE HEAD` — it prints the unique file path it wrote; BASE is the commit you recorded before dispatching the implementer — never `HEAD~1`, which silently drops all but the last commit of a multi-commit task), then dispatch the task reviewer with the printed path.
 
-**Any other status** (DONE_WITH_CONCERNS, NEEDS_CONTEXT, BLOCKED): read
+**Any other status, or none** (DONE_WITH_CONCERNS, NEEDS_CONTEXT, BLOCKED): read
 [references/handling-reports.md](references/handling-reports.md) and follow
 it, every time you get one.
 

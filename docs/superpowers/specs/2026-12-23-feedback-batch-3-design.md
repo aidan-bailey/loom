@@ -1,6 +1,6 @@
 # Feedback batch 3: following a job, and keeping its result
 
-Epic ADEVT-1894, batch 3: ADEVT-1920, 1921, 1922 and 1923. Status: waiting for approval, with two choices marked below.
+Epic ADEVT-1894, batch 3: ADEVT-1920, 1921, 1922 and 1923. Status: approved 2026-12-23, with the two choices as written.
 
 ## Why
 
@@ -67,7 +67,7 @@ Measured on this host: 13 restarts in six weeks, each 1.3 to 4.9 s without a dae
 
 **Other ways.** *Use the flow commands' rejoin:* submits twice, as above. *Read the outcome from the job's folder without a daemon:* the file there isn't the outcome, since the daemon may requeue a job that was killed for memory.
 
-> **For you to decide (1):** after a crash, or a `loom serve stop` with no TUI open, nobody starts a daemon. I propose that a follower never does, so it waits out the 10 minutes and exits 125. Starting one could bring an old build back in the middle of an update.
+> **Decided (1), as proposed:** after a crash, or a `loom serve stop` with no TUI open, nobody starts a daemon. A follower never does either, so it waits out the 10 minutes and exits 125. Starting one could bring an old build back in the middle of an update.
 
 ## ADEVT-1921: a chain's jobs are kept, and its message names them
 
@@ -121,7 +121,7 @@ Jobs kept by rules 2 and 3 don't count against the 50, and go when their reason 
 - When `jobs.json` could not be loaded, the list is empty and says nothing about any job. The commands then give that reason instead.
 - `loom flow wait` and the gates now say `there is no job 99` for an ID never issued, where two tests hold them to `the queue no longer knows job 99`.
 
-> **For you to decide (2):** keep these results, or change only the text? I propose to keep them: the better text stops a wrong conclusion, but the agent still has to run the job again. The cost is that logs stay on disk for hours instead of about half an hour, readable by you alone as today. Raising `keep_finished` instead needs no code, but every kept record is sent to every client each time the queue changes, about 570 KB a time at 300.
+> **Decided (2), as proposed:** the results are kept, instead of changing only the text. The better text stops a wrong conclusion, but the agent would still have to run the job again. The cost is that logs stay on disk for hours instead of about half an hour, readable by you alone as today. Raising `keep_finished` instead needs no code, but every kept record is sent to every client each time the queue changes, about 570 KB a time at 300.
 
 ## ADEVT-1923: the last line, and `--mem 4G`
 

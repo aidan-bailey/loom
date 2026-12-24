@@ -14,7 +14,9 @@ superpowers:subagent-driven-development end to end on that plan: its setup,
 workspace and ledger, its pre-flight scan, its task loop, its fix loop and
 its final review. Dispatch its implementers and reviewers yourself, per that
 skill's Model Selection; the workspace and ledger live on disk, so nothing
-is lost to the extra layer.
+is lost to the extra layer. Give none of them a name: with agent teams on, a
+named agent's end never reaches you, and you would sleep until someone
+messages you.
 
 Your final message must carry the "Rulings I made" and "Deferred minors"
 lists verbatim, as that skill's finish requires. Those lists are how the

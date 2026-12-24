@@ -10,18 +10,61 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// rejoinFor bounds how long the run engine and `loom flow run wait` try to
-// join a daemon they lost, from the outage's first failure (flow in loom
-// part 3b, planning amendment 8); rejoinFirst is the first pause, doubled
-// to rejoinMax.
+// rejoinFor bounds how long the run engine, `loom flow run wait` and a job's
+// follower (reach) try to get back a daemon they lost, from the outage's
+// first failure (flow in loom part 3b, planning amendment 8); rejoinFirst is
+// the first pause, doubled to rejoinMax.
 var (
 	rejoinFor   = 10 * time.Minute
 	rejoinFirst = 2 * time.Second
 	rejoinMax   = 30 * time.Second
 )
 
-// outOfReachError is rejoin's error when it stopped trying: the daemon has
-// been out of reach for away, err its last loss or failed join.
+// outage is one loss of the daemon: since when it has been out of reach, and
+// how long to wait before the next try. The flow commands' rejoin and the
+// job follower's reach share it.
+type outage struct {
+	since time.Time     // its first failure; zero before one
+	wait  time.Duration // the next pause, doubled up to rejoinMax
+	back  time.Time     // when reach last reached the daemon again
+}
+
+// next is how long to wait before the next try after the failure cause, cut
+// at what is left. Once the outage has lasted bound (0: none), or deadline
+// (zero: none) has come, it is an *outOfReachError.
+func (o *outage) next(bound time.Duration, deadline time.Time, cause error) (time.Duration, error) {
+	now := time.Now()
+	left := time.Duration(1<<63 - 1)
+	if !deadline.IsZero() {
+		left = deadline.Sub(now)
+	}
+	if bound > 0 {
+		if now.Sub(o.since) >= bound {
+			return 0, &outOfReachError{away: bound, err: cause}
+		}
+		left = min(left, o.since.Add(bound).Sub(now))
+	}
+	if left <= 0 {
+		return 0, &outOfReachError{away: now.Sub(o.since).Round(100 * time.Millisecond), err: cause}
+	}
+	pause := min(o.wait, left)
+	o.wait = min(o.wait*2, rejoinMax)
+	return pause, nil
+}
+
+// sleep waits for d, or until ctx ends (its error).
+func sleep(ctx context.Context, d time.Duration) error {
+	select {
+	case <-time.After(d):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// outOfReachError is rejoin's and reach's error when they stopped trying:
+// the daemon has been out of reach for away, err its last loss or failed
+// join.
 type outOfReachError struct {
 	away time.Duration
 	err  error
@@ -68,20 +111,19 @@ const (
 // rejoin runs fn on a client (withDaemon), joining again with backoff while
 // the daemon can't be reached or is lost mid-call, as a restart to deploy a
 // build does, and says each loss through say. It stops trying at deadline
-// (zero: none) or once one outage has lasted outage (0: none), with an
+// (zero: none) or once one outage has lasted bound (0: none), with an
 // *outOfReachError; an interrupt stops it at once. A join refused because
 // the daemon is newer stops it at once: with reexecOnUpgrade it first
 // carries on under the daemon's build (reexecInto, carrying deadline), and
 // says why when it can't; returning, it is a *daemonUpgradedError. fn must
 // be safe to run again: it reads what it acts on before acting, and writes
 // its answer only at its end.
-func rejoin(c *cobra.Command, deadline time.Time, outage time.Duration, upgrade onUpgrade, say func(string), fn func(d *client) error) error {
+func rejoin(c *cobra.Command, deadline time.Time, bound time.Duration, upgrade onUpgrade, say func(string), fn func(d *client) error) error {
 	ctx := c.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	wait := rejoinFirst
-	var since time.Time // the outage's first failure
+	o := outage{wait: rejoinFirst}
 	for {
 		var lost error
 		err := withDaemon(c, func(d *client) error {
@@ -105,31 +147,17 @@ func rejoin(c *cobra.Command, deadline time.Time, outage time.Duration, upgrade 
 			}
 			return &daemonUpgradedError{err: cause}
 		}
-		now := time.Now()
-		if since.IsZero() || lost != nil { // a loss after a join begins an outage
-			since = now
+		if o.since.IsZero() || lost != nil { // a loss after a join begins an outage
+			o.since = time.Now()
 		}
-		left := time.Duration(1<<63 - 1)
-		if !deadline.IsZero() {
-			left = deadline.Sub(now)
+		pause, err := o.next(bound, deadline, cause)
+		if err != nil {
+			return err
 		}
-		if outage > 0 {
-			if now.Sub(since) >= outage {
-				return &outOfReachError{away: outage, err: cause}
-			}
-			left = min(left, since.Add(outage).Sub(now))
-		}
-		if left <= 0 {
-			return &outOfReachError{away: now.Sub(since).Round(100 * time.Millisecond), err: cause}
-		}
-		pause := min(wait, left)
 		say(fmt.Sprintf("lost the loom daemon (%v); joining again in %v", cause, pause))
-		select {
-		case <-time.After(pause):
-		case <-ctx.Done():
-			return ctx.Err()
+		if err := sleep(ctx, pause); err != nil {
+			return err
 		}
-		wait = min(wait*2, rejoinMax)
 	}
 }
 

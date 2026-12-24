@@ -1,6 +1,6 @@
 # Feedback batch 4: who gets woken by a result
 
-**Status:** waiting for approval, with one choice marked below. **Items:** ADEVT-1924 (a job's result reaches the wrong conversation), ADEVT-1925 (a delegated controller sleeps), ADEVT-1926 (a subagent sleeps through its job). **Builds on:** batch 3 (`2026-12-23-feedback-batch-3-design.md`), which changes the same follower and the same last lines.
+**Status:** approved 2026-12-23, with the one choice as written. **Items:** ADEVT-1924 (a job's result reaches the wrong conversation), ADEVT-1925 (a delegated controller sleeps), ADEVT-1926 (a subagent sleeps through its job). **Builds on:** batch 3 (`2026-12-23-feedback-batch-3-design.md`), which changes the same follower and the same last lines.
 
 ## Why
 
@@ -113,7 +113,7 @@ What the main session loses: the agent list shows an ID and the agent's type ins
 
 **Other ways.** *Name them in the main session only:* two contradicting rules in one skill, and those implementers stay without their skills. *A name and the ID:* the name itself does the harm.
 
-> **For you to decide (1):** may the readable names go from the main session's runs too? I propose yes. No unnamed implementer has run under a main session on this host yet, so that half rests on Claude Code's documentation and on other agent types.
+> **Decided (1), as proposed:** the readable names go from the main session's runs too. No unnamed implementer has run under a main session on this host yet, so that half rests on Claude Code's documentation and on other agent types.
 
 ## ADEVT-1926: waiting that always works
 

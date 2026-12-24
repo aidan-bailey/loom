@@ -8,10 +8,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/log"
+	"github.com/aidan-bailey/loom/sched"
+	"github.com/aidan-bailey/loom/session/claudemod"
 )
 
 // LogPath is globalDir's daemon log, which a client's errors point at.
@@ -27,11 +31,11 @@ func CrashLogPath(globalDir string) string {
 
 // spawn starts `loom serve` (this executable) for globalDir detached
 // (detach), so it outlives the terminal and the client that started it,
-// with no stdio and this process's environment, from which it resolves the
-// same global dir. It starts in the global dir, never the client's working
-// directory, which it would otherwise keep for its whole life (a worktree
-// removed later, a disk unmounted). It returns a channel that receives the
-// daemon's exit. A test seam: tests serve in process instead.
+// with no stdio and this process's environment less clientMarks, from which it
+// resolves the same global dir. It starts in the global dir, never the client's
+// working directory, which it would otherwise keep for its whole life (a
+// worktree removed later, a disk unmounted). It returns a channel that receives
+// the daemon's exit. A test seam: tests serve in process instead.
 var spawn = func(globalDir string) (<-chan error, error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -42,8 +46,7 @@ var spawn = func(globalDir string) (<-chan error, error) {
 		return nil, fmt.Errorf("start the loom daemon: %w", err)
 	}
 	defer null.Close()
-	cmd := exec.Command(exe, "serve")
-	cmd.Dir = globalDir
+	cmd := serveCommand(exe, globalDir)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = null, null, null
 	detach(cmd)
 	if err := cmd.Start(); err != nil {
@@ -52,6 +55,26 @@ var spawn = func(globalDir string) (<-chan error, error) {
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	return exited, nil
+}
+
+// clientMarks are the variables that say which flow, job or session a client
+// belongs to. The daemon it starts serves every session and belongs to none:
+// left in, they would reach the sessions it starts, whose jobs would then pass
+// for a flow agent's and send no message.
+var clientMarks = []string{
+	flow.EnvAgent, flow.EnvRun, flow.EnvPlan, sched.EnvJob, sched.EnvJobCPUs, claudemod.EnvLaunch, claudemod.EnvSocket,
+}
+
+// serveCommand is the command spawn starts: exe's `serve` in globalDir, with
+// this process's environment less clientMarks.
+func serveCommand(exe, globalDir string) *exec.Cmd {
+	cmd := exec.Command(exe, "serve")
+	cmd.Dir = globalDir
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(clientMarks, name)
+	})
+	return cmd
 }
 
 // ErrNoDaemon: ConnectNoSpawn found no daemon holding the lock.

@@ -70,7 +70,8 @@ func checkPlatform(goos string) error {
 // claims, and the job it runs after.
 type claimFlags struct {
 	desc          string
-	cpus, mem     int
+	cpus          int
+	mem           string // as typed: parseGB reads it
 	io, exclusive bool
 	after         int64
 	noRequeue     bool
@@ -84,7 +85,7 @@ func (f *claimFlags) add(c *cobra.Command) {
 	fl := c.Flags()
 	fl.StringVarP(&f.desc, "desc", "d", "", "What the job is (default: the command line, cut to 60 characters)")
 	fl.IntVar(&f.cpus, "cpus", 0, "Cores to claim, at least 1 (default: the host's default claim)")
-	fl.IntVar(&f.mem, "mem", 0, "GB of memory to claim, at least 1 (default: the host's default claim)")
+	fl.StringVar(&f.mem, "mem", "", "`GB` of memory to claim, whole and at least 1, as 4 or 4G (default: the host's default claim)")
 	fl.BoolVar(&f.io, "io", false, "I/O-heavy: takes one of the host's I/O slots")
 	fl.BoolVar(&f.exclusive, "exclusive", false, "Claim every cap, for a benchmark (not with --cpus, --mem or --io)")
 	fl.Int64Var(&f.after, "after", 0, "Run after job N ends done: held until then, and cancelled if it ends any other way")
@@ -96,27 +97,47 @@ func (f *claimFlags) add(c *cobra.Command) {
 }
 
 // claim is the claim the flags ask for. The daemon applies the default claim
-// to a 0 and holds every other bound, so an explicit 0 is the one value the
-// wire cannot carry: it is refused here, with the daemon's wording.
+// to a 0 and holds every other bound, so an explicit 0 is the one number the
+// wire cannot carry: it is refused here, that of --cpus with the daemon's
+// wording.
 func (f *claimFlags) claim(c *cobra.Command) (sched.Claim, error) {
-	for _, o := range []struct {
-		flag string
-		n    int
-	}{
-		{"cpus", f.cpus},
-		{"mem", f.mem},
-	} {
-		if c.Flags().Changed(o.flag) && o.n < 1 {
-			return sched.Claim{}, fmt.Errorf("--%s is %d: it must be at least 1", o.flag, o.n)
+	if c.Flags().Changed("cpus") && f.cpus < 1 {
+		return sched.Claim{}, fmt.Errorf("--cpus is %d: it must be at least 1", f.cpus)
+	}
+	gb := 0
+	if c.Flags().Changed("mem") {
+		var err error
+		if gb, err = parseGB(f.mem); err != nil {
+			return sched.Claim{}, err
 		}
 	}
-	return sched.Claim{CPUs: f.cpus, MemoryGB: f.mem, IO: f.io, Exclusive: f.exclusive}, nil
+	return sched.Claim{CPUs: f.cpus, MemoryGB: gb, IO: f.io, Exclusive: f.exclusive}, nil
+}
+
+// parseGB is a --mem as typed: whole GB, at least 1, in decimal, alone or with
+// G, GB or GiB in any case.
+func parseGB(s string) (int, error) {
+	number := strings.ToLower(s)
+	for _, unit := range []string{"gib", "gb", "g"} {
+		if n, ok := strings.CutSuffix(number, unit); ok {
+			number = n
+			break
+		}
+	}
+	gb, err := strconv.Atoi(number)
+	if err != nil || gb < 1 {
+		return 0, fmt.Errorf("--mem is %q: it must be whole GB, at least 1, as 4 or 4G", s)
+	}
+	return gb, nil
 }
 
 // submission is the job the command line asks for: args (everything after
 // --) as the argv, with the shell it runs in: its working directory, its
-// whole environment and the launch it belongs to ($LOOM_LAUNCH, which the
-// daemon resolves to the owning session). The daemon checks every bound.
+// whole environment, the launch it belongs to ($LOOM_LAUNCH, which the daemon
+// resolves to the owning session) and the Bash command of Claude's it runs in
+// (bashCaller), by which the daemon tells which agent submits. A flow's job
+// takes no messages (inFlow), whatever notify says. The daemon checks every
+// bound.
 func (f *claimFlags) submission(c *cobra.Command, args []string, notify bool, tail int) (sched.Submit, error) {
 	if len(args) == 0 || c.ArgsLenAtDash() != 0 {
 		return sched.Submit{}, fmt.Errorf("put the command after --, as in: loom job %s -d \"<what>\" -- <cmd> [args…]", c.Name())
@@ -148,10 +169,19 @@ func (f *claimFlags) submission(c *cobra.Command, args []string, notify bool, ta
 	}
 	return sched.Submit{
 		Argv: slices.Clone(args), Cwd: cwd, Env: os.Environ(), Description: desc, Claim: claim,
-		Notify: notify, Tail: tail, Launch: os.Getenv(claudemod.EnvLaunch), After: sched.JobID(f.after),
+		Notify: notify && !inFlow(), Tail: tail, Launch: os.Getenv(claudemod.EnvLaunch), After: sched.JobID(f.after),
 		NoRequeue: f.noRequeue, Locks: slices.Clone(f.locks),
 		Placement: placement, RemoteEnv: slices.Clone(f.env),
+		Caller: bashCaller(), NoMessages: inFlow(),
 	}, nil
+}
+
+// inFlow reports whether this process descends from a flow run's agent or
+// engine: LOOM_FLOW_AGENT or LOOM_FLOW_RUN is set and not empty. No message can
+// wake such a process, and one sent for its job would start a turn in the
+// session's main conversation, which has no use for it.
+func inFlow() bool {
+	return os.Getenv(envAgentRole) != "" || os.Getenv(envFlowRun) != ""
 }
 
 // locksIgnored reports whether the daemon dropped the locks sub asked for:
@@ -227,7 +257,8 @@ func newJobSubmitCmd() *cobra.Command {
 		Use:   "submit [flags] -- CMD [ARGS…]",
 		Short: "Queue a command and return at once; a message brings the result",
 		Long: "Queues the command with the daemon and returns as soon as it is queued or started. When it ends, " +
-			"the daemon sends the result to the session this command runs in (unless --no-notify).",
+			"the daemon sends the result to the agent that submitted it (unless --no-notify). The last line says whether it can, " +
+			"and else how to follow the job.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
@@ -238,7 +269,7 @@ func newJobSubmitCmd() *cobra.Command {
 				return err
 			}
 			return withDaemon(c, func(d *client) error {
-				id, err := d.submitJob(sub)
+				id, route, err := d.submitJob(sub)
 				var lost *lostAfterSend
 				if errors.As(err, &lost) {
 					return fmt.Errorf("%w; the job may be queued (loom job list shows it)", err)
@@ -259,7 +290,7 @@ func newJobSubmitCmd() *cobra.Command {
 				out := c.OutOrStdout()
 				d.printPlacement(out, v)
 				d.printSizing(out, id)
-				if line := resultRoute(sub, v); line != "" {
+				if line := resultRoute(sub, v, route, !noNotify); line != "" {
 					fmt.Fprintln(out, line)
 				}
 				return nil
@@ -267,30 +298,30 @@ func newJobSubmitCmd() *cobra.Command {
 		},
 	}
 	f.add(cmd)
-	cmd.Flags().IntVar(&tail, "tail", defaultTail, "Lines of output the result message carries, 0–200")
+	cmd.Flags().IntVar(&tail, "tail", defaultTail, "Lines of output the result message carries, 0–200, within the output's last 4,000 bytes (loom job logs prints more)")
 	cmd.Flags().BoolVar(&noNotify, "no-notify", false, "Send no message when the job ends")
 	return cmd
 }
 
 // submitJob makes the SubmitJob request and waits for its Reply: the new
-// job's ID, or the daemon's refusal. The warning an unknown launch earns
-// rides the Reply and goes to errOut.
-func (d *client) submitJob(sub sched.Submit) (sched.JobID, error) {
+// job's ID and where its result goes, or the daemon's refusal. The warning an
+// unknown launch earns rides the Reply and goes to errOut.
+func (d *client) submitJob(sub sched.Submit) (sched.JobID, core.JobRoute, error) {
 	gone := d.Err() != nil // a daemon already lost is sent nothing
 	d.SubmitJob(sub, sessionReq)
 	reply, err := d.awaitReply(sessionReq)
 	switch {
 	case err != nil && !gone && d.Err() != nil:
-		return 0, &lostAfterSend{err: err}
+		return 0, "", &lostAfterSend{err: err}
 	case err != nil:
-		return 0, err
+		return 0, "", err
 	case reply.Err != nil:
-		return 0, reply.Err
+		return 0, "", reply.Err
 	}
 	if reply.Notice != nil {
 		fmt.Fprintf(d.errOut, "loom: %v\n", reply.Notice)
 	}
-	return reply.Job, nil
+	return reply.Job, reply.Route, nil
 }
 
 // lostAfterSend is submitJob's error when the daemon was lost after the
@@ -323,7 +354,7 @@ func (d *client) awaitJob(id sched.JobID) (core.JobView, error) {
 	return v, nil
 }
 
-// printPlacement writes the line `submit` ends with: where a queued job
+// printPlacement writes the line `submit` starts with: where a queued job
 // stands, what a held job runs after, how a job that has already ended
 // ended, or that it started.
 func (d *client) printPlacement(out io.Writer, v core.JobView) {
@@ -346,20 +377,43 @@ func (d *client) printPlacement(out io.Writer, v core.JobView) {
 	fmt.Fprintln(out)
 }
 
-// resultRoute says where a submitted job's result will go (subagent job
-// results spec §5.5): to the subagent that submitted it, to the session, or,
-// from a plain shell, nowhere. "" when the submit asked for no message, or
-// its launch is unknown (the daemon's warning says so).
-func resultRoute(sub sched.Submit, v core.JobView) string {
+// resultRoute is the last line of `submit`: who will hear of the job, by its
+// ID, so that several submissions' lines can be told apart, and how to follow
+// it when nobody is sure to. An agent often keeps only that line, so all it has
+// to do stands in it. route is the daemon's answer, and decides alone: the view
+// can name an agent that the session's mod can't send to. A daemon from before
+// routes gives "", and only then the view's agent says whose the result is.
+// asked is false with --no-notify, which gets no line, and so does a launch the
+// daemon doesn't serve: its warning says that no message comes.
+func resultRoute(sub sched.Submit, v core.JobView, route core.JobRoute, asked bool) string {
 	switch {
 	case sub.Launch == "":
 		return fmt.Sprintf("no session to notify: follow it with loom job wait %d", v.ID)
-	case !sub.Notify || v.Owner == 0:
+	case !asked:
 		return ""
-	case v.Agent != "":
-		return fmt.Sprintf("its result comes back to this subagent (%s)", core.ShortAgent(v.Agent))
+	case sub.NoMessages || route == core.RouteNone:
+		return fmt.Sprintf("no message comes to this agent: follow job %d before you finish, with %s", v.ID, waitInTurn(v.ID))
+	case v.Owner == 0:
+		return ""
+	case route == core.RouteNoMod:
+		return fmt.Sprintf("no message can come now: this session's loom mod isn't connected; follow job %d with %s", v.ID, waitInTurn(v.ID))
+	case route == core.RouteUnknown:
+		return fmt.Sprintf("job %d's result comes to this session's main conversation: loom can't tell which agent submitted it, "+
+			"so a subagent follows it with %s", v.ID, waitInTurn(v.ID))
+	case route == core.RouteMain || v.Agent == "":
+		return fmt.Sprintf("job %d's result comes to this session", v.ID)
 	}
-	return "its result comes to this session"
+	line := fmt.Sprintf("job %d's result comes back to this subagent (%s)", v.ID, core.ShortAgent(v.Agent))
+	if route == core.RouteAgent {
+		line += ": stay in your turn until then, with " + waitInTurn(v.ID)
+	}
+	return line
+}
+
+// waitInTurn is the command that follows job id within one Bash call of a
+// subagent's, which Claude Code moves to the background after 180 s.
+func waitInTurn(id sched.JobID) string {
+	return fmt.Sprintf("loom job wait %d --for 170", id)
 }
 
 // jobOf is job id among q's jobs.
@@ -456,7 +510,8 @@ func newJobCancelCmd() *cobra.Command {
 		Use:   "cancel ID",
 		Short: "Cancel a queued or running job",
 		Long: "A queued job is cancelled at once. A running job's processes get SIGTERM, and SIGKILL ten seconds later " +
-			"if they are still there; the job ends as cancelled either way.",
+			"if they are still there; the job ends as cancelled either way.\n\n" +
+			"Jobs held after the cancelled one (--after) are cancelled with it. The ID can be any session's job, so cancel only your own.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := beginJob(c); err != nil {
@@ -488,7 +543,7 @@ type ExitError struct {
 func (e *ExitError) Error() string { return e.Msg }
 
 // exitNotRun is the exit code of a follower whose job was lost, could not
-// start or was cancelled, or that can't go on (it lost the daemon, found it did
-// not know the job or never heard of it, or could not read the output), and of
-// `run` when it submitted nothing: it saw no exit of the job's own.
+// start or was cancelled, or that can't go on (the daemon stayed away, did
+// not know the job or never reported it, or the output could not be read),
+// and of `run` when it submitted nothing: it saw no exit of the job's own.
 const exitNotRun = 125

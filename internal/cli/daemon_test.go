@@ -182,6 +182,9 @@ func awaitJobShims(jobsDir string) {
 			if !d.IsDir() {
 				continue
 			}
+			if _, err := os.Stat(filepath.Join(dir, sched.ResultFile)); err == nil {
+				continue // it has ended and left the list, and its exit.json was deleted
+			}
 			if _, err := os.Stat(filepath.Join(dir, sched.ExitFile)); err != nil {
 				pending = true
 			} else if up, _ := sched.Probe(dir); up {

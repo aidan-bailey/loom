@@ -13,9 +13,10 @@ const maxErrors = 3
 
 // Observe folds the work-queue jobs a tick saw into the active entry's runs
 // and returns the new queue. A finished run is recorded the first tick it is
-// seen finished, because the work queue keeps only its last finished jobs; a
-// run whose job is not there is a failed run (fail closed); a timed-out run
-// ends failed whatever its job says. Only the active entry is looked at.
+// seen finished, because the job leaves the work queue's list once enough
+// others have ended, and jobs holds none of the results kept after that; a run
+// whose job is not there is a failed run (fail closed); a timed-out run ends
+// failed whatever its job says. Only the active entry is looked at.
 // Observe does no I/O and changes nothing it is given.
 func Observe(q Queue, jobs map[int64]JobObs, now time.Time) Queue {
 	q = q.Clone()
