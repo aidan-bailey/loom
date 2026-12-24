@@ -18,6 +18,7 @@ import (
 	"github.com/aidan-bailey/loom/internal/daemon"
 	"github.com/aidan-bailey/loom/internal/devsandbox"
 	internalexec "github.com/aidan-bailey/loom/internal/exec"
+	"github.com/aidan-bailey/loom/session"
 	"github.com/aidan-bailey/loom/session/claudetmp"
 	"github.com/aidan-bailey/loom/session/tmux"
 	"github.com/stretchr/testify/assert"
@@ -153,6 +154,33 @@ func TestE2E_Safety_PauseAndResumeKeepUncommittedWork(t *testing.T) {
 	assert.Empty(t, strings.TrimSpace(gitOut(t, sb.RepoDir(), "stash", "list")), "nothing was stashed")
 }
 
+// launchTmpDir is the temp dir the first launch of the session titled
+// title named for its agent: its TMPDIR, which must be a directory that
+// exists, one folder under the sandbox's temp root, with loom's marker
+// naming the same one. "" where there is no /proc to read the agent's
+// environment from.
+func launchTmpDir(t *testing.T, sb *devsandbox.Sandbox, title string) string {
+	t.Helper()
+	if exeOf(os.Getpid()) == "" {
+		return ""
+	}
+	// Only the two variables are compared: a failed assertion over the whole
+	// environment would print the developer's shell into the log.
+	var dir, marker string
+	for _, kv := range environOf(t, agentPID(t, sb, title)) {
+		if v, ok := strings.CutPrefix(kv, "TMPDIR="); ok {
+			dir = v
+		}
+		if v, ok := strings.CutPrefix(kv, session.EnvSessionTmp+"="); ok {
+			marker = v
+		}
+	}
+	require.Equal(t, filepath.Join(sb.GlobalDir(), "tmp"), filepath.Dir(dir), "the launch named a temp dir of the session's own in TMPDIR")
+	require.DirExists(t, dir)
+	require.Equal(t, dir, marker, "loom's marker names the same dir")
+	return dir
+}
+
 // claudeScratch points the daemon's Claude temp root and main config dir at
 // throwaway dirs (the daemon inherits the test's environment through the
 // command that starts it) and returns the temp root.
@@ -211,13 +239,16 @@ func zipHolding(t *testing.T, dir, suffix string) string {
 
 // Nothing of the agent's own is lost across a pause, a resume and a kill:
 // the pause parks Claude's scratchpad in the workspace's archive and the
-// resume puts it back, and the kill archives the scratchpad for good and
-// snapshots the chats before the worktree goes.
+// resume puts it back, under the session's own temp dir, which its launch
+// names in CLAUDE_CODE_TMPDIR; and the kill archives the scratchpad for
+// good, snapshots the chats before the worktree goes, and removes that
+// temp dir.
 func TestE2E_Safety_ScratchpadAndChatsOutliveThePauseAndTheKill(t *testing.T) {
 	tmpRoot, configDir := claudeScratch(t)
 	sb := newSandbox(t, "")
 	newCLISession(t, sb, "keeper")
 	tree := worktreeOf(t, sb, "keeper")
+	launchTmp := launchTmpDir(t, sb, "keeper")
 	scratch, _ := seedClaudeDirs(t, tmpRoot, configDir, tree)
 	archive := filepath.Join(sb.WorkspaceConfigDir(), "archive")
 
@@ -228,16 +259,30 @@ func TestE2E_Safety_ScratchpadAndChatsOutliveThePauseAndTheKill(t *testing.T) {
 	zipHolding(t, filepath.Join(archive, "chats"), "e2e-session.jsonl")
 
 	sessionCLI(t, sb, "resume", "keeper")
-	got, err := os.ReadFile(scratch)
-	require.NoError(t, err, "the resume restored the scratchpad before the agent launched")
+	rel, err := filepath.Rel(filepath.Dir(tmpRoot), scratch)
+	require.NoError(t, err)
+	restored, err := filepath.Glob(filepath.Join(sb.GlobalDir(), "tmp", "*", rel))
+	require.NoError(t, err)
+	require.Len(t, restored, 1, "the resume restored the scratchpad under the session's own temp dir")
+	got, err := os.ReadFile(restored[0])
+	require.NoError(t, err)
 	assert.Equal(t, "the plan\n", string(got))
+	_, err = os.Stat(scratch)
+	assert.True(t, os.IsNotExist(err), "and not under the daemon's root, where the relaunched agent no longer looks")
+	sessionTmp := strings.TrimSuffix(restored[0], string(filepath.Separator)+rel)
+	require.Equal(t, filepath.Join(sb.GlobalDir(), "tmp"), filepath.Dir(sessionTmp), "precondition: the session's temp dir is one folder under the root")
+	if launchTmp != "" {
+		assert.Equal(t, launchTmp, sessionTmp, "the dir the session's first launch named")
+	}
 
 	sessionCLI(t, sb, "kill", "keeper", "-y")
 	assert.Empty(t, worktreesOf(t, sb.WorkspaceConfigDir(), "keeper"), "the kill removed the worktree")
 	zipHolding(t, filepath.Join(archive, "claude-tmp"), "scratchpad/plan.md")
-	_, err = os.Stat(scratch)
-	assert.True(t, os.IsNotExist(err), "the kill archived the scratchpad")
 	zipHolding(t, filepath.Join(archive, "chats"), "e2e-session.jsonl")
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(sessionTmp)
+		return os.IsNotExist(err)
+	}, uiTimeout, 100*time.Millisecond, "the kill archived the scratchpad and removed the session's temp dir %s", sessionTmp)
 }
 
 // tmuxServerPID is the pid of the sandbox's tmux server.

@@ -245,6 +245,20 @@ func TestInstanceEnv_ClaudeConfigDirComesLast(t *testing.T) {
 	)
 }
 
+// TestInstanceEnv_TheTmpDirComesBeforeTheConfigDir: every program gets its
+// temp dir, Claude its own variable too, and CLAUDE_CONFIG_DIR stays last.
+func TestInstanceEnv_TheTmpDirComesBeforeTheConfigDir(t *testing.T) {
+	env := InstanceEnv(LaunchEnv{Program: "claude", TmpDir: "/d", ClaudeConfigDir: "/acct"})
+	require.NotEmpty(t, env)
+	assert.Equal(t, "CLAUDE_CONFIG_DIR=/acct", env[len(env)-1])
+	assert.Contains(t, env, "TMPDIR=/d")
+	assert.Contains(t, env, "LOOM_SESSION_TMP=/d")
+	assert.Contains(t, env, "CLAUDE_CODE_TMPDIR=/d")
+
+	assert.Equal(t, []string{"TMPDIR=/d", "LOOM_SESSION_TMP=/d"},
+		InstanceEnv(LaunchEnv{Program: "aider", TmpDir: "/d"}))
+}
+
 func TestBuildResumeCommand(t *testing.T) {
 	const id = "8c634184-0fe5-4b62-b437-8f364eeeefcc"
 	transcript := filepath.Join(t.TempDir(), id+".jsonl")

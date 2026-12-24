@@ -97,6 +97,42 @@ func TestRoot_SkipsRelativeValues(t *testing.T) {
 	assert.Equal(t, evalSymlinks(t, filepath.Join(base, uid)), root, "a relative value is not Claude's base: skip to the next")
 }
 
+// TestRootIn: a session launched with its own temp dir keeps Claude's root
+// beneath it, wherever this process's environment points.
+func TestRootIn(t *testing.T) {
+	uid := fmt.Sprintf("claude-%d", os.Getuid())
+	base := t.TempDir()
+	t.Setenv(EnvTmpDir, t.TempDir()) // this process's own root is elsewhere
+
+	root, ok := RootIn(base)
+	assert.False(t, ok, "no root there yet")
+	assert.Equal(t, filepath.Join(base, uid), root, "unresolved, for a restore to create")
+
+	real := filepath.Join(t.TempDir(), "real")
+	require.NoError(t, os.Mkdir(real, 0o700))
+	require.NoError(t, os.Symlink(real, filepath.Join(base, uid)))
+	root, ok = RootIn(base)
+	assert.True(t, ok)
+	assert.Equal(t, evalSymlinks(t, real), root, "symlinks resolved, as Root resolves its own")
+
+	file := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(file, uid), nil, 0o600))
+	_, ok = RootIn(file)
+	assert.False(t, ok, "a file is no root")
+
+	t.Setenv(EnvTmpDir, base)
+	own, ok := Root()
+	assert.True(t, ok)
+	assert.Equal(t, root, own, "Root is RootIn of the base the environment names")
+}
+
+func TestIsLeftover(t *testing.T) {
+	assert.True(t, IsLeftover(".loom-trash-123-456"))
+	assert.True(t, IsLeftover(".loom-restore-789"))
+	assert.False(t, IsLeftover("-home-u-repo"))
+	assert.False(t, IsLeftover("loom-trash-1"))
+}
+
 func TestRoot_ReportsAnAbsentRoot(t *testing.T) {
 	t.Setenv(EnvTmpDir, t.TempDir())
 	_, ok := Root()

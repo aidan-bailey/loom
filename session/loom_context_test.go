@@ -55,6 +55,21 @@ func TestWriteLoomContextFiles(t *testing.T) {
 	assert.NoError(t, WriteLoomContextFiles("", false))
 }
 
+// TestLoomContext_SaysWhereScratchGoes: every launch names a temp dir of the
+// session's own in TMPDIR, on disk, and a kill removes it. An agent told
+// only "a temp directory" spells /tmp, which a host may hold in RAM and
+// which nothing cleans.
+func TestLoomContext_SaysWhereScratchGoes(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, WriteLoomContextFiles(dir, false))
+	b, err := os.ReadFile(filepath.Join(dir, "claude-loom-context.md"))
+	require.NoError(t, err)
+
+	assert.Contains(t, string(b), "in the directory `$TMPDIR` names")
+	assert.Contains(t, string(b), "Don't spell a path under `/tmp`")
+	assert.NotContains(t, string(b), "in your scratchpad or a temp directory")
+}
+
 // The main session works in the checkout a raw merge would change, so its own
 // head sends it to the command, which checks before it moves the base.
 func TestLoomContext_TheMainSessionLandsRatherThanMerges(t *testing.T) {

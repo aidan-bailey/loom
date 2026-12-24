@@ -155,11 +155,20 @@ func Load(path string) (*State, error) {
 
 // Save writes st whole at path (a temp file renamed).
 func Save(path string, st *State) error {
-	b, err := json.MarshalIndent(st, "", "  ")
+	b, err := encode(st)
 	if err != nil {
 		return err
 	}
-	return config.AtomicWriteFile(path, append(b, '\n'), 0o600)
+	return config.AtomicWriteFile(path, b, 0o600)
+}
+
+// encode is st as Save writes it.
+func encode(st *State) ([]byte, error) {
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
 }
 
 // addFinding appends f and is its id, the one allocator: the next number

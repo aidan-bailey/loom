@@ -45,8 +45,10 @@ const MaxDirName = 200
 // in its daemon (loom serve, since stage 3B), so the root is the daemon's,
 // computed from the environment it was spawned with, while each agent's
 // Claude computes its own from the agent's (Session.Start's in package
-// tmux). When the two differ, Locate finds nothing and nothing is
-// archived. A client's root, and `loom debug`'s, are their own.
+// tmux). A launch that names the session's own temp dir puts that agent's
+// root under it (RootIn), and loom looks there too; for any other
+// difference, Locate finds nothing and nothing is archived. A client's
+// root, and `loom debug`'s, are their own.
 func Root() (string, bool) {
 	base := "/tmp"
 	for _, v := range []string{EnvTmpDir, "TMPDIR", "TMP", "TEMP"} {
@@ -55,6 +57,15 @@ func Root() (string, bool) {
 			break
 		}
 	}
+	return RootIn(base)
+}
+
+// RootIn returns Claude's temp root under base, <base>/claude-<uid>,
+// symlinks resolved, and whether it exists as a directory. When it does
+// not, the path returned is unresolved. A session loom launched with a temp
+// dir of its own (CLAUDE_CODE_TMPDIR in its tmux environment) keeps its
+// root under that dir, which this process's environment does not name.
+func RootIn(base string) (string, bool) {
 	root := filepath.Join(base, fmt.Sprintf("claude-%d", os.Getuid()))
 	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil {

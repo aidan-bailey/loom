@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aidan-bailey/loom/config"
 	"github.com/aidan-bailey/loom/session/claudetmp"
 	"github.com/aidan-bailey/loom/session/git"
 	"github.com/aidan-bailey/loom/session/tmux"
@@ -41,6 +42,51 @@ func claudeTempDir(t *testing.T, root, wt string) string {
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "sess-1", "scratchpad"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "sess-1", "scratchpad", "notes.md"), []byte("plan"), 0o600))
 	return dir
+}
+
+// sessionClaudeRoot is Claude's root under inst's own temp dir, where a
+// launch of inst tells Claude to keep its files (CLAUDE_CODE_TMPDIR).
+func sessionClaudeRoot(inst *Instance) string {
+	return filepath.Join(inst.sessionTmpDir(), claudeUID())
+}
+
+// sessionClaudeDir is where dir, a Claude temp dir under some root, is
+// under inst's own.
+func sessionClaudeDir(inst *Instance, dir string) string {
+	return filepath.Join(sessionClaudeRoot(inst), filepath.Base(dir))
+}
+
+// sessionTmpWith makes inst's temp dir as a launch would, with a scratch
+// file and Claude's temp dir for wt inside it, and returns the three.
+func sessionTmpWith(t *testing.T, inst *Instance, wt string) (tmp, scratch, claudeDir string) {
+	t.Helper()
+	tmp = inst.ensureSessionTmp()
+	require.NotEmpty(t, tmp)
+	scratch = filepath.Join(tmp, "build", "out.o")
+	require.NoError(t, os.MkdirAll(filepath.Dir(scratch), 0o700))
+	require.NoError(t, os.WriteFile(scratch, []byte("x"), 0o600))
+	require.NoError(t, os.MkdirAll(sessionClaudeRoot(inst), 0o700))
+	return tmp, scratch, claudeTempDir(t, sessionClaudeRoot(inst), wt)
+}
+
+// zipNotes is the scratchpad note of the temp dir zipPath holds.
+func zipNotes(t *testing.T, zipPath string) string {
+	t.Helper()
+	zr, err := zip.OpenReader(zipPath)
+	require.NoError(t, err)
+	defer zr.Close()
+	for _, f := range zr.File {
+		if strings.HasSuffix(f.Name, "sess-1/scratchpad/notes.md") {
+			rc, err := f.Open()
+			require.NoError(t, err)
+			defer rc.Close()
+			data, err := io.ReadAll(rc)
+			require.NoError(t, err)
+			return string(data)
+		}
+	}
+	t.Fatalf("%s holds no scratchpad note", zipPath)
+	return ""
 }
 
 // withConfigDir sets the instance's ConfigDir to the one its fixture
@@ -95,9 +141,10 @@ func TestPause_ArchivesClaudeTempAndResumeRestoresIt(t *testing.T) {
 
 	require.NoError(t, inst.Resume(nil))
 
-	data, err := os.ReadFile(filepath.Join(dir, "sess-1", "scratchpad", "notes.md"))
-	require.NoError(t, err, "Resume restores the scratchpad before the agent launches")
+	data, err := os.ReadFile(filepath.Join(sessionClaudeDir(inst, dir), "sess-1", "scratchpad", "notes.md"))
+	require.NoError(t, err, "Resume restores the scratchpad before the agent launches, under the root that launch names")
 	assert.Equal(t, "plan", string(data))
+	assert.NoDirExists(t, dir, "not under the daemon's own root, where the relaunched Claude no longer looks")
 	assert.Empty(t, archivedZips(t, inst), "a restored archive is deleted")
 }
 
@@ -109,12 +156,12 @@ func TestRelaunchInPlace_RestoresClaudeTemp(t *testing.T) {
 	withConfigDir(inst)
 	wt := inst.getGitWorktree().GetWorktreePath()
 	dir := claudeTempDir(t, root, wt)
-	archiveClaudeTemp(inst.ConfigDir, wt, "pause")
+	archiveClaudeTemp(inst.ConfigDir, wt, "", "pause")
 	require.NoDirExists(t, dir)
 
 	require.NoError(t, inst.Resume(nil))
 
-	assert.FileExists(t, filepath.Join(dir, "sess-1", "scratchpad", "notes.md"))
+	assert.FileExists(t, filepath.Join(sessionClaudeDir(inst, dir), "sess-1", "scratchpad", "notes.md"))
 	assert.Len(t, srv.launchArgs(), 1, "the agent was relaunched in place")
 }
 
@@ -159,7 +206,7 @@ func TestResume_RestoresClaudeTempBeforeTheAgentLaunches(t *testing.T) {
 		// A build from before Pause kept the worktree also removed it, so
 		// Resume rebuilds.
 		gitIn(t, gw.GetRepoPath(), "worktree", "remove", "--force", gw.GetWorktreePath())
-		seen := seeScratchpadBeforeLaunch(srv, filepath.Join(dir, "sess-1", "scratchpad", "notes.md"))
+		seen := seeScratchpadBeforeLaunch(srv, filepath.Join(sessionClaudeDir(inst, dir), "sess-1", "scratchpad", "notes.md"))
 
 		require.NoError(t, inst.Resume(nil))
 
@@ -174,9 +221,9 @@ func TestResume_RestoresClaudeTempBeforeTheAgentLaunches(t *testing.T) {
 		withConfigDir(inst)
 		wt := inst.getGitWorktree().GetWorktreePath()
 		dir := claudeTempDir(t, root, wt)
-		archiveClaudeTemp(inst.ConfigDir, wt, "pause")
+		archiveClaudeTemp(inst.ConfigDir, wt, "", "pause")
 		require.NoDirExists(t, dir)
-		seen := seeScratchpadBeforeLaunch(srv, filepath.Join(dir, "sess-1", "scratchpad", "notes.md"))
+		seen := seeScratchpadBeforeLaunch(srv, filepath.Join(sessionClaudeDir(inst, dir), "sess-1", "scratchpad", "notes.md"))
 
 		require.NoError(t, inst.Resume(nil))
 
@@ -201,10 +248,10 @@ func TestPause_ArchivesBeforeTheInstanceIsPaused(t *testing.T) {
 	var savesAtArchive []int
 	saves := 0
 	orig := archiveClaudeTempFn
-	archiveClaudeTempFn = func(configDir, worktreePath, reason string) {
+	archiveClaudeTempFn = func(configDir, worktreePath, tmpDir, reason string) {
 		statuses = append(statuses, inst.GetStatus())
 		savesAtArchive = append(savesAtArchive, saves)
-		orig(configDir, worktreePath, reason)
+		orig(configDir, worktreePath, tmpDir, reason)
 	}
 	t.Cleanup(func() { archiveClaudeTempFn = orig })
 
@@ -274,6 +321,358 @@ func TestKill_ArchivesClaudeTemp(t *testing.T) {
 	zips := archivedZips(t, inst)
 	require.Len(t, zips, 1)
 	assert.Equal(t, "kill", manifestOf(t, zips[0]).Reason)
+}
+
+// TestArchiveClaudeTemp_TakesBothRoots: a session launched before it had a
+// temp dir of its own left Claude's dir under the daemon's root, and its
+// next launch started another under its own. Both are archived; the live
+// one is the one a resume restores, and the older becomes a permanent
+// archive, never dropped.
+func TestArchiveClaudeTemp_TakesBothRoots(t *testing.T) {
+	shared := claudeRoot(t)
+	inst := newTestPausableInstance(t)
+	withConfigDir(inst)
+	wt := inst.getGitWorktree().GetWorktreePath()
+	old := claudeTempDir(t, shared, wt)
+	tmp, _, live := sessionTmpWith(t, inst, wt)
+	require.NoError(t, os.WriteFile(filepath.Join(live, "sess-1", "scratchpad", "notes.md"), []byte("newer"), 0o600))
+
+	archiveClaudeTemp(inst.ConfigDir, wt, tmp, "pause")
+
+	assert.NoDirExists(t, old)
+	assert.NoDirExists(t, live)
+	adir := claudetmp.ArchiveDir(inst.ConfigDir)
+	parked, ok := claudetmp.Parked(adir, wt, claudetmp.WorktreePrefixes(inst.ConfigDir))
+	require.True(t, ok, "one zip is parked for the resume")
+	assert.Equal(t, "newer", zipNotes(t, parked), "the session's live dir")
+	zips := archivedZips(t, inst)
+	require.Len(t, zips, 2, "and the older one is kept beside it")
+	for _, z := range zips {
+		if z != parked {
+			assert.Equal(t, "plan", zipNotes(t, z))
+		}
+	}
+}
+
+// otherSessionTmp makes the temp dir of another session name under the
+// root, holding a scratch file, and returns it, Claude's root inside it and
+// the file.
+func otherSessionTmp(t *testing.T, name string) (dir, claude, scratch string) {
+	t.Helper()
+	root := SessionTmpRoot()
+	require.NotEmpty(t, root)
+	dir, scratch = tmpDirUnder(t, root, name)
+	return dir, filepath.Join(dir, claudeUID()), scratch
+}
+
+// TestArchiveClaudeTemp_TakesTheDirUnderAnotherSessionsTmpDir: a session
+// recovered from its worktree is another record (its creation time is the
+// worktree's), so its temp dir is another, and its Claude's files are
+// still under the one it ran in. They are found by the worktree they are
+// named after and archived; nothing else of that dir is touched. A launch
+// whose own temp dir could not be made is told of none, and still looks.
+func TestArchiveClaudeTemp_TakesTheDirUnderAnotherSessionsTmpDir(t *testing.T) {
+	for _, tc := range []struct {
+		what   string
+		ownTmp bool
+	}{
+		{"a session with a temp dir of its own", true},
+		{"a session with none", false},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			t.Setenv(config.EnvGlobalDir, t.TempDir())
+			claudeRoot(t)
+			inst := newTestPausableInstance(t)
+			withConfigDir(inst)
+			wt := inst.getGitWorktree().GetWorktreePath()
+			_, oldClaude, scratch := otherSessionTmp(t, "0123456789ab")
+			stray := claudeTempDir(t, oldClaude, wt)
+			theirs := claudeTempDir(t, oldClaude, t.TempDir())
+			tmp := ""
+			if tc.ownTmp {
+				tmp = inst.ensureSessionTmp()
+				require.NotEmpty(t, tmp)
+			}
+
+			archiveClaudeTemp(inst.ConfigDir, wt, tmp, "kill")
+
+			assert.NoDirExists(t, stray)
+			zips := archivedZips(t, inst)
+			require.Len(t, zips, 1)
+			assert.Equal(t, "plan", zipNotes(t, zips[0]))
+			assert.DirExists(t, theirs, "another directory's files are not this session's")
+			assert.FileExists(t, scratch, "and nothing else of that dir is touched")
+		})
+	}
+}
+
+// TestAdoptClaudeTemp: a relaunch brings Claude's dir for its worktree in
+// from another session's temp dir, where the session ran before it was
+// recovered, so the relaunched Claude finds its files under the root it is
+// told. Only when there is no doubt: one such dir, and none under the
+// session's own root already.
+func TestAdoptClaudeTemp(t *testing.T) {
+	setup := func(t *testing.T) (inst *Instance, wt, tmp, oldClaude string) {
+		t.Setenv(config.EnvGlobalDir, t.TempDir())
+		claudeRoot(t)
+		inst = newTestPausableInstance(t)
+		withConfigDir(inst)
+		wt = inst.getGitWorktree().GetWorktreePath()
+		tmp = inst.ensureSessionTmp()
+		require.NotEmpty(t, tmp)
+		_, oldClaude, _ = otherSessionTmp(t, "0123456789ab")
+		return inst, wt, tmp, oldClaude
+	}
+	notes := func(dir string) string { return filepath.Join(dir, "sess-1", "scratchpad", "notes.md") }
+
+	t.Run("the one dir elsewhere moves in", func(t *testing.T) {
+		inst, wt, tmp, oldClaude := setup(t)
+		stray := claudeTempDir(t, oldClaude, wt)
+		theirs := claudeTempDir(t, oldClaude, t.TempDir())
+
+		adoptClaudeTemp(wt, tmp)
+
+		assert.FileExists(t, notes(sessionClaudeDir(inst, stray)))
+		assert.NoDirExists(t, stray)
+		assert.DirExists(t, theirs, "another directory's files stay")
+		info, err := os.Stat(sessionClaudeRoot(inst))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "Claude refuses a root others can read")
+	})
+	t.Run("a dir already under its own root wins", func(t *testing.T) {
+		inst, wt, tmp, oldClaude := setup(t)
+		stray := claudeTempDir(t, oldClaude, wt)
+		own := claudeTempDir(t, sessionClaudeRoot(inst), wt)
+		require.NoError(t, os.WriteFile(notes(own), []byte("live"), 0o600))
+
+		adoptClaudeTemp(wt, tmp)
+
+		got, err := os.ReadFile(notes(own))
+		require.NoError(t, err)
+		assert.Equal(t, "live", string(got))
+		assert.DirExists(t, stray, "left for the next archive")
+	})
+	t.Run("two dirs elsewhere are both left", func(t *testing.T) {
+		inst, wt, tmp, oldClaude := setup(t)
+		one := claudeTempDir(t, oldClaude, wt)
+		_, otherClaude, _ := otherSessionTmp(t, "ba9876543210")
+		two := claudeTempDir(t, otherClaude, wt)
+
+		adoptClaudeTemp(wt, tmp)
+
+		assert.DirExists(t, one)
+		assert.DirExists(t, two)
+		assert.NoDirExists(t, sessionClaudeDir(inst, one), "loom can't say which is the session's")
+	})
+	t.Run("a session with no temp dir adopts nothing", func(t *testing.T) {
+		_, wt, _, oldClaude := setup(t)
+		stray := claudeTempDir(t, oldClaude, wt)
+
+		adoptClaudeTemp(wt, "")
+
+		assert.DirExists(t, stray)
+	})
+}
+
+// TestRecoveryLaunch_AdoptsClaudesDirFromAnotherSessionsTmpDir: the
+// relaunch of a recovered session is where its Claude's files change dirs,
+// before the agent starts.
+func TestRecoveryLaunch_AdoptsClaudesDirFromAnotherSessionsTmpDir(t *testing.T) {
+	t.Setenv(config.EnvGlobalDir, t.TempDir())
+	claudeRoot(t)
+	inst, _ := newRunningOnFakeTmux(t)
+	withConfigDir(inst)
+	wt := inst.getGitWorktree().GetWorktreePath()
+	_, oldClaude, scratch := otherSessionTmp(t, "0123456789ab")
+	stray := claudeTempDir(t, oldClaude, wt)
+
+	_, _, err := inst.recoveryLaunch()
+
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(sessionClaudeDir(inst, stray), "sess-1", "scratchpad", "notes.md"))
+	assert.NoDirExists(t, stray)
+	assert.FileExists(t, scratch, "the rest of that dir is not this session's to move")
+}
+
+// TestKill_ATreeItLeavesKeepsTheTmpDir: a kill that leaves the worktree
+// leaves a session to recover, which reads Claude's files; they, and the
+// scratch beside them, are neither archived nor removed.
+func TestKill_ATreeItLeavesKeepsTheTmpDir(t *testing.T) {
+	claudeRoot(t)
+	f := newKillFixture(t)
+	_, scratch, live := sessionTmpWith(t, f.inst, f.wt)
+	f.commit(f.wt, "one.txt", "one\n")
+	f.nestRepository()
+
+	lines := f.killNotice()
+
+	require.Len(t, lines, 1)
+	_, left := git.ReadLeftMark(f.wt)
+	require.True(t, left, "precondition: the kill left the tree")
+	assert.FileExists(t, scratch)
+	assert.FileExists(t, filepath.Join(live, "sess-1", "scratchpad", "notes.md"))
+	assert.Empty(t, archivedZips(t, f.inst))
+}
+
+// TestRestoreClaudeTemp_RestoresIntoTheSessionsRoot: the scratchpad comes
+// back under the root the launch will hand Claude, or under the daemon's
+// when the launch names none.
+func TestRestoreClaudeTemp_RestoresIntoTheSessionsRoot(t *testing.T) {
+	shared := claudeRoot(t)
+	inst := newTestPausableInstance(t)
+	withConfigDir(inst)
+	wt := inst.getGitWorktree().GetWorktreePath()
+	dir := claudeTempDir(t, shared, wt)
+	archiveClaudeTemp(inst.ConfigDir, wt, "", "pause")
+	require.NoDirExists(t, dir)
+	tmp := inst.ensureSessionTmp()
+	require.NotEmpty(t, tmp)
+
+	require.NoError(t, restoreClaudeTemp(inst.ConfigDir, wt, tmp))
+
+	own := sessionClaudeDir(inst, dir)
+	assert.FileExists(t, filepath.Join(own, "sess-1", "scratchpad", "notes.md"))
+	assert.NoDirExists(t, dir, "the shared root holds none")
+	assert.Empty(t, archivedZips(t, inst))
+
+	archiveClaudeTemp(inst.ConfigDir, wt, tmp, "pause")
+	require.NoDirExists(t, own)
+	require.NoError(t, restoreClaudeTemp(inst.ConfigDir, wt, ""))
+	assert.FileExists(t, filepath.Join(dir, "sess-1", "scratchpad", "notes.md"), "no temp dir of its own: the shared root")
+	assert.NoDirExists(t, own)
+}
+
+// TestRestoreClaudeTemp_LeavesADirAlreadyInTheSessionsRoot: a pause whose
+// archive failed left the dir in place, and a zip parked earlier must not
+// be restored over it.
+func TestRestoreClaudeTemp_LeavesADirAlreadyInTheSessionsRoot(t *testing.T) {
+	shared := claudeRoot(t)
+	inst := newTestPausableInstance(t)
+	withConfigDir(inst)
+	wt := inst.getGitWorktree().GetWorktreePath()
+	claudeTempDir(t, shared, wt)
+	archiveClaudeTemp(inst.ConfigDir, wt, "", "pause")
+	tmp, _, live := sessionTmpWith(t, inst, wt)
+	require.NoError(t, os.WriteFile(filepath.Join(live, "sess-1", "scratchpad", "notes.md"), []byte("in place"), 0o600))
+
+	require.NoError(t, restoreClaudeTemp(inst.ConfigDir, wt, tmp))
+
+	data, err := os.ReadFile(filepath.Join(live, "sess-1", "scratchpad", "notes.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "in place", string(data))
+	assert.Len(t, archivedZips(t, inst), 1, "the parked zip is kept")
+}
+
+// TestKill_RemovesTheSessionsTmpDir: a session's scratch ends with it, once
+// Claude's own dir is safe in the archive.
+func TestKill_RemovesTheSessionsTmpDir(t *testing.T) {
+	claudeRoot(t)
+	inst := newTestPausableInstance(t)
+	withConfigDir(inst)
+	tmp, scratch, live := sessionTmpWith(t, inst, inst.getGitWorktree().GetWorktreePath())
+
+	require.NoError(t, inst.Kill())
+
+	zips := archivedZips(t, inst)
+	require.Len(t, zips, 1)
+	assert.Equal(t, "kill", manifestOf(t, zips[0]).Reason)
+	assert.Equal(t, "plan", zipNotes(t, zips[0]))
+	assert.NoFileExists(t, scratch)
+	assert.NoDirExists(t, live)
+	assert.NoDirExists(t, tmp)
+	assert.DirExists(t, filepath.Dir(tmp), "the root is every session's")
+}
+
+// TestKill_KeepsAClaudeRootThatStillHoldsADir: a Claude the agent ran in
+// another directory keeps its files under the same root, and no archive
+// takes them. They stay; the scratch still goes.
+func TestKill_KeepsAClaudeRootThatStillHoldsADir(t *testing.T) {
+	claudeRoot(t)
+	inst := newTestPausableInstance(t)
+	withConfigDir(inst)
+	tmp, scratch, live := sessionTmpWith(t, inst, inst.getGitWorktree().GetWorktreePath())
+	other := claudeTempDir(t, sessionClaudeRoot(inst), t.TempDir())
+
+	require.NoError(t, inst.Kill())
+
+	assert.NoDirExists(t, live, "the session's own dir was archived")
+	assert.Len(t, archivedZips(t, inst), 1)
+	assert.FileExists(t, filepath.Join(other, "sess-1", "scratchpad", "notes.md"), "another cwd's dir is kept")
+	assert.NoFileExists(t, scratch)
+	assert.DirExists(t, tmp)
+}
+
+// TestKill_AFailedKillKeepsTheTmpDir: the agent may still be running, and
+// writing to its temp dir.
+func TestKill_AFailedKillKeepsTheTmpDir(t *testing.T) {
+	t.Cleanup(tmux.SetLivenessProbeTimeoutForTest(20 * time.Millisecond))
+	claudeRoot(t)
+	srv := &fakeTmuxServer{failKill: true, probe: func() error {
+		time.Sleep(60 * time.Millisecond) // outlive the probe deadline: Unknown
+		return errors.New("signal: killed")
+	}}
+	inst := newTestPausableInstanceWithExec(t, srv.runner())
+	withConfigDir(inst)
+	_, scratch, live := sessionTmpWith(t, inst, inst.getGitWorktree().GetWorktreePath())
+
+	err := inst.Kill()
+
+	require.Error(t, err)
+	assert.True(t, inst.isStarted(), "precondition: the kill failed and the instance was restored")
+	assert.FileExists(t, scratch)
+	assert.DirExists(t, live)
+}
+
+// TestKill_AnArchiveThatFailedKeepsClaudesDir: the scratchpad has no copy
+// anywhere else, so it stays where it is while the rest of the dir goes.
+func TestKill_AnArchiveThatFailedKeepsClaudesDir(t *testing.T) {
+	claudeRoot(t)
+	inst := newTestPausableInstance(t)
+	withConfigDir(inst)
+	_, scratch, live := sessionTmpWith(t, inst, inst.getGitWorktree().GetWorktreePath())
+	// A file where the archive dir must go makes every archive fail.
+	require.NoError(t, os.MkdirAll(filepath.Join(inst.ConfigDir, "archive"), 0o700))
+	require.NoError(t, os.WriteFile(claudetmp.ArchiveDir(inst.ConfigDir), []byte("in the way"), 0o600))
+
+	require.NoError(t, inst.Kill())
+
+	assert.FileExists(t, filepath.Join(live, "sess-1", "scratchpad", "notes.md"), "the only copy of the scratchpad")
+	assert.NoFileExists(t, scratch)
+}
+
+// TestKill_RemovesAWorkspaceTerminalsTmpDir: a workspace terminal's scratch
+// goes too. Its Claude dir is never archived (the repository root is the
+// user's own sessions' too), so it is kept.
+func TestKill_RemovesAWorkspaceTerminalsTmpDir(t *testing.T) {
+	claudeRoot(t)
+	inst := newTestStartedInstance(t)
+	inst.ConfigDir = t.TempDir()
+	_, scratch, live := sessionTmpWith(t, inst, inst.Path)
+
+	require.NoError(t, inst.Kill())
+
+	assert.NoFileExists(t, scratch)
+	assert.DirExists(t, live)
+}
+
+// TestPause_KeepsTheSessionsTmpDir: a paused session comes back to its
+// scratch, and to its scratchpad under the same root.
+func TestPause_KeepsTheSessionsTmpDir(t *testing.T) {
+	claudeRoot(t)
+	inst, _ := newRunningOnFakeTmux(t)
+	withConfigDir(inst)
+	_, scratch, live := sessionTmpWith(t, inst, inst.getGitWorktree().GetWorktreePath())
+
+	require.NoError(t, inst.Pause(nil))
+
+	assert.FileExists(t, scratch, "a pause removes nothing of the session's")
+	assert.NoDirExists(t, live, "Claude's dir is parked, as before")
+	require.Len(t, archivedZips(t, inst), 1)
+
+	require.NoError(t, inst.Resume(nil))
+
+	assert.FileExists(t, filepath.Join(live, "sess-1", "scratchpad", "notes.md"), "back under the session's own root")
+	assert.FileExists(t, scratch)
 }
 
 // TestKill_OfAPausedSessionKeepsItsParkedZip: the dir went at pause, so
@@ -473,7 +872,12 @@ func TestSweepClaudeTemp_ACollidingWorkspaceStopsTheSweep(t *testing.T) {
 func TestSweepClaudeTemp_NeverTakesATruncatedName(t *testing.T) {
 	noQuietPeriod(t)
 	root := claudeRoot(t)
-	cfg, wtDir := sweepWorkspace(t, t.TempDir(), "repo")
+	// A short parent: t.TempDir() carries this test's name, and under a
+	// session's own TMPDIR the config dir's prefix would pass half the limit.
+	parent, err := os.MkdirTemp("", "sw")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+	cfg, wtDir := sweepWorkspace(t, parent, "repo")
 	require.Less(t, len(claudetmp.WorktreePrefixes(cfg)[0]), claudetmp.MaxDirName/2)
 	prefix, truncated := claudetmp.DirName(filepath.Join(wtDir, strings.Repeat("d", 180), "gone_18be000000000001"))
 	require.True(t, truncated)
@@ -642,6 +1046,59 @@ func TestSweepClaudeTemp_ReapsOldTombstones(t *testing.T) {
 	assert.DirExists(t, freshTrash, "a fresh one may still be being deleted")
 }
 
+// TestSweepClaudeTemp_ReapsOldTmpDirTombstones: a kill deletes a session's
+// temp dir through a ".loom-trash-" tombstone under the temp root, and one
+// whose delete a stop interrupted, or a job still writing made fail, is
+// retried here. A session's own dir is never taken, however old.
+func TestSweepClaudeTemp_ReapsOldTmpDirTombstones(t *testing.T) {
+	t.Setenv(config.EnvGlobalDir, t.TempDir())
+	claudeRoot(t)
+	cfg, _ := sweepWorkspace(t, t.TempDir(), "repo")
+	root := SessionTmpRoot()
+	oldTrash, _ := tmpDirUnder(t, root, ".loom-trash-1-abc")
+	backdate(t, oldTrash, "")
+	freshTrash, _ := tmpDirUnder(t, root, ".loom-trash-2-def")
+	sessDir, scratch := tmpDirUnder(t, root, "0123456789ab")
+	backdate(t, sessDir, "")
+
+	assert.Zero(t, SweepClaudeTemp(cfg, nil, nil), "nothing to archive")
+
+	assert.NoDirExists(t, oldTrash, "an old tombstone is reaped")
+	assert.DirExists(t, freshTrash, "a fresh one may still be being deleted")
+	assert.FileExists(t, scratch, "a session's dir is no tombstone")
+}
+
+// TestSweepClaudeTemp_TakesAGoneSessionsDirFromItsTmpDir: a reset, or a
+// loom that died mid-kill, leaves a session's temp dir with Claude's files
+// in it and no session to archive them. The sweep looks under every
+// session's temp dir as it does under the daemon's own root, and by the
+// same checks: a worktree still on disk keeps its dir. It archives; the
+// temp dir itself is not the sweep's to remove.
+func TestSweepClaudeTemp_TakesAGoneSessionsDirFromItsTmpDir(t *testing.T) {
+	noQuietPeriod(t)
+	t.Setenv(config.EnvGlobalDir, t.TempDir())
+	t.Setenv(claudetmp.EnvTmpDir, t.TempDir()) // the daemon's own root does not exist
+	cfg, wtDir := sweepWorkspace(t, t.TempDir(), "repo")
+	goneTmp, goneClaude, scratch := otherSessionTmp(t, "0123456789ab")
+	gone := claudeTempDir(t, goneClaude, filepath.Join(wtDir, "gone_18be000000000001"))
+	liveWT := filepath.Join(wtDir, "live_18be000000000002")
+	require.NoError(t, os.Mkdir(liveWT, 0o755))
+	_, liveClaude, _ := otherSessionTmp(t, "ba9876543210")
+	live := claudeTempDir(t, liveClaude, liveWT)
+
+	n := SweepClaudeTemp(cfg, nil, []string{cfg})
+
+	assert.Equal(t, 1, n)
+	assert.NoDirExists(t, gone, "unclaimed, nothing on disk: archived")
+	assert.DirExists(t, live, "its worktree is on disk")
+	zips, err := filepath.Glob(filepath.Join(claudetmp.ArchiveDir(cfg), "*.zip"))
+	require.NoError(t, err)
+	require.Len(t, zips, 1)
+	assert.Equal(t, "sweep", manifestOf(t, zips[0]).Reason)
+	assert.DirExists(t, goneTmp)
+	assert.FileExists(t, scratch, "the sweep archives Claude's files and removes nothing else")
+}
+
 // TestRecentlyActive_FailsClosedOnAnUnreadableEntry: every mtime in the tree
 // is old, so only an entry the check cannot examine can make it report
 // activity. What it cannot list or stat might be what a live session is
@@ -741,9 +1198,9 @@ func twinAt(inst *Instance, srv *fakeTmuxServer, status Status, worktreePath str
 func duringArchive(t *testing.T, during func()) {
 	t.Helper()
 	orig := archiveClaudeTempFn
-	archiveClaudeTempFn = func(configDir, worktreePath, reason string) {
+	archiveClaudeTempFn = func(configDir, worktreePath, tmpDir, reason string) {
 		during()
-		orig(configDir, worktreePath, reason)
+		orig(configDir, worktreePath, tmpDir, reason)
 	}
 	t.Cleanup(func() { archiveClaudeTempFn = orig })
 }
@@ -793,7 +1250,7 @@ func TestResume_RefusesWhileAPauseOfTheSameWorktreeIsInFlight(t *testing.T) {
 			assert.NoDirExists(t, dir, "the archive took the dir, undisturbed")
 
 			require.NoError(t, resumer.Resume(nil), "once the pause is over, a resume goes through")
-			assert.FileExists(t, filepath.Join(dir, "sess-1", "scratchpad", "notes.md"), "and restores the scratchpad")
+			assert.FileExists(t, filepath.Join(sessionClaudeDir(inst, dir), "sess-1", "scratchpad", "notes.md"), "and restores the scratchpad, under the session's own root")
 			assert.Len(t, srv.launchArgs(), 1)
 		})
 	}
@@ -856,7 +1313,7 @@ func TestPause_RefusesWhileAResumeOfTheSameWorktreeIsInFlight(t *testing.T) {
 	require.Error(t, pauseErr)
 	assert.Contains(t, pauseErr.Error(), "resume of this session is still running")
 	assert.Equal(t, Running, inst.GetStatus())
-	assert.FileExists(t, filepath.Join(dir, "sess-1", "scratchpad", "notes.md"), "the restored scratchpad is undisturbed")
+	assert.FileExists(t, filepath.Join(sessionClaudeDir(inst, dir), "sess-1", "scratchpad", "notes.md"), "the restored scratchpad is undisturbed")
 	require.NoError(t, inst.Pause(nil), "a finished resume leaves nothing in flight")
 }
 

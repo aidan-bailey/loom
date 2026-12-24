@@ -260,7 +260,7 @@ A session moves through these states:
 **Running → Paused** (on pause, `s`):
 1. The agent's tmux session and the terminal pane's shell are closed
 2. The worktree stays as it is: uncommitted changes, untracked and ignored files (`.env`, `.claude/settings.local.json`, build caches) are all kept, and so is the branch
-3. Claude's temp dir for the session (its scratchpad and task output under `/tmp/claude-<uid>/`) is zipped into the archive and removed, since `/tmp` may not survive a reboot — see [Claude Temp-Dir Archives](#claude-temp-dir-archives)
+3. Claude's temp dir for the session (its scratchpad and task output) is zipped into the archive and removed — see [Claude Temp-Dir Archives](#claude-temp-dir-archives). The rest of the [session's temp directory](#session-temp-directories) stays
 
 **Paused → Running** (on resume, `r`):
 1. Claude's archived scratchpad is restored before the agent starts
@@ -276,6 +276,7 @@ A session an older loom paused (it removed the worktree on pause) is resumed by 
 4. Branch deleted (unless it existed before the session: one you selected at creation, or one an earlier session of the same title left behind)
 5. Instance removed from storage
 6. Claude's temp dir is archived (a paused session's archive simply stays)
+7. The [session's temp directory](#session-temp-directories) is removed
 
 A worktree whose work can't be kept stays, with its branch, and comes back as a recoverable entry the next time the loom daemon starts. If the tmux session can't be ended, the kill fails and nothing is deleted. A directory git no longer tracks as a worktree, or one whose repository is gone, is left on disk and named in a notice, since it may hold the only copy of the work. If its repository is gone or has moved, it comes back as a recoverable entry too.
 
@@ -1741,6 +1742,7 @@ Configuration is stored in `~/.loom/config.json` for the global workspace, and i
 | `claude_subagent_tracking` | bool | `true` | Show the subagents and teammates a Claude session runs (see [Subagent Tracking](#subagent-tracking)) |
 | `flow` | bool | `true` | Give Claude sessions the agent flow: the `flow` plugin, its git guard hook and its paragraph in loom's context (see [Supervised Plans](#supervised-plans-the-agent-flow)). Takes effect at each session's next launch |
 | `claude_tmp_archive_dir` | string | `""` | Where Claude temp-dir and chat archives go, for every workspace (global `config.json` only; absolute or `~/…`; the folder must exist: loom never creates it). Empty keeps each workspace's in its own loom folder. See [Claude Temp-Dir Archives](#claude-temp-dir-archives) and [Claude Chat Archives](#claude-chat-archives) |
+| `session_tmp_dir` | string | `""` | Where sessions' temp directories go (global `config.json` only; absolute or `~/…`; loom creates it; keep it short). Empty keeps them in `~/.loom/tmp/`. See [Session Temp Directories](#session-temp-directories) |
 | `build_sweep_after_hours` | int | `0` | Turns the build sweep on: every 30 minutes the daemon deletes the Rust executables in idle and paused sessions' cargo target dirs that have gone unused this many hours (global `config.json` only; `0` is off, at most `8760`, a year). Set it in Settings (`S`) → Build Sweep. See [Build Sweep](#build-sweep) |
 | `scheduler` | object | host defaults | The work queue's caps and default claim (global `config.json` only). See [Scheduler Caps](#scheduler-caps) |
 | `attention` | object | on, `haiku` at `low` | The stop classifier that reads each stopped Claude turn (global `config.json` only). See [Stopped Turns That Ask for You](#stopped-turns-that-ask-for-you) |
@@ -1807,20 +1809,39 @@ Loom shows the subagents and agent-team teammates a Claude session has spawned: 
 - Restarting the daemon keeps the rows: it replays the events it already collected for sessions that are still running.
 - Event files live in the `hooks/` folder inside the workspace's loom config folder: `<repo>/.loom/hooks/` for a registered workspace, otherwise `~/.loom/hooks/`. They are cleared at each launch and removed when you kill the session.
 
+### Session Temp Directories
+
+Every session loom launches gets a temp directory of its own, on disk: `~/.loom/tmp/<12 hex characters>/`, private to you (mode 0700). Loom names it in the session's environment as `TMPDIR`, and as `CLAUDE_CODE_TMPDIR` for Claude, so the scratch the agent and its tools write (`mktemp`, compilers, test temp dirs, Claude's scratchpad and background-task output) lands there instead of in `/tmp`, which many Linux systems hold in RAM and which nothing cleans. The jobs a session queues with `loom job` run with the same `TMPDIR`; a job on a remote worker uses the worker's own.
+
+- The directory is the same for every launch of a session: a restart, a pause and a resume all come back to it.
+- **Pause** keeps it. **Kill** removes it, once the kill has succeeded and Claude's scratchpad is in the archive (below). When that archive failed, or a Claude the agent ran in another directory left files there, loom removes everything else and leaves Claude's files where they are, in `claude-<uid>/` inside the directory; the daemon's log (`serve.log`) says so (`session.tmp_dir_kept_claude`).
+- To keep the directories somewhere else, set `session_tmp_dir` in the global `~/.loom/config.json` to an absolute path (or one starting with `~/`):
+
+  ```json
+  { "session_tmp_dir": "/var/tmp/loom" }
+  ```
+
+  Loom creates the folder. Keep the path short: tools put sockets under `TMPDIR`, and a socket's path holds about 100 characters. Pick a disk that syncs fast: a tool that syncs its temp files (a test suite, a database) runs at that disk's speed, where a `/tmp` held in RAM cost it nothing. It applies at each session's next launch, no restart needed; a directory made under the old location is left there and no longer archived from or removed, so change it while no session is running (a paused one is fine: its scratchpad is parked in the archive). A relative path is ignored (with a warning in `serve.log`), which moves the directories back to `~/.loom/tmp/` the same way. A workspace's own `config.json` doesn't set this.
+- Only a session's own kill removes its directory. `loom reset`, a session recovered from a leftover worktree (it gets a new directory; Claude's files move over at its next launch), and a start that failed leave one behind under `~/.loom/tmp/`. Claude's scratchpads inside are archived a day after they go quiet; the rest you can delete yourself once no running session uses it.
+- If the directory can't be made, the session launches anyway, on the system's temp directory, and `serve.log` says why (`session.tmp_dir_failed`).
+- A path that an agent or a script spells out under `/tmp` still goes to `/tmp`: loom's context tells agents to use `$TMPDIR` instead.
+- The terminal pane's shell is your own and keeps your own `TMPDIR`.
+- A session launched by an older loom keeps writing to `/tmp` until its next launch.
+
 ### Claude Temp-Dir Archives
 
-Claude Code keeps a temp directory for every session, outside the worktree: `/tmp/claude-<uid>/<the session's directory, encoded>/<session id>/`, holding its scratchpad and background-task output (`$CLAUDE_CODE_TMPDIR`, `$TMPDIR`, `$TMP` or `$TEMP` move it). On many Linux systems `/tmp` is in RAM, and nothing removes these directories when a session ends, so loom archives them:
+Claude Code keeps a temp directory for every session, outside the worktree: `<temp dir>/claude-<uid>/<the session's directory, encoded>/<session id>/`, holding its scratchpad and background-task output. For a session loom launched, `<temp dir>` is the [session's temp directory](#session-temp-directories); for one launched by an older loom it is `/tmp` (or what `$CLAUDE_CODE_TMPDIR`, `$TMPDIR`, `$TMP` or `$TEMP` named), which on many Linux systems is in RAM. Nothing of Claude's removes these directories when a session ends, so loom archives them, from both places:
 
-- **Pause** zips the session's temp dir and removes it; **resume** puts it back before the agent starts. If the restore fails, you see why, the archive is kept, and the session starts without it.
+- **Pause** zips Claude's temp dir and removes it; **resume** puts it back before the agent starts, inside the session's temp directory. If the restore fails, you see why, the archive is kept, and the session starts without it.
 - **Kill** zips it and removes it.
-- **At every workspace load**, loom sweeps the temp dirs of its sessions that no longer exist and haven't been touched for a day (worktrees it auto-cleaned, sessions killed before this feature) into the archive.
+- **At every workspace load**, loom sweeps the temp dirs of its sessions that no longer exist and haven't been touched for a day (worktrees it auto-cleaned, sessions killed before this feature) into the archive. The sweep covers the temp root the daemon's own environment gives (`/tmp` usually) and Claude's folder inside every session temp directory.
 - Archives live in the workspace's loom folder: `<repo>/.loom/archive/claude-tmp/` for a registered workspace, otherwise `~/.loom/archive/claude-tmp/`. To keep them somewhere else (a bigger disk, say), set `claude_tmp_archive_dir` in the global `~/.loom/config.json` to an absolute path (or one starting with `~/`):
 
   ```json
   { "claude_tmp_archive_dir": "~/claude-archives" }
   ```
 
-  Create the folder first: loom creates the subfolders under it but never the folder itself, so a drive that isn't mounted reads as unavailable instead of being written beneath its mount point. Every workspace's archives then go under that folder, each workspace in its own subfolder named after its loom config folder (e.g. `~/claude-archives/home-you-projects-my-app--loom/`). It applies to the next archive, no restart needed. Archives already made stay where they are, and a session paused before the change still gets its scratchpad back on resume. A relative path is ignored (with a warning in the daemon's log, `serve.log`). A workspace's own `config.json` doesn't set this. `loom debug` prints the archive folder in effect, and the temp root your shell's environment gives: the daemon uses the one its own environment gives (see [The Loom Daemon](#the-loom-daemon)).
+  Create the folder first: loom creates the subfolders under it but never the folder itself, so a drive that isn't mounted reads as unavailable instead of being written beneath its mount point. Every workspace's archives then go under that folder, each workspace in its own subfolder named after its loom config folder (e.g. `~/claude-archives/home-you-projects-my-app--loom/`). It applies to the next archive, no restart needed. Archives already made stay where they are, and a session paused before the change still gets its scratchpad back on resume. A relative path is ignored (with a warning in the daemon's log, `serve.log`). A workspace's own `config.json` doesn't set this. `loom debug` prints the archive folder in effect, and the temp root your shell's environment gives: the daemon uses the one its own environment gives (see [The Loom Daemon](#the-loom-daemon)), for the sessions that have no temp directory of their own.
 - Directories marked with a valid `CACHEDIR.TAG` (cargo's `target/`, for example) are left out; the archive's `.loom-archive.json` lists what was skipped and how big it was. Symlinks are stored as links.
 - Loom never deletes an archive. Prune `archive/claude-tmp/` by hand when you no longer need them. To look inside one: `unzip -l <file>.zip`.
 - **When the archive folder can't be written** (the folder `claude_tmp_archive_dir` names is missing, say its drive isn't mounted), archiving fails, nothing is removed, and loom warns in the TUI's top row and on the phone, saying since when and why, until it can write there again. Every 10 minutes it checks whether the folder is back; once it is, the warning clears and a sweep archives what was missed.
@@ -2006,6 +2027,7 @@ Workspaces provide per-repository isolation. Each workspace gets its own config,
   logs/serve.log                     ← The daemon's log
   jobs/                              ← The work queue (jobs.json, beliefs.json, advisor.jsonl, one folder per job)
   feedback/                          ← The feedback inbox (feedback.json, grouper.jsonl)
+  tmp/                               ← Every session's temp directory, one subfolder each
   worktrees/
 
 ~/projects/my-app/.loom/     ← Workspace-scoped

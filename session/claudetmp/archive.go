@@ -174,11 +174,11 @@ func Archive(src, zipPath string, m Manifest) (Result, error) {
 	}
 	syncDir(filepath.Dir(zipPath))
 	afterZipInPlace()
-	trash := filepath.Join(filepath.Dir(src), fmt.Sprintf("%s%d-%x", trashPrefix, os.Getpid(), time.Now().UnixNano()))
+	trash := Tombstone(src)
 	if err := os.Rename(src, trash); err != nil {
 		return Result{}, abandonZip(zipPath, written, src, err)
 	}
-	if err := removeTree(trash); err != nil {
+	if err := RemoveTree(trash); err != nil {
 		log.For("claudetmp").Warn("claudetmp.trash_kept", "trash", trash, "source", src, "err", err.Error())
 	}
 	return res, nil
@@ -402,11 +402,11 @@ func treeSize(dir string) int64 {
 	return n
 }
 
-// removeTree deletes dir. A tree with read-only directories (Go's module
+// RemoveTree deletes dir. A tree with read-only directories (Go's module
 // cache makes its own so) refuses RemoveAll, so on failure it gives the
 // owner full permission on every directory and tries once more. WalkDir
 // visits a directory before reading it, so the chmod lands in time.
-func removeTree(dir string) error {
+func RemoveTree(dir string) error {
 	if err := os.RemoveAll(dir); err == nil {
 		return nil
 	}
@@ -419,6 +419,22 @@ func removeTree(dir string) error {
 		return nil
 	})
 	return os.RemoveAll(dir)
+}
+
+// Tombstone names the place a directory is renamed to before it is
+// deleted: ".loom-trash-<pid>-<nanoseconds>" beside src, so the rename is
+// atomic and never crosses a filesystem. PurgeTrash removes the ones a
+// delete left behind.
+func Tombstone(src string) string {
+	return filepath.Join(filepath.Dir(src), fmt.Sprintf("%s%d-%x", trashPrefix, os.Getpid(), time.Now().UnixNano()))
+}
+
+// IsLeftover reports whether name is one an interrupted Archive or Restore
+// leaves under Claude's root: an Archive tombstone (".loom-trash-") or a
+// Restore's staging directory (".loom-restore-"). Neither holds anything
+// that is not safe elsewhere (see PurgeTrash).
+func IsLeftover(name string) bool {
+	return strings.HasPrefix(name, trashPrefix) || strings.HasPrefix(name, stagingPrefix)
 }
 
 // PurgeTrash removes what an interrupted Archive or Restore left under root:
@@ -454,7 +470,7 @@ func PurgeTrash(root string, olderThan time.Duration) int {
 	cutoff := time.Now().Add(-olderThan)
 	removed := 0
 	for _, e := range entries {
-		if !e.IsDir() || !(strings.HasPrefix(e.Name(), trashPrefix) || strings.HasPrefix(e.Name(), stagingPrefix)) {
+		if !e.IsDir() || !IsLeftover(e.Name()) {
 			continue
 		}
 		p := filepath.Join(root, e.Name())
@@ -462,7 +478,7 @@ func PurgeTrash(root string, olderThan time.Duration) int {
 		if err != nil || !fi.IsDir() || !fi.ModTime().Before(cutoff) {
 			continue
 		}
-		if err := removeTree(p); err != nil {
+		if err := RemoveTree(p); err != nil {
 			log.For("claudetmp").Debug("claudetmp.trash_purge_failed", "trash", p, "err", err.Error())
 			continue
 		}

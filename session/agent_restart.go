@@ -174,6 +174,10 @@ type LaunchEnv struct {
 	// ClaudeConfigDir is the CLAUDE_CONFIG_DIR of the account the session
 	// runs on; empty for the default account.
 	ClaudeConfigDir string
+	// TmpDir is the session's own temp directory (SessionTmpDir), made by
+	// the launch; empty when it couldn't be made, and then the launch
+	// names none.
+	TmpDir string
 }
 
 // ClaudeConfigDirEnv returns the tmux session environment variable that
@@ -187,13 +191,14 @@ func ClaudeConfigDirEnv(dir, program string) []string {
 }
 
 // InstanceEnv combines every per-session environment variable derived
-// from an instance's launch (Headroom Proxy, Cache TTL, the account's
-// config dir) plus the always-on Claude fullscreen renderer into the
-// single slice tmux.NewSession's variadic env parameter needs.
+// from an instance's launch (Headroom Proxy, Cache TTL, the session's temp
+// dir, the account's config dir) plus the always-on Claude fullscreen
+// renderer into the single slice tmux.NewSession's variadic env parameter needs.
 // Centralized here so the four Instance call sites that construct a
 // tmux.Session don't each repeat the same combination.
 func InstanceEnv(e LaunchEnv) []string {
 	env := append(HeadroomProxyEnv(e.HeadroomProxy, e.Program), CacheTTL1hEnv(e.CacheTTL1h, e.Program)...)
 	env = append(env, ClaudeFullscreenEnv(e.Program)...)
+	env = append(env, SessionTmpEnv(e.TmpDir, e.Program)...)
 	return append(env, ClaudeConfigDirEnv(e.ClaudeConfigDir, e.Program)...)
 }

@@ -185,7 +185,7 @@ func TestKill_HoldsTheRepositorysLockOnlyForItsGitHalf(t *testing.T) {
 		var yKill *backgroundKill
 		orig := archiveClaudeTempFn
 		t.Cleanup(func() { archiveClaudeTempFn = orig })
-		archiveClaudeTempFn = func(_, worktreePath, _ string) {
+		archiveClaudeTempFn = func(_, worktreePath, _, _ string) {
 			if worktreePath != x.wt {
 				return
 			}

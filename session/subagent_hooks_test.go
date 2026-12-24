@@ -166,8 +166,8 @@ func TestRecoveryLaunch_AddsHooks(t *testing.T) {
 	launch, env, err := inst.recoveryLaunch()
 	require.NoError(t, err)
 
-	assert.Equal(t, InstanceEnv(LaunchEnv{Program: "claude --continue", HeadroomProxy: true, CacheTTL1h: true}), env,
-		"the env keys off the bare recovery program and the instance's launch toggles")
+	assert.Equal(t, InstanceEnv(LaunchEnv{Program: "claude --continue", HeadroomProxy: true, CacheTTL1h: true, TmpDir: inst.sessionTmpDir()}), env,
+		"the env keys off the bare recovery program, the instance's launch toggles and its temp dir")
 	assert.Contains(t, env, "ANTHROPIC_BASE_URL="+HeadroomProxyURL)
 	assert.Contains(t, env, "ENABLE_PROMPT_CACHING_1H=1")
 	assert.Contains(t, launch, settingsFlag(inst))
@@ -418,7 +418,7 @@ func TestRecoveryLaunch_ResumesRecordedConversation(t *testing.T) {
 
 	assert.Contains(t, launch, "--resume "+id)
 	assert.NotContains(t, launch, "--continue")
-	assert.Equal(t, InstanceEnv(LaunchEnv{Program: "claude --resume " + id}), env)
+	assert.Equal(t, InstanceEnv(LaunchEnv{Program: "claude --resume " + id, TmpDir: inst.sessionTmpDir()}), env)
 	got, _ := inst.ClaudeSession()
 	assert.Equal(t, id, got, "the relaunch's reset keeps the ID until its own SessionStart replaces it")
 }
