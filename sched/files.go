@@ -30,20 +30,51 @@ func JobDir(dir string, id JobID) string {
 	return filepath.Join(dir, strconv.FormatInt(int64(id), 10))
 }
 
-// RemoveJobDir removes the directory of job id under dir: the only removal
-// in this package. The path is JobDir(dir, id), built from the ID, never a
-// path read from a file. It refuses a dir that is empty, relative or not
-// clean, and an ID below 1: JobDir("", 7) is "7" in whatever directory the
-// process runs in, and a dir such as "lnk/.." cleans lexically to another tree
-// than the kernel reaches through the link. os.RemoveAll removes a link inside
-// the directory, never what it points at. A directory already gone is no
-// error.
-func RemoveJobDir(dir string, id JobID) error {
-	if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || id < 1 {
-		return fmt.Errorf("refusing to remove job %d's directory under %q: the path is not proved to be loom's", id, dir)
+// jobDirID is the ID of the job whose directory e is: a directory, not a link,
+// named by an ID in decimal, as JobDir names it.
+func jobDirID(e fs.DirEntry) (JobID, bool) {
+	if !e.IsDir() {
+		return 0, false
 	}
-	if err := os.RemoveAll(JobDir(dir, id)); err != nil {
-		return fmt.Errorf("remove job %d's directory: %w", id, err)
+	n, err := strconv.ParseInt(e.Name(), 10, 64)
+	if err != nil || n < 1 || strconv.FormatInt(n, 10) != e.Name() {
+		return 0, false
+	}
+	return JobID(n), true
+}
+
+// checkJobPath refuses a dir and an ID whose JobDir isn't proved to be a job's
+// directory: a dir that is empty, relative or not clean, and an ID below 1.
+// JobDir("", 7) is "7" in whatever directory the process runs in, and a dir
+// such as "lnk/.." cleans lexically to another tree than the kernel reaches
+// through the link.
+func checkJobPath(dir string, id JobID) error {
+	if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || id < 1 {
+		return fmt.Errorf("refusing to touch job %d's directory under %q: the path is not proved to be loom's", id, dir)
+	}
+	return nil
+}
+
+// RemoveJobDir removes the directory of job id under dir, whole; StripJobDir
+// is the package's other removal. The path is JobDir(dir, id), built from the
+// ID, never a path read from a file, and must pass checkJobPath. os.RemoveAll
+// removes a link inside the directory, never what it points at. A directory
+// already gone is no error. The log goes first: of a stripped directory a
+// removal cut short then leaves the record, which LoadResults still finds, and
+// never a log alone, which it doesn't.
+func RemoveJobDir(dir string, id JobID) error {
+	if err := checkJobPath(dir, id); err != nil {
+		return err
+	}
+	jobDir := JobDir(dir, id)
+	paths := []string{jobDir}
+	if info, err := os.Lstat(jobDir); err == nil && info.IsDir() { // through a link the log would be another tree's
+		paths = []string{filepath.Join(jobDir, LogFile), jobDir}
+	}
+	for _, path := range paths {
+		if err := os.RemoveAll(path); err != nil {
+			return fmt.Errorf("remove job %d's directory: %w", id, err)
+		}
 	}
 	return nil
 }

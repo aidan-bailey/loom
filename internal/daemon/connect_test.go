@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -262,6 +264,46 @@ func TestConnect_AStalePreDaemonRecordIsNotRefused(t *testing.T) {
 	assert.NotContains(t, err.Error(), "from before the daemon")
 }
 
+// The daemon outlives the client that starts it and hands its environment to
+// every session: it takes the client's, less what says which flow, job or
+// session the client belongs to. A flow agent's command that started the
+// daemon would otherwise silence every session's jobs.
+func TestServeCommand_DropsTheClientsOwnMarks(t *testing.T) {
+	marks := []string{"LOOM_FLOW_AGENT", "LOOM_FLOW_RUN", "LOOM_FLOW_PLAN", "LOOM_JOB", "LOOM_JOB_CPUS", "LOOM_LAUNCH", "LOOM_MOD_SOCKET"}
+	for _, name := range marks {
+		t.Setenv(name, "the-clients")
+	}
+	for _, name := range []string{"LOOM_GLOBAL_DIR", "LOOM_HOME", "LOOM_TMUX_SOCKET", "LOOM_FLOW_ROOT", "LOOM_JOB_CPUS_EXTRA"} {
+		t.Setenv(name, "kept "+name)
+	}
+
+	// A session's temp dir is not passed on either (the next tests), and this
+	// one may run inside a session: it runs with none.
+	t.Setenv("LOOM_SESSION_TMP", "")
+	require.NoError(t, os.Unsetenv("LOOM_SESSION_TMP"))
+
+	cmd := serveCommand("/bin/loom", "/global", os.Environ())
+
+	// By name, and never the lists themselves: a failure would print every
+	// credential of the developer's environment.
+	passed := map[string]string{}
+	for _, kv := range cmd.Env {
+		name, value, _ := strings.Cut(kv, "=")
+		passed[name] = value
+	}
+	for _, kv := range os.Environ() {
+		name, value, _ := strings.Cut(kv, "=")
+		got, ok := passed[name]
+		if slices.Contains(marks, name) {
+			assert.False(t, ok, "%s is the client's own", name)
+			continue
+		}
+		assert.True(t, ok && got == value, "%s is passed on as it is", name)
+	}
+	assert.Equal(t, []string{"/bin/loom", "serve"}, cmd.Args)
+	assert.Equal(t, "/global", cmd.Dir)
+}
+
 // A daemon that never comes up fails Connect once the timeout passes, with
 // the daemon's log named, since that is where it says why.
 func TestConnect_TimesOutNamingTheLog(t *testing.T) {
@@ -381,12 +423,12 @@ func TestDaemonEnv_DropsASessionsTmpDir(t *testing.T) {
 		"a marker that names no absolute dir marks nothing but itself")
 }
 
-// TestDaemonCommand_RunsServeInTheGlobalDirWithoutASessionsTmpDir: the
-// command a client starts the daemon with is `loom serve`, in the global
-// dir, on the client's environment less a session's temp dir.
-func TestDaemonCommand_RunsServeInTheGlobalDirWithoutASessionsTmpDir(t *testing.T) {
-	cmd := daemonCommand("/bin/loom", "/global",
-		[]string{"PATH=/bin", "LOOM_SESSION_TMP=/d", "TMPDIR=/d/sub", "CLAUDE_CODE_TMPDIR=/d"})
+// TestServeCommand_DropsASessionsTmpDir: the command a client starts the
+// daemon with is `loom serve`, in the global dir, on the client's
+// environment less a session's temp dir and the client's own marks.
+func TestServeCommand_DropsASessionsTmpDir(t *testing.T) {
+	cmd := serveCommand("/bin/loom", "/global",
+		[]string{"PATH=/bin", "LOOM_SESSION_TMP=/d", "TMPDIR=/d/sub", "LOOM_JOB=7", "CLAUDE_CODE_TMPDIR=/d"})
 
 	assert.Equal(t, []string{"/bin/loom", "serve"}, cmd.Args)
 	assert.Equal(t, "/global", cmd.Dir)

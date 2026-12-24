@@ -37,9 +37,11 @@ import (
 var Join func() (*rpc.Client, error)
 
 // Dial connects to the loom daemon only when one runs (daemon.ErrNoDaemon
-// otherwise), never starting or replacing one: for the commands an agent's
-// hook runs, which must cost a missing daemon nothing. main sets it; tests
-// serve a model in process.
+// otherwise), never starting or replacing one, and takes any build that
+// speaks this protocol (*rpc.MismatchError otherwise): for the commands an
+// agent's hook runs, which must cost a missing daemon nothing, and for a job
+// follower that lost the daemon (reach). main sets it; tests serve a model
+// in process.
 var Dial func() (*rpc.Client, error)
 
 // OlderDaemon describes the daemon a client reached when its build is older
@@ -89,28 +91,34 @@ func (e *joinError) Error() string { return e.err.Error() }
 func (e *joinError) Unwrap() error { return e.err }
 
 // withDaemon joins the daemon (Join), runs fn with the client and closes
-// it. A join that fails is a *joinError, and fn does not run. The notices
-// the daemon gives this connection are written to the command's stderr: a
-// command is a client like any TUI, so it can be the first to connect, and
-// the daemon then hands it the notices kept for the first client (its
-// boot's).
+// it, or the one fn holds at its end: a job follower gets a new one after a
+// loss (reach). A join that fails is a *joinError, and fn does not run. The
+// notices the daemon gives this connection are written to the command's
+// stderr: a command is a client like any TUI, so it can be the first to
+// connect, and the daemon then hands it the notices kept for the first
+// client (its boot's).
 func withDaemon(cmd *cobra.Command, fn func(c *client) error) error {
+	return withClient(cmd, func() (*rpc.Client, error) { return Join() }, fn)
+}
+
+// withClient is withDaemon with join making the call of Join.
+func withClient(cmd *cobra.Command, join func() (*rpc.Client, error), fn func(c *client) error) error {
 	if Join == nil {
 		return &joinError{err: errors.New("loom: no way to reach the loom daemon")}
 	}
-	rc, err := Join()
+	rc, err := join()
 	if err != nil {
 		return &joinError{err: err}
 	}
-	defer rc.Close()
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	c := &client{Client: rc, errOut: cmd.ErrOrStderr(), ctx: ctx}
+	defer func() { c.Close() }()
 	err = fn(c)
 	c.events()
-	return unknownToDaemon(rc, err)
+	return unknownToDaemon(c.Client, err)
 }
 
 // unknownToDaemon is err, explained when it is the daemon's answer to a

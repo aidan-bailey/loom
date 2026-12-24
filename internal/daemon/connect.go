@@ -12,8 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/log"
+	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session"
+	"github.com/aidan-bailey/loom/session/claudemod"
 	"github.com/aidan-bailey/loom/session/claudetmp"
 )
 
@@ -30,7 +33,7 @@ func CrashLogPath(globalDir string) string {
 
 // spawn starts `loom serve` (this executable) for globalDir detached
 // (detach), so it outlives the terminal and the client that started it,
-// with no stdio, as daemonCommand builds it. It returns a channel that
+// with no stdio, as serveCommand builds it. It returns a channel that
 // receives the daemon's exit. A test seam: tests serve in process instead.
 var spawn = func(globalDir string) (<-chan error, error) {
 	exe, err := os.Executable()
@@ -42,7 +45,7 @@ var spawn = func(globalDir string) (<-chan error, error) {
 		return nil, fmt.Errorf("start the loom daemon: %w", err)
 	}
 	defer null.Close()
-	cmd := daemonCommand(exe, globalDir, os.Environ())
+	cmd := serveCommand(exe, globalDir, os.Environ())
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = null, null, null
 	detach(cmd)
 	if err := cmd.Start(); err != nil {
@@ -53,12 +56,20 @@ var spawn = func(globalDir string) (<-chan error, error) {
 	return exited, nil
 }
 
-// daemonCommand is the command that starts globalDir's daemon: exe serve,
-// on environ less a session's temp dir (daemonEnv), from which it resolves
-// the same global dir. It starts in the global dir, never the client's
-// working directory, which it would otherwise keep for its whole life (a
-// worktree removed later, a disk unmounted).
-func daemonCommand(exe, globalDir string, environ []string) *exec.Cmd {
+// clientMarks are the variables that say which flow, job or session a client
+// belongs to. The daemon it starts serves every session and belongs to none:
+// left in, they would reach the sessions it starts, whose jobs would then pass
+// for a flow agent's and send no message.
+var clientMarks = []string{
+	flow.EnvAgent, flow.EnvRun, flow.EnvPlan, sched.EnvJob, sched.EnvJobCPUs, claudemod.EnvLaunch, claudemod.EnvSocket,
+}
+
+// serveCommand is the command spawn starts: exe's `serve`, on environ as
+// daemonEnv cuts it, from which it resolves the same global dir. It starts
+// in the global dir, never the client's working directory, which it would
+// otherwise keep for its whole life (a worktree removed later, a disk
+// unmounted).
+func serveCommand(exe, globalDir string, environ []string) *exec.Cmd {
 	cmd := exec.Command(exe, "serve")
 	cmd.Dir = globalDir
 	cmd.Env = daemonEnv(environ)
@@ -72,30 +83,29 @@ func daemonCommand(exe, globalDir string, environ []string) *exec.Cmd {
 // too.
 var sessionTmpVars = []string{"TMPDIR", "TMP", "TEMP", "TEMPDIR", claudetmp.EnvTmpDir}
 
-// daemonEnv is env as a daemon spawned from it should have it. A loom
-// command run inside a session carries that session's temp dir (the
-// session.EnvSessionTmp marker, with TMPDIR and CLAUDE_CODE_TMPDIR naming
-// the same dir), and a kill of the session removes it: a daemon that kept
-// it would write its own temp files, and look for every Claude's, in a
-// directory that is gone. So the marker goes, and each of sessionTmpVars
-// that names the marked dir or a directory beneath it; one set to anything
-// else is the user's own and stays. Without the marker, or with one that
-// names no absolute path, nothing else goes.
+// daemonEnv is env as a daemon spawned from it should have it: less
+// clientMarks, and less a session's temp dir. A loom command run inside a
+// session carries that dir (the session.EnvSessionTmp marker, with TMPDIR
+// and CLAUDE_CODE_TMPDIR naming the same dir), and a kill of the session
+// removes it: a daemon that kept it would write its own temp files, and
+// look for every Claude's, in a directory that is gone. So the marker goes,
+// and each of sessionTmpVars that names the marked dir or a directory
+// beneath it; one set to anything else is the user's own and stays. Without
+// the marker, or with one that names no absolute path, no temp variable
+// goes.
 func daemonEnv(env []string) []string {
 	marker := session.EnvSessionTmp + "="
-	dir, marked := "", false
+	dir := ""
 	for _, kv := range env {
 		if v, ok := strings.CutPrefix(kv, marker); ok {
-			dir, marked = v, true
+			dir = v
 		}
-	}
-	if !marked {
-		return env
 	}
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
 		name, value, _ := strings.Cut(kv, "=")
 		switch {
+		case slices.Contains(clientMarks, name):
 		case name == session.EnvSessionTmp:
 		case slices.Contains(sessionTmpVars, name) && within(value, dir):
 		default:

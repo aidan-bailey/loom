@@ -311,7 +311,7 @@ func (m *Model) requeueJob(i int, why string, now time.Time) {
 	claim.MemoryGB -= rec.Spare.MemoryGB
 	*rec = sched.Record{
 		ID: rec.ID, Order: rec.Order, Owner: rec.Owner, Agent: rec.Agent, Description: rec.Description,
-		Argv: rec.Argv, Cwd: rec.Cwd, Claim: claim, Notify: rec.Notify, Tail: rec.Tail, State: sched.Queued,
+		Argv: rec.Argv, Cwd: rec.Cwd, Claim: claim, Notify: rec.Notify, Notice: rec.Notice, NoticeWhy: rec.NoticeWhy, Tail: rec.Tail, State: sched.Queued,
 		Submitted: rec.Submitted, Asked: rec.Asked, Signature: rec.Signature, Checkout: rec.Checkout,
 		Unsized: rec.Unsized, Sources: rec.Sources, Learned: rec.Learned, FamilyRuns: rec.FamilyRuns, AboveCap: rec.AboveCap,
 		BelowKB: rec.BelowKB, AgentWhy: rec.AgentWhy, After: rec.After, Ready: rec.Ready,

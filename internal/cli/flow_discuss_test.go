@@ -329,7 +329,7 @@ func TestDiscuss_AFollowerThatCantBeQueuedCancelsTheTurn(t *testing.T) {
 		if strings.HasSuffix(sub.Description, ": follow") {
 			return 0, errors.New("the queue is full")
 		}
-		return d.submitJob(sub)
+		return old(d, sub)
 	}
 	t.Cleanup(func() { submitFlowJob = old })
 
@@ -394,12 +394,12 @@ func TestAnswer_CancelsAQueuedTurn(t *testing.T) {
 			for range 4 {
 				slot := flowJob([]string{"sleep", "30"}, "a slot", sub.Cwd, 0)
 				slot.Env, slot.Kind = sub.Env, sched.KindAgent
-				if _, err := d.submitJob(slot); err != nil {
+				if _, err := old(d, slot); err != nil {
 					return 0, err
 				}
 			}
 		}
-		return d.submitJob(sub)
+		return old(d, sub)
 	}
 	t.Cleanup(func() { submitFlowJob = old })
 	turn, job := e.discuss(t, "Why?")

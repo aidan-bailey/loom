@@ -170,7 +170,7 @@ Reads the brainstorming skill's visual companion from a worktree, for the phone'
 
 ### subagent
 
-Tracks the subagents and agent-team teammates a Claude session spawns, from `hooks` events: `subagent/tracker.go` is the state machine; `subagent/meta.go`/`subagent/readmeta.go` parse and read the `agent-<id>.meta.json` sidecars, whose `toolUseId` and `finished` keys the transcript reader links agent steps by. `ValidAgentID` is the one check an agent id passes before it joins a path (not blank, not `.` or `..`, no path separator), and `SubagentsDir` gives the `<transcript without .jsonl>/subagents` folder that holds the agent files. No tmux, UI or app dependency. `subagent_hooks.go` and `hook_scan.go` wire both into `Instance`.
+Tracks the subagents and agent-team teammates a Claude session spawns, from `hooks` events: `subagent/tracker.go` is the state machine; `subagent/meta.go`/`subagent/readmeta.go` parse and read the `agent-<id>.meta.json` sidecars, whose `toolUseId` and `finished` keys the transcript reader links agent steps by. `ValidAgentID` is the one check an agent id passes before it joins a path (not blank, not `.` or `..`, no path separator), and `SubagentsDir` gives the `<transcript without .jsonl>/subagents` folder that holds the agent files. `WorkflowAgent` says whether an agent is one a Claude Code workflow runs, by its files in `workflows/<run>` below that folder. No tmux, UI or app dependency. `subagent_hooks.go` and `hook_scan.go` wire both into `Instance`.
 
 ### transcript
 

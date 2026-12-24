@@ -30,19 +30,20 @@ var cancelReasons = map[CancelFrom]string{
 // operation refused. Every refusal matches ErrRefused. A request with
 // ReqID 0 asks for no Reply and a refusal is only logged.
 
-// SubmitJob adds a job to the queue. The Reply's Job is the new job's ID,
-// and its Notice the operation's warning, if any: the submitter's launch is
-// one no served session holds, so the job has no owner.
+// SubmitJob adds a job to the queue. The Reply's Job is the new job's ID, its
+// Route where the job's result goes (resultRoute), and its Notice the
+// operation's warning, if any: the submitter's launch is one no served session
+// holds, so the job has no owner.
 func (m *Model) SubmitJob(spec sched.Submit, req ReqID) {
 	if m.holdSubmit(spec, req) {
 		return
 	}
-	id, warning, err := m.submitJob(spec)
+	id, route, warning, err := m.submitRouted(spec)
 	if err != nil {
 		m.refuse(req, 0, err)
 		return
 	}
-	r := Reply{Job: id}
+	r := Reply{Job: id, Route: route}
 	if warning != "" {
 		r.Notice = errors.New(warning)
 	}

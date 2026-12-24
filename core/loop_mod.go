@@ -1,6 +1,9 @@
 package core
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // The ModHost methods of Loop, and the daemon's ModsStop: each runs its
 // namesake on the model, on the loop's goroutine. No client call follows
@@ -71,10 +74,12 @@ func (l *Loop) ModAskClosed(launch, poller, ask, how string) error {
 	return err
 }
 
-// ModCall runs Model.ModCall on the loop.
+// ModCall runs Model.ModCall on the loop, with the time the report came here:
+// the loop may be busy for seconds, and a call's times decide whose a job is.
 func (l *Loop) ModCall(launch, poller string, c ModCall, ended bool) error {
+	at := time.Now().Round(0)
 	var err error
-	l.modCall(func(m *Model) { err = m.ModCall(launch, poller, c, ended) })
+	l.modCall(func(m *Model) { err = m.ModCall(launch, poller, c, ended, at) })
 	return err
 }
 

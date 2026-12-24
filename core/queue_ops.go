@@ -16,6 +16,8 @@ import (
 	"github.com/aidan-bailey/loom/internal/flowpipe"
 	"github.com/aidan-bailey/loom/log"
 	"github.com/aidan-bailey/loom/sched"
+	"github.com/aidan-bailey/loom/session"
+	"github.com/aidan-bailey/loom/session/subagent"
 )
 
 // errQueueNotLoaded refuses a request made where the queue has no directory:
@@ -38,7 +40,14 @@ func (m *Model) jobOwner(launch string) (owner InstanceID, unknown bool) {
 	return m.idOf(inst), false
 }
 
-// submitJob queues a job (spec §6.1, §5.9): it refuses first, on Windows, with
+// submitJob is submitRouted for a caller with no use for the route: the land
+// queue, whose jobs have no owner and send no message.
+func (m *Model) submitJob(s sched.Submit) (id sched.JobID, warning string, err error) {
+	id, _, warning, err = m.submitRouted(s)
+	return id, warning, err
+}
+
+// submitRouted queues a job (spec §6.1, §5.9): it refuses first, on Windows, with
 // sched.ErrUnsupported; then it checks the submission against the bounds,
 // answers a key the queue holds with its job (queueState.keyed), and runs
 // the argv check (sched.CheckCommand), the prerequisite a --after names
@@ -46,23 +55,26 @@ func (m *Model) jobOwner(launch string) (owner InstanceID, unknown bool) {
 // signature's belief (smart scheduler spec §5.4), writes spec.json and
 // jobs.json, marks the belief seen, and runs an admission pass. It replies only once both files are
 // written; a failed write refuses the request with the error and changes
-// nothing. It sets the record's placement and env names (placeJob). warning
-// is the unknown launch's text, then placeJob's, joined by "; ".
-func (m *Model) submitJob(s sched.Submit) (id sched.JobID, warning string, err error) {
+// nothing. It sets the record's placement and env names (placeJob), the agent
+// that submitted it (submitter), and, when that one takes no messages, that
+// none is ever sent for the job (sched.NoticeUnwanted). route is where the
+// result goes (resultRoute), and warning the unknown launch's text, then
+// placeJob's, joined by "; ".
+func (m *Model) submitRouted(s sched.Submit) (id sched.JobID, route JobRoute, warning string, err error) {
 	q := m.queue
 	switch {
 	case queueGOOS == "windows" || (q != nil && errors.Is(q.runnerErr, sched.ErrUnsupported)):
 		// First of all: no shim runs there, so nothing else is worth saying.
-		return 0, "", sched.ErrUnsupported
+		return 0, "", "", sched.ErrUnsupported
 	case !q.ready():
-		return 0, "", errQueueNotLoaded
+		return 0, "", "", errQueueNotLoaded
 	}
 	if err := s.Validate(); err != nil {
-		return 0, "", err
+		return 0, "", "", err
 	}
 	if _, _, ok := flowpipe.ParseLaunch(s.Launch); ok && m.instByLaunch(s.Launch) == nil {
 		// Never queued with owner 0: nothing would cancel it with its session.
-		return 0, "", errors.New("the launch is no live pipeline's")
+		return 0, "", "", errors.New("the launch is no live pipeline's")
 	}
 	if s.Key != "" {
 		// Sent again by a client that lost the daemon mid-submit: the job
@@ -70,26 +82,30 @@ func (m *Model) submitJob(s sched.Submit) (id sched.JobID, warning string, err e
 		owner, _ := m.jobOwner(s.Launch)
 		if rec, ok := q.keyed(s.Key, owner); ok {
 			log.For("core").Info("job.submit_keyed", "job", rec.ID, "key", s.Key)
-			return rec.ID, "", nil
+			who := JobRoute("")
+			if rec.Agent != "" {
+				who = RouteAgent
+			}
+			return rec.ID, m.resultRoute(rec, who), "", nil
 		}
 	}
 	if _, err := os.Stat(s.Cwd); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return 0, "", fmt.Errorf("the folder %s does not exist", s.Cwd)
+			return 0, "", "", fmt.Errorf("the folder %s does not exist", s.Cwd)
 		}
-		return 0, "", fmt.Errorf("the folder %s can't be read: %w", s.Cwd, err)
+		return 0, "", "", fmt.Errorf("the folder %s can't be read: %w", s.Cwd, err)
 	}
 	if err := sched.CheckCommand(s.Argv, s.Env, s.Cwd); err != nil {
-		return 0, "", err
+		return 0, "", "", err
 	}
 	policy, paused := m.refreshPolicy()
 	if paused != "" {
-		return 0, "", fmt.Errorf("admission paused: %s", paused)
+		return 0, "", "", fmt.Errorf("admission paused: %s", paused)
 	}
 	owner, unknown := m.jobOwner(s.Launch)
 	prereq, err := q.prerequisiteOf(s.After, owner)
 	if err != nil {
-		return 0, "", err
+		return 0, "", "", err
 	}
 	now := time.Now()
 	// An agent job (flow in loom part 3a, spec §5.2) or a run job (part 3b)
@@ -140,21 +156,22 @@ func (m *Model) submitJob(s sched.Submit) (id sched.JobID, warning string, err e
 	if !unclaimed {
 		q.sizeRecord(&rec, policy, sig)
 		if err := sched.CheckClaim(rec.Claim, policy); err != nil {
-			return 0, "", err
+			return 0, "", "", err
 		}
 	}
 	if sig != nil && m.askForPrior(s.Claim, q.beliefOf(rec.Signature), q.familyPool(*sig), now) {
 		rec.Sizing = sched.SizingAsking
 	}
 
-	call := m.attribution(s.Launch, s.Argv)
+	agent, who, call := m.submitter(s.Launch, s, now)
 	id = max(q.store.NextID, 1)
 	rec.ID, rec.Order, rec.Owner = id, int64(id), uint64(owner)
 	if rec.State == sched.Held {
 		rec.Order = prereq.Order // its prerequisite's place in line (§5.2)
 	}
-	if call != nil {
-		rec.Agent = call.Agent
+	rec.Agent = agent
+	if s.NoMessages || m.workflowAgent(owner, agent) {
+		rec.Notify, rec.Notice, rec.NoticeWhy = false, sched.NoticeUnwanted, "the agent that submitted it takes no messages"
 	}
 	prev := q.store
 	// The directory is made exclusively: NextID is past every directory the
@@ -167,15 +184,15 @@ func (m *Model) submitJob(s sched.Submit) (id sched.JobID, warning string, err e
 			// restart. Not saved here; LoadStore raises it past the
 			// directory on the next load anyway.
 			q.store.NextID = id + 1
-			return 0, "", fmt.Errorf("job %d's directory already exists, so nothing was submitted (it is left as it is): %w", id, err)
+			return 0, "", "", fmt.Errorf("job %d's directory already exists, so nothing was submitted (it is left as it is): %w", id, err)
 		}
-		return 0, "", err
+		return 0, "", "", err
 	}
 	if err := sched.WriteSpec(q.jobDir(id), sched.Spec{ID: id, Argv: rec.Argv, Cwd: s.Cwd, Env: slices.Clone(s.Env), Kind: rec.Kind}); err != nil {
 		// Taking back the directory is safe: this submit just created it, and
 		// id was never in a written jobs.json, so no shim can own it.
 		_ = sched.RemoveJobDir(q.dir, id)
-		return 0, "", fmt.Errorf("write the job's spec: %w", err)
+		return 0, "", "", fmt.Errorf("write the job's spec: %w", err)
 	}
 	q.store.NextID = id + 1
 	q.store.Jobs = append(q.store.Jobs, rec)
@@ -184,7 +201,7 @@ func (m *Model) submitJob(s sched.Submit) (id sched.JobID, warning string, err e
 		// As above: this submit created the directory, and id was never in a
 		// written jobs.json, so no shim can own it.
 		_ = sched.RemoveJobDir(q.dir, id)
-		return 0, "", err
+		return 0, "", "", err
 	}
 	q.moved()
 	if call != nil {
@@ -203,8 +220,52 @@ func (m *Model) submitJob(s sched.Submit) (id sched.JobID, warning string, err e
 	if remoteWarn != "" {
 		warning = strings.Join(slices.DeleteFunc([]string{warning, remoteWarn}, func(w string) bool { return w == "" }), "; ")
 	}
+	route = m.resultRoute(rec, who)
 	m.admitJobs()
-	return id, warning, nil
+	return id, route, warning, nil
+}
+
+// workflowAgent reports whether agent, a subagent of session owner, is one
+// that a Claude Code workflow runs, which no message can reach. One whose
+// files loom can't find is taken for a plain subagent.
+func (m *Model) workflowAgent(owner InstanceID, agent string) bool {
+	inst := m.ownerInst(owner)
+	if inst == nil || agent == "" {
+		return false
+	}
+	_, transcript := inst.ClaudeSession()
+	return subagent.WorkflowAgent(transcript, agent)
+}
+
+// resultRoute is where rec's result goes, as its submitter is told: nowhere
+// when it takes no messages; "" when it asked for none, or there is no session
+// to send one to; nowhere now when the session's mod isn't connected; else to
+// who submitted it (submitter's route). A subagent the mod can't send to (an
+// older loom's launch) is told RouteUnknown, since ModInbox gives its message
+// to the main conversation.
+func (m *Model) resultRoute(rec sched.Record, who JobRoute) JobRoute {
+	inst := m.ownerInst(InstanceID(rec.Owner))
+	switch {
+	case rec.Notice == sched.NoticeUnwanted:
+		return RouteNone
+	case !rec.Notify || rec.Owner == 0:
+		return ""
+	case !m.modConnected(inst):
+		return RouteNoMod
+	case who == RouteAgent && !m.mods[inst].agents:
+		return RouteUnknown
+	}
+	return who
+}
+
+// modConnected reports whether inst's current launch has a live mod.
+func (m *Model) modConnected(inst *session.Instance) bool {
+	l := m.mods[inst]
+	if inst == nil || l == nil || l.live != modLive {
+		return false
+	}
+	launch, _ := inst.HookLaunch()
+	return l.launch == launch
 }
 
 // cancelJob cancels job id (spec §5.5) for reason, which the notice and the
@@ -221,7 +282,7 @@ func (m *Model) cancelJob(id sched.JobID, reason string) error {
 	i := q.index(id)
 	switch {
 	case i < 0:
-		return fmt.Errorf("there is no job %d", id)
+		return q.missing(id)
 	case q.store.Jobs[i].State.Finished():
 		return fmt.Errorf("job %d has finished", id)
 	}
@@ -269,7 +330,7 @@ func (m *Model) moveJobToFront(id sched.JobID) error {
 	i := q.index(id)
 	switch {
 	case i < 0:
-		return fmt.Errorf("there is no job %d", id)
+		return q.missing(id)
 	case !q.store.Jobs[i].State.Waiting():
 		return fmt.Errorf("job %d isn't waiting", id)
 	}
@@ -297,8 +358,8 @@ func (m *Model) moveJobToFront(id sched.JobID) error {
 }
 
 // notifyJob sets the notify flag of job id, which has not ended, is not being
-// cancelled and has an owner: a message will come when it ends (what an
-// interrupted `loom job run` asks for).
+// cancelled, has an owner and was submitted by one that takes messages: a
+// message will come when it ends (what an interrupted `loom job run` asks for).
 func (m *Model) notifyJob(id sched.JobID) error {
 	q := m.queue
 	if !q.ready() {
@@ -307,9 +368,11 @@ func (m *Model) notifyJob(id sched.JobID) error {
 	i := q.index(id)
 	switch {
 	case i < 0:
-		return fmt.Errorf("there is no job %d", id)
+		return q.missing(id)
 	case q.store.Jobs[i].State.Finished():
 		return fmt.Errorf("job %d has finished", id)
+	case q.store.Jobs[i].Notice == sched.NoticeUnwanted:
+		return fmt.Errorf("the agent that submitted job %d takes no messages", id)
 	case q.store.Jobs[i].Owner == 0:
 		return fmt.Errorf("job %d has no owner", id)
 	case q.store.Jobs[i].CancelReason != "":

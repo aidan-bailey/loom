@@ -117,13 +117,13 @@ const agentTurnCap = "TURN_CAP"
 // envAgentRole names the flow agent an agent job runs. The guard doesn't
 // need it (the hook's agent_type names the agent, spec §2a, 12); it is the
 // job's own record of its role.
-const envAgentRole = "LOOM_FLOW_AGENT"
+const envAgentRole = flow.EnvAgent
 
 // envFlowPlan names the one file the manager's guard lets it edit
 // (flow/lib/git_guard.py --manager): the plan's absolute path. Only a
 // manager's job carries it (agentJobEnv); every other agent's environment
 // is stripped of it.
-const envFlowPlan = "LOOM_FLOW_PLAN"
+const envFlowPlan = flow.EnvPlan
 
 // maxBrief bounds a brief and an answer: a job's argv is capped at 64 KiB.
 const maxBrief = 48 << 10

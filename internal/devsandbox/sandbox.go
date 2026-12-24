@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/aidan-bailey/loom/config"
+	"github.com/aidan-bailey/loom/flow"
 	"github.com/aidan-bailey/loom/internal/daemon"
 	"github.com/aidan-bailey/loom/sched"
 	"github.com/aidan-bailey/loom/session/claudemod"
@@ -169,8 +170,9 @@ func (s *Sandbox) Env() []string {
 // a loom pane must not pass them on, or an agent the sandbox launches without
 // the mod (fakeagent) says hello to the host's daemon as the pane's session
 // and takes its mod's place. config.EnvDaemonChild, the mark of a command the
-// daemon runs, would keep the sandbox's loom from replacing its own daemon.
-var hostLinks = []string{claudemod.EnvSocket, claudemod.EnvLaunch, sched.EnvJob, config.EnvDaemonChild}
+// daemon runs, would keep the sandbox's loom from replacing its own daemon, and
+// the marks of a flow would have its `loom job` ask for no message.
+var hostLinks = []string{claudemod.EnvSocket, claudemod.EnvLaunch, sched.EnvJob, flow.EnvAgent, flow.EnvRun, config.EnvDaemonChild}
 
 // Environ is os.Environ() less the host launch's links (hostLinks), with
 // Env() appended; os/exec uses the last value of a duplicated key, so the

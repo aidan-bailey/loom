@@ -269,6 +269,21 @@ func TestQueueLadder_AnEndOfItsOwnWinsOverARequeue(t *testing.T) {
 	assert.Zero(t, rec.Attempt, "not requeued")
 }
 
+// A test's requeue whose signal fails did nothing, so the job isn't marked for
+// one: here its group is one that no job has.
+func TestRequeueJobForTest_AFailedSignalMarksNothing(t *testing.T) {
+	m := wqModel(t)
+	rec := wqEnded(1, 0)
+	rec.State, rec.Exit, rec.Ended, rec.PID = sched.Running, nil, time.Time{}, 1
+	require.Error(t, sched.SignalGroup(rec.PID, syscall.SIGKILL))
+	wqSeed(t, m, rec)
+	l := startLoop(m, false, 0)
+	defer l.Stop()
+
+	assert.False(t, l.RequeueJobForTest(1, "memory ran short"))
+	assert.Empty(t, get(l, func(m *Model) string { return m.queue.store.Jobs[0].Requeue }))
+}
+
 // A requeued job's starvation wait starts at its requeue: counted from its
 // submit it would be a starving head at once, holding every other job back
 // behind a job that was just put back for want of memory.
@@ -299,12 +314,12 @@ func TestQueueLadder_ARequeuedJobIsNoStarvingHeadAtOnce(t *testing.T) {
 // one dropped by mistake loses what the job is (a flow run's mark lets its
 // owner's pause cancel it, a lost key lets a resent gate queue twice).
 var (
-	requeueKept = []string{"ID", "Order", "Owner", "Agent", "Description", "Argv", "Cwd", "Notify", "Tail", "Submitted",
+	requeueKept = []string{"ID", "Order", "Owner", "Agent", "Description", "Argv", "Cwd", "Notify", "Notice", "NoticeWhy", "Tail", "Submitted",
 		"Asked", "Signature", "Checkout", "Unsized", "Sources", "Learned", "FamilyRuns", "AboveCap", "BelowKB", "AgentWhy",
 		"After", "Ready", "NoRequeue", "Kind", "AccountKey", "Run", "Locks", "Key", "Placement", "RemoteNote", "RemoteEnv", "RemoteForced"}
 	requeueSet   = []string{"Claim", "State", "Attempt", "Requeues", "LastRequeue", "GaveBack", "NoBorrow", "Requeued"}
-	requeueReset = []string{"Started", "Ended", "PID", "Exit", "Failure", "PeakRSSKB", "CancelReason", "SignalledAt", "Notice",
-		"NoticeWhy", "Sizing", "Adopted", "Spare", "Explored", "HoldBroke", "Unit", "Cgroup", "Uncontained", "Rung", "RungAt",
+	requeueReset = []string{"Started", "Ended", "PID", "Exit", "Failure", "PeakRSSKB", "CancelReason", "SignalledAt",
+		"Sizing", "Adopted", "Spare", "Explored", "HoldBroke", "Unit", "Cgroup", "Uncontained", "Rung", "RungAt",
 		"Laddered", "Requeue", "Starved", "Borrower", "LentAt", "LentSecs", "GivingBack", "Forced", "Parked", "Unparked",
 		"PausedAt", "PausedSecs", "PauseReclaimed", "Control", "ControlErr", "Worker", "RemoteCommit", "RemoteBundle", "RemoteStarted"}
 )

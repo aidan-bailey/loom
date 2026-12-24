@@ -346,7 +346,8 @@ type engineView struct {
 
 // waitEngine follows the engine of run or draft id (cmd is engineRun or
 // engineDraft) until its state parks or ends, and prints where it stands: load
-// reads the state afresh each time it is asked.
+// reads the state afresh each time it is asked. An engine whose end can't be
+// told (cantTell) isn't called lost.
 func (d *client) waitEngine(out io.Writer, cmd, id string, load func() (engineView, error)) error {
 	for {
 		now, err := load()
@@ -357,15 +358,15 @@ func (d *client) waitEngine(out io.Writer, cmd, id string, load func() (engineVi
 			return now.stop()
 		}
 		engine := now.engine
-		v, known := jobOf(d.Queue(), engine)
-		if !known {
-			if v, err = d.awaitJob(engine); err == nil {
-				known = true
-			} else if !errors.Is(err, errNotReported) {
+		v, missing := d.findJob(engine)
+		if missing != nil {
+			// The view of a job just queued can come after its Reply.
+			if _, err = d.awaitJob(engine); err != nil && !errors.Is(err, errNotReported) {
 				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow %s: %v (loom flow %s wait %s follows it again)", cmd, err, cmd, id)}
 			}
+			v, missing = d.findJob(engine)
 		}
-		if known && !v.State.Finished() {
+		if missing == nil && !v.State.Finished() {
 			if _, _, err = d.jobWithin(engine, 5*time.Second); err != nil {
 				return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow %s: the %s goes on, but %v (loom flow %s wait %s follows it again)", cmd, cmd, err, cmd, id)}
 			}
@@ -378,7 +379,10 @@ func (d *client) waitEngine(out io.Writer, cmd, id string, load func() (engineVi
 		if !now.running {
 			return now.stop()
 		}
-		fmt.Fprintln(out, lostEngine(cmd, id, engine, v, known))
+		if cantTell(missing) {
+			return &ExitError{Code: exitNotRun, Msg: fmt.Sprintf("loom flow %s: %v (loom flow %s wait %s follows it again)", cmd, missing, cmd, id)}
+		}
+		fmt.Fprintln(out, lostEngine(cmd, id, engine, v, missing))
 		return &ExitError{Code: 1}
 	}
 }
@@ -511,9 +515,9 @@ func agentRunLine(dir, name string) string {
 
 // engineLost is lostEngine's line for run or draft id (cmd is engineRun or
 // engineDraft) when its state says running but its engine's job has ended or
-// left the queue, asked of the daemon best-effort: "" when the engine runs,
-// or when the daemon can't be reached, so show still prints the state without
-// one. load reads the state.
+// is gone, asked of the daemon best-effort: "" when the engine runs, or when
+// the daemon can't be reached or can't tell (cantTell), so show still prints
+// the state without one. load reads the state.
 func engineLost(c *cobra.Command, cmd, id string, load func() (engineView, error)) (string, error) {
 	var line string
 	var err error
@@ -523,8 +527,8 @@ func engineLost(c *cobra.Command, cmd, id string, load func() (engineView, error
 		if now, err = load(); err != nil || !now.running || now.engine == 0 {
 			return nil // read again under the daemon's view: an engine that has just parked isn't lost
 		}
-		if v, known := jobOf(d.Queue(), now.engine); !known || v.State.Finished() {
-			line = lostEngine(cmd, id, now.engine, v, known)
+		if v, missing := d.findJob(now.engine); !cantTell(missing) && (missing != nil || v.State.Finished()) {
+			line = lostEngine(cmd, id, now.engine, v, missing)
 		}
 		return nil
 	})
@@ -591,13 +595,13 @@ func lockStateDir(dir, name, cmd string) (func(), error) {
 }
 
 // lostEngine is the line for run or draft id (cmd is engineRun or engineDraft)
-// whose engine, job engine with view v
-// (known: the queue holds it), ended without parking: how it ended and why,
-// with the last line its log holds, so a manager doesn't resume into the
-// same wall.
-func lostEngine(cmd, id string, engine sched.JobID, v core.JobView, known bool) string {
-	if !known {
-		return fmt.Sprintf("lost %s: the engine (job %d) is no longer in the queue; loom flow %s resume %s carries on", id, engine, cmd, id)
+// whose engine, job engine with view v, ended without parking: how it ended
+// and why, with the last line its log holds, so a manager doesn't resume into
+// the same wall. With missing set (findJob's error) there is no view, and it
+// says that instead.
+func lostEngine(cmd, id string, engine sched.JobID, v core.JobView, missing error) string {
+	if missing != nil {
+		return fmt.Sprintf("lost %s: the engine is gone (%v); loom flow %s resume %s carries on", id, missing, cmd, id)
 	}
 	ended := "ended " + stateText(v)
 	for _, why := range []string{v.CancelReason, v.Failure} {
