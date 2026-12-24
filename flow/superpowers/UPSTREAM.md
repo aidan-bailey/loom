@@ -133,7 +133,9 @@ Each change loom made to upstream, with the spec section that asks for it.
     paragraph names the agent where upstream names the template. To stay under their 16,000 characters,
     executing-plans' "Branch before your first edit" paragraph and its excuse row moved whole into its
     `references/branch-guard.md` (as upstream moved SDD's), and SDD's "recovery map" ledger bullet into
-    `references/resuming.md`. using-git-worktrees' new base-commit check names `EnterWorktree`, which takes no
+    `references/resuming.md`. Merged with the no-names rule of 6, SDD was 31 characters past the cap again, so its
+    brief bullet lost the aside "as the old template did" and its agent line reads "the rest of its
+    instructions" (2026-12-24); no rule went. using-git-worktrees' new base-commit check names `EnterWorktree`, which takes no
     base ref and starts from the remote default branch unless the `worktree.baseRef` setting is `head`;
     visual-companion.md drops upstream's new Cursor launch with the others. Two changes follow Claude Code rather
     than upstream: brainstorming's approach pick asks for no preview (2.1.339 removed option previews from the

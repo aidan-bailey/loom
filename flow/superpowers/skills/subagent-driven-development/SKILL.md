@@ -149,8 +149,8 @@ and fix-round diffs need it.
   first — it is your requirements, with the exact values to use verbatim";
   (3) interfaces and decisions from earlier tasks that the brief cannot
   know; (4) your resolution of any ambiguity you noticed in the brief;
-  (5) the report-file path and report contract; and, as the old template
-  did, the task's number and name and the working tree to work from. Exact values (numbers,
+  (5) the report-file path and report contract; and
+  the task's number and name and the working tree to work from. Exact values (numbers,
   magic strings, signatures, test cases) appear only in the brief. Never
   make a subagent read the whole plan file.
 - **Report file:** name the implementer's report file after the brief
@@ -176,7 +176,7 @@ and fix-round diffs need it.
 - Never dispatch multiple implementation subagents in parallel (conflicts).
 
 Agent: `superpowers:implementer` (`agents/implementer.md`) carries the rest of
-the implementer's instructions.
+its instructions.
 
 ### 2. Handle the report
 
