@@ -85,8 +85,13 @@ func (c *systemdConfiner) start(ctx context.Context, unit string, props []sddbus
 	}
 }
 
-func (c *systemdConfiner) JoinScope(ctx context.Context, s ScopeSpec, pid int) error {
-	return c.start(ctx, s.Unit, []sddbus.Property{
+// scopeProps are what a job's scope holding pid is created with. An
+// out-of-memory kill takes the whole scope (OOMPolicy), the shim included, so
+// only systemd can say what happened: a scope that failed stays loaded until
+// ForgetScope (CollectMode), where one collected at once would leave a job
+// that vanished for no reason.
+func scopeProps(s ScopeSpec, pid int) []sddbus.Property {
+	return []sddbus.Property{
 		sddbus.PropDescription("loom job"),
 		sddbus.PropSlice(s.Slice),
 		sddbus.PropPids(uint32(pid)),
@@ -94,8 +99,12 @@ func (c *systemdConfiner) JoinScope(ctx context.Context, s ScopeSpec, pid int) e
 		prop("CPUAccounting", true),
 		prop("MemoryAccounting", true),
 		prop("OOMPolicy", "kill"),
-		prop("CollectMode", "inactive-or-failed"),
-	})
+		prop("CollectMode", "inactive"),
+	}
+}
+
+func (c *systemdConfiner) JoinScope(ctx context.Context, s ScopeSpec, pid int) error {
+	return c.start(ctx, s.Unit, scopeProps(s, pid))
 }
 
 func (c *systemdConfiner) EnsureSlice(ctx context.Context, name string, p SliceProps) error {
@@ -129,6 +138,67 @@ func (c *systemdConfiner) Thaw(ctx context.Context, unit string) error {
 		return fmt.Errorf("thaw %s: %w", unit, err)
 	}
 	return nil
+}
+
+func (c *systemdConfiner) ScopeEnd(ctx context.Context, unit string) (ScopeEnd, error) {
+	p, err := c.conn.GetUnitPropertyContext(ctx, unit, "ActiveState")
+	if err != nil {
+		return ScopeEnd{}, fmt.Errorf("read %s's state: %w", unit, err)
+	}
+	state, _ := p.Value.Value().(string)
+	if state != unitFailed {
+		return scopeEnd(state, nil), nil
+	}
+	// It stays failed until it is forgotten, so this read is of the same end.
+	props, err := c.conn.GetUnitTypePropertiesContext(ctx, unit, "Scope")
+	if err != nil {
+		return ScopeEnd{}, fmt.Errorf("read how %s ended: %w", unit, err)
+	}
+	return scopeEnd(state, props), nil
+}
+
+func (c *systemdConfiner) ForgetScope(ctx context.Context, unit string) error {
+	if err := c.conn.ResetFailedUnitContext(ctx, unit); err != nil {
+		return fmt.Errorf("forget %s: %w", unit, err)
+	}
+	return nil
+}
+
+// The ActiveStates of a unit that has ended.
+const (
+	unitInactive = "inactive" // also a unit systemd doesn't know
+	unitFailed   = "failed"
+)
+
+// scopeEnd is the end of a scope in ActiveState state, from props, a failed
+// one's scope properties. Any state but the two ends is a scope systemd has
+// not settled, one this build doesn't know included. systemd counts whose
+// out-of-memory kills it saw, but an older one has no such counts.
+func scopeEnd(state string, props map[string]any) ScopeEnd {
+	switch state {
+	case unitInactive:
+		return ScopeEnd{}
+	case unitFailed:
+	default:
+		return ScopeEnd{Live: true}
+	}
+	end := ScopeEnd{Failed: true}
+	if result, _ := props["Result"].(string); result != "oom-kill" {
+		return end
+	}
+	counted := func(name string) bool {
+		n, _ := props[name].(uint64)
+		return n > 0 && n != math.MaxUint64 // systemd's "not set"
+	}
+	switch {
+	case counted("ManagedOOMKills"):
+		end.OOMKiller = "systemd-oomd"
+	case counted("OOMKills"):
+		end.OOMKiller = "the kernel"
+	default:
+		end.OOMKiller = "the system"
+	}
+	return end
 }
 
 func (c *systemdConfiner) Close() {

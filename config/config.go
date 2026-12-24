@@ -224,7 +224,7 @@ func (c *Config) GetScheduler() SchedulerSettings {
 func (c *Config) SetScheduler(s SchedulerSettings) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	block := s.clone()
+	block := s.Clone()
 	c.Settings.Scheduler = &block
 }
 

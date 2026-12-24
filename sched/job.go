@@ -121,6 +121,9 @@ type Policy struct {
 	// ReleasePastPeaks lets a running job's hold fall below its claim once
 	// it is past its peaks (past-peak holds spec §8).
 	ReleasePastPeaks bool `json:"release_past_peaks"`
+	// ReleaseUnused lets a running job's reservation shrink towards the most
+	// it has used, once it has run a few minutes (Shrink).
+	ReleaseUnused bool `json:"release_unused"`
 	// Contain runs each job in its own scope, and JobsCPUWeight is the
 	// jobs slice's CPUWeight (cgroup spec §10).
 	Contain       bool `json:"contain"`

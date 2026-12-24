@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -226,9 +227,7 @@ func TestQueueLadder_AKernelOOMKillRequeues(t *testing.T) {
 			l.rec(t, id).NoRequeue = noRequeue
 			wqPass(t, l.m)
 			require.NotNil(t, l.m.queue.slice)
-			require.NoError(t, sched.SignalGroup(l.rec(t, id).PID, syscall.SIGKILL))
-			dir := l.m.queue.jobDir(id)
-			wqWait(t, "the shim to go", func() bool { alive, _ := sched.Probe(dir); return !alive })
+			l.kill(t, id)
 			wqWriteCgroup(t, l.root, "/t.slice", map[string]string{"memory.events": "oom_kill 1\n"})
 			// A requeued job may start its next attempt in the same pass.
 			wqWait(t, "the settle", func() bool {
@@ -253,6 +252,194 @@ func TestQueueLadder_AKernelOOMKillRequeues(t *testing.T) {
 			}
 			assert.Equal(t, 1, rec.Attempt)
 			assert.Equal(t, "the kernel killed it: out of memory", rec.LastRequeue)
+		})
+	}
+}
+
+// kill ends job id's shim and command at once, as an out-of-memory kill of
+// its scope does, and waits for its lock to go.
+func (l *wqLadder) kill(t *testing.T, id sched.JobID) {
+	t.Helper()
+	dir := l.m.queue.jobDir(id)
+	require.NoError(t, sched.SignalGroup(l.rec(t, id).PID, syscall.SIGKILL))
+	wqWait(t, "the shim to go", func() bool { alive, _ := sched.Probe(dir); return !alive })
+}
+
+// wqOOMD is how a scope that systemd-oomd killed ended.
+var wqOOMD = sched.ScopeEnd{Failed: true, OOMKiller: "systemd-oomd"}
+
+// systemd-oomd takes a whole scope, its shim included, and the kernel counts
+// no oom_kill, so only systemd can say what happened: the job is requeued
+// like any other killed for memory, and never called lost.
+func TestQueueLadder_ASystemdOOMKillRequeues(t *testing.T) {
+	const why = "systemd-oomd killed it: out of memory"
+	for _, noRequeue := range []bool{false, true} {
+		t.Run(fmt.Sprintf("no-requeue %v", noRequeue), func(t *testing.T) {
+			l := newWQLadder(t, 64, 1)
+			id := l.ids[0]
+			unit := l.rec(t, id).Unit
+			l.rec(t, id).NoRequeue = noRequeue
+			wqPass(t, l.m)
+			l.fake.setEnd(unit, wqOOMD)
+			l.kill(t, id)
+			wqPass(t, l.m)
+
+			rec := l.rec(t, id)
+			if noRequeue {
+				assert.Equal(t, sched.Failed, rec.State)
+				assert.Equal(t, why, rec.Failure)
+				assert.False(t, startFailed(rec.State, rec.Failure, rec.Exit), "it ran and was killed")
+			} else {
+				assert.Equal(t, 1, rec.Attempt)
+				assert.Equal(t, 1, rec.Requeues)
+				assert.Equal(t, why, rec.LastRequeue)
+			}
+			assert.Equal(t, []string{"ForgetScope " + unit}, l.fake.callsOf("ForgetScope"), "systemd keeps a failed scope until it is told to forget it")
+		})
+	}
+}
+
+// A restarted daemon settles what was killed while it was away the same way:
+// systemd still holds the answer.
+func TestQueueLadder_ASystemdOOMKillWhileTheDaemonWasAwayRequeues(t *testing.T) {
+	l := newWQLadder(t, 64, 1)
+	id := l.ids[0]
+	l.fake.setEnd(l.rec(t, id).Unit, wqOOMD)
+	l.kill(t, id)
+	l.m.adoptJobs()
+	assert.Equal(t, 1, l.rec(t, id).Attempt)
+	assert.Equal(t, "systemd-oomd killed it: out of memory", l.rec(t, id).LastRequeue)
+}
+
+// A scope that systemd has not settled is no answer yet, and a question that
+// failed none either: the job stays running until a later pass is told how it
+// ended, for scopeEndLimit at most, and then is lost.
+func TestQueueLadder_AGoneJobWaitsForItsScopesEnd(t *testing.T) {
+	for name, unanswered := range map[string]func(f *fakeConfiner, unit string){
+		"systemd has not settled it": func(f *fakeConfiner, unit string) { f.setEnd(unit, sched.ScopeEnd{Live: true}) },
+		"systemd can't be asked":     func(f *fakeConfiner, _ string) { f.setFail("ScopeEnd", errors.New("no reply")) },
+	} {
+		gone := func(t *testing.T) (l *wqLadder, id sched.JobID, unit string) {
+			l = newWQLadder(t, 64, 1)
+			id = l.ids[0]
+			unit = l.rec(t, id).Unit
+			wqPass(t, l.m)
+			unanswered(l.fake, unit)
+			l.kill(t, id)
+			for range 2 {
+				wqPass(t, l.m)
+				require.Equal(t, sched.Running, l.rec(t, id).State)
+			}
+			return l, id, unit
+		}
+		t.Run(name, func(t *testing.T) {
+			l, id, unit := gone(t)
+			l.fake.setFail("ScopeEnd", nil)
+			l.fake.setEnd(unit, wqOOMD)
+			wqPass(t, l.m)
+			assert.Equal(t, 1, l.rec(t, id).Attempt)
+			assert.Empty(t, l.m.queue.scopeWaits)
+		})
+		t.Run(name+", ever", func(t *testing.T) {
+			l, id, _ := gone(t)
+			l.m.queue.scopeWaits[id] = time.Now().Add(-scopeEndLimit)
+			wqPass(t, l.m)
+			assert.Equal(t, sched.Lost, l.rec(t, id).State)
+			assert.Equal(t, lostWhy, l.rec(t, id).Failure)
+			assert.Empty(t, l.m.queue.scopeWaits)
+		})
+	}
+}
+
+// Nothing waits for systemd when its answer can't change what becomes of the
+// job, and a job that ended another way settles as it always has.
+func TestQueueLadder_AScopesEndThatDecidesNothing(t *testing.T) {
+	live := sched.ScopeEnd{Live: true}
+	cases := []struct {
+		name  string
+		argv  []string
+		edit  func(m *Model, rec *sched.Record)
+		end   sched.ScopeEnd
+		asked bool
+		want  sched.State // of the job after one pass; Queued stands for requeued
+	}{
+		{"cancelled", nil, func(_ *Model, rec *sched.Record) { rec.CancelReason = "by its owner" }, live, true, sched.Cancelled},
+		{"cancelled, and killed for memory", nil, func(_ *Model, rec *sched.Record) { rec.CancelReason = "by its owner" }, wqOOMD, true, sched.Cancelled},
+		{"stopped for a requeue", nil, func(_ *Model, rec *sched.Record) { rec.Requeue = "memory ran short" }, live, true, sched.Queued},
+		{"its scope ended on its own", nil, nil, sched.ScopeEnd{}, true, sched.Lost},
+		{"its scope failed another way", nil, nil, sched.ScopeEnd{Failed: true}, true, sched.Lost},
+		{"uncontained", nil, func(_ *Model, rec *sched.Record) { rec.Unit, rec.Cgroup = "", "" }, wqOOMD, false, sched.Lost},
+		{"nobody to ask", nil, func(m *Model, _ *sched.Record) { m.queue.confiner = nil }, wqOOMD, false, sched.Lost},
+		{"its command exited", []string{"sh", "-c", "sleep 0.3; exit 3"}, nil, wqOOMD, false, sched.Failed},
+		{"its command was killed", []string{"sh", "-c", "sleep 0.3; kill -9 $$"}, nil, sched.ScopeEnd{}, true, sched.Failed},
+		{"its command was killed for memory before its shim", []string{"sh", "-c", "sleep 0.3; kill -9 $$"}, nil, wqOOMD, true, sched.Queued},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			l := newWQLadder(t, 64, 1, c.argv...)
+			id := l.ids[0]
+			unit := l.rec(t, id).Unit
+			wqPass(t, l.m)
+			require.Equal(t, sched.Running, l.rec(t, id).State)
+			l.fake.setEnd(unit, c.end)
+			if c.edit != nil {
+				c.edit(l.m, l.rec(t, id))
+			}
+			if c.argv == nil {
+				l.kill(t, id)
+			} else {
+				dir := l.m.queue.jobDir(id)
+				wqWait(t, "the shim to go", func() bool { alive, _ := sched.Probe(dir); return !alive })
+			}
+			wqPass(t, l.m)
+
+			rec := l.rec(t, id)
+			if c.want == sched.Queued {
+				assert.Equal(t, 1, rec.Attempt, "requeued")
+			} else {
+				assert.Equal(t, c.want, rec.State)
+				assert.Zero(t, rec.Attempt)
+			}
+			var asked, forgot []string
+			if c.asked {
+				asked = []string{"ScopeEnd " + unit}
+			}
+			if c.asked && c.end.Failed {
+				forgot = []string{"ForgetScope " + unit}
+			}
+			assert.Equal(t, asked, l.fake.callsOf("ScopeEnd"))
+			assert.Equal(t, forgot, l.fake.callsOf("ForgetScope"))
+		})
+	}
+}
+
+// A requeue's kill takes the shim with the command, so nothing says how the
+// attempt ended: it still teaches its command's belief the memory it reached,
+// as a floor, and the next attempt claims at least that.
+func TestQueueLadder_ARequeuedAttemptTeachesItsFloor(t *testing.T) {
+	for _, giveBack := range []bool{false, true} {
+		t.Run(fmt.Sprintf("give-back %v", giveBack), func(t *testing.T) {
+			l := newWQLadder(t, 64, 1)
+			id := l.ids[0]
+			rec := l.rec(t, id)
+			sig := sched.NewSignature("/src/x/.git", ".", rec.Argv)
+			l.m.queue.beliefs.Ensure(sig, time.Now())
+			rec.Signature = sig.ID()
+			rec.Sources = sched.ClaimSources{CPUs: sched.SourceDefault, Memory: sched.SourceDefault, IO: sched.SourceDefault}
+			l.write(t, id, map[string]string{"memory.current": fmt.Sprint(int64(10<<30) + 268435456)}) // a working set of 10 GB
+			wqPass(t, l.m)
+			require.Equal(t, int64(10*kbPerGB), l.rec(t, id).PeakRSSKB)
+
+			l.rec(t, id).Requeue, l.rec(t, id).GivingBack = "memory ran short (1.0 GB free)", giveBack
+			require.NoError(t, sched.SignalGroup(l.rec(t, id).PID, syscall.SIGKILL))
+			wqWait(t, "the requeue", func() bool { wqPass(t, l.m); return l.rec(t, id).Attempt == 1 })
+
+			runs := l.m.queue.beliefs.Find(sig.ID()).Runs
+			require.Len(t, runs, 1)
+			assert.Equal(t, int64(10*kbPerGB), runs[0].PeakKB)
+			assert.Equal(t, sched.OutcomeCancelled, runs[0].Outcome, "loom stopped it: no surprise to look into")
+			assert.False(t, runs[0].FullPeak(), "a floor: it raises a claim and never sets one alone")
+			assert.Equal(t, 12, l.rec(t, id).Claim.MemoryGB, "the next attempt claims the peak and its margin")
 		})
 	}
 }
@@ -291,7 +478,7 @@ func TestQueueLadder_ARequeuedJobIsNoStarvingHeadAtOnce(t *testing.T) {
 	m := wqLiveModel(t)
 	busy := wqSubmit(t, m, "sleep", "30") // 4 of the 14 cores
 	require.Equal(t, sched.Running, wqRecord(t, m, busy).State)
-	long := time.Now().Add(-25 * time.Minute)
+	long := time.Now().Add(-2 * m.queue.policy.StarveAfter)
 	rec := wqEnded(50, 0)
 	rec.State, rec.Exit, rec.Ended, rec.Notify = sched.Running, nil, time.Time{}, false
 	rec.Submitted, rec.Ready, rec.Started = long, long, long.Add(time.Minute)
@@ -304,7 +491,7 @@ func TestQueueLadder_ARequeuedJobIsNoStarvingHeadAtOnce(t *testing.T) {
 	small.Claim = sched.Claim{CPUs: 1, MemoryGB: 1}
 	id, _, err := m.submitJob(small)
 	require.NoError(t, err)
-	assert.Equal(t, sched.Running, wqRecord(t, m, id).State, "the requeued job has waited no 10m: %q", m.queue.waiting[id])
+	assert.Equal(t, sched.Running, wqRecord(t, m, id).State, "the requeued job has only begun to wait: %q", m.queue.waiting[id])
 }
 
 // requeueKept, requeueSet and requeueReset place every field of

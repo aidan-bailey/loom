@@ -24,9 +24,10 @@ const qvBlock = `{"cpus": 8, "memory_gb": 16, "io_jobs": 2, "default_claim": {"c
 var qvPolicy = sched.Policy{
 	Caps:             sched.Caps{CPUs: 8, MemoryGB: 16, IOJobs: 2},
 	DefaultClaim:     sched.Claim{CPUs: 2, MemoryGB: 4},
-	StarveAfter:      10 * time.Minute,
+	StarveAfter:      4 * time.Hour,
 	KeepFinished:     50,
 	ReleasePastPeaks: true,
+	ReleaseUnused:    true,
 	Contain:          true,
 	JobsCPUWeight:    50,
 	ReserveGB:        4,
@@ -295,25 +296,30 @@ func TestQueueView_HandsOutCopies(t *testing.T) {
 	// Job 1's claim is over the cap, so it stays queued and never starts.
 	queued := qvRecord(1, sched.Queued)
 	queued.Claim = sched.Claim{CPUs: 99, MemoryGB: 4}
-	m := wqModelAt(t, qvSeed(t, qvBlock, 0, queued, qvFinished(2, sched.Failed, qvEpoch)))
+	const block = `{"cpus": 8, "memory_gb": 16, "default_claim": {"cpus": 2, "memory_gb": 4}, "contain": true}`
+	m := wqModelAt(t, qvSeed(t, block, 0, queued, qvFinished(2, sched.Failed, qvEpoch)))
 	require.Equal(t, sched.Queued, wqRecord(t, m, 1).State, "fixture: job 1 waits")
 
 	v := m.Queue()
 	jobOf(t, v, 1).Argv[0] = "edited"
 	jobOf(t, v, 2).Exit.Code = 99
 	v.Settings.DefaultClaim.CPUs = 99
+	*v.Settings.Contain = false
 	again := m.Queue()
 	assert.Equal(t, "sleep", jobOf(t, again, 1).Argv[0], "argv")
 	assert.Equal(t, 2, jobOf(t, again, 2).Exit.Code, "exit")
 	assert.Equal(t, 2, again.Settings.DefaultClaim.CPUs, "default claim")
+	assert.True(t, *again.Settings.Contain, "a switch")
 
 	c := again.Clone()
 	jobOf(t, again, 1).Argv[0] = "edited"
 	jobOf(t, again, 2).Exit.Code = 99
 	again.Settings.DefaultClaim.CPUs = 99
+	*again.Settings.Contain = false
 	assert.Equal(t, "sleep", jobOf(t, c, 1).Argv[0], "clone argv")
 	assert.Equal(t, 2, jobOf(t, c, 2).Exit.Code, "clone exit")
 	assert.Equal(t, 2, c.Settings.DefaultClaim.CPUs, "clone default claim")
+	assert.True(t, *c.Settings.Contain, "clone switch")
 }
 
 func queueEvents(events []Event) []QueueChanged {

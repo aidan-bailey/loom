@@ -17,11 +17,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeConfiner records calls and fails those named in fail, by method.
+// fakeConfiner records calls and fails those named in fail, by method. ends
+// is how each scope ended, by unit; one it doesn't hold ended on its own.
 type fakeConfiner struct {
 	mu    sync.Mutex
 	calls []string
 	fail  map[string]error
+	ends  map[string]sched.ScopeEnd
 }
 
 func (f *fakeConfiner) note(call string) error {
@@ -46,6 +48,50 @@ func (f *fakeConfiner) SetMemoryHigh(_ context.Context, unit string, b uint64) e
 func (f *fakeConfiner) Freeze(_ context.Context, unit string) error { return f.note("Freeze " + unit) }
 func (f *fakeConfiner) Thaw(_ context.Context, unit string) error   { return f.note("Thaw " + unit) }
 func (f *fakeConfiner) Close()                                      {}
+
+func (f *fakeConfiner) ScopeEnd(_ context.Context, unit string) (sched.ScopeEnd, error) {
+	if err := f.note("ScopeEnd " + unit); err != nil {
+		return sched.ScopeEnd{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ends[unit], nil
+}
+
+func (f *fakeConfiner) ForgetScope(_ context.Context, unit string) error {
+	return f.note("ForgetScope " + unit)
+}
+
+// setEnd says how unit ended.
+func (f *fakeConfiner) setEnd(unit string, end sched.ScopeEnd) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ends == nil {
+		f.ends = map[string]sched.ScopeEnd{}
+	}
+	f.ends[unit] = end
+}
+
+// setFail has method fail with err from now on, or work again with nil.
+func (f *fakeConfiner) setFail(method string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail == nil {
+		f.fail = map[string]error{}
+	}
+	f.fail[method] = err
+}
+
+// callsOf is every call of method so far, in order.
+func (f *fakeConfiner) callsOf(method string) []string {
+	var of []string
+	for _, c := range f.Calls() {
+		if strings.HasPrefix(c, method+" ") {
+			of = append(of, c)
+		}
+	}
+	return of
+}
 
 // Calls is every call so far, in order.
 func (f *fakeConfiner) Calls() []string {

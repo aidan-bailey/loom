@@ -19,6 +19,7 @@ import (
 	sddbus "github.com/coreos/go-systemd/v22/dbus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 // readKnob reads one file of a cgroup, trimmed.
@@ -136,15 +137,16 @@ func TestConfiner_Live(t *testing.T) {
 	}, 10*time.Second, 100*time.Millisecond, "the scope is collected")
 }
 
-// TestHelperHoldMemory is the child of TestConfiner_Live_ReclaimsAFrozenScope.
-// It waits for a line on stdin, fills LOOM_TEST_HOLD_MB of memory with a
-// known pattern and says "ready". It then waits for another line, and exits
-// 0 only if the memory still holds the pattern. It does nothing in an
-// ordinary run.
+// TestHelperHoldMemory is the child of TestConfiner_Live_ReclaimsAFrozenScope
+// and TestConfiner_Live_SaysHowAScopeEnded. It waits for a line on stdin,
+// fills LOOM_TEST_HOLD_MB of memory with a known pattern and says "ready". It
+// then waits for another line, and exits 0 only if the memory still holds the
+// pattern; a closed stdin waits for neither. It does nothing in an ordinary
+// run.
 func TestHelperHoldMemory(t *testing.T) {
 	mb, _ := strconv.Atoi(os.Getenv("LOOM_TEST_HOLD_MB"))
 	if mb == 0 {
-		t.Skip("only as the lend contract's child")
+		t.Skip("only as a live test's child")
 	}
 	in := bufio.NewReader(os.Stdin)
 	_, _ = in.ReadString('\n')
@@ -229,6 +231,96 @@ func TestConfiner_Live_ReclaimsAFrozenScope(t *testing.T) {
 	assert.Equal(t, "intact\n", line)
 }
 
+// oomdKill kills the scope at path as systemd-oomd does: it counts the kill
+// in an attribute of the cgroup, which systemd reads once the cgroup is empty,
+// and writes cgroup.kill.
+func oomdKill(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, unix.Setxattr(filepath.Join(CgroupRoot, path), "user.oomd_ooms", []byte("1"), 0))
+	require.NoError(t, CgroupKill(CgroupRoot, path))
+}
+
+// TestConfiner_Live_SaysHowAScopeEnded is what tells a job killed for memory
+// from one that vanished: the kill takes the whole scope, the shim included,
+// and systemd keeps the failed scope, and whose kill it was, until it is told
+// to forget it. A scope that ended another way is gone at once.
+func TestConfiner_Live_SaysHowAScopeEnded(t *testing.T) {
+	addr := os.Getenv(testenv.EnvRealDBus)
+	if addr == "" {
+		t.Skip("no user bus")
+	}
+	t.Setenv(testenv.EnvDBus, addr)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	c, err := NewConfiner(ctx)
+	require.NoError(t, err)
+	defer c.Close()
+	slice := fmt.Sprintf("loom_test%d_end.slice", os.Getpid())
+	t.Cleanup(func() { removeTestSlice(t, slice) })
+	require.NoError(t, c.EnsureSlice(ctx, slice, SliceProps{CPUWeight: 30, MemoryMaxBytes: 1 << 30}))
+
+	cases := []struct {
+		name string
+		end  func(t *testing.T, path string, child io.Closer) // child's Close lets it run to its end
+		want ScopeEnd
+	}{
+		{"it ends on its own", func(t *testing.T, _ string, child io.Closer) {
+			require.NoError(t, child.Close())
+		}, ScopeEnd{}},
+		{"loom kills it", func(t *testing.T, path string, _ io.Closer) {
+			require.NoError(t, CgroupKill(CgroupRoot, path))
+		}, ScopeEnd{}},
+		{"systemd-oomd kills it", func(t *testing.T, path string, _ io.Closer) {
+			oomdKill(t, path)
+		}, ScopeEnd{Failed: true, OOMKiller: "systemd-oomd"}},
+		// A lent job is frozen and its memory is in swap, which is what
+		// systemd-oomd picks by when swap runs out.
+		{"systemd-oomd kills it frozen", func(t *testing.T, path string, _ io.Closer) {
+			require.NoError(t, c.Freeze(ctx, filepath.Base(path)))
+			oomdKill(t, path)
+		}, ScopeEnd{Failed: true, OOMKiller: "systemd-oomd"}},
+		{"the kernel kills it", func(t *testing.T, path string, child io.Closer) {
+			require.NoError(t, writeControl(filepath.Join(CgroupRoot, path, "memory.swap.max"), "0"))
+			require.NoError(t, writeControl(filepath.Join(CgroupRoot, path, "memory.max"), "67108864"))
+			require.NoError(t, child.Close())
+		}, ScopeEnd{Failed: true, OOMKiller: "the kernel"}},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			unit := fmt.Sprintf("loom-test%d-job-4-%d.scope", os.Getpid(), i+1)
+			cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldMemory$")
+			cmd.Env = append(os.Environ(), "LOOM_TEST_HOLD_MB=200")
+			child, err := cmd.StdinPipe()
+			require.NoError(t, err)
+			require.NoError(t, cmd.Start())
+			t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+			require.NoError(t, c.JoinScope(ctx, ScopeSpec{Unit: unit, Slice: slice, CPUWeight: 100}, cmd.Process.Pid))
+			data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", cmd.Process.Pid))
+			require.NoError(t, err)
+			path, err := parseSelfCgroup(data)
+			require.NoError(t, err)
+			end, err := c.ScopeEnd(ctx, unit)
+			require.NoError(t, err)
+			require.Equal(t, ScopeEnd{Live: true}, end)
+
+			tc.end(t, path, child)
+			_ = cmd.Wait()
+			require.Eventually(t, func() bool {
+				end, err = c.ScopeEnd(ctx, unit)
+				return err != nil || !end.Live
+			}, 10*time.Second, 20*time.Millisecond, "systemd settles it")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, end)
+			if end.Failed {
+				require.NoError(t, c.ForgetScope(ctx, unit))
+				end, err = c.ScopeEnd(ctx, unit)
+				require.NoError(t, err)
+				assert.Equal(t, ScopeEnd{}, end, "forgotten")
+			}
+		})
+	}
+}
+
 // TestConfiner_Live_AReclaimItCannotMeetReturns: memory.reclaim answers
 // EAGAIN when it can't free the amount asked, and CgroupReclaim must return
 // then. Written through a file Go's poller holds, the write parked for good
@@ -244,7 +336,7 @@ func TestConfiner_Live_AReclaimItCannotMeetReturns(t *testing.T) {
 	defer cancel()
 	c, err := NewConfiner(ctx)
 	require.NoError(t, err)
-	defer c.Close()
+	t.Cleanup(c.Close) // after the thaw below: systemd keeps a scope killed frozen under a stopped slice
 	slice := fmt.Sprintf("loom_test%d_eagain.slice", os.Getpid())
 	unit := fmt.Sprintf("loom-test%d-job-3-1.scope", os.Getpid())
 	t.Cleanup(func() { removeTestSlice(t, slice) })

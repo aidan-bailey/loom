@@ -209,6 +209,9 @@ type SchedulerSettings struct {
 	// ReleasePastPeaks lets a running job's hold fall below its claim once
 	// its own past runs show its peaks are behind it; absent means true.
 	ReleasePastPeaks *bool `json:"release_past_peaks,omitempty"`
+	// ReleaseUnused lets a running job's reservation shrink towards the most
+	// it has used, once it has run a few minutes; absent means true.
+	ReleaseUnused *bool `json:"release_unused,omitempty"`
 	// Contain runs each job in its own systemd scope, with greedy admission
 	// and the ladder (cgroup spec §10); absent means true. JobsCPUWeight is
 	// the jobs slice's CPUWeight.
@@ -247,10 +250,13 @@ type ClaimSettings struct {
 	MemoryGB int `json:"memory_gb,omitempty"`
 }
 
-// clone deep-copies s: its default claim is its own.
-func (s SchedulerSettings) clone() SchedulerSettings {
+// Clone deep-copies s: its default claim, its agent block and every switch
+// are its own.
+func (s SchedulerSettings) Clone() SchedulerSettings {
 	out := s
 	out.DefaultClaim = clonePtr(s.DefaultClaim)
+	out.ReleasePastPeaks = clonePtr(s.ReleasePastPeaks)
+	out.ReleaseUnused = clonePtr(s.ReleaseUnused)
 	out.Contain = clonePtr(s.Contain)
 	out.Borrow = clonePtr(s.Borrow)
 	out.Explore = clonePtr(s.Explore)
@@ -280,7 +286,7 @@ func (s Settings) Clone() Settings {
 	out.CacheTTL1h = clonePtr(s.CacheTTL1h)
 	out.Claude1MContext = clonePtr(s.Claude1MContext)
 	if s.Scheduler != nil {
-		block := s.Scheduler.clone()
+		block := s.Scheduler.Clone()
 		out.Scheduler = &block
 	}
 	if s.Feedback != nil {
@@ -373,7 +379,7 @@ func (s Settings) GetScheduler() SchedulerSettings {
 	if s.Scheduler == nil {
 		return SchedulerSettings{}
 	}
-	return s.Scheduler.clone()
+	return s.Scheduler.Clone()
 }
 
 // ClaudeTmpArchiveRoot returns ClaudeTmpArchiveDir with a leading ~

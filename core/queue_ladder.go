@@ -245,19 +245,22 @@ func (m *Model) ladderHoldoff() string {
 }
 
 // requeueWhy is why job rec, whose shim is gone, ran out of memory: the
-// ladder's requeue, or a kernel OOM kill of a contained job (cgroup spec
-// §15, 12), while the slice's oom_kill rose within two passes; "" for
-// neither. Either way it ended by a SIGKILL, or with no result at all since
-// a kill of its scope takes the shim too: an exit.json of an end of its own
-// wins over a requeue asked for while it was ending.
-func (m *Model) requeueWhy(rec sched.Record, now time.Time) string {
+// ladder's requeue; an out-of-memory kill of its scope, by what end says of
+// it (nil when systemd wasn't asked); or, for a scope systemd forgot, the
+// kernel's kill of a contained job (cgroup spec §15, 12) while the slice's
+// oom_kill rose within two passes; "" for none of them. Each ends it by a
+// SIGKILL, or with no result at all since a kill of its scope takes the shim
+// too: an exit.json of an end of its own wins over a requeue asked for while
+// it was ending.
+func (m *Model) requeueWhy(rec sched.Record, end *sched.ScopeEnd, now time.Time) string {
 	q := m.queue
-	killed := rec.Exit == nil || rec.Exit.Signal == "SIGKILL"
 	switch {
-	case !killed:
+	case !endedByKill(rec.Exit):
 		return ""
 	case rec.Requeue != "":
 		return rec.Requeue
+	case end != nil && end.OOMKiller != "":
+		return end.OOMKiller + " killed it: out of memory"
 	case rec.Cgroup != "" && rec.CancelReason == "" && !q.oomAt.IsZero() && now.Sub(q.oomAt) <= 2*queueInterval:
 		return "the kernel killed it: out of memory"
 	}
@@ -294,8 +297,10 @@ func (m *Model) requeueJob(i int, why string, now time.Time) {
 		m.finishJob(i, sched.Failed, now)
 		return
 	}
+	// Its kill took the shim before an exit.json, which settleGone reads as a
+	// lost job: that reason would keep the run from teaching (sched.RunOf).
 	floor := *rec
-	floor.State, floor.Ended = sched.Cancelled, now
+	floor.State, floor.Ended, floor.Failure = sched.Cancelled, now, ""
 	q.forgetRunning(rec.ID)
 	m.recordRun(floor, nil)
 	// A give-back requeue counts toward GaveBack, not MaxRequeues, makes

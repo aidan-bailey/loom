@@ -10,6 +10,14 @@
 
 **Budget:** draft $5; run $10 (estimate 2026-11-30)
 
+## Global Constraints
+
+None.
+
+## Review Focus
+
+None.
+
 ## Names contract
 
 - The greeting file holds the line hello from the flow stub.

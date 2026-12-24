@@ -809,10 +809,10 @@ func TestWorkCaps_ItsKeysAreNotDeferredByMenuHighlighting(t *testing.T) {
 
 func TestWorkDefaults(t *testing.T) {
 	got := workDefaults(sched.Host{Name: "fresco", Cores: 16, RAMBytes: 30 << 30}, config.SchedulerSettings{})
-	assert.Equal(t, overlay.WorkCapsValues{CPUs: 14, MemoryGB: 22, IOJobs: 2, ClaimCPUs: 4, ClaimMemoryGB: 6, StarveMinutes: 10, KeepFinished: 50}, got)
+	assert.Equal(t, overlay.WorkCapsValues{CPUs: 14, MemoryGB: 22, IOJobs: 2, ClaimCPUs: 4, ClaimMemoryGB: 6, StarveMinutes: 240, KeepFinished: 50}, got)
 
 	noRAM := workDefaults(sched.Host{Name: "odd", Cores: 8}, config.SchedulerSettings{})
-	assert.Equal(t, overlay.WorkCapsValues{CPUs: 6, IOJobs: 2, ClaimCPUs: 4, StarveMinutes: 10, KeepFinished: 50}, noRAM,
+	assert.Equal(t, overlay.WorkCapsValues{CPUs: 6, IOJobs: 2, ClaimCPUs: 4, StarveMinutes: 240, KeepFinished: 50}, noRAM,
 		"a host whose RAM could not be read has no memory default")
 }
 
@@ -849,7 +849,7 @@ func TestWorkDefaults_UnreadableRAMWithMemoryConfigured(t *testing.T) {
 // field's fault takes only the defaults that depend on it.
 func TestWorkDefaults_AnInvalidBlockKeepsTheDefaultsThatDoNotDependOnTheFault(t *testing.T) {
 	host := sched.Host{Name: "fresco", Cores: 16, RAMBytes: 30 << 30}
-	normal := overlay.WorkCapsValues{CPUs: 14, MemoryGB: 22, IOJobs: 2, ClaimCPUs: 4, ClaimMemoryGB: 6, StarveMinutes: 10, KeepFinished: 50}
+	normal := overlay.WorkCapsValues{CPUs: 14, MemoryGB: 22, IOJobs: 2, ClaimCPUs: 4, ClaimMemoryGB: 6, StarveMinutes: 240, KeepFinished: 50}
 
 	assert.Equal(t, normal, workDefaults(host, config.SchedulerSettings{IOJobs: 100}),
 		"io_jobs over its bound leaves every other default as on a plain host")
