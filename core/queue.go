@@ -29,6 +29,12 @@ const jobsDirName = "jobs"
 // stranger's), and the entry is dropped.
 const silentLimit = 10 * time.Minute
 
+// scopeEndLimit is how long a job whose shim is gone waits for systemd to
+// say how its scope ended. A scope settles within moments of its last
+// process, so one that has not by then holds something the job left behind,
+// or systemd isn't answering.
+const scopeEndLimit = 30 * time.Second
+
 // queueGOOS is runtime.GOOS, a variable so a test can stand on Windows, where
 // the work queue is paused from Boot on and refuses every submission.
 var queueGOOS = runtime.GOOS
@@ -196,6 +202,10 @@ type queueState struct {
 	sliceHighKB  int64
 	sliceSetting bool
 	oomAt        time.Time
+	// scopeWaits is since when each job whose shim is gone has waited for
+	// systemd to say how its scope ended (awaitsScopeEnd). In memory only: a
+	// restart starts the wait again. forgetRunning drops an entry.
+	scopeWaits map[sched.JobID]time.Time
 
 	// Memory borrowing (spec 2026-11-06 §6): the give-back machine's state,
 	// and the borrowers whose freeze failed, which are given back by requeue.
@@ -228,6 +238,7 @@ func newQueueState() *queueState {
 
 		cgroupRoot:   sched.CgroupRoot,
 		cgroupLogged: map[sched.JobID]string{},
+		scopeWaits:   map[sched.JobID]time.Time{},
 	}
 }
 

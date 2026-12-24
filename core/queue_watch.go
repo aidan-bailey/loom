@@ -19,6 +19,10 @@ const (
 	// defaultEscalation is how long after a cancel's SIGTERM a job whose shim
 	// still holds its lock gets SIGKILL (spec §5.5).
 	defaultEscalation = 10 * time.Second
+	// scopesTimeout bounds a pass's questions to systemd, all of them
+	// together: the ladder waits for the pass's sample, and most of all when a
+	// kill for memory has just raised them.
+	scopesTimeout = 2 * time.Second
 )
 
 // escalateAfter is the time between a cancel's SIGTERM and its SIGKILL.
@@ -65,6 +69,7 @@ func (q *queueState) forgetRunning(id sched.JobID) {
 	delete(q.holding, id)
 	delete(q.lockLogged, id)
 	delete(q.cgroupLogged, id)
+	delete(q.scopeWaits, id)
 	delete(q.waiting, id)
 	delete(q.starting, id)
 	delete(q.remoteCancels, id)
@@ -121,6 +126,7 @@ func signalAlive(jobDir string, pgid int, sig syscall.Signal) (sent bool, err er
 type passJob struct {
 	id          sched.JobID
 	cgroup      string // its cgroup (cgroup spec §5.3); "" uncontained
+	unit        string // its scope; "" uncontained
 	pid         int    // 0: not recorded yet
 	queued      bool   // a queued record, probed at boot only
 	cancelled   bool   // a cancel was requested
@@ -132,6 +138,7 @@ type passJob struct {
 type queuePass struct {
 	dir        string
 	cgroupRoot string
+	confiner   sched.Confiner // nil: nobody to ask how a scope ended
 	now        time.Time
 	escalate   time.Duration
 	jobs       []passJob
@@ -158,6 +165,12 @@ type jobObs struct {
 	// cg is its cgroup's reading, cgErr why it failed (cgroup spec §5.3).
 	cg    *sched.CgroupSample
 	cgErr error
+	// unit is the scope of a contained job, and scope how it ended, which
+	// askScopes asks for a job that is gone: nil when it wasn't asked, or when
+	// the question failed (scopeErr).
+	unit     string
+	scope    *sched.ScopeEnd
+	scopeErr error
 }
 
 // queuePassResult is gateQueue's result: what each job's lock and result
@@ -197,7 +210,7 @@ func (m *Model) maybeQueue() bool {
 // has no shim and no lock to test, and a pass would settle it as gone.
 func (m *Model) queuePassFor(withQueued bool) queuePass {
 	q := m.queue
-	p := queuePass{dir: q.dir, cgroupRoot: q.cgroupRoot, now: time.Now(), escalate: q.escalateAfter()}
+	p := queuePass{dir: q.dir, cgroupRoot: q.cgroupRoot, confiner: q.confiner, now: time.Now(), escalate: q.escalateAfter()}
 	for id, s := range q.silent {
 		if p.now.Sub(s.since) >= silentLimit {
 			log.For("core").Warn("queue.silent_shim_given_up", "job", int64(id), "pid", s.pid)
@@ -213,7 +226,7 @@ func (m *Model) queuePassFor(withQueued bool) queuePass {
 			// A worker holds it: there is no run.lock for the pass to find
 			// free, and nothing here to sample or signal.
 		case rec.State == sched.Running && !q.starting[rec.ID]:
-			p.jobs = append(p.jobs, passJob{id: rec.ID, cgroup: rec.Cgroup, pid: rec.PID, cancelled: rec.CancelReason != "", signalledAt: rec.SignalledAt})
+			p.jobs = append(p.jobs, passJob{id: rec.ID, cgroup: rec.Cgroup, unit: rec.Unit, pid: rec.PID, cancelled: rec.CancelReason != "", signalledAt: rec.SignalledAt})
 		case withQueued && rec.State == sched.Queued:
 			p.jobs = append(p.jobs, passJob{id: rec.ID, queued: true})
 		}
@@ -226,8 +239,9 @@ func (m *Model) queuePassFor(withQueued bool) queuePass {
 // and carries out a cancel (SIGTERM, then SIGKILL after the escalation) on one
 // whose lock is held; then it takes one process sample and kills the group of
 // a job whose shim vanished without a result, if the sample proves the group
-// is the job's. A failed start's shim still owed a SIGKILL gets its lock
-// tested too (watchSilent). It reads no model state.
+// is the job's; and last it asks systemd how the scopes of the jobs that are
+// gone ended (askScopes). A failed start's shim still owed a SIGKILL gets its
+// lock tested too (watchSilent). It reads no model state.
 func runQueuePass(p queuePass) queuePassResult {
 	res := queuePassResult{at: p.now}
 	running := false
@@ -239,7 +253,7 @@ func runQueuePass(p queuePass) queuePassResult {
 			res.obs = append(res.obs, ob)
 			continue
 		}
-		ob := jobObs{id: j.id, queued: j.queued, pid: j.pid}
+		ob := jobObs{id: j.id, queued: j.queued, pid: j.pid, unit: j.unit}
 		alive, err := lockHeld(dir)
 		switch {
 		case err != nil:
@@ -307,8 +321,39 @@ func runQueuePass(p queuePass) queuePassResult {
 		}
 		ob.killed = true
 	}
+	askScopes(res.obs, p.confiner)
 	return res
 }
+
+// askScopes asks systemd, through c, how the scope of each contained job that
+// is gone ended, when its shim left no result or saw its command end by
+// SIGKILL: an out-of-memory kill, the kernel's or systemd-oomd's, takes the
+// shim too, or outruns it by a moment, and nothing else tells it from a job
+// that vanished. It comes last in the pass, which gives systemd that long to
+// settle the scope.
+func askScopes(obs []jobObs, c sched.Confiner) {
+	if c == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), scopesTimeout)
+	defer cancel()
+	for i := range obs {
+		ob := &obs[i]
+		if !ob.gone || ob.unit == "" || !endedByKill(ob.exit) {
+			continue
+		}
+		end, err := c.ScopeEnd(ctx, ob.unit)
+		if err != nil {
+			ob.scopeErr = err
+			continue
+		}
+		ob.scope = &end
+	}
+}
+
+// endedByKill reports whether a job that is gone may have been killed: its
+// shim left no result, or saw its command end by SIGKILL.
+func endedByKill(e *sched.Exit) bool { return e == nil || e.Signal == "SIGKILL" }
 
 // watchSilent tests the lock of a failed start's shim (spec §5.3 step 4: the
 // start timed out and the shim's group is to die). A held lock proves the shim
@@ -534,8 +579,11 @@ func (m *Model) deliverQueuePass(r queuePassResult) {
 			}
 		case ob.gone && ob.queued && ob.exit == nil:
 			// A queued record whose shim never ran: it stays queued.
+		case ob.gone && m.awaitsScopeEnd(q.store.Jobs[i], ob, r.at):
+			// It stays running: a later pass asks systemd again.
 		case ob.gone:
 			m.settleGone(i, ob, r.at)
+			m.forgetScope(ob)
 			settled = true
 		default:
 			if m.noteAlive(i, ob, r.at) {
@@ -628,6 +676,47 @@ func (m *Model) noteAlive(i int, ob jobObs, now time.Time) bool {
 	return changed
 }
 
+// awaitsScopeEnd reports whether job rec, which is gone, is to stay running
+// until a later pass: systemd has not settled its scope, or couldn't be
+// asked, and only its answer tells a job killed for memory, which is requeued,
+// from one that is lost. It waits scopeEndLimit at most, and never for a job
+// that was cancelled or stopped for a requeue, whose end needs no answer.
+func (m *Model) awaitsScopeEnd(rec sched.Record, ob jobObs, now time.Time) bool {
+	answered := ob.scopeErr == nil && (ob.scope == nil || !ob.scope.Live)
+	if answered || rec.CancelReason != "" || rec.Requeue != "" {
+		return false
+	}
+	q := m.queue
+	since, waiting := q.scopeWaits[rec.ID]
+	if !waiting {
+		q.scopeWaits[rec.ID] = now
+		return true
+	}
+	if now.Sub(since) < scopeEndLimit {
+		return true
+	}
+	log.For("core").Warn("queue.scope_end_unknown", "job", int64(rec.ID), "unit", ob.unit, "err", ob.scopeErr)
+	return false
+}
+
+// forgetScope has systemd drop the failed scope of a job that has settled,
+// which it kept for askScopes to read. A call that fails leaves a failed unit
+// in the user's manager and changes nothing else.
+func (m *Model) forgetScope(ob jobObs) {
+	c := m.queue.confiner
+	if c == nil || ob.scope == nil || !ob.scope.Failed {
+		return
+	}
+	m.spawnBackground(func() any {
+		ctx, cancel := context.WithTimeout(context.Background(), confineTimeout)
+		defer cancel()
+		if err := c.ForgetScope(ctx, ob.unit); err != nil {
+			log.For("core").Warn("queue.scope_forget_failed", "job", int64(ob.id), "err", err)
+		}
+		return nil
+	})
+}
+
 // settleGone settles job i, whose shim is gone, from what the pass read
 // (spec §5.4). Cancelled when a cancel was requested, whatever the exit; else
 // done for exit 0, failed for another code, a signal or a start error, and
@@ -660,7 +749,7 @@ func (m *Model) settleGone(i int, ob jobObs, now time.Time) {
 	if ob.killed {
 		log.For("core").Warn("queue.lost_group_killed", "job", int64(rec.ID), "pgid", ob.pid)
 	}
-	if why := m.requeueWhy(*rec, now); why != "" && !cancelled {
+	if why := m.requeueWhy(*rec, ob.scope, now); why != "" && !cancelled {
 		if rec.GivingBack || (!rec.NoRequeue && rec.Requeues < sched.MaxRequeues) {
 			m.requeueJob(i, why, now)
 			return
